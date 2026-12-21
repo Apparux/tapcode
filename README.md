@@ -1,19 +1,45 @@
-# Tap-Code
+# Tap Code
 
-Tap-Code 让你在手机和电脑上继续操作服务器上的 AI CLI（Claude Code、Codex、Antigravity）与终端会话。服务器运行**执行内核**（Linux 或 Apple 芯片的 Mac），浏览器、iPhone 与 Mac 客户端连接到它。
+Tap Code 让你在手机和电脑上继续操作服务器上的 AI CLI（Claude Code、Codex、Antigravity）与终端会话。服务器运行**执行内核**（`Tap Code Core`，支持 Linux x64、Windows x64 与 Apple 芯片的 Mac），浏览器、iPhone、Android、Windows 与 Mac 客户端（`Tap Code`）连接到它。
 
-本仓库提供发布包、安装脚本 `install.sh`、卸载脚本 `uninstall.sh` 与本说明。本说明分为两章：
+本仓库提供发布包、Linux/macOS 脚本（`install.sh`、`uninstall.sh`）、Windows PowerShell 脚本（`install.ps1`、`uninstall.ps1`）与本说明。本说明分为两章：
 
-- [安装流程](#安装流程)：按平台从头到尾的步骤。
+- [安装流程](#安装流程)：[版本线与安装包对照](#版本线与安装包对照)及按平台从头到尾的使用步骤。
 - [命令参考](#命令参考)：每个脚本与命令的选项、默认值、权限与退出码。
 
-发布页面：<https://github.com/tapaixx/tap-code-releases/releases>。正式版取最新的版本号发布，预览版固定在 `preview` 标签。
+发布页面：<https://github.com/tapaixx/tap-code-releases/releases>。发布分为**执行内核**（`Tap Code Core`，标签 `core-pre-<版本>`／`core-<版本>`）与**客户端**（`Tap Code`，标签 `app-pre-<版本>`／`app-<版本>`）两条独立版本线，每版使用各自独立的标签与带版本号的文件名；各版本的 Release 页面仅展示中英文更新日志，下载选择与安装使用说明以本文档为准。
 
-> **目前只提供预览版。** 本说明的安装命令都带 `--preview`；正式版发布后，可省略 `--preview`。未加 `--preview` 而正式版尚未发布时，安装脚本显示「尚未发布正式版。如需安装预览版，请加 --preview。」并返回 1，本机不做任何更改，也不会自动改装预览版。
+> **目前只提供预览版。** 本说明的安装命令都带 `--preview`（Windows 为 `-Preview`）；正式版发布后，可省略。未加 `--preview` 而正式版尚未发布时，安装脚本显示「尚未发布正式版。如需安装预览版，请加 --preview。」并返回 1，本机不做任何更改，也不会自动改装预览版。
 
 ---
 
 ## 安装流程
+
+### 版本线与安装包对照
+
+每个安装包与压缩包均附带同名的 `.sha256` 校验文件。请按设备用途在[发布页面](https://github.com/tapaixx/tap-code-releases/releases)选择对应的版本线下载，或直接使用下方脚本安装：
+
+#### 1. 执行内核（`Tap Code Core`，标签 `core-pre-<版本>`／`core-<版本>`）
+
+用于运行 AI CLI、保管终端会话并提供网页与接口服务：
+
+| 执行机器 | 发布包文件名 | 安装方式 |
+|---|---|---|
+| Linux x64 | `tap-code-core-<版本>-linux-x64.tar.gz` | `curl -fsSL https://raw.githubusercontent.com/tapaixx/tap-code-releases/main/install.sh \| bash -s -- --preview`（root 系统级部署须加 `--system`） |
+| macOS（Apple 芯片） | `tap-code-core-<版本>-macos-arm64.tar.gz` | 在 Mac 客户端「本机执行内核」中一键安装，或运行上方 `install.sh` 命令 |
+| Windows x64 | `tap-code-core-<版本>-windows-x64.zip` | PowerShell（当前用户，无需管理员权限）：`$env:TAP_CODE_CHANNEL='preview'; irm https://raw.githubusercontent.com/tapaixx/tap-code-releases/main/install.ps1 \| iex`，或在 Windows 客户端「本机执行内核」中安装 |
+
+#### 2. 客户端（`Tap Code`，标签 `app-pre-<版本>`／`app-<版本>`）
+
+用于连接本机或远程执行内核：
+
+| 使用场景 | 发布包文件名 | 安装与使用说明 |
+|---|---|---|
+| Windows（x64，Windows 10/11） | `Tap-Code-<版本>-windows-x64-setup.exe` | 安装程序，仅为当前用户安装，无需管理员权限，安装后支持应用内自动更新；尚未代码签名，首次运行如遇 SmartScreen 提示请选择「更多信息 → 仍要运行」。另附便携版压缩包 `Tap-Code-<版本>-windows-x64-unsigned.zip`（解压即用，不支持应用内自动更新） |
+| Mac（Apple 芯片，macOS 12 及以上） | `Tap-Code-<版本>-macos-unsigned.dmg` | 打开后将「Tap Code」拖入「应用程序」，支持应用内自动更新；未经 Apple 公证，首次打开请在「系统设置 → 隐私与安全性」点击「仍要打开」，或在终端执行 `xattr -dr com.apple.quarantine "/Applications/Tap Code.app"` |
+| Android（64 位 ARM，Android 9 及以上） | `Tap-Code-<版本>-android-arm64.apk` | 已使用固定发布密钥签名，可直接安装并支持覆盖更新 |
+| iPhone（iOS） | `Tap-Code-<版本>-ios-unsigned.ipa` | 未签名，须使用自有证书重新签名后安装 |
+| 网页客户端 | `Tap-Code-<版本>-web.tar.gz` | 已随执行内核内置提供，也可在「设置 → Tap Code Core」单独更新，无需手动下载 |
 
 ### 开始之前：权限与安全
 
@@ -69,8 +95,10 @@ curl -fsSL https://raw.githubusercontent.com/tapaixx/tap-code-releases/main/inst
 安装脚本的步骤：
 
 1. 检查全部参数、平台与工具；有误时不做任何更改，参数错误返回 2。
-2. 显示「==> 正在下载 Tap-Code preview 安装包（tapaixx/tap-code-releases）」（正式版为 `stable`），下载 `tap-code-linux-x64.tar.gz` 与对应的 `.sha256`，核对校验码与安装包结构。以下情况返回 1，本机不做任何更改：
+2. 按频道解析要安装的执行内核版本（正式版经 `releases/latest` 跳转取得 `core-<版本>`，不消耗 API 配额；预览版从 GitHub Releases 挑选带有 Linux x64 附件的最新一版；也可使用 `--version <版本>` 直接指定），显示「==> 正在下载 Tap-Code preview 安装包（tapaixx/tap-code-releases，版本 …）」（正式版为 `stable`），下载 `tap-code-core-<版本>-linux-x64.tar.gz` 与对应的 `.sha256`，核对校验码与安装包结构。以下情况返回 1，本机不做任何更改：
    - 正式版尚未发布：「尚未发布正式版。如需安装预览版，请加 --preview。」
+   - 匿名查询配额用完：「GitHub 的匿名查询次数已用完，请约一小时后再试，或登录 gh 后重试。」（可登录 `gh` 或使用 `--version` 指定版本）
+   - 其他查版失败：「未能找到可安装的版本。」
    - 其他下载失败：「未能下载安装包。」或「未能下载校验文件。」（使用 GitHub CLI 时为「GitHub CLI 未能下载安装包。」）
    - 校验不符：「安装包与校验文件不符，尚未更改本机。」
    - 安装包结构有误：「安装包结构有误，尚未更改本机。」
@@ -270,11 +298,11 @@ sudo bash install.sh --preview --system
 
 #### 2. 安装客户端
 
-在 Mac 上运行 `install.sh` 只会提示「请从 https://github.com/tapaixx/tap-code-releases/releases 下载 Tap-Code-macos-unsigned.zip，再从客户端的“本机执行内核”安装。」。
+在 Mac 上运行 `install.sh` 只会提示「请从 https://github.com/tapaixx/tap-code-releases/releases 下载 macOS 客户端安装包（.dmg），再从客户端的“本机执行内核”安装。」。
 
-1. 从[发布页面](https://github.com/tapaixx/tap-code-releases/releases)下载 `Tap-Code-macos-unsigned.zip`。
-2. 解压后把「Tap-Code 客户端」拖进「应用程序」文件夹。
-3. 首次打开时系统提示无法验证。点击「完成」，打开「系统设置 → 隐私与安全性」，在「安全性」中点击「仍要打开」并输入登录密码。也可以在终端执行 `xattr -dr com.apple.quarantine "/Applications/Tap-Code 客户端.app"` 后再打开。
+1. 从[发布页面](https://github.com/tapaixx/tap-code-releases/releases)打开最新的「Tap Code」版本，下载 `Tap-Code-<版本>-macos-unsigned.dmg`。
+2. 双击打开 DMG 映像，把「Tap Code」拖进「应用程序」文件夹。
+3. 首次打开时系统提示无法验证。点击「完成」，打开「系统设置 → 隐私与安全性」，在「安全性」中点击「仍要打开」并输入登录密码。也可以在终端执行 `xattr -dr com.apple.quarantine "/Applications/Tap Code.app"` 后再打开。
 4. 客户端使用临时签名，未经 Apple 公证。
 
 #### 3. 选择本机执行内核或远程服务器
@@ -290,7 +318,7 @@ sudo bash install.sh --preview --system
 
 #### 5. 更新客户端
 
-客户端不随执行内核更新。有新版本时，「设置 → 客户端」显示「下载」。退出客户端后，用新的 zip 解压出的 App 替换「应用程序」中的旧 App；从浏览器下载的新版本首次打开时，仍需按「2. 安装客户端」的第 3 步操作。服务器与设置保留。
+客户端不随执行内核更新。有新版本时，「设置 → Tap Code」显示更新或下载入口。手动更新时退出客户端，打开新的 `Tap-Code-<版本>-macos-unsigned.dmg` 并将「Tap Code」拖入「应用程序」替换旧版；从浏览器下载的新版本首次打开时，仍需按「2. 安装客户端」的第 3 步操作。服务器与设置保留。
 
 #### 6. 卸载本机执行内核
 
@@ -300,13 +328,77 @@ sudo bash install.sh --preview --system
 
 客户端可以对已直接连接的服务器检查更新、应用更新、回到上一版与重启。远程服务器的停止、启动与卸载请通过 SSH 在该服务器上执行。
 
+### Windows
+
+#### 1. 前置需求
+
+- Windows 10（1803 或更新）或 Windows 11，64 位（x64）。
+- 系统内置 PowerShell（Windows PowerShell 5.1 或 PowerShell 7）。不需要管理员权限，不需要安装 git、Node.js 或 Rust。
+- 所需的 AI CLI 已由当前用户安装并登录。
+
+#### 2. 安装执行内核
+
+建议先下载并查看脚本，再执行（以当前普通用户运行，无需管理员权限）：
+
+```powershell
+irm https://raw.githubusercontent.com/tapaixx/tap-code-releases/main/install.ps1 -OutFile install.ps1
+notepad install.ps1                  # 查看脚本内容
+.\install.ps1 -Preview               # 预览版（正式版发布前使用）
+```
+
+也可以在 PowerShell 中直接运行：
+
+```powershell
+$env:TAP_CODE_CHANNEL = 'preview'
+irm https://raw.githubusercontent.com/tapaixx/tap-code-releases/main/install.ps1 | iex
+```
+
+正式版发布后，可省略 `-Preview` 或 `$env:TAP_CODE_CHANNEL`：
+
+```powershell
+irm https://raw.githubusercontent.com/tapaixx/tap-code-releases/main/install.ps1 | iex
+```
+
+安装脚本会：
+
+1. 验证全部参数与架构（仅支持 Windows x64），按频道解析执行内核版本（正式版经 `releases/latest` 跳转取 `core-<版本>`，预览版经 Releases API 取带有 Windows x64 附件的最新一版，或通过 `-Version` 直接指定），从 GitHub Releases 通过 HTTPS 下载 `tap-code-core-<版本>-windows-x64.zip` 与 `.sha256` 并核对校验码；校验不符时删除临时文件并中止，本机不做任何更改。
+2. 解压至 `%LOCALAPPDATA%\tap-code\releases\<版本>\`，更新 `current` 目录联结与 `current.txt` 指针，并在 `%APPDATA%\tap-code\server.env` 写入默认监听地址 `TAP_CODE_LISTEN=127.0.0.1:3001`（不修改系统级 `PATH` 或防火墙规则）。
+3. 将 `%LOCALAPPDATA%\tap-code\bin` 加入当前用户 `PATH`（传入 `-NoPath` 可跳过），并注册当前用户登录计划任务 `Tap-Code-tap-code`（有限权限，登录后自动启动，无需管理员权限）。
+4. 启动执行内核并完成健康检查；首次安装时在控制台一次性显示「首次访问凭据」（不写入日志或文件）。
+
+#### 3. 更新、启停与卸载
+
+- **网页更新与回退**：在「设置 → 执行内核」检查并下载更新后，选择「重新启动以应用」或「刷新页面以应用」，也可在此回到上一版或重启执行内核。执行内核未改动时只切换网页端，不重启服务；执行内核有改动时，受保管程序与正在运行的 CLI 保持运行，新版本未通过健康检查时自动切回原版本并在日志中记录原因。
+- **命令行更新与管理**：安装完成后在终端执行 `tap-code update`、`tap-code update --channel preview`、`tap-code channel`、`tap-code rollback`、`tap-code status`、`tap-code start`、`tap-code stop`、`tap-code restart`、`tap-code logs`、`tap-code token create --label '恢复登录'`。
+- **卸载（默认保留数据）**：见[卸载](#卸载)一节。
+
+#### 4. Windows 桌面客户端
+
+从[发布页面](https://github.com/tapaixx/tap-code-releases/releases)打开最新的「Tap Code」版本，下载 `Tap-Code-<版本>-windows-x64-setup.exe` 并运行。
+
+- 安装包仅为当前用户安装，不请求管理员权限，默认位置为 `%LOCALAPPDATA%\Programs\Tap-Code`，并在「开始」菜单创建「Tap Code」快捷方式。
+- 安装包尚未代码签名，首次运行如遇 Windows SmartScreen 提示，请选择「更多信息 → 仍要运行」。
+- 之后有新版本时，在客户端的「设置 → Tap Code」点击「更新」：客户端下载安装包，核对校验码与发布签名后，点击「重新启动以完成更新」即可完成更新；安装失败时自动恢复原版本。
+- 卸载：在「设置 → 应用 → 安装的应用」（Windows 10 为「应用和功能」）中卸载 Tap Code，已保存的服务器与设置保留。
+- 同一版本另附便携版 `Tap-Code-<版本>-windows-x64-unsigned.zip`，解压后直接运行，不能在客户端内自动更新。
+
+桌面客户端也可以安装与管理本机执行内核：在登录页点击「本机执行内核」，或打开「设置 → Tap Code Core → 此电脑」，即可下载并安装、启动、停止、更新、卸载（默认保留数据）与设置监听地址。客户端以当前用户运行随附的 `install.ps1`（带 `-NoCredential`），同样从 GitHub Releases 下载并核对 `.sha256`，无需管理员权限；安装完成后由客户端创建自己的登录凭据并自动连接，不显示首次访问凭据。
+
 ### iPhone
 
-1. 从[发布页面](https://github.com/tapaixx/tap-code-releases/releases)下载 `Tap-Code-ios-unsigned.ipa`。该文件未签名：需要 Apple 开发者账号（或可用于安装的签名证书与描述文件），使用 Xcode 或其他重新签名工具签名后安装到设备。
+1. 从[发布页面](https://github.com/tapaixx/tap-code-releases/releases)打开最新的「Tap Code」版本，下载 `Tap-Code-<版本>-ios-unsigned.ipa`。该文件未签名：需要 Apple 开发者账号（或可用于安装的签名证书与描述文件），使用 Xcode 或其他重新签名工具签名后安装到设备。
 2. 在登录页填写**手机可以访问**的 HTTPS 网址（例如反向代理或 Tailscale 的网址）与访问凭据，或用其他已登录设备生成的配对码登录。
-3. 「设置 → 执行内核」可以对每台直接连接的服务器检查更新、应用更新、回到上一版与重启。
-4. iPhone 不能启动、停止、安装或卸载执行内核；这些操作请在服务器上通过 SSH 执行，或在 Mac 客户端操作本机执行内核。
-5. 更新 iPhone 客户端：「设置 → 客户端」有新版本时点击「下载」，重新签名后覆盖安装，服务器与设置保留。删除 App 不影响服务器上的执行内核。
+3. 「设置 → Tap Code Core」可以对每台直接连接的服务器检查更新、应用更新、回到上一版与重启。
+4. iPhone 不能启动、停止、安装或卸载执行内核；这些操作请在服务器上通过 SSH 执行，或在 Mac 或 Windows 客户端操作本机执行内核。
+5. 更新 iPhone 客户端：「设置 → Tap Code」有新版本时点击「下载」，重新签名后覆盖安装，服务器与设置保留。删除 App 不影响服务器上的执行内核。
+
+### Android
+
+1. 从[发布页面](https://github.com/tapaixx/tap-code-releases/releases)打开最新的「Tap Code」版本，下载 `Tap-Code-<版本>-android-arm64.apk`（仅支持 64 位 ARM 架构、Android 9 或更新系统，不上架应用商店；已使用固定发布密钥签名，可直接安装）。首次通过浏览器安装时，须按系统提示允许该浏览器安装未知应用。
+2. 在登录页填写**手机可以访问**的 HTTPS 网址（例如反向代理或 Tailscale 的网址）与访问凭据，或使用其他已登录设备生成的配对码登录。Android 版目前不提供应用不在前台时的系统通知。
+3. 「设置 → Tap Code Core」可以对每台直接连接的服务器检查更新、应用更新、回到上一版与重启。
+4. Android 不能启动、停止、安装或卸载执行内核；这些操作请在服务器上通过 SSH 执行，或在 Mac 或 Windows 客户端操作本机执行内核。
+5. 更新 Android 客户端：「设置 → Tap Code」有新版本时点击「下载」，由浏览器下载新安装包后直接覆盖安装，已保存的服务器与设置均保留。不可直接安装比当前更旧的版本；降级须先卸载现有应用，本地数据会清除。删除 App 不影响服务器上的执行内核。
 
 ### 卸载
 
@@ -406,7 +498,7 @@ tap-code --name tap-test uninstall --yes --confirm-name tap-test
 sudo tap-code uninstall --dry-run   # 系统级
 ```
 
-网页「设置 → 执行内核」也可以卸载提供该网页的 Linux 执行内核（保留数据，需要输入实例名称确认）；网页不提供删除数据。卸载结果的确认方式见[停机与恢复](#8-停机与恢复)；Mac 客户端提供的网页与 iPhone 不提供停止和卸载。
+网页「设置 → 执行内核」也可以卸载提供该网页的 Linux 执行内核（保留数据，需要输入实例名称确认）；网页不提供删除数据。卸载结果的确认方式见[停机与恢复](#8-停机与恢复)；Mac 客户端提供的网页、iPhone 与 Android 不提供停止和卸载。
 
 #### macOS
 
@@ -424,9 +516,27 @@ bash uninstall.sh
 - 在 Mac 上卸载（包括客户端「本机执行内核」面板）需要 python3（随 Xcode Command Line Tools 安装）。未安装时面板显示缺少 python3 的原因，请先执行 `xcode-select --install`，再重新卸载。
 - 仍由旧版托管应用（旧 Tap-Code.app）管理的部署，请先在客户端迁移到 LaunchAgent，或执行 `tap-code migrate-launch-agent`。
 
+#### Windows
+
+在 PowerShell 中先下载并查看 `uninstall.ps1`，再按需演练或执行（默认保留 `%LOCALAPPDATA%\<实例>\data\`，无需管理员权限）：
+
+```powershell
+irm https://raw.githubusercontent.com/tapaixx/tap-code-releases/main/uninstall.ps1 -OutFile uninstall.ps1
+.\uninstall.ps1 -DryRun                                           # 只列计划，不更改本机
+.\uninstall.ps1                                                   # 交互确认后卸载，保留数据
+.\uninstall.ps1 -Name tap-code -Yes -ConfirmName tap-code         # 非交互卸载，保留数据
+.\uninstall.ps1 -Name tap-code -Purge -Yes -ConfirmName tap-code  # 卸载并清除数据
+```
+
+也可以直接执行 `irm https://raw.githubusercontent.com/tapaixx/tap-code-releases/main/uninstall.ps1 | iex` 或 `tap-code uninstall` 进行交互卸载。卸载只移除经 `.tap-code-managed` 核对的当前用户实例目录、计划任务与用户 `PATH` 条目；如遇被占用的可执行文件，自动移入延迟清理目录。
+
 #### iPhone
 
 iPhone 只能删除 App 本身，不能卸载服务器上的执行内核。
+
+#### Android
+
+Android 只能删除 App 本身，不能卸载服务器上的执行内核。
 
 #### 重新安装后接回数据
 
@@ -450,14 +560,16 @@ iPhone 只能删除 App 本身，不能卸载服务器上的执行内核。
 ### install.sh
 
 ```text
-用法：install.sh [--name NAME] [--preview] [--system] [--listen ADDR]
+用法：install.sh [--name NAME] [--preview | --dev] [--version VER] [--system] [--listen ADDR]
                   [--origin URL]… [--no-start] [--help]
 ```
 
 | 选项 | 默认值 | 可否重复 | 权限 | 说明 |
 |---|---|---|---|---|
 | `--name NAME` | `tap-code` | 否（「--name 只能指定一次。」） | — | 实例名称：小写字母开头，只含小写字母、数字与 `-`，最长 64 个字符（否则「实例名称格式有误。」）；不能以 `-manager`、`-retained`、`-frontend` 结尾（「实例名称格式有误：不能以 -manager、-retained、-frontend 结尾。」）；服务、命令与目录都以它命名 |
-| `--preview` | 正式版 | 可以（无影响） | — | 安装预览版；之后的更新也从预览版频道获取。正式版发布前必须给出 |
+| `--preview` | 正式版 | 可以（无影响） | — | 安装预览版；之后的更新也从预览版频道获取。正式版发布前必须给出；不能与 `--dev` 同时指定 |
+| `--dev` | 正式版 | 可以（无影响） | — | 安装私有仓库开发版，并开启实例的开发环境；须通过 `TAP_CODE_REPO` 指定私有仓库，并通过 `TAP_CODE_GITHUB_TOKEN` 或已登录的 `gh` 提供访问权限；不能与 `--preview` 同时指定 |
+| `--version VER` | 最新版本 | 否（「--version 只能指定一次。」） | — | 安装指定版本的执行内核（例如 `0.1`、`pre-0.1.3` 或 `dev-0.1.3`），不查询发布列表；格式不符时显示「版本号格式有误。请使用例如 0.1、pre-0.1.3 或 dev-0.1.3。」并返回 2。指定 `pre-*` 版本时自动设为预览版频道，指定 `dev-*` 版本时自动设为开发版频道 |
 | `--system` | 普通用户的 systemd 用户服务 | 可以（无影响） | 需要 root | 安装为系统服务。root 未给出时「系统级安装需要明确指定 --system。建议以日常使用 CLI 的普通用户安装。」，普通用户给出时「--system 需要 root 权限。」 |
 | `--listen ADDR` | `127.0.0.1:3001` | 否（「只能指定一个监听地址；旧版 --listen 曾指向服务管理器。」） | — | 监听地址：`IP:PORT`（IPv6 加方括号，例如 `[::1]:3001`），或 `docker:NETWORK[:PORT]`（该 Docker 网络的网关地址，端口默认 3001）。不接受主机名、`0.0.0.0`、`[::]`（「监听地址须为明确的 IP:PORT 或 docker:NETWORK[:PORT]，不能监听所有接口。」） |
 | `--origin URL` | 无 | 可以，重复的值只写一次 | — | 允许的网页来源：`http://` 或 `https://` 加主机与可选端口，不能含路径或通配符（「--origin 需要明确的 HTTP 或 HTTPS 来源（不能包含路径或通配符）。」）。经反向代理或 Tailscale 访问时填写 |
@@ -465,12 +577,14 @@ iPhone 只能删除 App 本身，不能卸载服务器上的执行内核。
 | `--help`、`-h` | — | — | — | 显示用法，不做任何更改 |
 
 - 只在新安装时写入 `--listen`、`--origin` 与频道。已有执行内核时再次运行不改版本、设置与运行状态，并提示未应用的参数（见[安装流程](#2-下载并查看脚本然后执行)）。
-- 未加 `--preview` 时不指定频道：新安装沿用安装包自身的频道（正式版）。正式版尚未发布时显示「尚未发布正式版。如需安装预览版，请加 --preview。」并返回 1。
+- 未加 `--preview` 且未指定 `--version` 时，从 `releases/latest` 跳转获取正式版标签，不消耗 GitHub API 配额；正式版尚未发布时显示「尚未发布正式版。如需安装预览版，请加 --preview。」并返回 1。
+- 预览版从 GitHub Releases 列表挑选带有本平台附件的最新一版；匿名查询配额用完时显示「GitHub 的匿名查询次数已用完，请约一小时后再试，或登录 gh 后重试。」并返回 1（可登录 `gh` 或使用 `--version` 指定版本）；其他查询失败重试 3 次后显示「未能找到可安装的版本。」并返回 1。
 - 带值的选项缺少值时显示「… 需要参数。」；不认识的选项显示「不支持的参数：…」。以上参数错误都返回 2。
 - 示例：
 
 ```bash
 bash install.sh --preview
+bash install.sh --version pre-0.1.3
 bash install.sh --preview --name tap-test --listen 127.0.0.1:3011
 bash install.sh --preview --origin https://tap.example.com --origin https://tap.example.ts.net
 bash install.sh --preview --listen docker:proxy_net
@@ -487,7 +601,7 @@ sudo bash install.sh --preview --system
 | `--no-app` | 接受但不起作用 |
 | `--workspace-url`、`--allow-all-origins` | 报错并返回 2：「… 已停用；请用 --origin 明确指定反向代理来源。」 |
 
-环境变量 `TAP_CODE_REPO` 指定下载发布包的 GitHub 仓库（`所有者/仓库`），默认 `tapaixx/tap-code-releases`；格式不符时显示「TAP_CODE_REPO 格式有误。」并返回 2。
+环境变量 `TAP_CODE_REPO` 指定下载发布包的 GitHub 仓库（`所有者/仓库`），默认 `tapaixx/tap-code-releases`；格式不符时显示「TAP_CODE_REPO 格式有误。」并返回 2。安装私有仓库（`--dev` 或自定义 `TAP_CODE_REPO`）时可通过环境变量 `TAP_CODE_GITHUB_TOKEN` 提供读取权限，公开仓库正式版与预览版不会发送该令牌。
 
 ### uninstall.sh
 
@@ -557,7 +671,8 @@ tap-code install [--listen IP:PORT|docker:NETWORK[:PORT]] [--origin URL]…
 |---|---|
 | `tap-code update [--channel stable\|preview]` | 下载频道上的最新版本并切换（比当前版本新才下载）；执行内核未改动时只替换网页，不重启。已是最新时显示「已是最新版本（…）」 |
 | `tap-code update --local-build` | 仅源代码安装：在本机构建最新提交并切换 |
-| `tap-code apply DIR` | 切换到已下载的版本目录（「设置 → 执行内核」使用） |
+| `tap-code apply DIR [--web WEBDIR]` | 切换到已下载的版本目录；带 `--web` 时随后换上已下载的网页客户端（「设置 → 执行内核」使用） |
+| `tap-code apply --web WEBDIR` | 只换上已下载的网页客户端，不重启执行内核 |
 | `tap-code channel` | 显示当前更新频道 |
 | `tap-code channel stable\|preview` | 更改更新频道，显示「已切换到 … 频道。请执行：tap-code update」 |
 | `tap-code rollback` | 回到上一个完整版本；没有上一版时显示「没有可回退的上一版本。」。执行内核相同时不重启 |
@@ -608,6 +723,78 @@ tap-code [--name NAME] uninstall [--purge] [--dry-run] [--yes --confirm-name NAM
 | `tap-code migrate-launch-agent` | 把旧托管应用管理的执行内核迁移到 LaunchAgent，保留版本、设置、数据与运行状态 |
 | `tap-code retire-app [APP]` | 迁移后退出并移除该部署的旧托管应用 |
 | `tap-code app-service APP` | 旧托管应用内部使用 |
+
+### Windows PowerShell 脚本（install.ps1、uninstall.ps1、tap-code）
+
+#### install.ps1
+
+```text
+用法：install.ps1 [-Name NAME] [-Preview | -Dev] [-Version VER] [-Listen IP:PORT] [-Origin URL]...
+                  [-NoStart] [-NoPath] [-NoCredential] [-Help]
+```
+
+| 选项 | 默认值 | 可否重复 | 说明 |
+|---|---|---|---|
+| `-Name NAME` | `tap-code` | 否 | 实例名称（小写字母开头，仅含小写字母、数字与 `-`，不能以 `-manager`、`-retained`、`-frontend` 结尾） |
+| `-Preview` | 正式版 | 否 | 安装 `preview` 频道（正式版发布前须指定；不可与 `-Dev` 同时指定） |
+| `-Dev` | 正式版 | 否 | 安装私有仓库 `dev` 开发版并启用实例开发环境（须通过 `TAP_CODE_REPO` 指定私有仓库，并通过 `TAP_CODE_GITHUB_TOKEN` 或登录 `gh` 提供访问权限；不可与 `-Preview` 同时指定） |
+| `-Version VER` | 最新版本 | 否 | 安装指定版本的执行内核（例如 `0.1`、`pre-0.1.3` 或 `dev-0.1.3`），不查询发布列表；格式不符时返回 2；指定 `pre-*` 时自动设为预览版频道，指定 `dev-*` 时自动设为开发版频道 |
+| `-Listen IP:PORT` | `127.0.0.1:3001` | 否 | 监听地址（IPv6 须加方括号，禁止 `0.0.0.0`、`[::]` 与主机名） |
+| `-Origin URL` | 无 | 可以（字符串数组） | 反向代理来源（仅接受 `http://` 或 `https://`，不可含路径或通配符） |
+| `-NoStart` | 安装后启动 | 否 | 仅安装与配置，不立即启动执行内核 |
+| `-NoPath` | 加入当前用户 PATH | 否 | 不修改当前用户 `HKCU\Environment\Path` |
+| `-NoCredential` | 首次安装时显示首次访问凭据 | 否 | 不创建首次访问凭据（Windows 桌面客户端安装本机执行内核时使用，客户端另行创建自己的登录凭据） |
+| `-Help` | — | — | 显示用法并返回 0 |
+
+通过 `irm ... | iex` 运行时，可使用环境变量 `TAP_CODE_CHANNEL=preview|dev`、`TAP_CODE_VERSION`、`TAP_CODE_NAME`、`TAP_CODE_LISTEN`、`TAP_CODE_ORIGIN`（逗号分隔）、`TAP_CODE_REPO`（默认 `tapaixx/tap-code-releases`）、`TAP_CODE_GITHUB_TOKEN`（仅对私有仓库或 `dev` 频道生效）；显式参数优先。匿名查询配额用完时显示「GitHub 的匿名查询次数已用完，请约一小时后再试，或登录 gh 后重试。」并返回 1；匿名查询返回 401／404 且仓库本身也无法访问时显示「无法访问 <仓库>：私有仓库需要登录。请在终端执行 gh auth login 后重试。」并返回 1；其他查询失败重试 3 次后显示「未能找到可安装的版本。」并返回 1。
+
+#### uninstall.ps1
+
+```text
+用法：uninstall.ps1 [-Name NAME] [-Purge] [-DryRun] [-Yes -ConfirmName NAME] [-Help]
+```
+
+| 选项 | 默认值 | 说明 |
+|---|---|---|
+| `-Name NAME` | `tap-code` | 要卸载的实例名称 |
+| `-Purge` | 保留数据 | 一并删除 `%LOCALAPPDATA%\<实例>\data\` |
+| `-DryRun` | 执行卸载 | 仅列出将移除与保留的路径、计划任务与 PATH 条目，不更改本机 |
+| `-Yes` | 交互确认 | 跳过交互确认；必须同时显式指定 `-Name NAME` 与 `-ConfirmName NAME` |
+| `-ConfirmName NAME` | — | 与 `-Yes` 配合核对实例名称 |
+| `-Help` | — | 显示用法并返回 0 |
+
+#### tap-code（Windows 实例命令）
+
+位于 `%LOCALAPPDATA%\<实例>\bin\<实例>.cmd`（转发至当前版本的 `tap-code.ps1`；支持前置选项 `--name NAME`、`--log PATH`、`--delay SEC`）：
+
+| 命令 | 说明 |
+|---|---|
+| `tap-code status` | 显示运行状态、版本、监听地址、目录与登录启动任务状态 |
+| `tap-code start` | 启动执行内核并通过健康检查 |
+| `tap-code stop` | 仅核对记录的 PID 与本实例可执行文件路径后停止后端，不中止保管程序与 CLI 子进程 |
+| `tap-code restart` | 安全停止并经登录计划任务（或直接方式）重新启动执行内核 |
+| `tap-code update [--channel stable\|preview]` | 下载并应用频道最新版本；执行内核未改动时不重启，新版本未通过健康检查时自动回退 |
+| `tap-code apply DIR [--web WEBDIR]` | 应用已下载并校验的更新包目录；带 `--web` 时随后换上已下载的网页客户端（「设置 → 执行内核」使用；不另外下载） |
+| `tap-code apply --web WEBDIR` | 只换上已下载的网页客户端，不重启执行内核 |
+| `tap-code rollback` | 回到上一个完整版本；执行内核相同时不重启，否则自动重启并在失败时恢复原版本 |
+| `tap-code channel [stable\|preview]` | 查看或切换更新频道 |
+| `tap-code logs [-n 行数] [-f]` | 查看执行内核日志（`%LOCALAPPDATA%\<实例>\data\logs\tap-code.log`） |
+| `tap-code token create [--label NAME] \| list \| revoke ID` | 管理访问凭据 |
+| `tap-code uninstall [选项]` | 调用内置卸载脚本 |
+
+Windows 脚本沿用同一套退出码：`0` 成功／帮助／演练／未发现实例；`1` 下载、校验、健康检查、切换或安全检查失败（应用失败并已自动回退时亦返回 `1` 并在更新日志末尾写入 `TAP-UPDATE-EXIT 1`）；`2` 参数格式有误、`--log` 超出数据目录范围或缺少非交互确认参数。
+
+Windows 目录位置（当前用户，实例 `tap-code`）：
+
+| 内容 | 路径 |
+|---|---|
+| 程序版本 | `%LOCALAPPDATA%\tap-code\releases\<版本>\` |
+| 当前版本 | `%LOCALAPPDATA%\tap-code\current`（目录联结）与 `current.txt` |
+| 已下载、尚未切换的版本 | `%LOCALAPPDATA%\tap-code\pending\<版本>\` |
+| 数据（数据库、凭据、回放、更新日志与运行日志） | `%LOCALAPPDATA%\tap-code\data\` |
+| 命令入口 | `%LOCALAPPDATA%\tap-code\bin\tap-code.cmd` |
+| 配置文件 | `%APPDATA%\tap-code\server.env` |
+| 登录自动启动任务 | 任务计划程序 `Tap-Code-tap-code`（当前用户，有限权限） |
 
 ### 退出码
 
