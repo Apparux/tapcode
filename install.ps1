@@ -458,20 +458,23 @@ function Select-TapCoreReleaseFromJson {
         if ($Channel -eq 'stable' -and ($key.IsPreview -or $isPre)) { continue }
         if ($Channel -eq 'preview' -and $key.Kind -eq 'dev') { continue }
 
-        $assetName = "tap-code-core-$ver-$Platform.zip"
-        $shaName = "$assetName.sha256"
+        # 純執行內核的包是 tap-code-kernel-…（舊版安裝腳本不認得），過渡格式與更早的是 tap-code-core-…；兩種都有時用前者。
         $assets = if ($rel.PSObject.Properties['assets'] -and $null -ne $rel.assets) { @($rel.assets) } else { @() }
-        $hasAsset = $false
-        $hasSha = $false
-        $assetApiUrl = ''
-        $shaApiUrl = ''
+        $urls = @{}
         foreach ($a in $assets) {
             $n = if ($a -and $a.PSObject.Properties['name']) { [string]$a.name } else { '' }
             $u = if ($a -and $a.PSObject.Properties['url']) { [string]$a.url } else { '' }
-            if ($n -ceq $assetName) { $hasAsset = $true; $assetApiUrl = $u }
-            if ($n -ceq $shaName) { $hasSha = $true; $shaApiUrl = $u }
+            if ($n -and -not $urls.ContainsKey($n)) { $urls[$n] = $u }
         }
-        if (-not $hasAsset -or -not $hasSha) { continue }
+        $assetName = ''
+        foreach ($candidate in @("tap-code-kernel-$ver-$Platform.zip", "tap-code-core-$ver-$Platform.zip")) {
+            # Hashtable 的鍵不分大小寫，附件名稱要完全相同：再以 -ceq 比一次。
+            $exact = @($urls.Keys | Where-Object { $_ -ceq $candidate -or $_ -ceq "$candidate.sha256" })
+            if ($exact.Count -eq 2) { $assetName = $candidate; break }
+        }
+        if (-not $assetName) { continue }
+        $assetApiUrl = [string]$urls[$assetName]
+        $shaApiUrl = [string]$urls["$assetName.sha256"]
 
         $better = $false
         if ($null -eq $best) {
@@ -519,7 +522,9 @@ function Resolve-TapInstallTarget {
     )
     if (-not [string]::IsNullOrEmpty($RequestedVersion)) {
         $tag = "core-$RequestedVersion"
-        $assetName = "tap-code-core-$RequestedVersion-windows-x64.zip"
+        # 只知道版本：先試純執行內核的新檔名，下載不到時用 AltAssetName（過渡格式與更早的舊檔名）。
+        $assetName = "tap-code-kernel-$RequestedVersion-windows-x64.zip"
+        $altAssetName = "tap-code-core-$RequestedVersion-windows-x64.zip"
         if (-not [string]::IsNullOrWhiteSpace($Token) -and -not $UseGh) {
             $tagRes = Invoke-TapApiJson -Url "https://api.github.com/repos/$RepoName/releases/tags/$tag" -Token $Token
             if ($tagRes.RateLimited) {
@@ -549,6 +554,7 @@ function Resolve-TapInstallTarget {
             Tag          = $tag
             Version      = $RequestedVersion
             AssetName    = $assetName
+            AltAssetName = $altAssetName
             AssetApiUrl  = ''
             ShaApiUrl    = ''
             FromRedirect = $false
@@ -574,7 +580,8 @@ function Resolve-TapInstallTarget {
                         Ok           = $true
                         Tag          = $candTag
                         Version      = $candVer
-                        AssetName    = "tap-code-core-$candVer-windows-x64.zip"
+                        AssetName    = "tap-code-kernel-$candVer-windows-x64.zip"
+                        AltAssetName = "tap-code-core-$candVer-windows-x64.zip"
                         AssetApiUrl  = ''
                         ShaApiUrl    = ''
                         FromRedirect = $true
@@ -768,8 +775,6 @@ function Test-TapZipArchiveStructure {
         $zip = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
         $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
         $files = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-        $hasPluginsDefault = $false
-        $hasThemesDefault = $false
 
         foreach ($entry in $zip.Entries) {
             $name = $entry.FullName.Replace('\', '/')
@@ -791,24 +796,16 @@ function Test-TapZipArchiveStructure {
             if (-not $name.EndsWith('/')) {
                 [void]$files.Add($trimmed)
             }
-            if ($trimmed -eq 'tap-code/plugins/default' -or $trimmed.StartsWith('tap-code/plugins/default/')) {
-                $hasPluginsDefault = $true
-            }
-            if ($trimmed -eq 'tap-code/themes/default' -or $trimmed.StartsWith('tap-code/themes/default/')) {
-                $hasThemesDefault = $true
-            }
         }
 
         foreach ($required in @(
             'tap-code/tap-code-server.exe',
             'tap-code/tap-code.ps1',
             'tap-code/tap-code.cmd',
-            'tap-code/release.json',
-            'tap-code/app-web/index.html'
+            'tap-code/release.json'
         )) {
             if (-not $files.Contains($required)) { return $false }
         }
-        if (-not $hasPluginsDefault -or -not $hasThemesDefault) { return $false }
         return $true
     } catch {
         return $false
@@ -888,6 +885,32 @@ function Add-TapBinToUserPath {
     return $true
 }
 
+function Get-TapLogonTaskActionSpec {
+    param(
+        [string]$InstallDir,
+        [string]$InstanceName,
+        [string]$CmdShimPath
+    )
+    $escapedBase = $InstallDir.Replace("'", "''")
+    $escapedShim = $CmdShimPath.Replace("'", "''")
+    # 登录时优先按 current.txt 定位实体版本目录（避开错误 448 目录联结拦截，且后续更新版本无需重写计划任务），
+    # 再依次回退至 current 目录联结与命令垫片；内部仅用单引号避免双引号嵌套转义歧义。
+    $psCmd = "`$b='$escapedBase';`$f=Join-Path `$b 'current.txt';`$s=`$null;" +
+        "if(Test-Path -LiteralPath `$f -PathType Leaf){`$c=([System.IO.File]::ReadAllText(`$f)).Trim();" +
+        "if(`$c -and `$c -notmatch '[/\\]' -and `$c -ne '.' -and `$c -ne '..' -and -not `$c.StartsWith('.')){" +
+        "`$p=Join-Path (Join-Path `$b 'releases') (Join-Path `$c 'tap-code.ps1');" +
+        "if(Test-Path -LiteralPath `$p -PathType Leaf){`$s=`$p}}};" +
+        "if(-not `$s){`$p=Join-Path (Join-Path `$b 'current') 'tap-code.ps1';" +
+        "try{if(Test-Path -LiteralPath `$p -PathType Leaf -ErrorAction Stop){`$s=`$p}}catch{}};" +
+        "if(`$s){& `$s --name $InstanceName start;exit `$LASTEXITCODE};" +
+        "& '$escapedShim' start;exit `$LASTEXITCODE"
+    return [PSCustomObject]@{
+        Execute  = 'powershell.exe'
+        Argument = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -Command `"$psCmd`""
+        Command  = $psCmd
+    }
+}
+
 function Register-TapLogonTask {
     param(
         [string]$TaskName,
@@ -897,19 +920,11 @@ function Register-TapLogonTask {
     )
     $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
     $installDir = Split-Path -Parent $WorkingDirectory
-    $currentScript = Join-Path (Join-Path $installDir 'current') 'tap-code.ps1'
-    if (Test-Path -LiteralPath $currentScript -PathType Leaf) {
-        $action = New-ScheduledTaskAction `
-            -Execute 'powershell.exe' `
-            -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$currentScript`" --name $InstanceName start" `
-            -WorkingDirectory $WorkingDirectory
-    } else {
-        # 无目录联结时通过 shim 调用，兼容 current.txt 指针回退。
-        $action = New-ScheduledTaskAction `
-            -Execute 'cmd.exe' `
-            -Argument "/c `"`"$CmdShimPath`" start`"" `
-            -WorkingDirectory $WorkingDirectory
-    }
+    $spec = Get-TapLogonTaskActionSpec -InstallDir $installDir -InstanceName $InstanceName -CmdShimPath $CmdShimPath
+    $action = New-ScheduledTaskAction `
+        -Execute $spec.Execute `
+        -Argument $spec.Argument `
+        -WorkingDirectory $WorkingDirectory
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $currentUser
     # 明确使用当前用户有限权限（RunLevel Limited），绝不请求最高权限。
     $principal = New-ScheduledTaskPrincipal -UserId $currentUser -LogonType Interactive -RunLevel Limited
@@ -944,16 +959,15 @@ function Write-TapInstanceShim {
         'setlocal'
         "set `"TAP_CODE_INSTANCE=$InstanceName`""
         'set "BASE=%~dp0.."'
+        'set "CUR="'
+        'if exist "%BASE%\current.txt" set /p CUR=<"%BASE%\current.txt"'
+        'if defined CUR if exist "%BASE%\releases\%CUR%\tap-code.ps1" ('
+        '    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%BASE%\releases\%CUR%\tap-code.ps1" %*'
+        '    exit /b %ERRORLEVEL%'
+        ')'
         'if exist "%BASE%\current\tap-code.ps1" ('
         '    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%BASE%\current\tap-code.ps1" %*'
         '    exit /b %ERRORLEVEL%'
-        ')'
-        'if exist "%BASE%\current.txt" ('
-        '    set /p CUR=<"%BASE%\current.txt"'
-        '    if exist "%BASE%\releases\%CUR%\tap-code.ps1" ('
-        '        powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%BASE%\releases\%CUR%\tap-code.ps1" %*'
-        '        exit /b %ERRORLEVEL%'
-        '    )'
         ')'
         'echo tap-code: 找不到当前版本的管理脚本。 1>&2'
         'exit /b 1'
@@ -1220,6 +1234,8 @@ function Invoke-TapInstall {
 
     $tag = $resolved.Tag
     $assetName = $resolved.AssetName
+    # 只知道版本時（指定版本、正式版的轉址）另有舊檔名可退：純執行內核的包不存在時是過渡格式或更早的版本。
+    $altAssetName = if ($resolved.PSObject.Properties['AltAssetName']) { [string]$resolved.AltAssetName } else { '' }
 
     $workDir = Join-Path ([System.IO.Path]::GetTempPath()) ("tap-code-install-" + [System.Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $workDir -Force | Out-Null
@@ -1230,6 +1246,15 @@ function Invoke-TapInstall {
 
         if ($useGh) {
             $ghDl = Invoke-TapGhReleaseDownload -RepoName $resolvedRepo -Tag $tag -DestDir $workDir -Patterns @($assetName, "$assetName.sha256")
+            if (-not $ghDl.Ok -and $altAssetName) {
+                $altDl = Invoke-TapGhReleaseDownload -RepoName $resolvedRepo -Tag $tag -DestDir $workDir -Patterns @($altAssetName, "$altAssetName.sha256")
+                if ($altDl.Ok) {
+                    $ghDl = $altDl
+                    $assetName = $altAssetName
+                    $zipPath = Join-Path $workDir $assetName
+                    $shaPath = Join-Path $workDir "$assetName.sha256"
+                }
+            }
             if (-not $ghDl.Ok) {
                 Write-InstallError "GitHub CLI 未能下载安装包（$($ghDl.Error)）。"
                 return 1
@@ -1251,6 +1276,15 @@ function Invoke-TapInstall {
             $shaUrl = "$baseUrl/$assetName.sha256"
 
             $dlZip = Invoke-TapDownloadFile -Url $bundleUrl -Destination $zipPath
+            if (-not $dlZip.Ok -and $dlZip.StatusCode -eq 404 -and $altAssetName) {
+                Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
+                $assetName = $altAssetName
+                $zipPath = Join-Path $workDir $assetName
+                $shaPath = Join-Path $workDir "$assetName.sha256"
+                $bundleUrl = "$baseUrl/$assetName"
+                $shaUrl = "$baseUrl/$assetName.sha256"
+                $dlZip = Invoke-TapDownloadFile -Url $bundleUrl -Destination $zipPath
+            }
             if (-not $dlZip.Ok) {
                 if ($resolved.FromRedirect -and $dlZip.StatusCode -eq 404) {
                     $fallback = Resolve-TapInstallTarget -RepoName $resolvedRepo -Channel 'stable' -UseGh $false -ForceApi $true
