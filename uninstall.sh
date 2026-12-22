@@ -240,7 +240,9 @@ class Instance:
         self.receipt = self.state/f'{name}-retained'/'data.json'
         self.job = f'gui/{self.uid}/com.tap-code.{name}'
         self.env = self.conf/'server.env'
-        self.current, self.releases, self.pending = [self.app/p for p in ('current','releases','pending')]
+        self.current, self.releases, self.pending, self.web_client = [
+            self.app/p for p in ('current','releases','pending','web-client')
+        ]
         self.operations = self.app/'service-operations'
         self.data = env_data(self.env, self.default_data)
         if not present(self.env) and present(self.receipt):
@@ -254,7 +256,7 @@ class Instance:
         # 這支工具為同名執行內核寫出的，否則不碰。
         if not self.name.endswith(('-manager','-retained','-frontend')):
             return False
-        if not any(present(p) for p in (self.unit,self.current,self.releases,self.pending,self.env,self.link)):
+        if not any(present(p) for p in (self.unit,self.current,self.releases,self.pending,self.web_client,self.env,self.link)):
             return False
         if not present(self.unit) or self.unit.is_symlink() or not self.unit.is_file():
             return True
@@ -413,7 +415,7 @@ class Instance:
                 checked(self.unit.parent,stat.S_ISDIR)
                 select_link(self.link,lambda p:p == self.current/'tap-code')
                 require(not any(overlaps(self.data,p) for p in (self.conf,self.releases,self.current,self.pending,
-                                                               self.mgr,self.mstate,self.legacy,self.receipt.parent)),
+                                                               self.web_client,self.mgr,self.mstate,self.legacy,self.receipt.parent)),
                         f'数据目录与部署文件重叠：{self.data}')
             # 發佈後、寫入服務單元前中斷：只在有本工具的安裝標記且 current 可辨認時續作。
             if not cleanup and present(self.conf/'.install-pending') and present(self.current):
@@ -423,7 +425,7 @@ class Instance:
             if not cleanup and present(self.conf/'.install-pending') and not present(self.current):
                 checked(self.conf/'.install-pending', stat.S_ISREG)
                 return []
-            require(not any(present(p) for p in (self.current, self.releases, self.pending))
+            require(not any(present(p) for p in (self.current, self.releases, self.pending, self.web_client))
                     and (not cleanup or not present(self.env)),
                     f'有部署文件但缺少可辨认的服务单元：{self.unit}')
             return []
@@ -465,13 +467,51 @@ class Instance:
                         checked(release, stat.S_ISREG)
                     else:
                         checked(release, stat.S_ISDIR)
-                        require(temporary or checked(release/'release.json', stat.S_ISREG), f'无法辨认发布版本：{release}')
+                        # pending/ 另有後端下載的網頁版（web-<版本>）與本機建置留下的網頁版（local-web-<提交>）。
+                        valid_meta = checked(release/'release.json', stat.S_ISREG) or (
+                            base == self.pending and release.name.startswith(('web-', 'local-web-'))
+                            and checked(release/'web-release.json', stat.S_ISREG)
+                        )
+                        require(temporary or valid_meta, f'无法辨认发布版本：{release}')
                         safe_tree(release)
                 except Rejected as exc:
                     blockers.append(str(exc))
             # 不存在的目錄不列入計畫（例如從未下載過更新的 pending）。
             if present(base):
                 selected.append(base)
+        if present(self.web_client):
+            try:
+                checked(self.web_client, stat.S_ISDIR)
+                web_releases = self.web_client/'releases'
+                web_pending = self.web_client/'pending'
+                for entry in ls(self.web_client):
+                    if entry.name in ('current', '.current.next') or re.fullmatch(r'\.current-[0-9a-f-]+', entry.name):
+                        select_link(entry, lambda p: p.parent == web_releases and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+-]*', p.name))
+                    elif entry.name in ('installed.json', 'current.txt') or re.fullmatch(r'\.(?:installed\.json|current\.txt|tmp)[A-Za-z0-9._-]*', entry.name):
+                        checked(entry, stat.S_ISREG)
+                    elif entry.name == 'releases':
+                        checked(web_releases, stat.S_ISDIR)
+                        for wrel in ls(web_releases):
+                            wtemp = wrel.name.startswith('.') and re.fullmatch(r'\.[A-Za-z0-9][A-Za-z0-9._+-]*', wrel.name)
+                            checked(wrel, stat.S_ISDIR)
+                            require(wtemp or checked(wrel/'web-release.json', stat.S_ISREG), f'无法辨认网页客户端版本：{wrel}')
+                            safe_tree(wrel)
+                    elif entry.name == 'pending':
+                        checked(web_pending, stat.S_ISDIR)
+                        for wp in ls(web_pending):
+                            wptemp = wp.name.startswith('.') and re.fullmatch(r'\.[A-Za-z0-9][A-Za-z0-9._+-]*', wp.name)
+                            if wptemp and wp.name.endswith('.tar.gz'):
+                                checked(wp, stat.S_ISREG)
+                            else:
+                                checked(wp, stat.S_ISDIR)
+                                require(wptemp or (wp.name.startswith('web-') and checked(wp/'web-release.json', stat.S_ISREG)),
+                                        f'无法辨认待应用的网页客户端：{wp}')
+                                safe_tree(wp)
+                    else:
+                        raise Rejected(f'网页客户端目录中有未知文件：{entry}')
+                selected.append(self.web_client)
+            except Rejected as exc:
+                blockers.append(str(exc))
         for path in ls(self.conf):
             try:
                 require(path.name in ('server.env','legacy-app','.manager-migration-pending','.install-pending'), f'部署设置中有未知文件：{path}')
@@ -481,9 +521,25 @@ class Instance:
                 blockers.append(str(exc))
         require(not blockers, '\n'.join(blockers))
         require(not any(overlaps(p,self.data) for p in selected), f'数据目录与部署文件重叠：{self.data}')
-        if present(self.data/'update-channel'):
-            checked(self.data/'update-channel',stat.S_ISREG)
-            selected.append(self.data/'update-channel')
+        seen_data_meta = set()
+        for meta_name in (
+            'update-channel',
+            'web-update-channel',
+            'web-update-dev.json',
+            'web-update-download.json',
+            'web-update-check.json',
+        ):
+            meta_path = self.data/meta_name
+            if present(meta_path):
+                checked(meta_path, stat.S_ISREG)
+                selected.append(meta_path)
+                seen_data_meta.add(meta_path)
+        if present(self.data):
+            for meta_path in sorted(self.data.glob('web-update-check-*.json')):
+                if meta_path not in seen_data_meta and re.fullmatch(r'web-update-check-[A-Za-z0-9._-]+\.json', meta_path.name):
+                    checked(meta_path, stat.S_ISREG)
+                    selected.append(meta_path)
+                    seen_data_meta.add(meta_path)
         return selected+[self.unit]
 
     def operation_receipts(self, temporaries=None):
