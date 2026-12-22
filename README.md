@@ -1,33 +1,256 @@
+<div align="center">
+
+<img src="assets/logo.svg" width="76" height="76" alt="Tap Code Logo">
+
 # Tap Code
 
-Tap Code 让你在手机和电脑上继续操作服务器上的 AI CLI（Claude Code、Codex、Antigravity）与终端会话。服务器运行**执行内核**（`Tap Code Core`，支持 Linux x64、Windows x64 与 Apple 芯片的 Mac），浏览器、iPhone、Android、Windows 与 Mac 客户端（`Tap Code`）连接到它。
+**一处运行，全端接力 · 面向现代软件工程的原生 AI CLI 跨端工作台**
 
-本仓库提供发布包、Linux/macOS 脚本（`install.sh`、`uninstall.sh`）、Windows PowerShell 脚本（`install.ps1`、`uninstall.ps1`）与本说明。本说明分为两章：
+<p>
+  <a href="https://github.com/tapaixx/tap-code-releases/releases"><img src="https://img.shields.io/github/v/release/tapaixx/tap-code-releases?include_prereleases&style=flat-square&logo=github&label=Release&color=1f6feb" alt="Latest Release"></a>
+  <a href="https://github.com/tapaixx/tap-code-releases/releases"><img src="https://img.shields.io/github/downloads/tapaixx/tap-code-releases/total?style=flat-square&logo=github&label=Downloads&color=238636" alt="Total Downloads"></a>
+  <a href="https://github.com/tapaixx/tap-code-releases/stargazers"><img src="https://img.shields.io/github/stars/tapaixx/tap-code-releases?style=flat-square&logo=github&label=Stars&color=e3b341" alt="GitHub Stars"></a>
+  <img src="https://img.shields.io/badge/Tap_Code_Core-Rust_%C2%B7_Axum_%C2%B7_SQLite-dea584?style=flat-square&logo=rust&logoColor=white" alt="Tap Code Core">
+  <img src="https://img.shields.io/badge/Tap_Code-Flutter_Multi--Platform-02569B?style=flat-square&logo=flutter&logoColor=white" alt="Tap Code Client">
+</p>
 
-- [安装流程](#安装流程)：[版本线与安装包对照](#版本线与安装包对照)及按平台从头到尾的使用步骤。
-- [命令参考](#命令参考)：每个脚本与命令的选项、默认值、权限与退出码。
+<p>
+  <a href="#安装流程"><img src="https://img.shields.io/badge/macOS-Apple_Silicon-0e1218?style=flat-square&logo=apple&logoColor=white" alt="macOS Apple Silicon"></a>
+  <a href="#安装流程"><img src="https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows x64"></a>
+  <a href="#安装流程"><img src="https://img.shields.io/badge/Linux-x64-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux x64"></a>
+  <a href="#安装流程"><img src="https://img.shields.io/badge/iOS-IPA-151a22?style=flat-square&logo=apple&logoColor=white" alt="iOS IPA"></a>
+  <a href="#安装流程"><img src="https://img.shields.io/badge/Android-ARM64-3DDC84?style=flat-square&logo=android&logoColor=black" alt="Android ARM64"></a>
+  <a href="#安装流程"><img src="https://img.shields.io/badge/Web-Self--Hosted-388bfd?style=flat-square&logo=googlechrome&logoColor=white" alt="Self-Hosted Web"></a>
+  <img src="https://img.shields.io/badge/Native_AI_CLI-Claude_Code_%C2%B7_Codex_%C2%B7_Antigravity-79c0ff?style=flat-square&labelColor=0e1218" alt="Native AI CLIs">
+</p>
 
-发布页面：<https://github.com/tapaixx/tap-code-releases/releases>。发布分为**执行内核**（`Tap Code Core`，标签 `core-pre-<版本>`／`core-<版本>`）与**客户端**（`Tap Code`，标签 `app-pre-<版本>`／`app-<版本>`）两条独立版本线，每版使用各自独立的标签与带版本号的文件名；各版本的 Release 页面仅展示中英文更新日志，下载选择与安装使用说明以本文档为准。
+<p>
+  <a href="#项目简介">项目简介</a> ·
+  <a href="#核心特性">核心特性</a> ·
+  <a href="#界面预览">界面预览</a> ·
+  <a href="#系统架构">系统架构</a> ·
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#使用指南">使用指南</a> ·
+  <a href="#安装流程">安装流程</a> ·
+  <a href="#命令参考">命令参考</a> ·
+  <a href="https://github.com/tapaixx/tap-code-releases/releases">下载安装包</a>
+</p>
 
-> **目前只提供预览版。** 本说明的安装命令都带 `--preview`（Windows 为 `-Preview`）；正式版发布后，可省略。未加 `--preview` 而正式版尚未发布时，安装脚本显示「尚未发布正式版。如需安装预览版，请加 --preview。」并返回 1，本机不做任何更改，也不会自动改装预览版。
+</div>
+
+<img src="assets/promo-hero-banner.png" alt="Tap Code 原生 AI 工程工作台总览：桌面三栏工作台、移动端内联权限审批与双排实体终端键帽" width="100%">
+
+> **预览版说明：** 目前提供预览版，本文的安装命令均带有 `--preview`（Windows 为 `-Preview`）；正式版发布后可省略。未加 `--preview` 而正式版尚未发布时，安装脚本提示「尚未发布正式版。如需安装预览版，请加 --preview。」并返回 `1`，本机不做任何更改，也不会自动改装预览版。
+
+---
+
+## 项目简介
+
+**Tap Code** 是一套面向软件工程团队与独立开发者的跨设备 AI 编程工作台，由两部分组成：
+
+- **执行内核（`Tap Code Core`）**：基于 Rust、Axum、SQLite 与原生 PTY 构建，运行在代码与 CLI 所在的机器上（支持 **Linux x64**、**Windows x64** 与 **macOS Apple 芯片**），同一端口提供网页、REST 接口与实时 WebSocket 流，并通过独立保管程序维持会话常驻。
+- **全平台客户端（`Tap Code`）**：基于 Flutter 统一构建，提供外观与交互完全一致的 **macOS**、**Windows**、**iOS**、**Android** 原生应用及 **网页客户端**。
+
+与包装 API 或改写提示词的第三方套壳工具不同，Tap Code **直接驱动机器上原有的官方 AI CLI**：不修改 CLI 二进制、不劫持模型请求、不注入隐藏提示词，完整保留现有的账号订阅、额度、`CLAUDE.md`／`AGENTS.md`、MCP 服务器、Skills、Hooks 与本地开发环境。在桌面终端启动的工作，拿起手机即可在结构化对话卡片中审批权限、审阅代码改动、补充指令或切换原生终端继续推进。
+
+本仓库（`tapaixx/tap-code-releases`）提供公开发布安装包、校验文件、跨平台安装与卸载脚本（`install.sh`、`uninstall.sh`、`install.ps1`、`uninstall.ps1`）及完整使用文档。各版本的 [Releases 页面](https://github.com/tapaixx/tap-code-releases/releases) 仅展示对应版本线的中英文更新日志。
+
+---
+
+## 核心特性
+
+<img src="assets/promo-bento-features.png" alt="Tap Code 底层架构与工程能力总览：零侵入原生接入、独立进程守护、持久化队列与回合内注入、移动终端工程、单向远程算力池、多工作树并行竞优" width="100%">
+
+| 领域 | 能力说明 |
+|---|---|
+| **原生 CLI 零侵入接入** | 原生支持 **Claude Code**、**Codex**、**Antigravity CLI（`agy`）** 与标准系统终端。直接只读解析各 CLI 写入磁盘的官方会话记录与进程登记，不猜测终端字符画面，保留全部原生命令、插件与 MCP 生态。 |
+| **结构化对话与原生终端双视图** | 对话视图清晰呈现用户消息、行内附件缩略图、思考轨迹、工具调用分组、文件 Diff、交付验证结果以及每轮用时与估算花费；一键切换至原生终端视图。电脑端保持全宽原生 TUI，手机端自动按屏幕宽度重排阅读版并提供双排实体键帽（`Esc`、`Shift+Tab`、`^C`、`/`、黏滞 `Ctrl`／`Alt`、方向键）。 |
+| **会话独立保管，重启零中断** | 每个会话由独立的 `tap-code-server hold` 保管程序持有。浏览器关闭、手机锁屏、网络切换，乃至 `Tap Code Core` 自身重启或版本更新，正在运行的 CLI 与后台测试均不中断，重连后完整接回终端回放与对话进度。 |
+| **忙碌排队、即时插话与在线审批** | CLI 运行期间发送的消息由执行内核安全排队，回合空闲后自动按序送出；点击 `⚡ 插入当前回合` 可在下一工具步骤前即时补充指令。权限请求、多选提问（`AskUserQuestion`）与目录信任均转为对话内中文卡片，点击即可放行、拒绝或附带说明。 |
+| **并行工作树、多方案与交叉审查** | 支持在同一提示下创建最多 3 个独立 Git Worktree **多方案并行对比**并择优合并；随时通过「派给新会话」在后台分支推进子任务，或选中任意回复文字点击「引用」「顺便问」开启只读分叉提问；支持一键发起 Claude Code 与 Codex **交叉代码审查**并将审查意见汇总回输入框修复。 |
+| **本地项目，远程执行（内核池）** | 从本机主动单向连接远程服务器，按项目粒度单独授权或撤销远程访问。首次派发任务自动在远端创建独立 Git 副本，后续自动复用；远端改动与本地文件严格隔离，校验无冲突后一键写回本地目录。 |
+| **开发预览、画面标注与 Git 操作** | 自动检测会话内启动的开发服务器端口并在隔离沙盒中打开网页预览，支持**点选元素、框选区域、手绘涂鸦**并附带页面控制台报错直接生成修改指令；内置浮动 **改动审阅栏**（上一轮／未提交／对比分支／整段对话 Diff 与行内评论）、**Git 分支与提交菜单**及 `tap-code.json` **项目快捷动作**。 |
+| **多端输入权保护与离线推送** | 多设备同时在线观看同一会话时不会误抢焦点，输入权仅归属当前主动接管的设备。所有设备均在后台时，支持通过 **Web Push**、**macOS 系统通知**、**Bark** 及**企业微信、钉钉、飞书群机器人**或通用 Webhook 推送「等你确认」与「本轮完成」通知。 |
+| **额度监控、用量统计与独立更新** | 状态栏实时展示上下文窗口占用、5 小时／每周额度环及本机 CPU／内存与子进程占用；按今日、7 天、30 天汇总各模型与项目的 Token 与花费（支持同步 `models.dev`／`LiteLLM` 标价）。客户端、网页端与执行内核采用独立版本线，在「设置 → 版本与更新」中分别检查、零重启热切换或自动回退。 |
+
+---
+
+## 界面预览
+
+> 以下实景截图均支持跟随 GitHub 浅色／深色主题自动切换。
+
+### 电脑端三栏工程工作台：跨机项目侧栏、结构化对话与实时 Diff 审阅栏
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/desktop-workspace-dark.png">
+  <img alt="Tap Code 桌面三栏工程工作台：跨机项目侧栏、结构化对话与工具轨迹、右侧实时 Git Diff 审阅栏" src="assets/desktop-workspace-light.png" width="100%">
+</picture>
+
+### 手机跨端接力：会话抽屉、在线审批与自适应终端
+
+| 跨服务器会话抽屉与待处理聚合 | 结构化对话与单手审批卡片 | 自适应终端与双排实体键帽 |
+| :---: | :---: | :---: |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="assets/mobile-drawer-dark.png"><img alt="手机会话抽屉：展示本机与中转服务器分组、待处理提示与资源占用" src="assets/mobile-drawer-light.png" width="260"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="assets/mobile-chat-dark.png"><img alt="手机结构化对话与中文权限审批卡片" src="assets/mobile-chat-light.png" width="260"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="assets/mobile-terminal-dark.png"><img alt="手机自适应宽度终端与双排实体终端键帽" src="assets/mobile-terminal-light.png" width="260"></picture> |
+
+### 本地项目，远程执行（内核池单向同步与安全写回）
+
+在保留本地项目上下文的前提下，将任务派发至已连接的远程服务器独立副本执行；远程任务完成后自动对比改动，经确认一键写回本机原目录，全程无需开放本机入站端口，也无需切换主内核：
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/desktop-pool-dark.png">
+  <img alt="本地项目远程执行：在本地项目下运行远程会话，完成后提示一键推送并写回本机" src="assets/desktop-pool-light.png" width="100%">
+</picture>
+
+### 多代理团队协作面板
+
+同一项目内统筹调度多个 Claude Code、Codex 与 Antigravity 会话并行推进需求、代码审查与集成验证，实时追踪活跃成员、待处理事项与批次进度：
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/desktop-team-dark.png">
+  <img alt="多代理团队协作面板：统筹与多个 AI CLI 成员并行推进需求与验证" src="assets/desktop-team-light.png" width="100%">
+</picture>
+
+---
+
+## 系统架构
+
+<img src="assets/promo-workflow-render.png" alt="Tap Code 单向出站拓扑架构：移动终端、主力桌面与云端算力节点的工程闭环" width="100%">
+
+```mermaid
+flowchart LR
+  subgraph Clients["Tap Code 全平台客户端 (Flutter)"]
+    Desktop["macOS / Windows 桌面端<br/>(内置按需网页端与本机内核管理)"]
+    Mobile["iOS / Android 移动端<br/>(单手审批 · 自适应终端 · 实体键帽)"]
+    Web["Web 浏览器端<br/>(Linux 独立热更新)"]
+  end
+
+  subgraph LocalHost["本机或主力服务器"]
+    Core["Tap Code Core 执行内核<br/>(Rust · Axum · SQLite · 单端口 HTTP/WS)"]
+    Hold["独立会话保管程序 (hold)<br/>(内核更新或重启不中断会话)"]
+    CLIs["原生 AI CLI 与终端<br/>Claude Code · Codex · Antigravity · Shell"]
+    Repo["本地 Git 仓库与独立 Worktree"]
+  end
+
+  subgraph RemotePool["远程执行服务器 (可选 · 单向出站连接)"]
+    RemoteCore["远程 Tap Code Core"]
+    Replica["独立项目副本 + 远程算力与 CLI"]
+  end
+
+  Desktop <-->|"同源 HTTP / WebSocket<br/>(本机 / Tailscale / HTTPS 反代)"| Core
+  Mobile <-->|"HTTPS 反代 / Tailscale"| Core
+  Web <-->|"同源 HTTP / WebSocket"| Core
+  Core <--> Hold
+  Hold <-->|"原生 PTY + 只读记录监听"| CLIs
+  CLIs <--> Repo
+  Core <-->|"本机主动建立反向同步通道<br/>(拉取代码 / 校验写回)"| RemoteCore
+  RemoteCore <--> Replica
+```
+
+---
+
+## 快速开始
+
+### 场景一：在 Mac 或 Windows 电脑上使用（管理本机与远程会话）
+
+1. 前往 [Releases 页面](https://github.com/tapaixx/tap-code-releases/releases) 下载最新 `app-*` 客户端安装包：
+   - **Windows x64**：运行 `Tap-Code-<版本>-windows-x64-setup.exe`（当前用户安装，无需管理员权限，支持应用内自动更新）。
+   - **macOS（Apple 芯片）**：打开 `Tap-Code-<版本>-macos-unsigned.dmg`，将 **Tap Code** 拖入「应用程序」（首次打开如遇未公证提示，在终端执行 `xattr -dr com.apple.quarantine "/Applications/Tap Code.app"` 或在「系统设置 → 隐私与安全性」点击「仍要打开」）。
+2. 启动 **Tap Code**：
+   - **使用本机 CLI**：在登录页点击「本机执行内核」，选择预览版频道一键下载安装并自动连接，无需手动复制凭据。
+   - **连接远程服务器**：填写服务器地址与访问凭据，或用已登录设备生成的 8 位配对码／二维码登录。
+
+### 场景二：在 Linux 服务器上部署（浏览器或手机连接）
+
+以日常运行 Claude Code / Codex 的**普通用户**登录服务器，执行一键安装脚本：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/tapaixx/tap-code-releases/main/install.sh | bash -s -- --preview
+loginctl enable-linger "$USER"   # 退出 SSH 后保持用户服务继续运行
+```
+
+安装完成后终端会**一次性显示初始访问凭据**（请立即妥善保存）。执行内核默认仅安全监听 `127.0.0.1:3001`：
+- **本机或 SSH 隧道访问**：在本机执行 `ssh -N -L 13001:127.0.0.1:3001 user@server`，浏览器打开 `http://127.0.0.1:13001` 粘贴凭据登录。
+- **手机与外网长期访问**：使用 Tailscale（`tailscale serve --bg 3001`）或 Caddy／Nginx 配置 HTTPS 反向代理，并通过 `--origin https://你的域名` 授权来源（详见下方 [Linux 远程连接](#5-远程连接)）。
+
+### 场景三：在 Windows 服务器或开发机用命令行安装执行内核
+
+在普通用户 PowerShell 中执行（无需管理员权限）：
+
+```powershell
+$env:TAP_CODE_CHANNEL = 'preview'
+irm https://raw.githubusercontent.com/tapaixx/tap-code-releases/main/install.ps1 | iex
+```
+
+---
+
+## 使用指南
+
+### 1. 项目管理、新建会话与历史接续
+
+- **添加项目与新建会话**：在左侧会话栏点击 **新会话**，选择服务器上的项目文件夹（支持自动列出 CLI 最近使用过的工作目录），选择要启动的 CLI（Claude Code、Codex、Antigravity 或终端），并在底部选项列按需指定**配置方案、审批模式、模型、思考强度与快速模式**。
+- **新会话直接携带附件**：尚未启动会话前，即可在「新会话」输入框中直接**粘贴剪贴板截图、拖放文件或点击「+」选择图片与文件**；图片支持先行圈选标注，发送首条消息时自动创建会话并按目标 CLI 语法注入文件引用。
+- **接续 CLI 原有历史**：点击会话栏底部的「历史对话」或项目下的「接着之前的对话」，可直接列出该机器上由 CLI 原生保存、尚未在 Tap Code 打开的历史记录，点击即通过 `--resume` 在原目录无缝继续。
+- **会话栏分组与状态识别**：会话按项目文件夹归组，同一项目内的已结束会话默认折叠在底部「已结束 N 个」中；需要人工介入的会话（权限审批、提问）自动置顶在「待处理」区域并以琥珀色圆点醒目标识。
+
+### 2. 对话与终端切换、消息队列与权限审批
+
+- **双视图独立记忆**：点击顶栏右侧的 **对话／终端** 按钮随时切换视图（手机默认显示对话，电脑默认显示终端，每台设备按会话独立记住选择）。
+- **忙碌排队与即时插话**：当 CLI 正在执行任务时，发送按钮自动变为 **加入队列**，消息由执行内核持久化保管并在当前回合结束后依次送达；若需中途纠正方向，点击队列项或输入框旁的 **⚡ 插入当前回合**，CLI 会在下一次工具调用间隙立即读入该消息。
+- **在线回应审批与提问**：遇到命令执行、文件修改或 `AskUserQuestion` 多选提问时，对话流底部直接弹出结构化卡片，支持点击 **允许**、**拒绝**、**拒绝并说明** 或填写自定义补充回答；遇到无法结构化识别的复杂交互菜单时，点击 **在终端中处理** 即可配合双排实体键帽完成操作。
+- **多设备输入权接力**：多台设备可同时实时观看同一会话。终端与快捷键输入权仅归属一台设备；切换到另一台设备准备操作时，点击提示条的 **切换到这台** 即可安全接管，防止多端误触。
+
+### 3. 代码审阅、多方案并行、派工与交叉审查
+
+- **改动审阅与行内评论**：点击顶栏的 `+N −M`、交付卡上的 **查看改动** 或展开右侧栏切至 **改动**，即可按「上一轮」「未提交」「对比分支」「这段对话」查看语法高亮 Diff。点击任意代码行号可撰写行内审阅意见，多条意见可一键汇总放入输入框交给 CLI 修改。
+- **多方案并行对比（`+ 方案`）**：在有提交记录的 Git 项目新建会话时，点击输入卡上方的 **＋ 方案**（最多 3 个方案），可为不同方案分别指定不同的 CLI 或模型。发送后各方案在独立的 `.tap-code/worktrees/` 分支中并行实现，完成后通过 **比较方案** 面板对比改动行数与效果，一键合并最佳方案并清理其余工作树。
+- **派给新会话与选中文字「顺便问」**：
+  - 点击输入框「+ → 派给新会话」（电脑快捷键 `Ctrl/⌘ + Shift + Enter`），可在不打断当前对话的前提下，将草稿派发到独立 Worktree 的新子会话并行处理，完成后在当前输入卡上方直接查看改动并合并。
+  - 在对话中选中任意一段回复、思考或命令输出，浮出 **引用**（按 Markdown 引用块插入输入框）与 **顺便问**（基于当前上下文分叉出一个**只读沙盒会话**解答支线问题，不污染主对话上下文）。
+- **跨 CLI 交叉审查**：任务完成后，在子任务列或右侧「改动」栏顶部点击 **交叉审查**，即可唤醒另一款 CLI（如用 Codex 审查 Claude Code 的改动）在只读模式下逐行检查，产出的严重／一般／建议分级意见直接映射为行内评论，点击 **交给它修** 即可闭环修复。
+
+### 4. 开发预览、画面标注、项目动作与 Git 菜单
+
+- **开发服务器在线预览与视觉标注**：会话内运行前端开发服务（如 Vite、Next.js）时，底部状态栏自动浮现监听端口，点击即可在侧边或全屏打开沙盒预览。开启 **标注** 工具条后，支持 **点元素**、**框一块**、**手绘** 逐处填写修改要求，系统自动生成带标记的截图并收集页面未捕获异常、`console.error` 与失败请求，一并整理进输入框。
+- **项目快捷动作（`▶ 动作`）**：点击状态栏的 **▶ 动作 → 编辑动作…**，可将常用构建、测试、Lint 命令保存至项目根目录的 `tap-code.json`（可纳入版本控制，团队共享），之后一键在专属附属终端中运行或重跑。
+- **Git 快捷菜单与本机资源管理**：点击状态栏左下角的分支名或右侧栏的 **Git**，即可完成切换／新建／合并／变基分支、拉取、推送（推送前展示待推送提交明细）、贮藏及提交拣选／回滚；点击状态栏右下角的 **本机** 可查看整机 CPU、内存及每个会话开启的子进程与监听端口，并可单独清理残留子进程。
+
+### 5. 多服务器连接与「本地项目，远程执行」
+
+- **连接其他服务器**：在「设置 → 服务器」中通过扫码或输入 8 位配对码连接其他运行 `Tap Code Core` 的机器（支持自动探测在线 Tailscale 节点）。连接后远端项目直接呈现在左侧会话栏，无设备在前台查看满 5 分钟后自动休眠省流，点击即刻重连，远端提醒同样经本机统一转发。
+- **本地项目，远程执行**：当本机为轻薄本而编译测试在远程大内存 Linux 服务器时，无需把主工作区迁往远端：
+  1. 在本机添加一次远程服务器；
+  2. 在本地项目的「新会话」页点击 **执行位置：本机**，选择该远程服务器并确认首次授权；
+  3. 发送任务后，本机内核主动建立反向同步通道，在远端自动克隆独立副本并调用远端 CLI 与算力执行；
+  4. 任务完成后界面明确区分「任务完成」与「同步状态」——点击 **推送并写回本机**（或在远端会话内执行 `git push`），核对将提交的文件清单后改动即自动安全写回本机原目录；若本地同时有未同步修改则自动保护拦截，绝不覆盖本地工作区。
+
+### 6. 设备安全、离线通知与独立版本更新
+
+- **设备配对与凭据管理**：新设备优先在已登录设备的「设置 → 设备与登录 → 扫码登录新设备」通过一次性 8 位配对码（不区分大小写，有效期 5 分钟，双端核对 4 位校验码）登录；设备遗失或不再使用时可随时在列表内单独撤销。
+- **离线推送渠道**：开启「系统通知」可订阅端到端加密的 Web Push（iOS 需先添加到主屏幕）；在「设置 → 通知渠道」中可配置 **Bark**（支持点击通知直接唤起客户端对应会话）或 **企业微信、钉钉（含加签）、飞书（含签名校验）群机器人**与通用 JSON Webhook。
+- **客户端与执行内核独立更新**：打开「设置 → 版本与更新」，上方管理当前设备的 **客户端／网页客户端更新**（原生客户端直连 GitHub Releases 检查更新，即使未连接任何执行内核也可升级；Linux 网页端支持内存热切换零重启与回退），下方管理当前直连服务器的 **执行内核更新**（升级时受保管会话保持运行，30 秒健康检查未通过自动回退上一版）。
 
 ---
 
 ## 安装流程
 
+以下两章提供完整的跨平台部署步骤与脚本参数说明：
+
+- [安装流程](#安装流程)：[版本线与安装包对照](#版本线与安装包对照)及按平台从头到尾的部署、远程连接、迁移与卸载步骤。
+- [命令参考](#命令参考)：每个脚本与命令的选项、默认值、权限、退出码与目录结构。
+
 ### 版本线与安装包对照
 
-每个安装包与压缩包均附带同名的 `.sha256` 校验文件。请按设备用途在[发布页面](https://github.com/tapaixx/tap-code-releases/releases)选择对应的版本线下载，或直接使用下方脚本安装：
+发布分为**执行内核**（`Tap Code Core`，标签 `core-pre-<版本>`／`core-<版本>`）与**客户端**（`Tap Code`，标签 `app-pre-<版本>`／`app-<版本>`）两条独立版本线，每个安装包与压缩包均附带同名的 `.sha256` 校验文件。请按设备用途在[发布页面](https://github.com/tapaixx/tap-code-releases/releases)选择对应的版本线下载，或直接使用下方脚本安装：
 
 #### 1. 执行内核（`Tap Code Core`，标签 `core-pre-<版本>`／`core-<版本>`）
 
-用于运行 AI CLI、保管终端会话并提供网页与接口服务：
+执行内核安装包，用于运行 AI CLI、保管终端会话并提供接口与 WebSocket 服务。文件名以 `tap-code-kernel-` 开头的是纯执行内核（不含网页前端静态资源）；以 `tap-code-core-` 开头的是过渡版本，另附一份网页客户端，较早的版本先自动升级到过渡版本，再更新到最新版本：
 
 | 执行机器 | 发布包文件名 | 安装方式 |
 |---|---|---|
-| Linux x64 | `tap-code-core-<版本>-linux-x64.tar.gz` | `curl -fsSL https://raw.githubusercontent.com/tapaixx/tap-code-releases/main/install.sh \| bash -s -- --preview`（root 系统级部署须加 `--system`） |
-| macOS（Apple 芯片） | `tap-code-core-<版本>-macos-arm64.tar.gz` | 在 Mac 客户端「本机执行内核」中一键安装，或运行上方 `install.sh` 命令 |
-| Windows x64 | `tap-code-core-<版本>-windows-x64.zip` | PowerShell（当前用户，无需管理员权限）：`$env:TAP_CODE_CHANNEL='preview'; irm https://raw.githubusercontent.com/tapaixx/tap-code-releases/main/install.ps1 \| iex`，或在 Windows 客户端「本机执行内核」中安装 |
+| Linux x64 | `tap-code-kernel-<版本>-linux-x64.tar.gz` 或 `tap-code-core-<版本>-linux-x64.tar.gz` | `curl -fsSL https://raw.githubusercontent.com/tapaixx/tap-code-releases/main/install.sh \| bash -s -- --preview`（root 系统级部署须加 `--system`） |
+| macOS（Apple 芯片） | `tap-code-kernel-<版本>-macos-arm64.tar.gz` 或 `tap-code-core-<版本>-macos-arm64.tar.gz` | 在 Mac 客户端「本机执行内核」中一键安装，或运行上方 `install.sh` 命令 |
+| Windows x64 | `tap-code-kernel-<版本>-windows-x64.zip` 或 `tap-code-core-<版本>-windows-x64.zip` | PowerShell（当前用户，无需管理员权限）：`$env:TAP_CODE_CHANNEL='preview'; irm https://raw.githubusercontent.com/tapaixx/tap-code-releases/main/install.ps1 \| iex`，或在 Windows 客户端「本机执行内核」中安装 |
 
 #### 2. 客户端（`Tap Code`，标签 `app-pre-<版本>`／`app-<版本>`）
 
@@ -39,7 +262,7 @@ Tap Code 让你在手机和电脑上继续操作服务器上的 AI CLI（Claude 
 | Mac（Apple 芯片，macOS 12 及以上） | `Tap-Code-<版本>-macos-unsigned.dmg` | 打开后将「Tap Code」拖入「应用程序」，支持应用内自动更新；未经 Apple 公证，首次打开请在「系统设置 → 隐私与安全性」点击「仍要打开」，或在终端执行 `xattr -dr com.apple.quarantine "/Applications/Tap Code.app"` |
 | Android（64 位 ARM，Android 9 及以上） | `Tap-Code-<版本>-android-arm64.apk` | 已使用固定发布密钥签名，可直接安装并支持覆盖更新 |
 | iPhone（iOS） | `Tap-Code-<版本>-ios-unsigned.ipa` | 未签名，须使用自有证书重新签名后安装 |
-| 网页客户端 | `Tap-Code-<版本>-web.tar.gz` | 已随执行内核内置提供，也可在「设置 → Tap Code Core」单独更新，无需手动下载 |
+| 网页客户端 | `Tap-Code-<版本>-web.tar.gz` | Linux 执行 `install.sh` 时自动随同安装至独立的 `web-client/` 目录，之后在「设置 → 版本与更新」独立更新；Mac 与 Windows 桌面客户端已内置此网页资源并在客户端开启期间按需挂载至本机执行内核端口，客户端关闭后网页端随之停止提供 |
 
 ### 开始之前：权限与安全
 
@@ -67,7 +290,7 @@ Tap Code 让你在手机和电脑上继续操作服务器上的 AI CLI（Claude 
 
 - Linux x86_64（amd64），使用 systemd。
 - 工具：`curl`、`tar`、`sha256sum`、`systemctl` 与 `python3`（安装与卸载脚本用它检查参数、安装包与路径）。缺少时脚本提示「请先安装 …。」并返回 1。已登录的 GitHub CLI（`gh`）可用时，安装脚本优先用它下载。
-- Claude Code、Codex 等 CLI 已由运行 Tap-Code 的用户安装并登录。
+- Claude Code、Codex 等 CLI 已由运行 Tap Code 的用户安装并登录。
 - 普通用户安装时，建议执行一次 `loginctl enable-linger "$USER"`，使退出登录后服务继续运行（可能需要输入密码）。
 
 不需要 git、Node.js 或 Rust。
@@ -92,22 +315,6 @@ bash install.sh                      # 正式版
 curl -fsSL https://raw.githubusercontent.com/tapaixx/tap-code-releases/main/install.sh | bash -s -- --preview
 ```
 
-安装脚本的步骤：
-
-1. 检查全部参数、平台与工具；有误时不做任何更改，参数错误返回 2。
-2. 按频道解析要安装的执行内核版本（正式版经 `releases/latest` 跳转取得 `core-<版本>`，不消耗 API 配额；预览版从 GitHub Releases 挑选带有 Linux x64 附件的最新一版；也可使用 `--version <版本>` 直接指定），显示「==> 正在下载 Tap-Code preview 安装包（tapaixx/tap-code-releases，版本 …）」（正式版为 `stable`），下载 `tap-code-core-<版本>-linux-x64.tar.gz` 与对应的 `.sha256`，核对校验码与安装包结构。以下情况返回 1，本机不做任何更改：
-   - 正式版尚未发布：「尚未发布正式版。如需安装预览版，请加 --preview。」
-   - 匿名查询配额用完：「GitHub 的匿名查询次数已用完，请约一小时后再试，或登录 gh 后重试。」（可登录 `gh` 或使用 `--version` 指定版本）
-   - 其他查版失败：「未能找到可安装的版本。」
-   - 其他下载失败：「未能下载安装包。」或「未能下载校验文件。」（使用 GitHub CLI 时为「GitHub CLI 未能下载安装包。」）
-   - 校验不符：「安装包与校验文件不符，尚未更改本机。」
-   - 安装包结构有误：「安装包结构有误，尚未更改本机。」
-   - 平台不受支持：「目前没有适用于此平台的安装包。」
-3. 以当前用户的 systemd 用户服务（`tap-code.service`）安装并启动执行内核，监听 `127.0.0.1:3001`，通过健康检查才算完成。健康检查只认本实例的程序：同一地址由其他程序（例如另一个实例）回应时不算通过。以下情况返回 1，不显示首次访问凭据：
-   - 端口被占用：「监听地址 127.0.0.1:3001 已被其他程序占用，tap-code 未能启动。请重新运行安装并用 --listen 指定其他地址，或停止占用该端口的程序。」重新运行安装时给出的 `--listen`、`--origin` 会写入设置，显示「此实例尚未成功启动，已应用新的 --listen 或 --origin。」后再启动。
-   - 其他原因：「执行内核未通过健康检查。请检查 tap-code logs，修复后执行 tap-code start 或重新运行安装。」
-4. 首次安装时先显示初始访问凭据（见下一步），再显示安装摘要。
-
 安装摘要示例：
 
 ```text
@@ -119,19 +326,38 @@ curl -fsSL https://raw.githubusercontent.com/tapaixx/tap-code-releases/main/inst
 如需在退出登录后继续运行：loginctl enable-linger alice
 ```
 
-- 已启用 linger 时不显示最后一行。
-- 系统级安装时写「（系统级）」，也没有最后一行。
-- 使用 `--no-start` 时状态写「已安装，未启动」，并在本机工作区之后显示「请执行：tap-code start」。
-- 命令所在目录不在 `PATH` 中时，另外显示「请将 /home/alice/.local/bin 加入 PATH。」。
+更新请使用 `tap-code update`。同一台机器可以用 `--name` 安装多个实例，例如测试用的 `bash install.sh --preview --name tap-test --listen 127.0.0.1:3011`。各实例有自己的服务、程序、数据与设置，命令也以实例名称命名（例如 `tap-test status`）。
 
-已有执行内核时再次运行安装脚本，显示「执行内核已安装；保留现有版本、设置和运行状态。」与安装摘要：不更新版本、不改设置、不启动或停止服务，只处理旧服务管理器与旧入口的迁移（见第 10 步）。这时给出的参数不会生效，脚本会提示：
+<details>
+<summary>展开查看：安装脚本执行步骤、异常提示与重复运行行为</summary>
+
+安装脚本的步骤：
+
+1. 检查全部参数、平台与工具；有误时不做任何更改，参数错误返回 2。
+2. 按频道解析要安装的执行内核版本（正式版经 `releases/latest` 跳转取得 `core-<版本>`，不消耗 API 配额；预览版从 GitHub Releases 挑选带有 Linux x64 附件的最新一版；也可使用 `--version <版本>` 直接指定），显示「==> 正在下载 Tap-Code preview 安装包（tapaixx/tap-code-releases，版本 …）」（正式版为 `stable`），下载执行内核包 `tap-code-kernel-<版本>-linux-x64.tar.gz`（过渡版本及更早的版本为 `tap-code-core-<版本>-linux-x64.tar.gz`，只知道版本号时先尝试前者）与对应的 `.sha256`。执行内核包自带网页客户端时直接使用；不带时，另下载同一频道、与该执行内核兼容的最新网页客户端包 `Tap-Code-<版本>-web.tar.gz` 与 `.sha256`（按各版本的 `Tap-Code-<版本>-release.json` 比较接口兼容等级，不兼容的版本跳过并列出）。两者分别核对校验码与安装包结构。以下情况返回 1，本机不做任何更改：
+   - 正式版尚未发布：「尚未发布正式版。如需安装预览版，请加 --preview。」
+   - 匿名查询配额用完：「GitHub 的匿名查询次数已用完，请约一小时后再试，或登录 gh 后重试。」（可登录 `gh` 或使用 `--version` 指定版本）
+   - 其他查版失败：「未能找到可安装的版本。」
+   - 其他下载失败：「未能下载安装包。」或「未能下载校验文件。」（使用 GitHub CLI 时为「GitHub CLI 未能下载安装包。」）
+   - 校验不符：「安装包与校验文件不符，尚未更改本机。」
+   - 安装包结构有误：「安装包结构有误，尚未更改本机。」
+   - 平台不受支持：「目前没有适用于此平台的安装包。」
+   - 找不到网页客户端包：「未能找到可安装的网页客户端版本。」；都与该执行内核不兼容时：「未能找到与此执行内核兼容的网页客户端版本（不兼容：…）。」
+3. 以当前用户的 systemd 用户服务（`tap-code.service`）安装并启动执行内核，监听 `127.0.0.1:3001`，通过健康检查才算完成。健康检查只认本实例的程序：同一地址由其他程序（例如另一个实例）回应时不算通过。以下情况返回 1，不显示首次访问凭据：
+   - 端口被占用：「监听地址 127.0.0.1:3001 已被其他程序占用，tap-code 未能启动。请重新运行安装并用 --listen 指定其他地址，或停止占用该端口的程序。」重新运行安装时给出的 `--listen`、`--origin` 会写入设置，显示「此实例尚未成功启动，已应用新的 --listen 或 --origin。」后再启动。
+   - 其他原因：「执行内核未通过健康检查。请检查 tap-code logs，修复后执行 tap-code start 或重新运行安装。」
+4. 首次安装时先显示初始访问凭据，再显示安装摘要：
+   - 已启用 linger 时不显示最后一行；系统级安装时写「（系统级）」，也没有最后一行。
+   - 使用 `--no-start` 时状态写「已安装，未启动」，并在本机工作区之后显示「请执行：tap-code start」。
+   - Linux 实例尚未安装网页客户端时（例如手动安装了不带网页客户端的执行内核包），在本机工作区之后显示「网页客户端：尚未安装，暂时无法打开网页。」与补装方法：执行 `tap-code update`；无法下载时，将网页客户端包传到本机并解压，再执行 `tap-code apply --web <解压出的 tap-code-web 目录>`。
+   - 命令所在目录不在 `PATH` 中时，另外显示「请将 /home/alice/.local/bin 加入 PATH。」。
+
+已有执行内核时再次运行安装脚本，显示「执行内核已安装；保留现有版本、设置和运行状态。」与安装摘要：不更新版本、不改设置、不启动或停止服务，只处理旧服务管理器与旧入口的迁移（见第 10 步）；Linux 实例尚未安装网页客户端时一并安装。安装在启动前中断时，再次运行安装脚本会继续启动并发出首次访问凭据。已安装实例再次传入参数时的提示：
 
 - 给出 `--listen` 或 `--origin` 时：「未应用 --listen 或 --origin：此实例已安装。」与「请编辑 /home/alice/.config/tap-code/server.env 中的 TAP_CODE_LISTEN 或 TAP_CODE_ORIGINS，然后执行：tap-code restart」「TAP_CODE_LISTEN 只接受 IP:PORT；使用 Docker 网络时请填写该网络的网关 IP。」。
 - 给出 `--preview`，而该实例使用正式版频道时：「未应用 --channel：此实例已安装。请执行：tap-code channel preview」。未加 `--preview` 时安装脚本不指定频道，不会提示切换到正式版。
 
-更新请使用 `tap-code update`。安装在启动前中断时，再次运行安装脚本会继续启动并发出首次访问凭据。
-
-同一台机器可以用 `--name` 安装多个实例，例如测试用的 `bash install.sh --preview --name tap-test --listen 127.0.0.1:3011`。各实例有自己的服务、程序、数据与设置，命令也以实例名称命名（例如 `tap-test status`）。
+</details>
 
 #### 3. 记下首次访问凭据
 
@@ -146,7 +372,7 @@ curl -fsSL https://raw.githubusercontent.com/tapaixx/tap-code-releases/main/inst
 - 以 root 安装时，前面另有一行「此执行内核以 root 运行。持有访问凭据的设备可以操作本机的 root 终端。建议以日常使用 CLI 的用户安装。」
 - 再次运行安装脚本不会生成第二把凭据，也不会再次显示；已有凭据、凭据曾发出后已撤销时也一样。
 - 没有控制终端时不创建凭据，显示「没有控制终端，未创建首次访问凭据。请在服务器终端执行：tap-code token create --label '恢复登录'」。
-- 在 Tap-Code 自己的终端里安装时也不创建凭据（该终端会保存回放），显示「此终端会保存回放，未创建首次访问凭据。请改用 SSH 终端，或在其中执行：tap-code token create --label '恢复登录'」。
+- 在 Tap Code 自己的终端里安装时也不创建凭据（该终端会保存回放），显示「此终端会保存回放，未创建首次访问凭据。请改用 SSH 终端，或在其中执行：tap-code token create --label '恢复登录'」。
 - 凭据丢失或已全部撤销时，在服务器终端执行 `tap-code token create --label '恢复登录'` 创建新的凭据，无需重新安装（系统级实例加 `sudo`）。
 
 #### 4. 打开工作区
@@ -218,8 +444,10 @@ server {
 
 #### 7. 更新
 
-- 网页：「设置 → 执行内核」检查更新、下载，再选择「重新启动以应用」或「刷新页面以应用」。执行内核没有改动时只替换网页，不重启。
-- 命令行：
+- 网页：在统一的「设置 → 版本与更新」页面中，上方「网页客户端更新」与下方「执行内核更新」各自独立维护更新频道、开发环境与更新操作：
+  - 更新网页客户端时，点击「下载更新」与「应用并刷新页面」，仅在内存中切换 `web-client/current`，无需重启执行内核，也不会因与执行内核版本字符串不同而受阻；
+  - 更新执行内核时，点击「下载更新」与「重新启动以应用」，仅更新 `Tap Code Core`。
+- 命令行（更新执行内核）：
 
 ```bash
 tap-code update                    # 更新到当前频道的最新版本
@@ -234,16 +462,20 @@ tap-code channel                   # 查看当前频道
 网页无法启动已停止的执行内核。服务异常时通过 SSH 登录服务器，依次执行：
 
 ```bash
-tap-code status     # 版本、监听地址、健康检查与服务状态
-tap-code logs       # 跟随查看服务日志（Ctrl+C 退出）
-tap-code doctor     # 检查监听地址、CLI 与部署设置
-tap-code start      # 启动服务
-tap-code rollback   # 新版本有问题时，回到上一个完整版本
+tap-code status           # 版本、监听地址、健康检查与服务状态
+tap-code logs             # 跟随查看服务日志（Ctrl+C 退出）
+tap-code doctor           # 检查监听地址、CLI 与部署设置
+tap-code start            # 启动服务
+tap-code rollback         # 新版本有问题时，回到上一个完整版本
+tap-code rollback --web   # 网页客户端更新后无法打开时，只将网页客户端换回上一版
 ```
 
 - 系统级实例（`--system`）的命令须以 root 执行：在命令前加 `sudo`，例如 `sudo tap-code status`、`sudo tap-code start`。普通账号直接执行时显示「tap-code 已安装为系统服务，请使用 sudo 执行此命令。」。
 - 也可以直接查看 systemd 日志：普通用户 `journalctl --user -u tap-code`，系统级 `sudo journalctl -u tap-code`。
 - 服务崩溃时由 systemd 自动重新启动。
+
+<details>
+<summary>展开查看：在网页端执行停止或卸载后的 SSH 结果核对命令</summary>
 
 在网页「设置 → 执行内核」停止或卸载后：
 
@@ -255,11 +487,16 @@ tap-code rollback   # 新版本有问题时，回到上一个完整版本
 - 停止后，页面另列重新启动的命令：`systemctl --user start tap-code.service`（系统级为 `sudo systemctl start tap-code.service`），也可以执行 `tap-code start`（系统级为 `sudo tap-code start`）。
 - 卸载后 `tap-code` 命令已移除，`tap-code status` 无法使用。请用页面列出的命令确认结果，再按[重新安装后接回数据](#重新安装后接回数据)重新安装。
 
+</details>
+
 #### 9. 卸载
 
 见[卸载](#卸载)一节。
 
 #### 10. 从旧服务管理器迁移
+
+<details>
+<summary>展开查看：从早期独立服务管理器（Manager）迁移的步骤</summary>
 
 旧版本在 `127.0.0.1:3199/manage/` 提供旧服务管理器（Manager）。新版本已移除旧服务管理器，改由执行内核直接提供网页，并在「设置 → 执行内核」管理更新、重启、停止与卸载。
 
@@ -275,6 +512,8 @@ tap-code rollback   # 新版本有问题时，回到上一个完整版本
   - 执行内核未运行时只更新设置，显示「已更新设置；下次启动时只使用主入口。」。
 - 早期以 Python 或 Nginx 托管网页的服务（例如 `tap-code-frontend`）不属于旧服务管理器，不会被删除。把反向代理改为直接指向执行内核并验证后，再自行停用。
 - 旧版 `install.sh` 副本仍会寻找旧的发布包名称，新版本可能找不到。请重新下载新版 `install.sh`。
+
+</details>
 
 #### 系统级部署
 
@@ -316,9 +555,9 @@ sudo bash install.sh --preview --system
 - Mac 睡眠时执行内核与 CLI 一起暂停。需要随时可用时，在「系统设置」中防止自动睡眠，或执行 `caffeinate -s`（接通电源时有效）。
 - 其他设备连接该 Mac 的方式与 Linux 相同：SSH 隧道、HTTPS 反向代理或 Tailscale。
 
-#### 5. 更新客户端
+#### 5. 更新客户端与内置网页端
 
-客户端不随执行内核更新。有新版本时，「设置 → Tap Code」显示更新或下载入口。手动更新时退出客户端，打开新的 `Tap-Code-<版本>-macos-unsigned.dmg` 并将「Tap Code」拖入「应用程序」替换旧版；从浏览器下载的新版本首次打开时，仍需按「2. 安装客户端」的第 3 步操作。服务器与设置保留。
+客户端直接向 GitHub Releases 检查与下载更新，不依赖执行内核在线：在登录页、离线重连提示卡、版本不兼容提示页或「设置 → 版本与更新」中均可打开客户端更新、切换频道并独立配置客户端开发环境。Mac 桌面客户端内置网页客户端资源：当桌面客户端打开并连接本机执行内核时，同端口同时提供网页端访问；退出桌面客户端后，网页端立即关闭，后台执行内核与 CLI 会话继续运行。手动更新时退出客户端，打开新的 `Tap-Code-<版本>-macos-unsigned.dmg` 并将「Tap Code」拖入「应用程序」替换旧版；从浏览器下载的新版本首次打开时，仍需按「2. 安装客户端」的第 3 步操作。服务器与设置保留。
 
 #### 6. 卸载本机执行内核
 
@@ -361,14 +600,14 @@ irm https://raw.githubusercontent.com/tapaixx/tap-code-releases/main/install.ps1
 
 安装脚本会：
 
-1. 验证全部参数与架构（仅支持 Windows x64），按频道解析执行内核版本（正式版经 `releases/latest` 跳转取 `core-<版本>`，预览版经 Releases API 取带有 Windows x64 附件的最新一版，或通过 `-Version` 直接指定），从 GitHub Releases 通过 HTTPS 下载 `tap-code-core-<版本>-windows-x64.zip` 与 `.sha256` 并核对校验码；校验不符时删除临时文件并中止，本机不做任何更改。
+1. 验证全部参数与架构（仅支持 Windows x64），按频道解析执行内核版本（正式版经 `releases/latest` 跳转取 `core-<版本>`，预览版经 Releases API 取带有 Windows x64 附件的最新一版，或通过 `-Version` 直接指定），从 GitHub Releases 通过 HTTPS 下载 `tap-code-kernel-<版本>-windows-x64.zip`（过渡版本及更早的版本为 `tap-code-core-<版本>-windows-x64.zip`，只知道版本号时先尝试前者）与 `.sha256` 并核对校验码；校验不符时删除临时文件并中止，本机不做任何更改。
 2. 解压至 `%LOCALAPPDATA%\tap-code\releases\<版本>\`，更新 `current` 目录联结与 `current.txt` 指针，并在 `%APPDATA%\tap-code\server.env` 写入默认监听地址 `TAP_CODE_LISTEN=127.0.0.1:3001`（不修改系统级 `PATH` 或防火墙规则）。
 3. 将 `%LOCALAPPDATA%\tap-code\bin` 加入当前用户 `PATH`（传入 `-NoPath` 可跳过），并注册当前用户登录计划任务 `Tap-Code-tap-code`（有限权限，登录后自动启动，无需管理员权限）。
 4. 启动执行内核并完成健康检查；首次安装时在控制台一次性显示「首次访问凭据」（不写入日志或文件）。
 
 #### 3. 更新、启停与卸载
 
-- **网页更新与回退**：在「设置 → 执行内核」检查并下载更新后，选择「重新启动以应用」或「刷新页面以应用」，也可在此回到上一版或重启执行内核。执行内核未改动时只切换网页端，不重启服务；执行内核有改动时，受保管程序与正在运行的 CLI 保持运行，新版本未通过健康检查时自动切回原版本并在日志中记录原因。
+- **执行内核更新与回退**：在「设置 → 版本与更新」下方的「执行内核更新」区域检查并下载更新后，选择「重新启动以应用」，也可在此回到上一版或重启执行内核。执行内核更新期间，受保管程序与正在运行的 CLI 保持运行，新版本未通过健康检查时自动切回原版本并在日志中记录原因。Windows 执行内核包不含网页端资源，网页端由已打开的 Windows 桌面客户端按需提供。
 - **命令行更新与管理**：安装完成后在终端执行 `tap-code update`、`tap-code update --channel preview`、`tap-code channel`、`tap-code rollback`、`tap-code status`、`tap-code start`、`tap-code stop`、`tap-code restart`、`tap-code logs`、`tap-code token create --label '恢复登录'`。
 - **卸载（默认保留数据）**：见[卸载](#卸载)一节。
 
@@ -376,9 +615,9 @@ irm https://raw.githubusercontent.com/tapaixx/tap-code-releases/main/install.ps1
 
 从[发布页面](https://github.com/tapaixx/tap-code-releases/releases)打开最新的「Tap Code」版本，下载 `Tap-Code-<版本>-windows-x64-setup.exe` 并运行。
 
-- 安装包仅为当前用户安装，不请求管理员权限，默认位置为 `%LOCALAPPDATA%\Programs\Tap-Code`，并在「开始」菜单创建「Tap Code」快捷方式。
+- 安装包仅为当前用户安装，不请求管理员权限，默认位置为 `%LOCALAPPDATA%\Programs\Tap-Code`，并在「开始」菜单与桌面（默认勾选）创建「Tap Code」快捷方式。
 - 安装包尚未代码签名，首次运行如遇 Windows SmartScreen 提示，请选择「更多信息 → 仍要运行」。
-- 之后有新版本时，在客户端的「设置 → Tap Code」点击「更新」：客户端下载安装包，核对校验码与发布签名后，点击「重新启动以完成更新」即可完成更新；安装失败时自动恢复原版本。
+- 之后客户端直接向 GitHub Releases 检查新版本，不依赖已连接的执行内核：在登录页、离线提示卡或「设置 → 版本与更新」点击「更新」，客户端下载安装包，核对校验码与发布签名后，点击「重新启动以完成更新」即可完成更新；安装失败时自动恢复原版本。Windows 桌面客户端内置网页端资源，客户端运行并连接本机执行内核期间开放同端口网页访问，关闭客户端后网页访问随之停止。
 - 卸载：在「设置 → 应用 → 安装的应用」（Windows 10 为「应用和功能」）中卸载 Tap Code，已保存的服务器与设置保留。
 - 同一版本另附便携版 `Tap-Code-<版本>-windows-x64-unsigned.zip`，解压后直接运行，不能在客户端内自动更新。
 
@@ -388,17 +627,17 @@ irm https://raw.githubusercontent.com/tapaixx/tap-code-releases/main/install.ps1
 
 1. 从[发布页面](https://github.com/tapaixx/tap-code-releases/releases)打开最新的「Tap Code」版本，下载 `Tap-Code-<版本>-ios-unsigned.ipa`。该文件未签名：需要 Apple 开发者账号（或可用于安装的签名证书与描述文件），使用 Xcode 或其他重新签名工具签名后安装到设备。
 2. 在登录页填写**手机可以访问**的 HTTPS 网址（例如反向代理或 Tailscale 的网址）与访问凭据，或用其他已登录设备生成的配对码登录。
-3. 「设置 → Tap Code Core」可以对每台直接连接的服务器检查更新、应用更新、回到上一版与重启。
+3. 「设置 → 版本与更新」下方可对每台直接连接的服务器检查执行内核更新、应用更新、回到上一版与重启。
 4. iPhone 不能启动、停止、安装或卸载执行内核；这些操作请在服务器上通过 SSH 执行，或在 Mac 或 Windows 客户端操作本机执行内核。
-5. 更新 iPhone 客户端：「设置 → Tap Code」有新版本时点击「下载」，重新签名后覆盖安装，服务器与设置保留。删除 App 不影响服务器上的执行内核。
+5. 更新 iPhone 客户端：客户端直接向 GitHub Releases 检查更新，在登录页或「设置 → 版本与更新」有新版本时点击「下载」，重新签名后覆盖安装，服务器与设置保留。删除 App 不影响服务器上的执行内核。
 
 ### Android
 
 1. 从[发布页面](https://github.com/tapaixx/tap-code-releases/releases)打开最新的「Tap Code」版本，下载 `Tap-Code-<版本>-android-arm64.apk`（仅支持 64 位 ARM 架构、Android 9 或更新系统，不上架应用商店；已使用固定发布密钥签名，可直接安装）。首次通过浏览器安装时，须按系统提示允许该浏览器安装未知应用。
 2. 在登录页填写**手机可以访问**的 HTTPS 网址（例如反向代理或 Tailscale 的网址）与访问凭据，或使用其他已登录设备生成的配对码登录。Android 版目前不提供应用不在前台时的系统通知。
-3. 「设置 → Tap Code Core」可以对每台直接连接的服务器检查更新、应用更新、回到上一版与重启。
+3. 「设置 → 版本与更新」下方可对每台直接连接的服务器检查执行内核更新、应用更新、回到上一版与重启。
 4. Android 不能启动、停止、安装或卸载执行内核；这些操作请在服务器上通过 SSH 执行，或在 Mac 或 Windows 客户端操作本机执行内核。
-5. 更新 Android 客户端：「设置 → Tap Code」有新版本时点击「下载」，由浏览器下载新安装包后直接覆盖安装，已保存的服务器与设置均保留。不可直接安装比当前更旧的版本；降级须先卸载现有应用，本地数据会清除。删除 App 不影响服务器上的执行内核。
+5. 更新 Android 客户端：客户端直接向 GitHub Releases 检查更新，在登录页或「设置 → 版本与更新」有新版本时点击「下载」，由浏览器下载新安装包后直接覆盖安装，已保存的服务器与设置均保留。不可直接安装比当前更旧的版本；降级须先卸载现有应用，本地数据会清除。删除 App 不影响服务器上的执行内核。
 
 ### 卸载
 
@@ -410,7 +649,7 @@ irm https://raw.githubusercontent.com/tapaixx/tap-code-releases/main/install.ps1
 - 移除该实例的服务单元、程序版本、指向它的命令，以及部署设置（例如 `server.env`、更新频道）；
 - 一并移除同一实例的旧服务管理器（如有）。
 
-同一台机器上的其他实例不受影响。请在 SSH 或本机独立终端中执行；在要卸载的 Tap-Code 会话中执行时显示「请在要卸载的服务之外执行卸载。」并返回 1（仅 Linux 实际卸载时检查）。卸载脚本需要 `python3`。
+同一台机器上的其他实例不受影响。请在 SSH 或本机独立终端中执行；在要卸载的 Tap Code 会话中执行时显示「请在要卸载的服务之外执行卸载。」并返回 1（仅 Linux 实际卸载时检查）。卸载脚本需要 `python3`。
 
 #### Linux
 
@@ -648,7 +887,8 @@ tap-code [--name NAME] <命令> [选项]
 
 ```text
 tap-code install [--listen IP:PORT|docker:NETWORK[:PORT]] [--origin URL]…
-                 [--channel stable|preview] [--no-start] [--no-build] [--app-listen off]
+                 [--channel stable|preview|dev] [--web-bundle DIR]
+                 [--no-start] [--no-build] [--app-listen off]
 ```
 
 在解开的发布包中执行时安装该版本；在源代码仓库中执行时先在本机构建。一般用户请使用 `install.sh`。
@@ -657,7 +897,8 @@ tap-code install [--listen IP:PORT|docker:NETWORK[:PORT]] [--origin URL]…
 |---|---|---|---|
 | `--listen ADDR` | `127.0.0.1:3001` | 否 | `IP:PORT` 或 `docker:NETWORK[:PORT]`；只在新安装时写入 |
 | `--origin URL` | 无 | 可以，重复的值只写一次 | 与 `install.sh` 相同；只在新安装时写入 |
-| `--channel stable\|preview` | 与安装的版本相同 | 可以，以最后一个为准 | 之后从哪个频道更新；只在新安装时写入，已安装时用 `tap-code channel` |
+| `--channel stable\|preview\|dev` | 与安装的版本相同 | 可以，以最后一个为准 | 之后从哪个频道更新；只在新安装时写入，已安装时用 `tap-code channel` |
+| `--web-bundle DIR` | 无 | 否 | Linux 专用：同时将解开的网页客户端包安装至实例的 `web-client/` 目录（`install.sh` 在执行内核包不带网页客户端时自动传入）。新安装时先按要安装的执行内核检查，不兼容时不更改本机；执行内核包自带网页客户端时可省略 |
 | `--no-start` | 安装后启动 | 可以（无影响） | 只安装，不启动 |
 | `--no-build` | 构建 | 可以（无影响） | 仅源代码安装：使用已构建的结果 |
 
@@ -670,12 +911,13 @@ tap-code install [--listen IP:PORT|docker:NETWORK[:PORT]] [--origin URL]…
 | 命令 | 说明 |
 |---|---|
 | `tap-code update [--channel stable\|preview]` | 下载频道上的最新版本并切换（比当前版本新才下载）；执行内核未改动时只替换网页，不重启。已是最新时显示「已是最新版本（…）」 |
-| `tap-code update --local-build` | 仅源代码安装：在本机构建最新提交并切换 |
+| `tap-code update --local-build` | 仅源代码安装：在本机构建最新提交并切换；Linux 上随后换上同一次构建的网页客户端 |
 | `tap-code apply DIR [--web WEBDIR]` | 切换到已下载的版本目录；带 `--web` 时随后换上已下载的网页客户端（「设置 → 执行内核」使用） |
 | `tap-code apply --web WEBDIR` | 只换上已下载的网页客户端，不重启执行内核 |
 | `tap-code channel` | 显示当前更新频道 |
 | `tap-code channel stable\|preview` | 更改更新频道，显示「已切换到 … 频道。请执行：tap-code update」 |
 | `tap-code rollback` | 回到上一个完整版本；没有上一版时显示「没有可回退的上一版本。」。执行内核相同时不重启 |
+| `tap-code rollback --web` | Linux 专用：只将网页客户端换回上一版（`web-client/` 中上次更新前的版本），不重启执行内核；再执行一次即换回。没有上一版时显示「没有可回退的上一版网页客户端。」，与当前执行内核不兼容时不切换 |
 
 兼容参数 `--web`、`h5`、`--full`、`--no-pull` 仍被接受，但不影响更新方式。
 
@@ -812,9 +1054,10 @@ Windows 目录位置（当前用户，实例 `tap-code`）：
 
 | 内容 | 路径 |
 |---|---|
-| 程序版本 | `~/.local/share/tap-code/releases/<版本>/` |
-| 当前版本 | `~/.local/share/tap-code/current` |
-| 已下载、尚未切换的版本 | `~/.local/share/tap-code/pending/<版本>/` |
+| 程序版本（执行内核） | `~/.local/share/tap-code/releases/<版本>/` |
+| 当前执行内核版本 | `~/.local/share/tap-code/current` |
+| 已下载、尚未切换的执行内核 | `~/.local/share/tap-code/pending/<版本>/` |
+| 独立网页客户端（仅 Linux） | `~/.local/share/tap-code/web-client/`（含 `releases/`、`pending/`、`current`） |
 | 数据（数据库、凭据摘要、回放、插件与主题） | `~/.local/share/tap-code/data/` |
 | 部署设置 | `~/.config/tap-code/server.env` |
 | 服务单元 | `~/.config/systemd/user/tap-code.service` |
@@ -827,9 +1070,10 @@ Windows 目录位置（当前用户，实例 `tap-code`）：
 
 | 内容 | 路径 |
 |---|---|
-| 程序版本 | `/usr/local/lib/tap-code/releases/<版本>/` |
-| 当前版本 | `/usr/local/lib/tap-code/current` |
-| 已下载、尚未切换的版本 | `/usr/local/lib/tap-code/pending/<版本>/` |
+| 程序版本（执行内核） | `/usr/local/lib/tap-code/releases/<版本>/` |
+| 当前执行内核版本 | `/usr/local/lib/tap-code/current` |
+| 已下载、尚未切换的执行内核 | `/usr/local/lib/tap-code/pending/<版本>/` |
+| 独立网页客户端（仅 Linux） | `/usr/local/lib/tap-code/web-client/`（含 `releases/`、`pending/`、`current`） |
 | 数据 | `/var/lib/tap-code/` |
 | 部署设置 | `/etc/tap-code/server.env` |
 | 服务单元 | `/etc/systemd/system/tap-code.service` |
