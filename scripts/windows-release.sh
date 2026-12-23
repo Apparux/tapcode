@@ -267,6 +267,8 @@ package_with() {
   python3 -I -B - "$(native_path "$work/bundle")" "$(native_path "$work/out/$name")" <<'PY'
 import os, sys, zipfile
 root, out_zip = sys.argv[1], sys.argv[2]
+# ZipInfo 預設不帶權限：在 Linux 打包時解壓出來是 000，不是 root 就讀不了（發版前的掃描因此失敗）。
+DIR_ATTR, FILE_ATTR = 0o040755 << 16 | 0x10, 0o100644 << 16
 with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
     for base, dirs, files in os.walk(root):
         dirs.sort()
@@ -276,6 +278,7 @@ with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             rel_d = d if rel_base == "." else f"{rel_base}/{d}"
             zi = zipfile.ZipInfo(rel_d + "/")
             zi.date_time = (2026, 1, 1, 0, 0, 0)
+            zi.external_attr = DIR_ATTR
             zf.writestr(zi, b"")
         for f in files:
             full = os.path.join(base, f)
@@ -283,6 +286,7 @@ with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             zi = zipfile.ZipInfo(rel_f)
             zi.date_time = (2026, 1, 1, 0, 0, 0)
             zi.compress_type = zipfile.ZIP_DEFLATED
+            zi.external_attr = FILE_ATTR
             with open(full, "rb") as fp:
                 zf.writestr(zi, fp.read())
 PY
