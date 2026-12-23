@@ -1,8 +1,8 @@
 {
   "version": 1,
-  "manifest_sha256": "fedce5c776d0f1e380d7cbdc1c14f2cf1c5ad1b3039c772b291cf05058c3fd60",
+  "manifest_sha256": "d33cafa2f80ec58eb5ae72ee36c04ba9aa37484dbf22732374cf4d27ac3d54be",
   "files": {
-    ".github/workflows/release.yml": "0b5951b93f803490d4341f88346d4033008cf69771d7c8813acac5a2acae1d60",
+    ".github/workflows/release.yml": "1e2bd68f825270cba6e5a29d3817910566c5f9a8e5d3ae3b6ff8ea80c380c75b",
     ".gitignore": "7d99c7ea640a42f37a4b55d0dc6c68deae2096d3c99c3ff2fd11026e9e1feaca",
     ".prettierignore": "ab380936978b6734a3a12e8b58815512d04dec0f597a87e80303d197ccd75c4c",
     ".prettierrc.json": "feb5fe3d45cd4754e9503e02f5a7bfff5b8b8a55370c1479c20a02a9aea06e1e",
@@ -2283,7 +2283,7 @@
     "plugins/default/lang-convert/src/zhtwCss.test.ts": "ed68e549e293538deb658b159406dcdaf63f207e2f3df7b4a171f8b5f4045003",
     "plugins/default/lang-convert/tsconfig.json": "87425023a9b80129179feddb1fa98b2da8e262c43822cb8ba4ea0aaf2c412fda",
     "plugins/tap-plugin.d.ts": "fd65777649dc53d902ce64ed3a43897319913acd0d8d868c9b2d042f50b01f11",
-    "release-source.json": "de6db95e75fe6233cfc66f1c8b0266d71d04ce1c2da178732415788eacd1331b",
+    "release-source.json": "549f1e76a1fdbbe6a854820ca42ecac4283e40736233b8fcf3398ec768f32795",
     "scripts/assemble-uninstall.sh": "f5d6b8985dd2d3c54ebcd589e8efdb84b0cb9d053d770e8b580a6fb5fffbfae1",
     "scripts/build-plugins.mjs": "e12dedc32830a83fdc08ca6973c0dba5e4bb580a516f2eb69a1972dd10397faa",
     "scripts/check-macos.sh": "453edbbc491655aba4a8b6d40a0f59743932c6ec8fdafd90f137264def1b033e",
