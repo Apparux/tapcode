@@ -1,7 +1,23 @@
 {
   "version": 1,
-  "syncId": "2026-12-23.2",
+  "syncId": "2026-12-23.3",
   "appBuild": 887,
   "serverVersion": 656,
-  "notes": []
+  "notes": [
+    {
+      "zh": "修复多个项目同时工作时，会话栏的项目顺序来回跳动（感谢 rikkely 的贡献）。",
+      "en": "Fixed projects jumping back and forth in the session list while several were working at once (thanks to rikkely).",
+      "lines": [
+        "app"
+      ]
+    },
+    {
+      "zh": "分支菜单新增标签管理：可查看标签与远程是否一致，并新建、推送、签出或删除标签。",
+      "en": "Added tag management to the branch menu: see how tags compare with the remote, and create, push, check out, or delete them.",
+      "lines": [
+        "core",
+        "app"
+      ]
+    }
+  ]
 }
