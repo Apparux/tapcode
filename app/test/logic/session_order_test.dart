@@ -79,34 +79,78 @@ void main() {
   });
 
   group('项目分组排序与项目内稳定排序', () {
-    test('项目分组按最大 lastActive 降序排列，项目内会话固定按会话名+agent+创建时间排序且不随活跃时间跳动', () {
-      final olderCreatedNewerActive = make('a-hot', {
+    test('项目分组按最近一段工作的起点降序排列，项目内会话固定按会话名+agent+创建时间排序', () {
+      final alphaHot = make('a-hot', {
         'projectId': 'a',
         'createdAt': now - 10 * hour,
-        'activity': {'lastOutputAt': now - 10},
+        'cli': {'state': 'busy', 'since': now - 10, 'workingSince': now - 2 * hour},
       });
-      final newerCreatedIdle = make('a-cold', {'projectId': 'a', 'createdAt': now - hour});
-      final betaActive = make('b-hot', {
+      final alphaCold = make('a-cold', {'projectId': 'a', 'createdAt': now - 3 * hour});
+      Session beta(int start) => make('b-hot', {
         'projectId': 'b',
         'createdAt': now - 20 * hour,
-        'activity': {'lastOutputAt': now},
+        'cli': {'state': 'busy', 'since': start, 'workingSince': start},
       });
-      final layout = navLayout([newerCreatedIdle, olderCreatedNewerActive, betaActive], localProjects);
+      final layout = navLayout([alphaCold, alphaHot, beta(now - hour)], localProjects);
       expect([for (final g in layout.groups) g.key], ['b', 'a']);
       expect(ids(layout.groups[1].sessions), ['a-hot', 'a-cold']);
 
-      // 即使較晚建立的 a-cold 隨後產生更新的輸出，項目 a 內的兩列次序仍保持不變。
-      final flipped = navLayout([
-        make('a-cold', {
-          'projectId': 'a',
-          'createdAt': now - hour,
-          'activity': {'lastOutputAt': now + 500},
-        }),
-        olderCreatedNewerActive,
-        betaActive,
-      ], localProjects);
+      // beta 的這段工作開始得比較早時 alpha 在前；alpha 內兩列的次序不受影響。
+      final flipped = navLayout([alphaCold, alphaHot, beta(now - 5 * hour)], localProjects);
       expect([for (final g in flipped.groups) g.key], ['a', 'b']);
       expect(ids(flipped.groups[0].sessions), ['a-hot', 'a-cold']);
+    });
+
+    test('多个项目同时工作：输出时间轮流超前、等你确认、做完都不改变项目次序，再交给它新的一段才排到前面', () {
+      Session run(String project, Json cli, int lastOutputAt) => make('$project-run', {
+        'projectId': project,
+        'createdAt': now - 9 * hour,
+        'cli': cli,
+        'activity': {'lastOutputAt': lastOutputAt},
+      });
+      Json busy(int start) => {'state': 'busy', 'since': start, 'workingSince': start};
+      List<String> groups(Session a, Session b) => [
+        for (final g in navLayout([a, b], localProjects).groups) g.key,
+      ];
+      const alphaStart = now - 2 * hour;
+      const betaStart = now - hour;
+
+      // 兩個項目輪流輸出。
+      for (var at = 0; at < 6; at++) {
+        final a = run('a', busy(alphaStart), now + at * 1000 + (at.isEven ? 500 : 0));
+        final b = run('b', busy(betaStart), now + at * 1000 + (at.isEven ? 0 : 500));
+        expect(groups(a, b), ['b', 'a'], reason: '第 $at 次輸出');
+      }
+
+      // alpha 停下來等你確認、接著做完（空閒時只有 workedMs），最後輸出都比 beta 晚。
+      final beta = run('b', busy(betaStart), now + 6000);
+      final waiting = {'state': 'waiting', 'since': now + 7000, 'workingSince': alphaStart};
+      expect(groups(run('a', waiting, now + 7000), beta), ['b', 'a']);
+      final done = {'state': 'idle', 'since': now + 8000, 'workedMs': now + 8000 - alphaStart};
+      expect(groups(run('a', done, now + 8000), beta), ['b', 'a']);
+
+      // 你再送新的話給 alpha：新的一段，排到前面。
+      expect(groups(run('a', busy(now + 9000), now + 9000), beta), ['a', 'b']);
+    });
+
+    test('workStartedAt：没有工作状态或还没做过事的取创建时间，已结束的取最后输出时间', () {
+      const created = now - 4 * hour;
+      const output = {'lastOutputAt': now};
+      int at(Json patch) => workStartedAt(make('s', {'createdAt': created, 'activity': output, ...patch}));
+      expect(at({'agent': 'shell'}), created);
+      expect(
+        at({
+          'cli': {'state': 'idle', 'since': now - hour},
+        }),
+        created,
+      );
+      expect(
+        at({
+          'cli': {'state': 'waiting', 'since': now - hour, 'prompt': 'trust'},
+        }),
+        created,
+      );
+      expect(at({'status': 'exited'}), now);
     });
 
     test('同一项目内多会话按 会话名（自然序）→ agent → 创建时间 排序，且运行中输出与 terminalTitle 变动不改变顺序', () {
