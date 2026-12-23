@@ -3,7 +3,7 @@
 //! 寫入成功後回傳新的狀態，前端直接換上、再讓相關的查詢重抓。
 
 use super::cmd::{GitError, Kind, Repo};
-use super::{log, pr, refs, write, Status};
+use super::{log, pr, refs, tags, write, Status};
 use crate::AppState;
 use axum::{
     extract::{
@@ -54,6 +54,10 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/sessions/{id}/git/revert", post(revert))
         .route("/sessions/{id}/git/reset", post(reset))
         .route("/sessions/{id}/git/tag", post(tag))
+        .route("/sessions/{id}/git/tags", get(tags))
+        .route("/sessions/{id}/git/tags/remote", get(remote_tags))
+        .route("/sessions/{id}/git/tags/push", post(push_tag))
+        .route("/sessions/{id}/git/tags/delete", post(delete_tag))
         .route("/sessions/{id}/git/detach", post(detach))
 }
 
@@ -181,6 +185,27 @@ async fn branches(
     Ok(Json(refs::list(&repo(&state, &id).await?).await?))
 }
 
+async fn tags(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Reply<tags::Tags> {
+    Ok(Json(tags::list(&repo(&state, &id).await?).await?))
+}
+
+#[derive(Deserialize)]
+struct RemoteTagsQuery {
+    remote: Option<String>,
+}
+
+async fn remote_tags(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    params: Result<Query<RemoteTagsQuery>, QueryRejection>,
+) -> Reply<tags::RemoteTags> {
+    let params: RemoteTagsQuery = query(params)?;
+    let repo = repo(&state, &id).await?;
+    Ok(Json(
+        tags::list_remote(&repo, params.remote.as_deref()).await?,
+    ))
+}
+
 #[derive(Deserialize)]
 struct LogQuery {
     #[serde(default)]
@@ -296,6 +321,8 @@ writes! {
     revert: write::HashRequest => write::revert;
     reset: write::ResetRequest => write::reset;
     tag: write::TagRequest => write::tag;
+    push_tag: tags::PushTagRequest => tags::push;
+    delete_tag: tags::DeleteTagRequest => tags::delete;
     detach: write::HashRequest => write::detach;
 }
 
@@ -415,5 +442,166 @@ mod tests {
         };
         let json = serde_json::to_value(&reply).unwrap();
         assert_eq!(json["status"]["repo"], true);
+    }
+
+    #[tokio::test]
+    async fn tag_routes_serve_local_remote_push_and_delete_over_http() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        let work = root.path().join("work");
+        let bare = root.path().join("remote.git");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&bare).unwrap();
+        let run_git = |dir: &std::path::Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        run_git(&bare, &["init", "-q", "--bare"]);
+        run_git(&work, &["init", "-q", "-b", "main"]);
+        run_git(&work, &["config", "user.name", "t"]);
+        run_git(&work, &["config", "user.email", "t@example.com"]);
+        run_git(&work, &["config", "commit.gpgsign", "false"]);
+        run_git(&work, &["config", "tag.gpgsign", "false"]);
+        run_git(&work, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        std::fs::write(work.join("a.txt"), "hello\n").unwrap();
+        run_git(&work, &["add", "-A"]);
+        run_git(&work, &["commit", "-q", "-m", "initial"]);
+        let c1 = run_git(&work, &["rev-parse", "HEAD"]);
+
+        let state = AppState::for_test(&data);
+        let project = state
+            .store
+            .add_project("demo", work.to_str().unwrap())
+            .unwrap();
+        let session_id = uuid::Uuid::new_v4().to_string();
+        state
+            .store
+            .save_session(
+                &serde_json::from_value(json!({
+                    "id": session_id,
+                    "projectId": project.id,
+                    "title": "tag-test",
+                    "agent": "shell",
+                    "executable": "sh",
+                    "args": [],
+                    "createdAt": 1,
+                    "status": "exited"
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = router().with_state(state);
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let base = format!("http://{addr}/sessions/{session_id}/git");
+        let client = reqwest::Client::new();
+
+        let post_json = |url: String, body: serde_json::Value| {
+            client
+                .post(url)
+                .header("content-type", "application/json")
+                .body(body.to_string())
+                .send()
+        };
+
+        // POST /tag（僅本機建立）
+        let res = post_json(
+            format!("{base}/tag"),
+            json!({"name": "v0.1", "hash": c1, "message": "First note\nExtra"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // GET /tags
+        let local_bytes = client
+            .get(format!("{base}/tags"))
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        let local: serde_json::Value = serde_json::from_slice(&local_bytes).unwrap();
+        assert_eq!(local["defaultRemote"], "origin");
+        assert_eq!(local["tags"][0]["name"], "v0.1");
+        assert_eq!(local["tags"][0]["hash"], c1);
+        assert_eq!(local["tags"][0]["annotated"], true);
+        assert_eq!(local["tags"][0]["subject"], "First note");
+
+        // POST /tags/push
+        let pushed = post_json(format!("{base}/tags/push"), json!({"name": "v0.1"}))
+            .await
+            .unwrap();
+        assert_eq!(pushed.status(), StatusCode::OK);
+
+        // GET /tags/remote?remote=origin
+        let remote_bytes = client
+            .get(format!("{base}/tags/remote?remote=origin"))
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        let remote: serde_json::Value = serde_json::from_slice(&remote_bytes).unwrap();
+        assert_eq!(remote["remote"], "origin");
+        assert_eq!(remote["tags"][0]["name"], "v0.1");
+        assert_eq!(remote["tags"][0]["hash"], c1);
+
+        // POST /tags/delete（expectedHash 不符回 409）
+        let mismatch = post_json(
+            format!("{base}/tags/delete"),
+            json!({
+                "name": "v0.1",
+                "scope": "remote",
+                "remote": "origin",
+                "expectedHash": "0000000000000000000000000000000000000000"
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(mismatch.status(), StatusCode::CONFLICT);
+
+        // POST /tags/delete（遠端與本機各刪一次）
+        let del_remote = post_json(
+            format!("{base}/tags/delete"),
+            json!({
+                "name": "v0.1",
+                "scope": "remote",
+                "remote": "origin",
+                "expectedHash": c1
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(del_remote.status(), StatusCode::OK);
+
+        let del_local = post_json(
+            format!("{base}/tags/delete"),
+            json!({
+                "name": "v0.1",
+                "scope": "local",
+                "expectedHash": c1
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(del_local.status(), StatusCode::OK);
+
+        server.abort();
     }
 }

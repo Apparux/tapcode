@@ -700,7 +700,7 @@ async fn stash_reset_tag_cherry_pick_and_revert() {
         &TagRequest {
             name: "v1".into(),
             hash: first[..8].into(),
-            message: None,
+            ..Default::default()
         },
     )
     .await
@@ -709,7 +709,7 @@ async fn stash_reset_tag_cherry_pick_and_revert() {
     let bad = TagRequest {
         name: "-v".into(),
         hash: first.clone(),
-        message: None,
+        ..Default::default()
     };
     assert_eq!(tag(&repo, &bad).await.unwrap_err().kind, Kind::Invalid);
     let second = git(dir, &["rev-parse", "HEAD"]);

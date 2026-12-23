@@ -15,9 +15,15 @@ void main() {
     expect(adviceFor(GitErrorKind.dirty, 'x', GitDoing.cherryPick).steps, [NextStep.commit]);
   });
 
-  test('推送被拒絕：先拉取或強制推送；強制推送也被拒絕時先獲取', () {
+  test('推送被拒絕：先拉取或強制推送；強制推送也被拒絕時先獲取；推送／刪除標籤不提供強制選項', () {
     expect(adviceFor(GitErrorKind.rejected, 'x', GitDoing.push).steps, [NextStep.pull, NextStep.forcePush]);
     expect(adviceFor(GitErrorKind.rejected, 'x', GitDoing.forcePush).steps, [NextStep.fetch]);
+    final pushTag = adviceFor(GitErrorKind.rejected, '远程已存在同名标签', GitDoing.pushTag);
+    expect(pushTag.steps, isEmpty);
+    expect(pushTag.hint, contains('不支持强制覆盖'));
+    final deleteTag = adviceFor(GitErrorKind.rejected, '远程标签已变化', GitDoing.deleteTag);
+    expect(deleteTag.steps, isEmpty);
+    expect(deleteTag.hint, contains('刷新标签列表'));
   });
 
   test('認證失敗：請在伺服器上設定憑據，不提供輸入密碼', () {

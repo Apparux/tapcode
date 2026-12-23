@@ -22,6 +22,16 @@ Future<T> gitGet<T>(ServerSpace space, String path) async {
   }
 }
 
+/// 讀一個可能尚未在舊版執行內核實作的 git 接口：HTTP 404/405 回傳 null，其餘錯誤照常丟出 GitError。
+Future<T?> gitGetOrNullIfMissing<T>(ServerSpace space, String path) async {
+  try {
+    return await space.api.get<T>(path, wait: const Duration(seconds: 30));
+  } on ApiError catch (error) {
+    if (error.status == 404 || error.status == 405) return null;
+    throw GitError.fromBody(error.body, error.message);
+  }
+}
+
 class GitRunner extends ChangeNotifier {
   GitRunner(this.space, this.session, this.feed);
 

@@ -16,6 +16,7 @@ import '../../logic/format.dart' show relativeTime;
 import '../../logic/git.dart';
 import '../../logic/git_errors.dart';
 import '../../state/git_runner.dart';
+import '../../state/prefs.dart';
 import '../../state/workspace.dart';
 import '../../theme/theme.dart';
 import '../../ui/controls.dart' show Spinner, TapButton;
@@ -28,6 +29,7 @@ import '../../ui/menu_focus.dart';
 import '../../ui/ui_scale.dart';
 import '../../platform/text_input.dart';
 import 'commit_box.dart' show GitCheck, GitErrorView, WorkingNote;
+import 'git_tags_panel.dart' show TagCreateForm;
 
 /// 一個 git 操作：正在做什麼（錯誤的文案照它）、後端的操作名稱（[gitActions] 的鍵）與內容。
 class GitTask {
@@ -85,6 +87,8 @@ class GitMenus {
     required this.agent,
     required this.onChanges,
     required this.context,
+    this.onCommit,
+    this.prefs,
     this.look = GitItemLook.context,
   });
 
@@ -98,6 +102,12 @@ class GitMenus {
 
   /// 打開「改动」：處理衝突，或（compose）寫提交說明。
   final void Function({bool compose}) onChanges;
+
+  /// 在提交記錄中打開指定提交（供標籤操作「在提交记录中查看」使用）。
+  final ValueChanged<String>? onCommit;
+
+  /// 用於記住「新建标签」上次是否勾選「同时推送到 <远程>」。
+  final Prefs? prefs;
 
   /// 提示畫在哪（面板還在不在）。
   final BuildContext Function() context;
@@ -325,21 +335,26 @@ class GitMenus {
     ),
   );
 
-  /// 在某個提交上新建標籤。
-  DropLevel tagForm(String hash) => DropLevel(
+  /// 在某個提交上新建標籤（支援同時推送到遠端與推送失敗後再次推送）。
+  DropLevel tagForm(
+    String hash, {
+    List<String>? remotes,
+    String? defaultRemote,
+    bool popOnDone = false,
+    VoidCallback? onCreated,
+  }) => DropLevel(
     title: '新建标签',
     form: true,
     builder: (context, levels) => _level(
-      (busy) => _Form(
+      (busy) => TagCreateForm(
         menus: this,
         levels: levels,
+        hash: hash,
         busy: busy,
-        label: '标签名称',
-        placeholder: '例如 v1.2.0',
-        note: '打在 ${shortHash(hash)} 上',
-        action: '新建',
-        message: '说明（可选，填写后为附注标签）',
-        task: (name, extra) => GitTask(GitDoing.tag, 'tag', {'name': name, 'hash': hash, 'message': extra.message}),
+        initialRemotes: remotes,
+        initialDefaultRemote: defaultRemote,
+        popOnDone: popOnDone,
+        onCreated: onCreated,
       ),
     ),
   );
@@ -877,7 +892,7 @@ class _PushPreviewState extends State<PushPreview> {
 
 // ---------- 選單裡的表單 ----------
 
-typedef _FormExtra = ({bool checkout, bool check, String message});
+typedef _FormExtra = ({bool checkout, bool check});
 
 /// 表單的輸入框（`.git-form input`、`textarea`）：最矮 38、內距 7 10、圓角 8；有焦點時框變品牌色、外面一圈淡光（3）。
 /// 這些都是 CSS 像素（電腦上乘 desktopPx）；字是 `--field-font`（14u）。
@@ -981,7 +996,6 @@ class _Form extends StatefulWidget {
     required this.task,
     this.checkout = false,
     this.check,
-    this.message,
     this.allowEmpty = false,
     this.mono = true,
   });
@@ -1000,9 +1014,6 @@ class _Form extends StatefulWidget {
   /// 另一個勾選的名稱（貯藏的「包括尚未加入 git 的新文件」）。
   final String? check;
 
-  /// 多行說明的名稱（標籤的說明）。
-  final String? message;
-
   /// 名稱可以留空（例如貯藏的說明）。
   final bool allowEmpty;
   final bool mono;
@@ -1014,7 +1025,6 @@ class _Form extends StatefulWidget {
 
 class _FormState extends State<_Form> {
   final _name = TextEditingController();
-  final _message = TextEditingController();
   var _checkout = true;
   var _check = false;
   ({Object error, GitTask work})? _failure;
@@ -1028,7 +1038,6 @@ class _FormState extends State<_Form> {
   @override
   void dispose() {
     _name.dispose();
-    _message.dispose();
     super.dispose();
   }
 
@@ -1046,7 +1055,7 @@ class _FormState extends State<_Form> {
   void _submit() {
     final name = _name.text.trim();
     if ((name.isEmpty && !widget.allowEmpty) || widget.busy) return;
-    _send(widget.task(name, (checkout: _checkout, check: _check, message: _message.text)));
+    _send(widget.task(name, (checkout: _checkout, check: _check)));
   }
 
   @override
@@ -1083,12 +1092,6 @@ class _FormState extends State<_Form> {
                 ),
                 SizedBox(height: 10 * k),
                 Text(widget.note, style: TapText.sans(11.1429, height: 17.2714, color: c.mutedFg)),
-                if (widget.message != null) ...[
-                  SizedBox(height: 10 * k),
-                  ExcludeSemantics(child: Text(widget.message!, style: label)),
-                  SizedBox(height: 5 * k),
-                  GitInput(controller: _message, label: widget.message!, mono: false, lines: 2),
-                ],
                 if (widget.check != null) ...[
                   SizedBox(height: 10 * k),
                   GitCheck(

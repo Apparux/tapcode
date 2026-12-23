@@ -233,8 +233,10 @@ class _LevelsPageState extends State<LevelsPage> implements DropLevels {
               title: level.title,
               onBack: pop,
             ),
-          // 最上層自己管捲動（搜尋框在上面、清單在下面捲）；下一層整個捲。
-          Expanded(child: level == null && confirming == null ? body : SingleChildScrollView(child: body)),
+          // 最上層或寬的一層（例如標籤清單）自己管捲動（搜尋框固定、清單在下面捲）；其他下一層整個捲。
+          Expanded(
+            child: (level == null || level.wide) && confirming == null ? body : SingleChildScrollView(child: body),
+          ),
         ],
       ),
     );
@@ -870,7 +872,8 @@ class _Panel extends StatelessWidget {
           borderRadius: BorderRadius.circular(TapSizes.radiusMd * 1.05 * unit),
           boxShadow: theme.shadows.shadowOverlay,
         ).withInset(theme.shadows.overlayInset),
-        child: IntrinsicWidth(child: content),
+        // 寬度已定時不包 IntrinsicWidth，讓寬的一層可直接使用延遲建立的 ListView.builder。
+        child: width != null ? content : IntrinsicWidth(child: content),
       ),
     );
   }

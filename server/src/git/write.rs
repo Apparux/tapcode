@@ -1472,13 +1472,20 @@ pub async fn reset(repo: &Repo, request: &ResetRequest) -> Result<Done, GitError
     )))
 }
 
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct TagRequest {
     pub name: String,
     pub hash: String,
     /// 有說明時建附註標籤（-a）。
     #[serde(default)]
     pub message: Option<String>,
+    /// 新建後立即推送到遠端；推送失敗時標籤保留在本機並於 `warning` 回報錯誤。
+    #[serde(default)]
+    pub push: bool,
+    /// 推送到哪個遠端；省略時用預設遠端（origin 或唯一遠端）。
+    #[serde(default)]
+    pub remote: Option<String>,
 }
 
 pub async fn tag(repo: &Repo, request: &TagRequest) -> Result<Done, GitError> {
@@ -1487,13 +1494,19 @@ pub async fn tag(repo: &Repo, request: &TagRequest) -> Result<Done, GitError> {
     let hash = cmd::commit(&repo.dir, &request.hash).await?;
     let exists = cmd::output(
         &repo.dir,
-        ["rev-parse", "-q", "--verify", &format!("refs/tags/{name}")],
+        [
+            "rev-parse",
+            "-q",
+            "--verify",
+            "--end-of-options",
+            &format!("refs/tags/{name}"),
+        ],
         Opts::read(),
     )
     .await?
     .success;
     if exists {
-        return Err(GitError::invalid(format!("已经有叫「{name}」的标签")));
+        return Err(GitError::invalid(format!("已存在标签「{name}」")));
     }
     let message = request
         .message
@@ -1504,8 +1517,23 @@ pub async fn tag(repo: &Repo, request: &TagRequest) -> Result<Done, GitError> {
     if !message.is_empty() {
         args.extend(["-a", "-m", message]);
     }
-    args.extend([name.as_str(), hash.as_str()]);
+    args.extend(["--", name.as_str(), hash.as_str()]);
     cmd::run(&repo.dir, &args, Opts::local()).await?;
+    if request.push {
+        return Ok(
+            match super::tags::push_locked(repo, &name, request.remote.as_deref()).await {
+                Ok(remote) => Done::says(format!(
+                    "已在 {} 上新建标签 {name}，已推送到 {remote}",
+                    short(&hash)
+                )),
+                Err(error) => Done {
+                    message: format!("已新建标签 {name}，推送失败：{}", error.message),
+                    choice: None,
+                    warning: Some(error),
+                },
+            },
+        );
+    }
     Ok(Done::says(format!(
         "已在 {} 上新建标签 {name}",
         short(&hash)

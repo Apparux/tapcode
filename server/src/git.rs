@@ -8,6 +8,7 @@ pub mod log;
 pub mod pr;
 pub mod refs;
 pub mod routes;
+pub mod tags;
 pub mod write;
 
 use anyhow::{bail, Context, Result};

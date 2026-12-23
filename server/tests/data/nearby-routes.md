@@ -49,7 +49,7 @@
 | 拒絕 | `server/src/git/routes.rs` | `/sessions/{id}/git/discard` [POST]；`/sessions/{id}/git/revert-hunk` [POST]；`/sessions/{id}/git/pr` [GET/POST]；`/sessions/{id}/git/resolve` [POST]；`/sessions/{id}/git/checkout` [POST]；`/sessions/{id}/git/merge` [POST] |
 | 拒絕 | `server/src/git/routes.rs` | `/sessions/{id}/git/rebase` [POST]；`/sessions/{id}/git/fetch` [POST]；`/sessions/{id}/git/update` [POST]；`/sessions/{id}/git/pull` [POST]；`/sessions/{id}/git/push` [POST]；`/sessions/{id}/git/abort` [POST] |
 | 拒絕 | `server/src/git/routes.rs` | `/sessions/{id}/git/continue` [POST]；`/sessions/{id}/git/skip` [POST]；`/sessions/{id}/git/cherry-pick` [POST]；`/sessions/{id}/git/revert` [POST]；`/sessions/{id}/git/reset` [POST]；`/sessions/{id}/git/tag` [POST] |
-| 拒絕 | `server/src/git/routes.rs` | `/sessions/{id}/git/detach` [POST] |
+| 拒絕 | `server/src/git/routes.rs` | `/sessions/{id}/git/tags` [GET]；`/sessions/{id}/git/tags/remote` [GET]；`/sessions/{id}/git/tags/push` [POST]；`/sessions/{id}/git/tags/delete` [POST]；`/sessions/{id}/git/detach` [POST] |
 | 拒絕 | `server/src/worktree_api.rs` | `/projects/{id}/worktree/bases` [GET]；`/sessions/{id}/worktree` [GET/DELETE]；`/sessions/{id}/worktree/merge` [POST]；`/sessions/{id}/worktree/sync` [POST]；`/sessions/{id}/worktree/changes` [GET] |
 | 拒絕 | `server/src/preview.rs` | `/preview/{nonce}/{*path}` [GET] |
 | 拒絕 | `server/src/pool/http.rs` | `/pool/shares` [GET/POST]；`/pool/shares/preview` [POST]；`/pool/shares/{id}` [GET/PATCH/DELETE]；`/pool/shares/{id}/rebuild` [POST]；`/pool/shares/{id}/git/branches` [GET]；`/pool/shares/{id}/git/checkout` [POST] |

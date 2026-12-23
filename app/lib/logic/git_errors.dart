@@ -28,6 +28,8 @@ enum GitDoing {
   revert,
   reset,
   tag,
+  pushTag,
+  deleteTag,
   detach,
 }
 
@@ -37,7 +39,16 @@ typedef Advice = ({String title, String? hint, List<NextStep> steps});
 const _stashable = {GitDoing.checkout, GitDoing.merge, GitDoing.rebase, GitDoing.pull, GitDoing.detach};
 
 /// 連遠端的操作：網路與認證失敗時給「重试」。
-const _remote = {GitDoing.pull, GitDoing.push, GitDoing.forcePush, GitDoing.fetch, GitDoing.update, GitDoing.delete};
+const _remote = {
+  GitDoing.pull,
+  GitDoing.push,
+  GitDoing.forcePush,
+  GitDoing.fetch,
+  GitDoing.update,
+  GitDoing.delete,
+  GitDoing.pushTag,
+  GitDoing.deleteTag,
+};
 
 const stepLabel = {
   NextStep.retry: '重试',
@@ -115,6 +126,12 @@ Advice adviceFor(GitErrorKind kind, String message, GitDoing doing) {
       }
       if (doing == GitDoing.update) {
         return (title: title, hint: '切换到这个分支后拉取，再选择合并或变基。', steps: <NextStep>[]);
+      }
+      if (doing == GitDoing.pushTag) {
+        return (title: title, hint: '远程已存在同名标签且指向不同提交，不支持强制覆盖。', steps: <NextStep>[]);
+      }
+      if (doing == GitDoing.deleteTag) {
+        return (title: title, hint: '远程标签已发生变化，请刷新标签列表后重新确认。', steps: <NextStep>[]);
       }
       return (title: title, hint: null, steps: <NextStep>[]);
     case GitErrorKind.identity:

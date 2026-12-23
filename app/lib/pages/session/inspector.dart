@@ -545,6 +545,7 @@ class _InspectorState extends State<Inspector> {
           working: data.working,
           split: !sheet && (data.prefs?.diffSplit ?? false),
           onSplit: data.prefs == null ? null : (on) => data.prefs!.diffSplit = on,
+          prefs: data.prefs,
           onView: _patch,
           // 處理衝突，或（compose）把焦點放進提交說明。
           onChanges: ({bool compose = false}) => _patch(

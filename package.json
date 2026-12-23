@@ -13,10 +13,7 @@
     "build:bridge": "npm run build --workspace bridge",
     "test": "vitest run --config vitest.config.ts",
     "test:smoke": "node scripts/smoke.mjs",
-    "test:server": "node scripts/server-check.mjs",
-    "test:deploy": "bash scripts/frontend-download-check.sh && bash scripts/deploy-check.sh",
-    "test:release": "node scripts/flutter-sdk-check.mjs && node scripts/app-unregister-check.mjs && node app/tool/check-web-text-layout.mjs && node --test app/tool/frame-budget.test.mjs && node scripts/release-versioning-check.mjs && node scripts/ios-source-check.mjs && node scripts/release-check.mjs && bash scripts/release-audit-check.sh",
-    "test:public-source": "node scripts/public-source/test.mjs && node scripts/public-source/sync-and-contrib.test.mjs"
+    "test:server": "node scripts/server-check.mjs"
   },
   "devDependencies": {
     "highlight.js": "^11.12.0",

@@ -259,6 +259,8 @@ const gitActions = {
   'revert': 'revert',
   'reset': 'reset',
   'tag': 'tag',
+  'pushTag': 'tags/push',
+  'deleteTag': 'tags/delete',
   'detach': 'detach',
 };
 

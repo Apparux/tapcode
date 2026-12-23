@@ -6159,6 +6159,8 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
         compose: compose ? view.compose + 1 : null,
       ),
     ),
+    onCommit: (hash) => _showInspector((view) => view.patch(tab: InspectorTab.git, commit: hash, commitFile: null)),
+    prefs: widget.prefs,
     context: () => context,
     look: look,
   );
