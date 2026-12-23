@@ -14,6 +14,7 @@ import 'package:flutter/widgets.dart';
 import '../../logic/format.dart' show relativeTime;
 import '../../logic/git.dart';
 import '../../logic/git_errors.dart';
+import '../../logic/git_tags.dart';
 import '../../state/git_runner.dart';
 import '../../theme/color_mix.dart' show MixSpace;
 import '../../theme/theme.dart';
@@ -24,6 +25,7 @@ import '../../ui/ui_scale.dart';
 import 'commit_box.dart' show WorkingNote, operationText;
 import '../../platform/text_input.dart';
 import 'git_menus.dart';
+import 'git_tags_panel.dart';
 
 /// 分支多的倉庫不搜尋時每一類先列這麼多。
 const _listLimit = 80;
@@ -100,6 +102,9 @@ class _BranchMenuState extends State<BranchMenu> {
   List<LocalBranch>? _local;
   List<RemoteBranch> _remote = const [];
   String? _error;
+  final _tagsCache = GitTagsCache();
+  bool? _tagsSupported;
+  var _tagSeq = 0;
   var _picked = 0;
   var _loadSeq = 0;
 
@@ -113,7 +118,55 @@ class _BranchMenuState extends State<BranchMenu> {
     _query.addListener(() => setState(() => _picked = 0));
     _focus.addListener(() => setState(() {}));
     _loadBranches();
+    _probeTags();
   }
+
+  void _probeTags() {
+    final cap = _menus.space.capabilities['gitTags'];
+    if (cap == false) {
+      _tagsSupported = false;
+      return;
+    }
+    if (cap == true) _tagsSupported = true;
+    final seq = ++_tagSeq;
+    gitGetOrNullIfMissing<Map<String, dynamic>>(_menus.space, '${gitBase(_menus.session)}/tags').then(
+      (json) {
+        if (!mounted || seq != _tagSeq) return;
+        if (json == null || json['tags'] is! List) {
+          if (_tagsSupported == null) setState(() => _tagsSupported = false);
+          return;
+        }
+        final result = LocalTagsResult.fromJson(json);
+        _tagsCache.local = result;
+        setState(() => _tagsSupported = true);
+      },
+      onError: (_) {
+        // 僅在伺服器明示 capabilities.gitTags 為 true 時保留入口（供下一層顯示原因並重試）；
+        // 未宣告能力且讀取失敗時靜默隱藏，避免對舊版後端誤顯入口。
+        if (mounted && seq == _tagSeq && _tagsSupported == null) {
+          setState(() => _tagsSupported = false);
+        }
+      },
+    );
+  }
+
+  void _openTags() => _levels.push(
+    DropLevel(
+      title: '标签',
+      wide: true,
+      builder: (context, levels) => TagListPanel(
+        menus: _menus,
+        levels: levels,
+        status: widget.status,
+        sheet: widget.sheet,
+        readOnly: widget.readOnly,
+        cache: _tagsCache,
+        onLocalChanged: (result) {
+          if (mounted) setState(() => _tagsCache.local = result);
+        },
+      ),
+    ),
+  );
 
   void _loadBranches() {
     final seq = ++_loadSeq;
@@ -472,6 +525,23 @@ class _BranchMenuState extends State<BranchMenu> {
           onTap: () => _create(_levels, from: current ?? 'HEAD'),
         ),
       ),
+      if (_tagsSupported == true)
+        (
+          label: '标签',
+          enabled: true,
+          run: _openTags,
+          row: GitMenuItem(
+            look: _look,
+            icon: TapIcon.tag,
+            label: '标签',
+            hint: switch (_tagsCache.local?.tags.length) {
+              final count? when count > 0 => '$count',
+              _ => null,
+            },
+            chevron: true,
+            onTap: _openTags,
+          ),
+        ),
     ];
     final shownActions = [
       for (final action in actions)

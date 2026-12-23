@@ -230,6 +230,10 @@ class Prefs extends ChangeNotifier {
   Object? get shareImage => _values['shareImage'];
   set shareImage(Object? parts) => _set('shareImage', parts);
 
+  /// 新建 Git 標籤時是否勾選「同时推送到 <远程>」（記住使用者上次的選擇，預設為否）。
+  bool get gitTagPush => _values['gitTagPush'] == true;
+  set gitTagPush(bool push) => _set('gitTagPush', push);
+
   /// 舊版後端尚未支援 `capabilities.sessionContextWindow` 時，於本機保存的單會話上下文統計上限（會話 ID → tokens）。
   Map<String, int> get sessionContextWindows => switch (_values['sessionContextWindows']) {
     final Map stored => {

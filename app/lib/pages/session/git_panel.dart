@@ -25,6 +25,7 @@ import '../../logic/inspector.dart';
 import '../../platform/open_url.dart';
 import '../../state/git_feed.dart';
 import '../../state/git_runner.dart';
+import '../../state/prefs.dart';
 import '../../state/workspace.dart';
 import '../../theme/theme.dart';
 import '../../ui/context_menu.dart' show BrowserContextMenuGuard;
@@ -90,6 +91,7 @@ class GitPanel extends StatefulWidget {
     required this.onMissing,
     this.split = false,
     this.onSplit,
+    this.prefs,
     this.notice,
   });
 
@@ -104,6 +106,7 @@ class GitPanel extends StatefulWidget {
 
   /// 電腦上看提交裡的 diff 時的「左右对照」開關。
   final ValueChanged<bool>? onSplit;
+  final Prefs? prefs;
   final ValueChanged<InspectorView Function(InspectorView view)> onView;
 
   /// 打開「改动」：處理衝突，或（compose）寫提交說明。
@@ -169,6 +172,8 @@ class _GitPanelState extends State<GitPanel> {
     working: widget.working,
     agent: widget.agent,
     onChanges: ({bool compose = false}) => widget.onChanges(compose: compose),
+    onCommit: (hash) => widget.onView((view) => view.patch(commit: hash, commitFile: null)),
+    prefs: widget.prefs,
     context: () => context,
     look: look,
   );
