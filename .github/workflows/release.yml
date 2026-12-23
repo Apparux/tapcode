@@ -12,9 +12,11 @@
 # - 内容与上一版相同时停止。确实需要重发：用附注标签，信息里单独一行写 Release-Force: true。
 # - 签名密钥只存在于 release 环境，只有 sign 任务读得到；它不构建，也不运行 npm、Gradle 或 Cargo。
 # - 工作流默认只读，只有 publish 与 public_files 可以写入，两者都不运行构建产物，也拿不到签名密钥。
-# - 构建机器默认使用 GitHub 标准机器；仓库变量 RELEASE_RUNNER_LINUX、RELEASE_RUNNER_MACOS、RELEASE_RUNNER_WINDOWS
+# - 构建机器默认使用 GitHub 标准机器；仓库变量 RELEASE_RUNNER_LINUX、RELEASE_RUNNER_MACOS、RELEASE_RUNNER_IOS、RELEASE_RUNNER_WINDOWS
 #   可以改用其他机器，值为 JSON 字符串或标签数组，例如 ["self-hosted","linux"]。签名任务另由 RELEASE_RUNNER_SIGN 指定，
 #   应使用一次性的机器。
+# - xcode-27 的机器很少，排队 15 分钟仍分不到就会取消，所以只留给 iOS；执行内核与 macOS 客户端用数量较多的 macos-26。
+#   分不到机器时，在这次运行的页面选择「Re-run failed jobs」，已完成的任务不会重做。
 # - 不使用缓存：构建内容只来自这个提交与固定版本的工具（scripts/public-release/versions.env）。
 name: release
 
@@ -194,7 +196,7 @@ jobs:
     name: Core (macOS)
     needs: prepare
     if: needs.prepare.outputs.publish_core == 'true'
-    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_MACOS || '"xcode-27"') }}
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_MACOS || '"macos-26"') }}
     timeout-minutes: 120
     env:
       # 标准机器只有 7 GB 内存。
@@ -337,7 +339,7 @@ jobs:
     name: Client (iOS)
     needs: prepare
     if: needs.prepare.outputs.publish_app == 'true'
-    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_MACOS || '"xcode-27"') }}
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_IOS || '"xcode-27"') }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -374,7 +376,7 @@ jobs:
     name: Client (macOS)
     needs: [prepare, web]
     if: needs.prepare.outputs.publish_app == 'true'
-    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_MACOS || '"xcode-27"') }}
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_MACOS || '"macos-26"') }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
