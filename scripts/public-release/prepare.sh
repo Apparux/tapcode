@@ -7,7 +7,7 @@
 #   訊息裡單獨一行寫 Release-Force: true。
 # - 用戶端需要的執行內核：同一個提交上有執行內核的標籤就用它的版本號，否則用已發佈、內容相符的那一版，都沒有就停止。
 # - 執行內核包裡的網頁版沿用最新已發佈的那一份，不等同時推送的用戶端標籤。
-# 環境變數：GH_TOKEN（唯讀即可）、GITHUB_REPOSITORY、GITHUB_EVENT_NAME、GITHUB_REF、LINE（演練時選的 core、app 或 both）、
+# 環境變數：GH_TOKEN（唯讀即可）、GITHUB_REPOSITORY、GITHUB_EVENT_NAME、GITHUB_REF、LINE（工作流負責的版本線：core 或 app）、
 #   TAG_KIND、REPO_PRIVATE（私有倉庫為 true：建置號照提交數計算，不要求 release-source.json）。
 # 結果以「名稱=值」印到標準輸出，工作流把它接進 GITHUB_OUTPUT；兩條線的狀態與提醒寫進執行摘要。
 set -euo pipefail
@@ -29,13 +29,16 @@ case ${TAG_KIND:-public} in
 esac
 numbered_re="$prefix-$number\.$number\.[1-9][0-9]*"
 core_version='' app_version='' tag=''
+line=${LINE:-}
+[[ $line == core || $line == app ]] || fail "LINE 只能是 core 或 app：${line:-未设置}"
 case ${GITHUB_EVENT_NAME:-} in
   push)
     rehearsal=false
     tag=${GITHUB_REF#refs/tags/}
     [[ ${GITHUB_REF:-} == refs/tags/* && $tag =~ ^(core|app)-($stable_re|(pre|dev)-$number\.$number\.[1-9][0-9]*)$ && $tag != *-0.0 ]] ||
       fail "版本标签格式不正确：${GITHUB_REF:-未知}（$examples）"
-    line=${tag%%-*}
+    # 兩個工作流各收自己的標籤；觸發條件寫錯時在這裡停止，不發到另一條線。
+    [[ ${tag%%-*} == "$line" ]] || fail "标签 $tag 不属于这个工作流，它只发布 $line-…"
     version=${tag#*-}
     if [[ ! $version =~ ^$numbered_re$ ]]; then
       [[ $prefix == pre && $version =~ ^$stable_re$ ]] || fail "这个仓库不接受标签 $tag（$examples）"
@@ -46,8 +49,6 @@ case ${GITHUB_EVENT_NAME:-} in
     ;;
   workflow_dispatch)
     rehearsal=true
-    line=${LINE:-}
-    [[ $line == core || $line == app || $line == both ]] || fail "请选择要演练的版本线"
     ;;
   *) fail "只能由版本标签触发发布，或手动执行演练" ;;
 esac
@@ -56,10 +57,7 @@ git merge-base --is-ancestor "$commit" refs/remotes/origin/main || fail "要发�
 
 load_state "$channel" "$commit"
 next_version() { state "$1_next" | sed "s/^$1-//"; }
-if [[ $rehearsal == true ]]; then
-  [[ $line == app ]] || core_version=$(next_version core)
-  [[ $line == core ]] || app_version=$(next_version app)
-fi
+[[ $rehearsal == false ]] || printf -v "${line}_version" '%s' "$(next_version "$line")"
 name_of() { if [[ $1 == core ]]; then echo 执行内核; else echo 客户端; fi; }
 # has_changes <core|app>：內容跟上一版不同，或上一版還缺平台的附件。
 has_changes() { [[ $(state "$1_changed") == true || -n $(state "$1_missing") ]]; }
@@ -119,18 +117,17 @@ publish_core=false publish_app=false build_web=false
 since='' web_version='' min_core='' web_source='' web_tag=''
 if [[ -n $core_version ]]; then
   publish_core=${publish:-true}
-  if ! plan "$line" "$core_version" "$app_version"; then
+  if ! plan core "$core_version"; then
     # 第一個正式版：還沒有正式版的網頁包可以沿用。同一個提交也要發用戶端正式版時，這裡自己建一份，不等對方。
     [[ $channel == stable ]] && web_version=$(same_commit app | sed -n 1p) && [[ -n $web_version ]] &&
       plan both "$core_version" "$web_version" || plan_failed "无法规划执行内核的发布"
   fi
   since=$(value core_since_commit) web_source=$(value core_web_source) web_tag=$(value core_web_tag)
   [[ $web_source != current || $publish_core == false ]] || build_web=true
-  web_version=${web_version:-${app_version:-$core_version}}
+  web_version=${web_version:-$core_version}
 fi
 if [[ -n $app_version ]]; then
   publish_app=${publish:-true}
-  min_core=$core_version
   if [[ $rehearsal == false ]]; then
     for candidate in $(same_commit core); do
       ! core_available "$candidate" || { min_core=$candidate; break; }

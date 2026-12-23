@@ -4,7 +4,7 @@
 # 環境變數：GH_TOKEN（contents: write，用戶端另要 actions: read）、GITHUB_REPOSITORY、VERSION、RELEASE_COMMIT、CHANNEL、
 #   SINCE、FILES_DIGEST（要發佈的檔案清單的雜湊：執行內核由 review.sh、用戶端由 sign.sh 輸出，不符就停止）；
 #   執行內核另有 CORE_FORMAT，用戶端另有 APP_BUILD、APP_MIN_CORE；REPO_PRIVATE（私有倉庫為 true：略過匿名下載）；
-#   CORE_WAIT_SECONDS、CORE_WAIT_INTERVAL、CORE_MISSING_SECONDS 給測試縮短等待。
+#   CORE_WAIT_SECONDS、CORE_WAIT_INTERVAL、CORE_GRACE_SECONDS 給測試縮短等待。
 # - 用戶端先確認需要的執行內核已發佈，還在進行就等，有上限。
 # - 公開之前失敗：刪掉這次建立、而且確認仍是草稿的 Release，人推送的標籤留著。送出公開的請求之後不再刪除任何東西。
 # - 重新執行同一個標籤：沿用同一個提交留下的草稿；已公開的只核對附件。
@@ -70,9 +70,9 @@ check_tag() {
 }
 
 # 用戶端需要的執行內核要先能下載。同時推送兩個標籤時它可能還在建置：等到它發出；它的執行失敗、沒有執行或逾時就停止。
-# 剛推送時執行紀錄可能還查不到，先寬限幾分鐘才當成沒有執行。
+# 剛推送時執行紀錄可能還查不到，分不到機器而失敗的執行稍後會自動重跑：連續幾分鐘都是這樣才停止。
 wait_for_core() {
-  local core=core-$1 start=$SECONDS code status finished=0 found want
+  local core=core-$1 start=$SECONDS idle='' code status finished=0 found want
   while :; do
     code=$(api GET "releases/tags/$core")
     [[ $code != 200 ]] || break
@@ -82,9 +82,14 @@ wait_for_core() {
       status=$(CORE=$core node -e '
         const runs = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).workflow_runs ?? [];
         console.log(runs.find((run) => run.head_branch === process.env.CORE)?.status ?? "missing");' "$work/response")
-      if [[ $status == completed ]] || [[ $status == missing && $((SECONDS - start)) -ge ${CORE_MISSING_SECONDS:-180} ]]; then
-        finished=1
-        continue
+      if [[ $status == completed || $status == missing ]]; then
+        idle=${idle:-$SECONDS}
+        if ((SECONDS - idle >= ${CORE_GRACE_SECONDS:-180})); then
+          finished=1
+          continue
+        fi
+      else
+        idle=''
       fi
     fi
     ((SECONDS - start < ${CORE_WAIT_SECONDS:-3600})) || fail "等待 $core 发布超时：请确认它已发布，再重新执行这次发布"
