@@ -1,0 +1,8 @@
+{
+  "$comment": "建置時另外複製的檔案（相對倉庫根目錄 → 相對插件資料夾），見 scripts/build-plugins.mjs。",
+  "copy": [
+    ["node_modules/katex/dist/katex.min.css", "dist/katex/katex.min.css"],
+    ["node_modules/katex/dist/fonts", "dist/katex/fonts"],
+    ["plugins/default/diagrams/src/diagrams.css", "dist/diagrams.css"]
+  ]
+}

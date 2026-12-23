@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  自適應圖示（Android 8 / API 26 起支援）：深藍漸層背景加帶光澤與微陰影的前景「>」與游標，形狀由桌面決定；
+  各密度 mipmap-*dpi 另有 ic_launcher.png 供只讀位圖的檔案管理員與安裝程式預覽使用。
+  monochrome 給 Android 13 起的主題圖示，只取前景的剪影、顏色由系統換。
+-->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@mipmap/ic_launcher_background" />
+    <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+    <monochrome android:drawable="@drawable/ic_launcher_monochrome" />
+</adaptive-icon>

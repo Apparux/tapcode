@@ -1,0 +1,184 @@
+/*
+ * 视差滚动：第二層的掛勾樣式。只選 data-part、只用外觀屬性（docs/extensions/themes.md 的 T-20 到 T-25）。
+ * 顏色、陰影、圓角、整頁的漸層底與透明的會話區、玻璃面板、輸入卡的藍色光圈都在 theme.json；這裡只放
+ * 變數做不到的：底部的山脊、新会话頁的星空與白雲（自己的 SVG）、膠囊按鈕與玻璃按鈕、側欄選中的那一列、
+ * 引用方塊、標題字距。深淺兩套在主題頁選（預設深色），只差在顏色的規則開頭接上 [data-scheme]。
+ * 效能：大面積的玻璃不用 backdrop-filter，只有暫時浮起來的面板、選單（--panel-backdrop）與小膠囊才模糊；
+ * 山脊、星空與白雲是靜態的背景圖。動態只換底色、陰影與框，不位移、不縮放。
+ */
+
+/* ---------- 背景：三層山脊固定在最底下（寬度至少 1100px，窄螢幕從中間裁），對話在它前面捲動 ---------- */
+:root[data-theme='parallax-sections'][data-scheme='dark'] [data-part='app'] {
+  background: url('./assets/ridges-dark.svg') center bottom / max(100%, 1100px) auto no-repeat;
+}
+/* 新会话頁：上方一片星空（越往下越稀），像展示頁開場的深夜藍。 */
+:root[data-theme='parallax-sections'][data-scheme='dark'] [data-part='draft'] {
+  background: url('./assets/stars.svg') center top / max(100%, 1100px) auto no-repeat;
+}
+:root[data-theme='parallax-sections'][data-scheme='light'] [data-part='app'] {
+  background: url('./assets/ridges-light.svg') center bottom / max(100%, 1100px) auto no-repeat;
+}
+/* 新会话頁：上方幾朵平塗的白雲（白天的那一面）。 */
+:root[data-theme='parallax-sections'][data-scheme='light'] [data-part='draft'] {
+  background: url('./assets/clouds.svg') center top / max(100%, 1100px) auto no-repeat;
+}
+:root[data-theme='parallax-sections'] [data-part='greeting'] {
+  font-weight: 800;
+  letter-spacing: -0.03em;
+}
+
+/* ---------- 側欄與分頁：選中的那一列是淡藍的玻璃、一圈細框；分頁列跟側欄同一層面板 ---------- */
+:root[data-theme='parallax-sections'] [data-part='sidebar-row'][data-state~='active'],
+:root[data-theme='parallax-sections'] [data-part='tab-indicator'] {
+  background: color-mix(in srgb, var(--brand) 13%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 22%, transparent);
+}
+:root[data-theme='parallax-sections'] [data-part='tabbar'] {
+  background: var(--sidebar-bg);
+}
+:root[data-theme='parallax-sections'] [data-part='topbar-title'],
+:root[data-theme='parallax-sections'] [data-part='settings-title'] {
+  letter-spacing: -0.01em;
+}
+
+/* ---------- 按鈕：膠囊形；一般按鈕是細框的玻璃，主要按鈕是 #2563eb 的藍 ---------- */
+:root[data-theme='parallax-sections'] [data-part='button'] {
+  border-radius: var(--radius-pill);
+  transition:
+    background-color 300ms var(--ease),
+    border-color 300ms var(--ease),
+    box-shadow 300ms var(--ease);
+}
+/* 玻璃的底蓋過了核心滑過的樣子，這裡把 --button-hover-bg 接回來（深色是亮一點的玻璃，浅色是白）。 */
+:root[data-theme='parallax-sections']
+  [data-part='button']:not(
+    :disabled,
+    [data-variant='primary'],
+    [data-variant='danger'],
+    [data-variant='danger-fill']
+  ):hover {
+  background: var(--button-hover-bg);
+}
+/* 危險的按鈕（虛線紅框、紅底）照核心，不畫成玻璃：不能把危險的動作畫得像安全的。 */
+:root[data-theme='parallax-sections'][data-scheme='dark']
+  [data-part='button']:not(
+    [data-variant='primary'],
+    [data-variant='danger'],
+    [data-variant='danger-fill']
+  ) {
+  border-color: rgb(255 255 255 / 0.24);
+  background: rgb(255 255 255 / 0.07);
+}
+:root[data-theme='parallax-sections'][data-scheme='dark']
+  [data-part='button']:not(
+    :disabled,
+    [data-variant='primary'],
+    [data-variant='danger'],
+    [data-variant='danger-fill']
+  ):hover {
+  border-color: rgb(255 255 255 / 0.36);
+}
+:root[data-theme='parallax-sections'][data-scheme='dark']
+  [data-part='button']:not(
+    :disabled,
+    [data-variant='primary'],
+    [data-variant='danger'],
+    [data-variant='danger-fill']
+  ):active {
+  background: rgb(255 255 255 / 0.2);
+}
+:root[data-theme='parallax-sections'][data-scheme='light']
+  [data-part='button']:not(
+    [data-variant='primary'],
+    [data-variant='danger'],
+    [data-variant='danger-fill']
+  ) {
+  border-color: rgb(30 58 95 / 0.18);
+  background: rgb(255 255 255 / 0.6);
+}
+:root[data-theme='parallax-sections'][data-scheme='light']
+  [data-part='button']:not(
+    :disabled,
+    [data-variant='primary'],
+    [data-variant='danger'],
+    [data-variant='danger-fill']
+  ):hover {
+  border-color: rgb(30 58 95 / 0.3);
+}
+:root[data-theme='parallax-sections'][data-scheme='light']
+  [data-part='button']:not(
+    :disabled,
+    [data-variant='primary'],
+    [data-variant='danger'],
+    [data-variant='danger-fill']
+  ):active {
+  background: rgb(30 58 95 / 0.08);
+}
+:root[data-theme='parallax-sections'] [data-part='button'][data-variant='primary'] {
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.18),
+    0 6px 16px -6px rgb(37 99 235 / 0.6);
+}
+:root[data-theme='parallax-sections']
+  [data-part='button'][data-variant='primary']:not(:disabled):hover {
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.18),
+    0 0 0 1px rgb(147 197 253 / 0.45),
+    0 10px 24px -8px rgb(59 130 246 / 0.75);
+}
+:root[data-theme='parallax-sections']
+  [data-part='button'][data-variant='primary']:not(:disabled):active {
+  background: #1d4ed8;
+}
+
+/* ---------- 送出鍵：藍色、上緣一道亮邊與藍光；工作中是中斷，照核心的紅色 ---------- */
+:root[data-theme='parallax-sections'] [data-part='send-button']:not([data-state~='working']) {
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.2),
+    0 6px 16px -6px rgb(37 99 235 / 0.7);
+}
+:root[data-theme='parallax-sections']
+  [data-part='send-button']:not(:disabled, [data-state~='working']):hover {
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.2),
+    0 0 0 1px rgb(147 197 253 / 0.45),
+    0 8px 20px -6px rgb(59 130 246 / 0.8);
+}
+
+/* ---------- 輸入卡：聚焦時只亮藍色的光圈（--composer-ring），不加核心的淡色外框與光暈 ---------- */
+:root[data-theme='parallax-sections']
+  [data-part='composer'][data-state~='focused']:not([data-state~='blocked']) {
+  border-color: var(--composer-border);
+  box-shadow: var(--composer-shadow);
+}
+
+/* ---------- 對話：「工作中」膠囊與回到最新是浮著的小塊毛玻璃（底色跟面板一樣） ---------- */
+:root[data-theme='parallax-sections'] [data-part='live-capsule'],
+:root[data-theme='parallax-sections'] [data-part='jump-button'] {
+  background: var(--panel-bg);
+  -webkit-backdrop-filter: blur(14px) saturate(1.5);
+  backdrop-filter: blur(14px) saturate(1.5);
+}
+/* 標題：粗、字距收緊（展示頁的 tracking-tight）。 */
+:root[data-theme='parallax-sections'] [data-part='markdown'] h1,
+:root[data-theme='parallax-sections'] [data-part='markdown'] h2,
+:root[data-theme='parallax-sections'] [data-part='markdown'] h3 {
+  letter-spacing: -0.02em;
+}
+/* 引用：原稿不用單邊的粗框，畫成淡色的方塊（內距是 --quote-pad）。 */
+:root[data-theme='parallax-sections'] [data-part='markdown'] blockquote {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--muted);
+}
+:root[data-theme='parallax-sections'] [data-part='code-block'] {
+  border-radius: var(--radius-lg);
+}
+
+/* ---------- 設定頁的卡片：一層很淡的玻璃（深色透一點白，浅色是半透明的白） ---------- */
+:root[data-theme='parallax-sections'][data-scheme='dark'] [data-part='card'] {
+  background: rgb(255 255 255 / 0.04);
+}
+:root[data-theme='parallax-sections'][data-scheme='light'] [data-part='card'] {
+  background: rgb(255 255 255 / 0.7);
+}

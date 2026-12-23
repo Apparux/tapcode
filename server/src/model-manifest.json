@@ -1,0 +1,158 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-21T00:00:00Z",
+  "agents": {
+    "claude": [
+      {
+        "id": "default",
+        "name": "默认模型",
+        "description": "按账号或 settings.json 的默认模型",
+        "contextWindow": 1000000,
+        "efforts": ["low", "medium", "high", "xhigh", "max"]
+      },
+      {
+        "id": "opus",
+        "name": "Opus",
+        "description": "Opus 5.5 · 适合复杂推理",
+        "resolved": "claude-opus-5-5",
+        "contextWindow": 1000000,
+        "efforts": ["low", "medium", "high", "xhigh", "max"],
+        "speeds": [{ "id": "fast", "name": "Fast" }]
+      },
+      {
+        "id": "sonnet",
+        "name": "Sonnet",
+        "description": "Sonnet 5.5 · 适合日常编码",
+        "resolved": "claude-sonnet-5-5",
+        "contextWindow": 1000000,
+        "efforts": ["low", "medium", "high", "xhigh", "max"]
+      },
+      {
+        "id": "haiku",
+        "name": "Haiku",
+        "description": "Haiku 5.5 · 快速、省用量，适合简单任务",
+        "resolved": "claude-haiku-5-5",
+        "contextWindow": 200000,
+        "efforts": ["low", "medium", "high", "xhigh", "max"]
+      },
+      {
+        "id": "fable",
+        "name": "Fable",
+        "description": "Fable 5.2 · 适合最难、耗时最长的任务",
+        "resolved": "claude-fable-5-2",
+        "contextWindow": 1000000,
+        "efforts": ["low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "codex": [
+      {
+        "id": "gpt-6.1-sol",
+        "name": "GPT-6.1 Sol",
+        "description": "最新旗舰编码与推理模型",
+        "contextWindow": 272000,
+        "efforts": ["low", "medium", "high", "xhigh"],
+        "defaultEffort": "high",
+        "speeds": [{ "id": "priority", "name": "Fast", "description": "1.5x speed, increased usage" }],
+        "minCliVersion": "0.166.0"
+      },
+      {
+        "id": "gpt-6-astra",
+        "name": "GPT-6 Astra",
+        "description": "深度复杂推理模型",
+        "contextWindow": 272000,
+        "efforts": ["low", "medium", "high", "xhigh", "max"],
+        "defaultEffort": "high",
+        "minCliVersion": "0.166.0"
+      },
+      {
+        "id": "gpt-6-sol",
+        "name": "GPT-6 Sol",
+        "description": "均衡编码与推理模型",
+        "contextWindow": 272000,
+        "efforts": ["low", "medium", "high", "xhigh"],
+        "defaultEffort": "high",
+        "speeds": [{ "id": "priority", "name": "Fast", "description": "1.5x speed, increased usage" }],
+        "minCliVersion": "0.160.0"
+      },
+      {
+        "id": "gpt-6-luna",
+        "name": "GPT-6 Luna",
+        "description": "轻量快速响应模型",
+        "contextWindow": 272000,
+        "efforts": ["low", "medium", "high"],
+        "defaultEffort": "medium",
+        "minCliVersion": "0.160.0"
+      },
+      {
+        "id": "gpt-5.6-sol",
+        "name": "GPT-5.6 Sol",
+        "description": "稳定的通用编码模型",
+        "contextWindow": 272000,
+        "efforts": ["low", "medium", "high", "xhigh"],
+        "defaultEffort": "high"
+      },
+      {
+        "id": "gpt-5.5",
+        "name": "GPT-5.5",
+        "description": "通用编码模型",
+        "contextWindow": 272000,
+        "efforts": ["low", "medium", "high", "xhigh"],
+        "defaultEffort": "high"
+      },
+      {
+        "id": "gpt-5.4",
+        "name": "GPT-5.4",
+        "description": "经典编码模型",
+        "contextWindow": 272000,
+        "efforts": ["low", "medium", "high"],
+        "defaultEffort": "high"
+      }
+    ],
+    "agy": [
+      { "id": "Gemini 4 Neon (High)", "name": "Gemini 4 Neon (High)", "resolved": "gemini-4-neon-high", "contextWindow": 1048576, "efforts": ["low", "medium", "high", "xhigh"], "minCliVersion": "1.5.17" },
+      { "id": "Gemini 4 Neon (XHigh)", "name": "Gemini 4 Neon (XHigh)", "resolved": "gemini-4-neon-xhigh", "contextWindow": 1048576, "efforts": ["low", "medium", "high", "xhigh"], "minCliVersion": "1.5.17" },
+      { "id": "Gemini 4 Neon (Medium)", "name": "Gemini 4 Neon (Medium)", "resolved": "gemini-4-neon-medium", "contextWindow": 1048576, "efforts": ["low", "medium", "high", "xhigh"], "minCliVersion": "1.5.17" },
+      { "id": "Gemini 4 Neon (Low)", "name": "Gemini 4 Neon (Low)", "resolved": "gemini-4-neon-low", "contextWindow": 1048576, "efforts": ["low", "medium", "high", "xhigh"], "minCliVersion": "1.5.17" },
+      { "id": "Gemini 4 Carbon (High)", "name": "Gemini 4 Carbon (High)", "resolved": "gemini-4-carbon-high", "contextWindow": 1048576, "efforts": ["low", "medium", "high"], "minCliVersion": "1.5.17" },
+      { "id": "Gemini 4 Carbon (Medium)", "name": "Gemini 4 Carbon (Medium)", "resolved": "gemini-4-carbon-medium", "contextWindow": 1048576, "efforts": ["low", "medium", "high"], "minCliVersion": "1.5.17" },
+      { "id": "Gemini 4 Carbon (Low)", "name": "Gemini 4 Carbon (Low)", "resolved": "gemini-4-carbon-low", "contextWindow": 1048576, "efforts": ["low", "medium", "high"], "minCliVersion": "1.5.17" },
+      { "id": "Gemini 4 Hydrogen (High)", "name": "Gemini 4 Hydrogen (High)", "resolved": "gemini-4-hydrogen-high", "contextWindow": 1048576, "efforts": ["low", "medium", "high", "xhigh"], "minCliVersion": "1.5.17" },
+      { "id": "Gemini 4 Hydrogen (XHigh)", "name": "Gemini 4 Hydrogen (XHigh)", "resolved": "gemini-4-hydrogen-xhigh", "contextWindow": 1048576, "efforts": ["low", "medium", "high", "xhigh"], "minCliVersion": "1.5.17" },
+      { "id": "Gemini 4 Hydrogen (Medium)", "name": "Gemini 4 Hydrogen (Medium)", "resolved": "gemini-4-hydrogen-medium", "contextWindow": 1048576, "efforts": ["low", "medium", "high", "xhigh"], "minCliVersion": "1.5.17" },
+      { "id": "Gemini 4 Hydrogen (Low)", "name": "Gemini 4 Hydrogen (Low)", "resolved": "gemini-4-hydrogen-low", "contextWindow": 1048576, "efforts": ["low", "medium", "high", "xhigh"], "minCliVersion": "1.5.17" },
+      { "id": "Gemini 4 Argon (High)", "name": "Gemini 4 Argon (High)", "resolved": "gemini-4-argon-high", "contextWindow": 1048576, "efforts": ["low", "medium", "high"], "minCliVersion": "1.5.17" },
+      { "id": "Gemini 4 Argon (Medium)", "name": "Gemini 4 Argon (Medium)", "resolved": "gemini-4-argon-medium", "contextWindow": 1048576, "efforts": ["low", "medium", "high"], "minCliVersion": "1.5.17" },
+      { "id": "Gemini 4 Argon (Low)", "name": "Gemini 4 Argon (Low)", "resolved": "gemini-4-argon-low", "contextWindow": 1048576, "efforts": ["low", "medium", "high"], "minCliVersion": "1.5.17" },
+      { "id": "Gemini 3.8 Flash (High)", "name": "Gemini 3.8 Flash (High)", "resolved": "gemini-3.8-flash-high", "contextWindow": 1048576, "efforts": ["low", "medium", "high"], "minCliVersion": "1.5.17" },
+      { "id": "Gemini 3.8 Flash (Medium)", "name": "Gemini 3.8 Flash (Medium)", "resolved": "gemini-3.8-flash-medium", "contextWindow": 1048576, "efforts": ["low", "medium", "high"], "minCliVersion": "1.5.17" },
+      { "id": "Gemini 3.8 Flash (Low)", "name": "Gemini 3.8 Flash (Low)", "resolved": "gemini-3.8-flash-low", "contextWindow": 1048576, "efforts": ["low", "medium", "high"], "minCliVersion": "1.5.17" },
+      { "id": "Gemini 3.7 Flash (High)", "name": "Gemini 3.7 Flash (High)", "resolved": "gemini-3.7-flash-high", "contextWindow": 1048576, "efforts": ["low", "medium", "high"], "minCliVersion": "1.5.17" },
+      { "id": "Gemini 3.7 Flash (Medium)", "name": "Gemini 3.7 Flash (Medium)", "resolved": "gemini-3.7-flash-medium", "contextWindow": 1048576, "efforts": ["low", "medium", "high"], "minCliVersion": "1.5.17" },
+      { "id": "Gemini 3.7 Flash (Low)", "name": "Gemini 3.7 Flash (Low)", "resolved": "gemini-3.7-flash-low", "contextWindow": 1048576, "efforts": ["low", "medium", "high"], "minCliVersion": "1.5.17" },
+      { "id": "Gemini 3.6 Flash (High)", "name": "Gemini 3.6 Flash (High)", "resolved": "gemini-3.6-flash-high", "contextWindow": 1048576, "efforts": ["low", "medium", "high"], "minCliVersion": "1.5.17" },
+      { "id": "Gemini 3.6 Flash (Medium)", "name": "Gemini 3.6 Flash (Medium)", "resolved": "gemini-3.6-flash-medium", "contextWindow": 1048576, "efforts": ["low", "medium", "high"], "minCliVersion": "1.5.17" },
+      { "id": "Gemini 3.6 Flash (Low)", "name": "Gemini 3.6 Flash (Low)", "resolved": "gemini-3.6-flash-low", "contextWindow": 1048576, "efforts": ["low", "medium", "high"], "minCliVersion": "1.5.17" },
+      { "id": "Gemini 3.1 Pro (High)", "name": "Gemini 3.1 Pro (High)", "resolved": "gemini-3.1-pro-high", "contextWindow": 1048576, "efforts": ["low", "high"], "minCliVersion": "1.5.17" },
+      { "id": "Gemini 3.1 Pro (Low)", "name": "Gemini 3.1 Pro (Low)", "resolved": "gemini-3.1-pro-low", "contextWindow": 1048576, "efforts": ["low", "high"], "minCliVersion": "1.5.17" },
+      { "id": "Gemini Helium (High)", "name": "Gemini Helium (High)", "resolved": "gemini-helium-high", "contextWindow": 1048576, "efforts": ["low", "medium", "high", "xhigh"], "minCliVersion": "1.5.26" },
+      { "id": "Gemini Helium (XHigh)", "name": "Gemini Helium (XHigh)", "resolved": "gemini-helium-xhigh", "contextWindow": 1048576, "efforts": ["low", "medium", "high", "xhigh"], "minCliVersion": "1.5.26" },
+      { "id": "Gemini Helium (Medium)", "name": "Gemini Helium (Medium)", "resolved": "gemini-helium-medium", "contextWindow": 1048576, "efforts": ["low", "medium", "high", "xhigh"], "minCliVersion": "1.5.26" },
+      { "id": "Gemini Helium (Low)", "name": "Gemini Helium (Low)", "resolved": "gemini-helium-low", "contextWindow": 1048576, "efforts": ["low", "medium", "high", "xhigh"], "minCliVersion": "1.5.26" },
+      { "id": "Claude Opus 5.5 (High)", "name": "Claude Opus 5.5 (High)", "resolved": "claude-opus-5-5-high", "contextWindow": 1048576, "efforts": ["low", "medium", "high", "max"], "minCliVersion": "1.5.26" },
+      { "id": "Claude Opus 5.5 (Medium)", "name": "Claude Opus 5.5 (Medium)", "resolved": "claude-opus-5-5-medium", "contextWindow": 1048576, "efforts": ["low", "medium", "high", "max"], "minCliVersion": "1.5.26" },
+      { "id": "Claude Opus 5.5 (Low)", "name": "Claude Opus 5.5 (Low)", "resolved": "claude-opus-5-5-low", "contextWindow": 1048576, "efforts": ["low", "medium", "high", "max"], "minCliVersion": "1.5.26" },
+      { "id": "Claude Opus 5.5 (Max)", "name": "Claude Opus 5.5 (Max)", "resolved": "claude-opus-5-5-max", "contextWindow": 1048576, "efforts": ["low", "medium", "high", "max"], "minCliVersion": "1.5.26" },
+      { "id": "Claude Sonnet 5.5 (High)", "name": "Claude Sonnet 5.5 (High)", "resolved": "claude-sonnet-5-5-high", "contextWindow": 1048576, "efforts": ["low", "medium", "high", "max"], "minCliVersion": "1.5.26" },
+      { "id": "Claude Sonnet 5.5 (Medium)", "name": "Claude Sonnet 5.5 (Medium)", "resolved": "claude-sonnet-5-5-medium", "contextWindow": 1048576, "efforts": ["low", "medium", "high", "max"], "minCliVersion": "1.5.26" },
+      { "id": "Claude Sonnet 5.5 (Low)", "name": "Claude Sonnet 5.5 (Low)", "resolved": "claude-sonnet-5-5-low", "contextWindow": 1048576, "efforts": ["low", "medium", "high", "max"], "minCliVersion": "1.5.26" },
+      { "id": "Claude Sonnet 5.5 (Max)", "name": "Claude Sonnet 5.5 (Max)", "resolved": "claude-sonnet-5-5-max", "contextWindow": 1048576, "efforts": ["low", "medium", "high", "max"], "minCliVersion": "1.5.26" },
+      { "id": "Orchestrator (Neon)", "name": "Orchestrator (Neon)", "resolved": "gemini-pro-orchestrator-neon", "contextWindow": 1048576, "minCliVersion": "1.5.26" },
+      { "id": "Orchestrator (Carbon)", "name": "Orchestrator (Carbon)", "resolved": "gemini-pro-orchestrator", "contextWindow": 1048576, "minCliVersion": "1.5.26" },
+      { "id": "Gemini 3.5 Flash (High)", "name": "Gemini 3.5 Flash (High)", "resolved": "gemini-3.5-flash-high", "contextWindow": 1048576, "efforts": ["low", "medium", "high"], "minCliVersion": "1.5.26" },
+      { "id": "Gemini 3.5 Flash (Medium)", "name": "Gemini 3.5 Flash (Medium)", "resolved": "gemini-3.5-flash-medium", "contextWindow": 1048576, "efforts": ["low", "medium", "high"], "minCliVersion": "1.5.26" },
+      { "id": "Gemini 3.5 Flash (Low)", "name": "Gemini 3.5 Flash (Low)", "resolved": "gemini-3.5-flash-low", "contextWindow": 1048576, "efforts": ["low", "medium", "high"], "minCliVersion": "1.5.26" },
+      { "id": "Gemini 3.1 Flash Lite", "name": "Gemini 3.1 Flash Lite", "resolved": "gemini-3.1-flash-lite", "contextWindow": 1048576, "minCliVersion": "1.5.26" },
+      { "id": "Gemini 3 Flash", "name": "Gemini 3 Flash", "resolved": "gemini-3-flash", "contextWindow": 1048576, "minCliVersion": "1.5.26" }
+    ]
+  }
+}

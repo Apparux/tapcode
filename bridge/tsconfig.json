@@ -1,0 +1,16 @@
+{
+  "$comment": "只做型別檢查（npm run build 的第一步，或 npx tsc -p bridge）；建置由 vite.config.ts 做。測試由根目錄 npm test 統一執行。",
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "noEmit": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true
+  },
+  "include": ["src"]
+}

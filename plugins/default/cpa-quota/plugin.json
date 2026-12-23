@@ -1,0 +1,19 @@
+{
+  "id": "cpa-quota",
+  "name": "账号池额度 (CPA)",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "author": "Tap-Code",
+  "license": "MIT",
+  "icon": "gauge",
+  "tags": [
+    "额度",
+    "账号池"
+  ],
+  "summary": "为接入 CPA (CLIProxyAPI) 的 Agent 查询账号池额度与重置时间",
+  "description": "启用后，在「设置 → Agent」的进阶项中新增「账号池额度 (CPA)」配置入口，按 Agent 分别绑定 CPA 服务地址与管理密钥。配置完成后，在会话状态栏额度卡片、右侧「详情 → 用量与上下文」与设置页中可手动查询账号池可用状态、剩余额度与重置倒计时；仅使用 CPA 原生管理与额度接口，结果持久保存于服务端，不会自动轮询或随页面刷新请求 CPA。管理密钥仅加密保存于服务端。",
+  "entry": "dist/main.js",
+  "permissions": [],
+  "contributes": {},
+  "preinstalled": false
+}

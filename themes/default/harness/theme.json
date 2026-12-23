@@ -1,0 +1,122 @@
+{
+  "$schema": "../../docs/extensions/schemas/theme.schema.json",
+  "id": "harness",
+  "name": "Harness",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "author": "Tap-Code",
+  "license": "MIT",
+  "summary": "黑白为主，强调色跟着 CLI 换：Claude Code 的会话是 Claude 橘，Codex 的会话是 Codex 蓝",
+  "description": "黑白为主：浅色是纯白底、黑字，深色是纯黑底、白字；链接、选中的那一列、选取文字与焦点框都是黑白。强调色跟着正在看的会话用的 CLI（harness）换：Claude Code 的会话是 Claude 橘（#ba5b3c），Codex 的会话是 Codex 蓝（#3941ff），主要按钮、发送键、打开的开关、强度滑杆与会话栏的小圆点都跟着换；会话栏里一列一列各照各的 CLI，终端与其他 CLI 的会话照最近看的那一个。代码块：浅色是浅灰底配 GitHub 浅色的代码上色，深色是近黑底配 GitHub 深色的。终端照旧是原生的深色窗口。像素小螃蟹、像素 Codex 是 Tap-Code 自己的（设置 → 外观「像素小图」），每个主题都有。",
+  "tags": ["主题", "浅色", "深色", "跟着 CLI"],
+  "defaultVariant": "light",
+  "variants": {
+    "light": {
+      "tokens": {
+        "--bg": "#ffffff",
+        "--surface": "#f9f9f9",
+        "--fg": "#0d0d0d",
+        "--fg-2": "#3d3d3d",
+        "--muted": "#f2f2f2",
+        "--muted-fg": "#6b6b6b",
+        "--border": "#e6e6e6",
+        "--border-strong": "#d4d4d4",
+        "--ring": "#a3a3a3",
+        "--brand": "#0d0d0d",
+        "--brand-fill": "#0d0d0d",
+        "--brand-fg": "#ffffff",
+        "--link": "#0d0d0d",
+        "--bubble": "#f2f2f2",
+        "--bubble-fg": "#0d0d0d",
+        "--bubble-link": "#0d0d0d",
+        "--shadow-float": "0 1px 2px rgb(0 0 0 / 0.05), 0 12px 32px -12px rgb(0 0 0 / 0.16)",
+        "--shadow-overlay": "0 1px 2px rgb(0 0 0 / 0.06), 0 24px 48px -16px rgb(0 0 0 / 0.24)",
+        "--code-bg": "#f6f6f6",
+        "--code-fg": "#0d0d0d",
+        "--code-border": "#e6e6e6",
+        "--hl-keyword": "#cf222e",
+        "--hl-string": "#0a3069",
+        "--hl-number": "#0550ae",
+        "--hl-comment": "#6e7781",
+        "--hl-function": "#8250df",
+        "--hl-type": "#953800",
+        "--hl-attr": "#116329",
+        "--hl-meta": "#6e7781",
+        "--hl-add": "#116329",
+        "--hl-del": "#82071e"
+      },
+      "harness": {
+        "claude": {
+          "tokens": {
+            "--brand-fill": "#ba5b3c",
+            "--brand-fg": "#ffffff"
+          }
+        },
+        "codex": {
+          "tokens": {
+            "--brand-fill": "#3941ff",
+            "--brand-fg": "#ffffff"
+          }
+        }
+      }
+    },
+    "dark": {
+      "tokens": {
+        "--bg": "#000000",
+        "--surface": "#0b0b0b",
+        "--fg": "#f5f5f5",
+        "--fg-2": "#d4d4d4",
+        "--muted": "#1c1c1c",
+        "--muted-fg": "#a3a3a3",
+        "--border": "#262626",
+        "--border-strong": "#3a3a3a",
+        "--ring": "#525252",
+        "--brand": "#f5f5f5",
+        "--brand-fill": "#f5f5f5",
+        "--brand-fg": "#000000",
+        "--link": "#f5f5f5",
+        "--bubble": "#1c1c1c",
+        "--bubble-fg": "#f5f5f5",
+        "--bubble-link": "#f5f5f5",
+        "--panel-bg": "#111111",
+        "--composer-bg": "#0a0a0a",
+        "--code-bg": "#0d0d0d",
+        "--code-fg": "#ededed",
+        "--code-border": "#262626",
+        "--hl-keyword": "#ff7b72",
+        "--hl-string": "#a5d6ff",
+        "--hl-number": "#79c0ff",
+        "--hl-comment": "#8b949e",
+        "--hl-function": "#d2a8ff",
+        "--hl-type": "#ffa657",
+        "--hl-attr": "#7ee787",
+        "--hl-meta": "#8b949e",
+        "--hl-add": "#7ee787",
+        "--hl-del": "#ffa198"
+      },
+      "harness": {
+        "claude": {
+          "tokens": {
+            "--brand-fill": "#ba5b3c",
+            "--brand-fg": "#ffffff"
+          }
+        },
+        "codex": {
+          "tokens": {
+            "--brand-fill": "#3941ff",
+            "--brand-fg": "#ffffff"
+          }
+        }
+      }
+    }
+  },
+  "preview": {
+    "bg": "#ffffff",
+    "surface": "#f9f9f9",
+    "fg": "#0d0d0d",
+    "muted": "#6b6b6b",
+    "accent": "#ba5b3c",
+    "bubble": "#f2f2f2",
+    "border": "#e6e6e6"
+  }
+}

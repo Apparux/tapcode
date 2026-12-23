@@ -1,0 +1,9 @@
+{
+  "name": "@tap-code-plugin/diagrams",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "katex": "^0.19.0",
+    "mermaid": "^12.2.0"
+  }
+}

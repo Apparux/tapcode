@@ -1,0 +1,5 @@
+# Android 發佈金鑰的憑證 SHA-256 指紋（公開資訊，keytool -list -v 印出的格式：大寫、兩位一組、冒號分隔）。
+# app/build-apk.sh 用發佈金鑰建好之後，取這裡唯一一行不是 # 開頭、不是空白的，去掉冒號、轉成小寫，比對
+# apksigner verify --print-certs 印出的「Signer #1 certificate SHA-256 digest」，APK 只能有一位簽署者。
+# 換金鑰等於換一個 App（已經裝的不能覆蓋更新），這個檔跟著金鑰走，不能隨便改。
+FE:AA:54:B0:E7:07:9E:73:16:C5:1E:B7:1F:E5:5D:9F:F0:5F:DB:EB:C3:E7:65:BA:53:86:2B:D9:7B:DA:7F:85

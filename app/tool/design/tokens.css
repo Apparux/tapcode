@@ -1,0 +1,174 @@
+/* Flutter 介面的設計變數基準；由既有設計數值來源 25e7fd8 固定，與頁面樣式分開維護。 */
+:root {
+  color-scheme: light;
+  --bg: oklch(1 0 0);
+  --surface: oklch(0.985 0.002 285.82);
+  --fg: oklch(0.145 0.014 285.82);
+  --fg-2: oklch(0.38 0.014 285.82);
+  --muted: oklch(0.965 0.003 285.82);
+  --muted-fg: oklch(0.52 0.014 285.82);
+  /* 你的訊息：帶一點紫的泡泡，與回覆正文、深色程式碼區塊與灰色行內程式碼都分得開。 */
+  --bubble: oklch(0.935 0.04 283);
+  --bubble-fg: oklch(0.27 0.05 283);
+  --bubble-link: var(--brand);
+  --border: oklch(0.922 0.003 285.82);
+  --border-strong: oklch(0.87 0.005 285.82);
+  --ring: oklch(0.708 0.014 285.82);
+  --brand: oklch(0.54 0.2 280);
+  /* 填滿的強調色（主要按鈕、送出鍵、開關、勾選框、提示點）與上面的白字、白勾：淺色、深色主題
+     都是同一種紫底白字。--brand 是文字與圖示的強調色，深色主題要亮一點才看得清楚，另外分開。 */
+  --brand-fill: var(--brand);
+  --brand-fg: oklch(0.985 0 0);
+  --primary: var(--brand-fill);
+  --primary-fg: var(--brand-fg);
+  --brand-soft: color-mix(in oklch, var(--brand) 9%, transparent);
+  --success: oklch(0.5 0.15 150.07);
+  --warning: oklch(0.72 0.17 70);
+  --warning-soft: color-mix(in oklch, var(--warning) 12%, transparent);
+  --destructive: oklch(0.55 0.23 27.33);
+  /* 危險按鈕的紅底（上面是白字）：深色主題的 --destructive 是給文字用的亮紅，白字放上去看不清，另外分開。 */
+  --destructive-fill: var(--destructive);
+  --shadow-float:
+    0 1px 2px oklch(0.2 0.01 285 / 0.05), 0 12px 32px -12px oklch(0.2 0.02 285 / 0.18);
+  --shadow-overlay:
+    0 1px 2px oklch(0.2 0.01 285 / 0.06), 0 24px 48px -16px oklch(0.2 0.02 285 / 0.28);
+  --term-bg: #1c1b22;
+  --term-border: oklch(0.3 0.01 285);
+  /* 終端的配色（xterm、手機的閱讀版、對話裡的命令輸出與命令區塊，見 terminalPalette.ts）：官方的值是
+     原生的深色終端，跟 ansi.ts 的 TERMINAL_THEME 一樣；主題包可以整組換掉。用了主題的配色時，核心另外
+     把對底色夠清楚的版本寫在根元素的 --tc-*，只用樣式上色的地方照它（沒有時照原本寫死的顏色）。 */
+  --term-fg: #e4e4e7;
+  --term-cursor: #c4b5fd;
+  --term-selection: #a78bfa55;
+  --term-black: #3f3f46;
+  --term-red: #f87171;
+  --term-green: #4ade80;
+  --term-yellow: #fbbf24;
+  --term-blue: #60a5fa;
+  --term-magenta: #c084fc;
+  --term-cyan: #22d3ee;
+  --term-white: #d4d4d8;
+  --term-bright-black: #71717a;
+  --term-bright-red: #fca5a5;
+  --term-bright-green: #86efac;
+  --term-bright-yellow: #fde047;
+  --term-bright-blue: #93c5fd;
+  --term-bright-magenta: #d8b4fe;
+  --term-bright-cyan: #67e8f9;
+  --term-bright-white: #fafafa;
+  --sans:
+    -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB',
+    'Microsoft YaHei', 'Noto Sans SC', 'Noto Sans CJK SC', system-ui, sans-serif;
+  --mono:
+    ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Monaco, 'Cascadia Mono', Consolas,
+    'Liberation Mono', monospace;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  /* 動態的時間：小東西的狀態變化 150ms、一般的出現 200ms、整塊面板進出 280ms；只動 transform、
+     opacity（交給合成器）。刻意的提示（閃一下、亮一圈）另外寫。 */
+  --dur-fast: 150ms;
+  --dur: 200ms;
+  --dur-panel: 280ms;
+  /* 介面大小：--scale 由設定寫入（基準字號 / 14），字級與點擊尺寸一起縮放。 */
+  --scale: 1;
+  --u: calc(var(--scale) * 1px);
+  --hit: calc(32 * var(--u));
+  --row: calc(34 * var(--u));
+  /* 會話欄（展開的清單與收起後那一排共用，收起、展開時圖示不跳）：一列的上下留白、一行的會話的高度、
+     「会话」與各段標題的高度（使用者嫌行高、行距太大）。觸控照 --row 與原本的標題高度，好按。 */
+  --nav-pad: 4px;
+  --nav-row: calc(30 * var(--u));
+  --nav-label: calc(26 * var(--u));
+  --key: calc(30 * var(--u));
+  --field-font: calc(14 * var(--u));
+  /* 元件的設計變數（docs/extensions/tokens.json）：預設就是官方的樣子，主題包可以改。
+     圓角分五級，中間的尺寸照比例跟著變（例如 9px 是 sm 的 9/8）。 */
+  --radius-xs: 5px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-pill: 999px;
+  --app-bg: var(--bg);
+  --session-bg: var(--bg);
+  --sidebar-bg: var(--surface);
+  --sidebar-border: var(--border);
+  --panel-bg: var(--bg);
+  --panel-backdrop: none;
+  --card-shadow: none;
+  --button-weight: 500;
+  --button-transform: none;
+  --button-shadow: none;
+  --button-hover-bg: var(--muted);
+  --bubble-shadow: none;
+  --composer-bg: var(--bg);
+  --composer-border: var(--border);
+  --composer-shadow: var(--shadow-float);
+  --composer-ring: none;
+  --code-bg: var(--term-bg);
+  --code-fg: #e4e4e7;
+  --code-border: var(--term-border);
+  --inline-code-bg: var(--muted);
+  --link: var(--brand);
+  --selection-bg: color-mix(in oklch, var(--brand) 22%, transparent);
+  --focus-ring: color-mix(in oklch, var(--brand) 55%, transparent);
+  --focus-ring-width: 2px;
+  --focus-ring-offset: 2px;
+  --ui-letter-spacing: 0;
+  --heading-weight: 600;
+  --greeting-size: 24px;
+  --greeting-fg: var(--fg);
+  --greeting-paint: none;
+  --quote-pad: 0px;
+  font-family: var(--sans);
+  font-size: calc(14 * var(--u));
+  line-height: 1.5;
+  color: var(--fg);
+  background: var(--bg);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  -webkit-text-size-adjust: 100%;
+}
+
+:root[data-scheme='dark'] {
+  color-scheme: dark;
+  --bg: oklch(0.165 0.012 285.82);
+  --surface: oklch(0.145 0.014 285.82);
+  --fg: oklch(0.985 0 0);
+  --fg-2: oklch(0.82 0.008 285.82);
+  --muted: oklch(0.24 0.014 285.82);
+  --muted-fg: oklch(0.708 0.014 285.82);
+  --bubble: oklch(0.33 0.075 283);
+  --bubble-fg: oklch(0.97 0.012 283);
+  --bubble-link: oklch(0.84 0.08 285);
+  --border: oklch(0.269 0.014 285.82);
+  --border-strong: oklch(0.34 0.014 285.82);
+  --ring: oklch(0.5 0.014 285.82);
+  --brand: oklch(0.72 0.14 280);
+  /* 填滿的紫比文字用的深一點，白字才看得清楚（對比 4.7:1），在深色底上也夠明顯。 */
+  --brand-fill: oklch(0.56 0.19 280);
+  --brand-fg: oklch(0.985 0 0);
+  --brand-soft: color-mix(in oklch, var(--brand) 14%, transparent);
+  --success: oklch(0.72 0.17 150);
+  --warning: oklch(0.8 0.15 75);
+  --destructive: oklch(0.7 0.19 22);
+  --destructive-fill: oklch(0.58 0.21 25);
+  --shadow-float: 0 1px 2px oklch(0 0 0 / 0.3), 0 16px 40px -12px oklch(0 0 0 / 0.55);
+  --shadow-overlay: 0 1px 2px oklch(0 0 0 / 0.35), 0 24px 56px -16px oklch(0 0 0 / 0.7);
+  --term-bg: #1c1b22;
+  --term-border: oklch(0.32 0.014 285.82);
+}
+
+:root {
+  --hl-keyword: #c4b5fd;
+  --hl-string: #86efac;
+  --hl-number: #fdba74;
+  --hl-comment: #8b8b94;
+  --hl-function: #93c5fd;
+  --hl-type: #67e8f9;
+  --hl-attr: #f0abfc;
+  --hl-meta: #a1a1aa;
+  --hl-add: #86efac;
+  --hl-del: #fca5a5;
+}

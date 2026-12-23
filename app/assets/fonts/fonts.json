@@ -1,0 +1,544 @@
+{
+  "weights": {
+    "Inter": [
+      400,
+      500,
+      600,
+      700
+    ],
+    "NotoSansSC": [
+      400,
+      500,
+      600,
+      700
+    ],
+    "Geist": [
+      400,
+      500,
+      600,
+      700
+    ],
+    "IBMPlexSans": [
+      400,
+      500,
+      600
+    ],
+    "JetBrainsMono": [
+      400,
+      500,
+      600,
+      700
+    ],
+    "GeistMono": [
+      400,
+      500,
+      600,
+      700
+    ],
+    "FiraCode": [
+      400,
+      500,
+      600,
+      700
+    ],
+    "IBMPlexMono": [
+      400,
+      600
+    ],
+    "MapleMono": [
+      400,
+      600
+    ],
+    "NotoSerifSC": [
+      400,
+      700
+    ]
+  },
+  "fonts": {
+    "Inter": {
+      "source": "https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip",
+      "sha256": "9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e",
+      "sources": {
+        "400": {
+          "weight": 400,
+          "url": "https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip",
+          "sha256": "9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e",
+          "member": "extras/ttf/Inter-Regular.ttf"
+        },
+        "500": {
+          "weight": 500,
+          "url": "https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip",
+          "sha256": "9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e",
+          "member": "extras/ttf/Inter-Medium.ttf"
+        },
+        "600": {
+          "weight": 600,
+          "url": "https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip",
+          "sha256": "9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e",
+          "member": "extras/ttf/Inter-SemiBold.ttf"
+        },
+        "700": {
+          "weight": 700,
+          "url": "https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip",
+          "sha256": "9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e",
+          "member": "extras/ttf/Inter-Bold.ttf"
+        }
+      },
+      "files": {
+        "Inter-400.ttf": {
+          "chars": 746,
+          "bytes": 180860,
+          "sha256": "4db98743abaa3fd6ced5830a6cf760ed0705a29499b53b4c5502f03519d62349"
+        },
+        "Inter-500.ttf": {
+          "chars": 746,
+          "bytes": 183572,
+          "sha256": "0e247973fbce535ff8e2e61761838cd338cb7f307a3a1da499bbad851f1052a7"
+        },
+        "Inter-600.ttf": {
+          "chars": 746,
+          "bytes": 185156,
+          "sha256": "0b3a0bd597cb7e81d08f63350073728d6c3a9b788736480dd21f59d38645bf96"
+        },
+        "Inter-700.ttf": {
+          "chars": 746,
+          "bytes": 185484,
+          "sha256": "1d9c9e4a0de633615e83c1d1c33297c8ce751275dcb99c02482ae1d264221a3d"
+        }
+      }
+    },
+    "NotoSansSC": {
+      "source": [
+        "https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf",
+        "https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Medium.otf",
+        "https://raw.githubusercontent.com/google/fonts/a85815a42757630ce188fdad368c2dfc444d4773/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf",
+        "https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Bold.otf"
+      ],
+      "sha256": [
+        "2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b",
+        "ca094f6b0001fb048ca39ddd797a0cdb0179e1e55c6561e111c49c3e6a61d7b7",
+        "a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da",
+        "b5f0d1a190a7f9b43c310a8850630af12553df32c4c050543f9059732d9b4c0a"
+      ],
+      "sources": {
+        "400": {
+          "weight": 400,
+          "url": "https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf",
+          "sha256": "2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b"
+        },
+        "500": {
+          "weight": 500,
+          "url": "https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Medium.otf",
+          "sha256": "ca094f6b0001fb048ca39ddd797a0cdb0179e1e55c6561e111c49c3e6a61d7b7"
+        },
+        "600": {
+          "weight": 600,
+          "url": "https://raw.githubusercontent.com/google/fonts/a85815a42757630ce188fdad368c2dfc444d4773/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf",
+          "sha256": "a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da"
+        },
+        "700": {
+          "weight": 700,
+          "url": "https://raw.githubusercontent.com/notofonts/noto-cjk/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Bold.otf",
+          "sha256": "b5f0d1a190a7f9b43c310a8850630af12553df32c4c050543f9059732d9b4c0a"
+        }
+      },
+      "files": {
+        "NotoSansSC-400.otf": {
+          "chars": 9797,
+          "bytes": 5033448,
+          "sha256": "10c8c2dabfe67fddcc163ee9422347e643abebc2ab11c42cd96d1c6d6456594b"
+        },
+        "NotoSansSC-500.otf": {
+          "chars": 9797,
+          "bytes": 5046724,
+          "sha256": "f8e59a7bce1f95c69b09ff684fe174568aeda0eb4973080e3e72092dcba7a372"
+        },
+        "NotoSansSC-600.ttf": {
+          "chars": 9796,
+          "bytes": 3216332,
+          "sha256": "c6f028e3ab3cadfccac2b257bcb6f5b4e02049b49edb549ab9af293e6785ec60"
+        },
+        "NotoSansSC-700.otf": {
+          "chars": 9797,
+          "bytes": 5176860,
+          "sha256": "f1b1e21a48fd164ed920834428057899d44649ffb37e3b67b97f5eb3c996bfc8"
+        }
+      }
+    },
+    "Geist": {
+      "source": "https://raw.githubusercontent.com/google/fonts/3e5667764ccfea32ce0c3d58a3a4756de890adc1/ofl/geist/Geist%5Bwght%5D.ttf",
+      "sha256": "73894e0448cae90a92b6c2f8732b7bb9acb7b94c418bff559dad4a18e1de9659",
+      "sources": {
+        "400": {
+          "weight": 400,
+          "url": "https://raw.githubusercontent.com/google/fonts/3e5667764ccfea32ce0c3d58a3a4756de890adc1/ofl/geist/Geist%5Bwght%5D.ttf",
+          "sha256": "73894e0448cae90a92b6c2f8732b7bb9acb7b94c418bff559dad4a18e1de9659"
+        },
+        "500": {
+          "weight": 500,
+          "url": "https://raw.githubusercontent.com/google/fonts/3e5667764ccfea32ce0c3d58a3a4756de890adc1/ofl/geist/Geist%5Bwght%5D.ttf",
+          "sha256": "73894e0448cae90a92b6c2f8732b7bb9acb7b94c418bff559dad4a18e1de9659"
+        },
+        "600": {
+          "weight": 600,
+          "url": "https://raw.githubusercontent.com/google/fonts/3e5667764ccfea32ce0c3d58a3a4756de890adc1/ofl/geist/Geist%5Bwght%5D.ttf",
+          "sha256": "73894e0448cae90a92b6c2f8732b7bb9acb7b94c418bff559dad4a18e1de9659"
+        },
+        "700": {
+          "weight": 700,
+          "url": "https://raw.githubusercontent.com/google/fonts/3e5667764ccfea32ce0c3d58a3a4756de890adc1/ofl/geist/Geist%5Bwght%5D.ttf",
+          "sha256": "73894e0448cae90a92b6c2f8732b7bb9acb7b94c418bff559dad4a18e1de9659"
+        }
+      },
+      "files": {
+        "Geist-400.ttf": {
+          "chars": 410,
+          "bytes": 51252,
+          "sha256": "d14f84b659ab0e74cb87463464c21b975829148aee071f74ea880282083cf538"
+        },
+        "Geist-500.ttf": {
+          "chars": 410,
+          "bytes": 51312,
+          "sha256": "eb74ac37dc83a2b7c611b8c33c7266c482c3da3f13274b76b39b11de147177b9"
+        },
+        "Geist-600.ttf": {
+          "chars": 410,
+          "bytes": 51344,
+          "sha256": "e0ca80f090ba9a079b26e19b02cfa7973a400f33c3be93e19f58f23e1bafc569"
+        },
+        "Geist-700.ttf": {
+          "chars": 410,
+          "bytes": 51264,
+          "sha256": "f555ccf0d82e5d5bec1117646a4f5916451f4c54b2178228e22182b9580e488f"
+        }
+      }
+    },
+    "IBMPlexSans": {
+      "source": "https://raw.githubusercontent.com/google/fonts/3e5667764ccfea32ce0c3d58a3a4756de890adc1/ofl/ibmplexsans/IBMPlexSans%5Bwdth%2Cwght%5D.ttf",
+      "sha256": "3b031aa4216174205bd8471f88a49b91f093169e9e87bd5262242bc5967fe2e3",
+      "sources": {
+        "400": {
+          "weight": 400,
+          "url": "https://raw.githubusercontent.com/google/fonts/3e5667764ccfea32ce0c3d58a3a4756de890adc1/ofl/ibmplexsans/IBMPlexSans%5Bwdth%2Cwght%5D.ttf",
+          "sha256": "3b031aa4216174205bd8471f88a49b91f093169e9e87bd5262242bc5967fe2e3"
+        },
+        "500": {
+          "weight": 500,
+          "url": "https://raw.githubusercontent.com/google/fonts/3e5667764ccfea32ce0c3d58a3a4756de890adc1/ofl/ibmplexsans/IBMPlexSans%5Bwdth%2Cwght%5D.ttf",
+          "sha256": "3b031aa4216174205bd8471f88a49b91f093169e9e87bd5262242bc5967fe2e3"
+        },
+        "600": {
+          "weight": 600,
+          "url": "https://raw.githubusercontent.com/google/fonts/3e5667764ccfea32ce0c3d58a3a4756de890adc1/ofl/ibmplexsans/IBMPlexSans%5Bwdth%2Cwght%5D.ttf",
+          "sha256": "3b031aa4216174205bd8471f88a49b91f093169e9e87bd5262242bc5967fe2e3"
+        }
+      },
+      "files": {
+        "IBMPlexSans-400.ttf": {
+          "chars": 455,
+          "bytes": 93900,
+          "sha256": "cc806562fbb86888fc9703f9dedbfefb14aa7b20dc04810660d482c6270e85c2"
+        },
+        "IBMPlexSans-500.ttf": {
+          "chars": 455,
+          "bytes": 94020,
+          "sha256": "0ffa2711179a6e63314940949bb752c27dcd1dfc6b4c7efa2168fe7c3ae57235"
+        },
+        "IBMPlexSans-600.ttf": {
+          "chars": 455,
+          "bytes": 94016,
+          "sha256": "03ec1a9a83c2023d0007bb60c441eeac1d251957f864508c63c27e660f2b90d0"
+        }
+      }
+    },
+    "JetBrainsMono": {
+      "source": "https://raw.githubusercontent.com/google/fonts/3e5667764ccfea32ce0c3d58a3a4756de890adc1/ofl/jetbrainsmono/JetBrainsMono%5Bwght%5D.ttf",
+      "sha256": "48715a42ec242c21e9f02692891e147d022299a52e48d5e413e1a942193ffeda",
+      "sources": {
+        "400": {
+          "weight": 400,
+          "url": "https://raw.githubusercontent.com/google/fonts/3e5667764ccfea32ce0c3d58a3a4756de890adc1/ofl/jetbrainsmono/JetBrainsMono%5Bwght%5D.ttf",
+          "sha256": "48715a42ec242c21e9f02692891e147d022299a52e48d5e413e1a942193ffeda"
+        },
+        "500": {
+          "weight": 500,
+          "url": "https://raw.githubusercontent.com/google/fonts/3e5667764ccfea32ce0c3d58a3a4756de890adc1/ofl/jetbrainsmono/JetBrainsMono%5Bwght%5D.ttf",
+          "sha256": "48715a42ec242c21e9f02692891e147d022299a52e48d5e413e1a942193ffeda"
+        },
+        "600": {
+          "weight": 600,
+          "url": "https://raw.githubusercontent.com/google/fonts/3e5667764ccfea32ce0c3d58a3a4756de890adc1/ofl/jetbrainsmono/JetBrainsMono%5Bwght%5D.ttf",
+          "sha256": "48715a42ec242c21e9f02692891e147d022299a52e48d5e413e1a942193ffeda"
+        },
+        "700": {
+          "weight": 700,
+          "url": "https://raw.githubusercontent.com/google/fonts/3e5667764ccfea32ce0c3d58a3a4756de890adc1/ofl/jetbrainsmono/JetBrainsMono%5Bwght%5D.ttf",
+          "sha256": "48715a42ec242c21e9f02692891e147d022299a52e48d5e413e1a942193ffeda"
+        }
+      },
+      "files": {
+        "JetBrainsMono-400.ttf": {
+          "chars": 639,
+          "bytes": 80956,
+          "sha256": "53c520a633d5dc6f51fbdf025b550c51478254bfad21912a1343d3a40b88884e"
+        },
+        "JetBrainsMono-500.ttf": {
+          "chars": 639,
+          "bytes": 80960,
+          "sha256": "05e26c7bde9b22c67fa2bab4a3ad681dd72b5d773bb22832546033d5f112aa88"
+        },
+        "JetBrainsMono-600.ttf": {
+          "chars": 639,
+          "bytes": 80860,
+          "sha256": "2a894132f8243a1e63d69f597a08020f9dbeed11b6fb6ff386b508ab02316402"
+        },
+        "JetBrainsMono-700.ttf": {
+          "chars": 639,
+          "bytes": 80872,
+          "sha256": "2af41c5a755a7c0a9710a4dc2f1b4e3b93ff89621a75a77b6398973a23c7387b"
+        }
+      }
+    },
+    "GeistMono": {
+      "source": "https://raw.githubusercontent.com/google/fonts/3e5667764ccfea32ce0c3d58a3a4756de890adc1/ofl/geistmono/GeistMono%5Bwght%5D.ttf",
+      "sha256": "d00e590b8eb3a59acc329b2d044fd143ae935090b7da33199ebee27cc7de8196",
+      "sources": {
+        "400": {
+          "weight": 400,
+          "url": "https://raw.githubusercontent.com/google/fonts/3e5667764ccfea32ce0c3d58a3a4756de890adc1/ofl/geistmono/GeistMono%5Bwght%5D.ttf",
+          "sha256": "d00e590b8eb3a59acc329b2d044fd143ae935090b7da33199ebee27cc7de8196"
+        },
+        "500": {
+          "weight": 500,
+          "url": "https://raw.githubusercontent.com/google/fonts/3e5667764ccfea32ce0c3d58a3a4756de890adc1/ofl/geistmono/GeistMono%5Bwght%5D.ttf",
+          "sha256": "d00e590b8eb3a59acc329b2d044fd143ae935090b7da33199ebee27cc7de8196"
+        },
+        "600": {
+          "weight": 600,
+          "url": "https://raw.githubusercontent.com/google/fonts/3e5667764ccfea32ce0c3d58a3a4756de890adc1/ofl/geistmono/GeistMono%5Bwght%5D.ttf",
+          "sha256": "d00e590b8eb3a59acc329b2d044fd143ae935090b7da33199ebee27cc7de8196"
+        },
+        "700": {
+          "weight": 700,
+          "url": "https://raw.githubusercontent.com/google/fonts/3e5667764ccfea32ce0c3d58a3a4756de890adc1/ofl/geistmono/GeistMono%5Bwght%5D.ttf",
+          "sha256": "d00e590b8eb3a59acc329b2d044fd143ae935090b7da33199ebee27cc7de8196"
+        }
+      },
+      "files": {
+        "GeistMono-400.ttf": {
+          "chars": 573,
+          "bytes": 64260,
+          "sha256": "4ecee125e1b5d0afe88f4098dae2742fdd62d0399acc5d15d4c7fcd3a100ff69"
+        },
+        "GeistMono-500.ttf": {
+          "chars": 573,
+          "bytes": 64252,
+          "sha256": "3a5a798c4e5cc5c29db6c3b78c997ae3b03e07addcd278322c4a924958495b0a"
+        },
+        "GeistMono-600.ttf": {
+          "chars": 573,
+          "bytes": 64132,
+          "sha256": "20cbfa04ca717f0cd4d6c85ed413d81b68c5be5076bdb46a519e666714278e98"
+        },
+        "GeistMono-700.ttf": {
+          "chars": 573,
+          "bytes": 64032,
+          "sha256": "d804f8881689f4b7a958a4a91800f262c211a742506d6a2f92747f99a3d54be1"
+        }
+      }
+    },
+    "FiraCode": {
+      "source": "https://raw.githubusercontent.com/google/fonts/3e5667764ccfea32ce0c3d58a3a4756de890adc1/ofl/firacode/FiraCode%5Bwght%5D.ttf",
+      "sha256": "9335b082b3c7850d98a64b584f3417f65355f3471278bb5eeb8c6c0e8657aeeb",
+      "sources": {
+        "400": {
+          "weight": 400,
+          "url": "https://raw.githubusercontent.com/google/fonts/3e5667764ccfea32ce0c3d58a3a4756de890adc1/ofl/firacode/FiraCode%5Bwght%5D.ttf",
+          "sha256": "9335b082b3c7850d98a64b584f3417f65355f3471278bb5eeb8c6c0e8657aeeb"
+        },
+        "500": {
+          "weight": 500,
+          "url": "https://raw.githubusercontent.com/google/fonts/3e5667764ccfea32ce0c3d58a3a4756de890adc1/ofl/firacode/FiraCode%5Bwght%5D.ttf",
+          "sha256": "9335b082b3c7850d98a64b584f3417f65355f3471278bb5eeb8c6c0e8657aeeb"
+        },
+        "600": {
+          "weight": 600,
+          "url": "https://raw.githubusercontent.com/google/fonts/3e5667764ccfea32ce0c3d58a3a4756de890adc1/ofl/firacode/FiraCode%5Bwght%5D.ttf",
+          "sha256": "9335b082b3c7850d98a64b584f3417f65355f3471278bb5eeb8c6c0e8657aeeb"
+        },
+        "700": {
+          "weight": 700,
+          "url": "https://raw.githubusercontent.com/google/fonts/3e5667764ccfea32ce0c3d58a3a4756de890adc1/ofl/firacode/FiraCode%5Bwght%5D.ttf",
+          "sha256": "9335b082b3c7850d98a64b584f3417f65355f3471278bb5eeb8c6c0e8657aeeb"
+        }
+      },
+      "files": {
+        "FiraCode-400.ttf": {
+          "chars": 724,
+          "bytes": 91964,
+          "sha256": "10355b12c379012cc0d154c18ab548baff74d16d192cc78f6498ddd61bf22f9b"
+        },
+        "FiraCode-500.ttf": {
+          "chars": 724,
+          "bytes": 91888,
+          "sha256": "4283895991cb56c7db77aa777c52e44bd2f4bd15a9e33f42ab99ae9368b196ef"
+        },
+        "FiraCode-600.ttf": {
+          "chars": 724,
+          "bytes": 91996,
+          "sha256": "31a885a70c1e15272e7a898aa4bbd5af5ac5976133c6c091a1e83577432aa2ab"
+        },
+        "FiraCode-700.ttf": {
+          "chars": 724,
+          "bytes": 92156,
+          "sha256": "621fd03e795b41983651bc23c6b4a40427e4737fd3b4f218ff13c1d9066eae0b"
+        }
+      }
+    },
+    "IBMPlexMono": {
+      "source": [
+        "https://raw.githubusercontent.com/google/fonts/3e5667764ccfea32ce0c3d58a3a4756de890adc1/ofl/ibmplexmono/IBMPlexMono-Regular.ttf",
+        "https://raw.githubusercontent.com/google/fonts/3e5667764ccfea32ce0c3d58a3a4756de890adc1/ofl/ibmplexmono/IBMPlexMono-SemiBold.ttf"
+      ],
+      "sha256": [
+        "6a3412f058c7d8dfd9170c41e85ade48e5156ecb89356110ca57a0a27734af46",
+        "d3c38e55c78f5b0f28009fddba4834ec503278936a5986032424c9bd2d23aa46"
+      ],
+      "sources": {
+        "400": {
+          "weight": 400,
+          "url": "https://raw.githubusercontent.com/google/fonts/3e5667764ccfea32ce0c3d58a3a4756de890adc1/ofl/ibmplexmono/IBMPlexMono-Regular.ttf",
+          "sha256": "6a3412f058c7d8dfd9170c41e85ade48e5156ecb89356110ca57a0a27734af46"
+        },
+        "600": {
+          "weight": 600,
+          "url": "https://raw.githubusercontent.com/google/fonts/3e5667764ccfea32ce0c3d58a3a4756de890adc1/ofl/ibmplexmono/IBMPlexMono-SemiBold.ttf",
+          "sha256": "d3c38e55c78f5b0f28009fddba4834ec503278936a5986032424c9bd2d23aa46"
+        }
+      },
+      "files": {
+        "IBMPlexMono-400.ttf": {
+          "chars": 592,
+          "bytes": 91312,
+          "sha256": "d7b0d36811563fedb3cfcc35b84f2fbf4d6121dd679f7114c4507c7f2c1747eb"
+        },
+        "IBMPlexMono-600.ttf": {
+          "chars": 592,
+          "bytes": 94900,
+          "sha256": "984d91b271cdf0e6f88127aee0d7bc800c295253f94c2612a747aa0f43bc4fe9"
+        }
+      }
+    },
+    "MapleMono": {
+      "source": "https://github.com/subframe7536/maple-font/releases/download/v7.8/MapleMono-Variable.zip",
+      "sha256": "1589bc7175ebdb5a9f0d1207423164a1f9bac58f09ffc9939376394f3f0e78a1",
+      "sources": {
+        "400": {
+          "weight": 400,
+          "url": "https://github.com/subframe7536/maple-font/releases/download/v7.8/MapleMono-Variable.zip",
+          "sha256": "1589bc7175ebdb5a9f0d1207423164a1f9bac58f09ffc9939376394f3f0e78a1"
+        },
+        "600": {
+          "weight": 600,
+          "url": "https://github.com/subframe7536/maple-font/releases/download/v7.8/MapleMono-Variable.zip",
+          "sha256": "1589bc7175ebdb5a9f0d1207423164a1f9bac58f09ffc9939376394f3f0e78a1"
+        }
+      },
+      "files": {
+        "MapleMono-400.ttf": {
+          "chars": 988,
+          "bytes": 173448,
+          "sha256": "d64444610c958e3f63599135d39a10e90a4afb9b904edab96f3b7bdf35e58e74"
+        },
+        "MapleMono-600.ttf": {
+          "chars": 988,
+          "bytes": 173464,
+          "sha256": "2d696ab1b1a34e08540ea3c8a7ec822c3ec9bb4e7cfe91d40625829feb05d597"
+        }
+      }
+    },
+    "NotoSerifSC": {
+      "source": "https://raw.githubusercontent.com/google/fonts/3e5667764ccfea32ce0c3d58a3a4756de890adc1/ofl/notoserifsc/NotoSerifSC%5Bwght%5D.ttf",
+      "sha256": "050080d9255a86808f2945bffac582b31ef32bc36411ce29563b4961670c66f9",
+      "sources": {
+        "400": {
+          "weight": 400,
+          "url": "https://raw.githubusercontent.com/google/fonts/3e5667764ccfea32ce0c3d58a3a4756de890adc1/ofl/notoserifsc/NotoSerifSC%5Bwght%5D.ttf",
+          "sha256": "050080d9255a86808f2945bffac582b31ef32bc36411ce29563b4961670c66f9"
+        },
+        "700": {
+          "weight": 700,
+          "url": "https://raw.githubusercontent.com/google/fonts/3e5667764ccfea32ce0c3d58a3a4756de890adc1/ofl/notoserifsc/NotoSerifSC%5Bwght%5D.ttf",
+          "sha256": "050080d9255a86808f2945bffac582b31ef32bc36411ce29563b4961670c66f9"
+        }
+      },
+      "files": {
+        "NotoSerifSC-400.ttf": {
+          "chars": 10161,
+          "bytes": 4537860,
+          "sha256": "7e9aa298128cd91c76688bdd6b22abd68bac7e90ed96c91f8316a75d57b3b7fd"
+        },
+        "NotoSerifSC-700.ttf": {
+          "chars": 10161,
+          "bytes": 4537532,
+          "sha256": "652680d1de7fbcd327668cf55d6e62bfefcca5ff3030711060a67491ca966996"
+        }
+      }
+    }
+  },
+  "metrics": {
+    "hhea": [
+      1.16,
+      -0.288,
+      0.0
+    ],
+    "typo": [
+      0.88,
+      -0.12,
+      0.0
+    ],
+    "win": [
+      1.16,
+      0.288
+    ],
+    "useTypo": false
+  },
+  "mono": {
+    "Inconsolata": {
+      "ascent": 0.859,
+      "descent": 0.19,
+      "advance": 0.5,
+      "ligatures": false
+    },
+    "JetBrainsMono": {
+      "ascent": 1.02,
+      "descent": 0.3,
+      "advance": 0.6,
+      "ligatures": true
+    },
+    "GeistMono": {
+      "ascent": 1.005,
+      "descent": 0.295,
+      "advance": 0.6,
+      "ligatures": false
+    },
+    "FiraCode": {
+      "ascent": 0.99,
+      "descent": 0.322,
+      "advance": 0.6,
+      "ligatures": true
+    },
+    "IBMPlexMono": {
+      "ascent": 1.025,
+      "descent": 0.275,
+      "advance": 0.6,
+      "ligatures": false
+    },
+    "MapleMono": {
+      "ascent": 1.02,
+      "descent": 0.3,
+      "advance": 0.6,
+      "ligatures": true
+    }
+  }
+}

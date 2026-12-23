@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 深色的視窗底色：跟主題的 appBg、網頁版載入前的深色底色（web/index.html）一樣。 -->
+    <color name="app_background">#0E0E13</color>
+</resources>

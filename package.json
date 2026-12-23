@@ -1,0 +1,32 @@
+{
+  "name": "tap-code",
+  "license": "Apache-2.0",
+  "private": true,
+  "workspaces": [
+    "bridge",
+    "plugins/default/*"
+  ],
+  "scripts": {
+    "dev": "cd app && flutter run -d web-server --web-hostname 127.0.0.1",
+    "build": "npm run build:plugins && npm run build:bridge",
+    "build:plugins": "node scripts/build-plugins.mjs",
+    "build:bridge": "npm run build --workspace bridge",
+    "test": "vitest run --config vitest.config.ts",
+    "test:smoke": "node scripts/smoke.mjs",
+    "test:server": "node scripts/server-check.mjs",
+    "test:deploy": "bash scripts/frontend-download-check.sh && bash scripts/deploy-check.sh",
+    "test:release": "node scripts/flutter-sdk-check.mjs && node scripts/app-unregister-check.mjs && node app/tool/check-web-text-layout.mjs && node --test app/tool/frame-budget.test.mjs && node scripts/release-versioning-check.mjs && node scripts/ios-source-check.mjs && node scripts/release-check.mjs && bash scripts/release-audit-check.sh",
+    "test:public-source": "node scripts/public-source/test.mjs && node scripts/public-source/sync-and-contrib.test.mjs"
+  },
+  "devDependencies": {
+    "highlight.js": "^11.12.0",
+    "playwright": "^1.58.0",
+    "postcss": "^8.5.31",
+    "postcss-selector-parser": "^7.1.6",
+    "postcss-value-parser": "^4.2.0",
+    "prettier": "^3.9.10",
+    "ws": "^8.19.0",
+    "@xterm/xterm": "^6.0.0"
+  },
+  "type": "module"
+}

@@ -1,0 +1,8 @@
+{
+  "name": "@tap-code-plugin/lang-convert",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "lucide-react": "^0.468.0"
+  }
+}

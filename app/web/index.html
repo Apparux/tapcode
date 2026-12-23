@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-SG">
+  <head>
+    <!-- Flutter 網頁版（後端在 TAP_CODE_APP_LISTEN 給的頁面，跟 React 網頁端並行）。圖示、名稱、顏色照 web/index.html。 -->
+    <base href="$FLUTTER_BASE_HREF" />
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0e0e13" />
+    <meta name="description" content="Tap Code：在手机和电脑上继续执行机器上的原生 CLI 会话。" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Tap Code" />
+    <title>Tap Code</title>
+    <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
+    <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+    <link rel="manifest" href="manifest.json" />
+    <link rel="preload" href="flutter_bootstrap.js" as="script" />
+    <link rel="preload" href="assets/FontManifest.json" as="fetch" crossorigin="anonymous" />
+    <!-- __TAP_WEB_PRELOADS__ -->
+    <style>
+      /* 載入完成前的底色跟著系統外觀，深色使用者不會先看到一片白。 */
+      html, body {
+        margin: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        /* 外框比照 React 限制捲動鏈與瀏覽器過度捲動；Flutter 內部手勢與 iframe 照原本處理。 */
+        overscroll-behavior: none;
+        background: #ffffff;
+      }
+      @media (prefers-color-scheme: dark) { html, body { background: #0e0e13; } }
+    </style>
+  </head>
+  <body>
+    <script src="edge_gestures.js"></script>
+    <script src="flutter_bootstrap.js" async></script>
+  </body>
+</html>

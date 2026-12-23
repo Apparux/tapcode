@@ -1,0 +1,14 @@
+include: package:flutter_lints/flutter.yaml
+
+# dart format 一行 120 字（中文註解多，80 太窄）。
+formatter:
+  page_width: 120
+
+analyzer:
+  exclude:
+    - build/**
+    - ios/**
+    - macos/**
+    - web/**
+    - windows/**
+    - android/**

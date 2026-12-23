@@ -1,0 +1,110 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- 連執行內核（http、https、WebSocket）。Flutter 的範本只在 debug、profile 版加，正式版不加就連不上。 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!--
+      系統的 WebView（預覽框）有這個權限才偵測網路切換：沒有時框裡網頁的 navigator.onLine 永遠是 true、online 與 offline
+      事件不觸發，切換 Wi-Fi 與行動網路後也不會主動丟掉舊的連線。合併進來的套件裡只有 ML Kit 的回報元件（datatransport）
+      宣告它，所以在這裡明確宣告，不靠它帶進來。一般權限，安裝時自動授予。
+    -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Android 9（API 28）寫入系統相簿需舊版外部儲存權限；Android 10 起改經 MediaStore 寫入，不申請此權限。 -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+    <!-- 應用內下載並核對新版 APK 後，經 PackageInstaller 請求系統彈出安裝確認對話框（不申請靜默安裝權限）。 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <!--
+      allowBackup、dataExtractionRules：雲端備份與換機轉移都不帶 App 的資料。登入資料用 Android KeyStore 的金鑰加密
+      （flutter_secure_storage），金鑰不會跟著走，還原後的密文解不開。
+      networkSecurityConfig：允許明文 http，跟 iOS 的 NSAllowsArbitraryLoads 一樣（區域網路與 Tailscale 上的執行內核
+      多半是 http）；usesCleartextTraffic 已預告棄用，改用設定檔。
+      enableOnBackInvokedCallback：預測式返回（Flutter 用 OnBackInvokedCallback 接返回鍵）。
+    -->
+    <application
+        android:label="Tap Code"
+        android:name="${applicationName}"
+        android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:enableOnBackInvokedCallback="true"
+        tools:targetApi="tiramisu">
+        <!--
+          launchMode 是 singleTask：只有一個 App（一個 Flutter 引擎）。App 開著時從通知、瀏覽器點 tapcode:// 都交給同一個
+          Activity 的 onNewIntent；singleTop 在檔案選擇器之類的畫面蓋在上面時，會再開第二個 Activity 與引擎。代價是檔案選擇器
+          開著時從桌面圖示重開 App，蓋在上面的選擇器會被收掉，這次的選擇取消。
+          taskAffinity 留空照 Flutter 的範本，別的 App 的工作不會接到這個 Activity。
+        -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:taskAffinity=""
+            android:theme="@style/LaunchTheme"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize">
+            <!-- Flutter 畫出第一格之後換成的主題：視窗底色（鍵盤升降時露出的那一塊）。 -->
+            <meta-data
+                android:name="io.flutter.embedding.android.NormalTheme"
+                android:resource="@style/NormalTheme" />
+            <!-- tapcode:// 由 AppLinks（tap-code/links）交給 Dart；Flutter 自己的深層連結會把網址當成路由名稱。 -->
+            <meta-data
+                android:name="flutter_deeplinking_enabled"
+                android:value="false" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="tapcode" />
+            </intent-filter>
+        </activity>
+        <!-- 接收本應用 PackageInstaller.Session 提交後的系統確認與安裝結果回報，不對外匯出。 -->
+        <receiver
+            android:name=".SelfUpdateReceiver"
+            android:exported="false" />
+        <!-- Flutter 工具靠這一項產生 GeneratedPluginRegistrant.java，不要刪。 -->
+        <meta-data
+            android:name="flutterEmbedding"
+            android:value="2" />
+        <!-- Impeller Vulkan 在 Android GPU 上繪製 CFF .otf（思源黑體 NotoSansSC）字形圖集時有半字截斷問題，固定改用 Skia。 -->
+        <meta-data
+            android:name="io.flutter.embedding.android.EnableImpeller"
+            android:value="false" />
+        <!--
+          掃 QR 碼的 ML Kit（mobile_scanner）帶著 Google datatransport 的回報元件：用過掃描之後經 JobScheduler 排程，把使用量、
+          延遲與錯誤碼上傳到 Google 的 firebaselogging，App 不在前景時也可能上傳。iOS 掃描用 Apple 的 Vision，沒有這種回報。
+          - TransportBackendDiscovery 登記上傳的後端（CCT）：拿掉後 ML Kit 要回報時找不到後端，事件直接丟掉，不存也不排程。
+          - JobInfoSchedulerService、AlarmManagerSchedulerBroadcastReceiver 是排程上傳用的，一起拿掉。
+          掃描要用的 MlKitComponentDiscoveryService（掃描元件的登記）、MlKitInitProvider 不動。建置後由
+          tool/check-apk-telemetry.sh 檢查：升級 ML Kit 或 mobile_scanner 後帶回新的回報元件就失敗，照它列的補進這裡。
+        -->
+        <service
+            android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery"
+            tools:node="remove" />
+        <service
+            android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService"
+            tools:node="remove" />
+        <receiver
+            android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.AlarmManagerSchedulerBroadcastReceiver"
+            tools:node="remove" />
+    </application>
+    <queries>
+        <!-- Flutter 引擎的 ProcessTextPlugin 查詢能處理選取文字的 App（選取選單裡的「翻譯」等）。 -->
+        <intent>
+            <action android:name="android.intent.action.PROCESS_TEXT" />
+            <data android:mimeType="text/plain" />
+        </intent>
+        <!-- 朗讀（Speech.kt）：看得到系統的文字轉語音引擎，不然 TextToSpeech 建不起來。 -->
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+</manifest>

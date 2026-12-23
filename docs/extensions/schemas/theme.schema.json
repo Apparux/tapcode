@@ -1,0 +1,498 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tap-code/theme.schema.json",
+  "title": "Tap-Code 主題清單 theme.json（主題 API 第 1 版，草案）",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "name", "version", "apiVersion", "license", "variants"],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40,
+      "description": "顯示的名稱（介面用簡體中文）。"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)$",
+      "description": "語意化版本 MAJOR.MINOR.PATCH。"
+    },
+    "author": {
+      "type": "string",
+      "maxLength": 80
+    },
+    "license": {
+      "type": "string",
+      "maxLength": 40,
+      "description": "SPDX 授權代號，例如 MIT。"
+    },
+    "summary": {
+      "type": "string",
+      "maxLength": 80,
+      "description": "清單裡的一句話說明。"
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 2000
+    },
+    "homepage": {
+      "type": "string",
+      "pattern": "^https://",
+      "maxLength": 300
+    },
+    "tags": {
+      "type": "array",
+      "maxItems": 8,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 20
+      }
+    },
+    "id": {
+      "type": "string",
+      "description": "小寫英文、數字與連字號，2–40 個字，不以連字號開頭或結尾；必須和資料夾名稱一樣。",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,38}[a-z0-9]$",
+      "not": {
+        "enum": ["light", "dark", "system"]
+      }
+    },
+    "apiVersion": {
+      "const": 1
+    },
+    "source": {
+      "type": "string",
+      "pattern": "^https://",
+      "maxLength": 300,
+      "description": "參考的設計出處（主題頁顯示連結）。"
+    },
+    "variants": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "description": "至少一種：只有 light 或 dark 的主題固定那種深淺；兩種都有時每台裝置在主題商店的主題頁選用哪一套（浅色、深色或跟隨系統），沒選過用 defaultVariant。",
+      "properties": {
+        "light": {
+          "$ref": "#/$defs/variant"
+        },
+        "dark": {
+          "$ref": "#/$defs/variant"
+        }
+      }
+    },
+    "defaultVariant": {
+      "enum": ["light", "dark"],
+      "description": "兩種變體都有時，這台裝置還沒選過用哪一套；沒寫用 light。不跟系統切換（要跟系統在主題頁選「跟随系统」）。"
+    },
+    "css": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]*\\.css$",
+      "description": "第二層的掛勾樣式檔（選用，照 themes.md 的限制）。"
+    },
+    "fonts": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "$ref": "#/$defs/font"
+      }
+    },
+    "assets": {
+      "type": "array",
+      "maxItems": 16,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^assets/[a-z0-9][a-z0-9._-]*\\.(png|webp|jpg|svg)$"
+      }
+    },
+    "preview": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "主題商店小預覽的顏色（選用；沒有時從變數算）。",
+      "properties": {
+        "bg": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "surface": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "fg": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "muted": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "accent": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "bubble": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "border": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "variant": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tokens"],
+      "properties": {
+        "tokens": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "enum": [
+              "--bg",
+              "--surface",
+              "--fg",
+              "--fg-2",
+              "--muted",
+              "--muted-fg",
+              "--bubble",
+              "--bubble-fg",
+              "--bubble-link",
+              "--border",
+              "--border-strong",
+              "--ring",
+              "--brand",
+              "--brand-fill",
+              "--brand-fg",
+              "--brand-soft",
+              "--primary",
+              "--primary-fg",
+              "--success",
+              "--warning",
+              "--warning-soft",
+              "--destructive",
+              "--destructive-fill",
+              "--shadow-float",
+              "--shadow-overlay",
+              "--term-bg",
+              "--term-border",
+              "--term-fg",
+              "--term-cursor",
+              "--term-selection",
+              "--term-black",
+              "--term-red",
+              "--term-green",
+              "--term-yellow",
+              "--term-blue",
+              "--term-magenta",
+              "--term-cyan",
+              "--term-white",
+              "--term-bright-black",
+              "--term-bright-red",
+              "--term-bright-green",
+              "--term-bright-yellow",
+              "--term-bright-blue",
+              "--term-bright-magenta",
+              "--term-bright-cyan",
+              "--term-bright-white",
+              "--sans",
+              "--mono",
+              "--ease",
+              "--dur-fast",
+              "--dur",
+              "--dur-panel",
+              "--hl-keyword",
+              "--hl-string",
+              "--hl-number",
+              "--hl-comment",
+              "--hl-function",
+              "--hl-type",
+              "--hl-attr",
+              "--hl-meta",
+              "--hl-add",
+              "--hl-del",
+              "--radius-xs",
+              "--radius-sm",
+              "--radius-md",
+              "--radius-lg",
+              "--radius-xl",
+              "--radius-pill",
+              "--app-bg",
+              "--session-bg",
+              "--sidebar-bg",
+              "--sidebar-border",
+              "--panel-bg",
+              "--panel-backdrop",
+              "--card-shadow",
+              "--button-weight",
+              "--button-transform",
+              "--button-shadow",
+              "--button-hover-bg",
+              "--bubble-shadow",
+              "--composer-bg",
+              "--composer-border",
+              "--composer-shadow",
+              "--composer-ring",
+              "--code-bg",
+              "--code-fg",
+              "--code-border",
+              "--inline-code-bg",
+              "--link",
+              "--quote-pad",
+              "--selection-bg",
+              "--focus-ring",
+              "--focus-ring-width",
+              "--focus-ring-offset",
+              "--ui-letter-spacing",
+              "--heading-weight",
+              "--greeting-size",
+              "--greeting-fg",
+              "--greeting-paint"
+            ]
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 400
+          },
+          "description": "設計變數的值（名稱照 tokens.json，值的寫法照它的 type；沒寫的照官方浅色或深色）。"
+        },
+        "harness": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "跟著 CLI 換的配色：Claude Code（claude）、Codex（codex）的會話與畫面另外用這一組設計變數（蓋過上面的 tokens；終端的配色不能寫在這裡）。正在看的會話、新会话頁選的 CLI 決定整個畫面用哪一組，其他 CLI 的會話照最近看的那一個。",
+          "properties": {
+            "claude": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["tokens"],
+              "properties": {
+                "tokens": {
+                  "type": "object",
+                  "minProperties": 1,
+                  "propertyNames": {
+                    "enum": [
+                      "--bg",
+                      "--surface",
+                      "--fg",
+                      "--fg-2",
+                      "--muted",
+                      "--muted-fg",
+                      "--bubble",
+                      "--bubble-fg",
+                      "--bubble-link",
+                      "--border",
+                      "--border-strong",
+                      "--ring",
+                      "--brand",
+                      "--brand-fill",
+                      "--brand-fg",
+                      "--brand-soft",
+                      "--primary",
+                      "--primary-fg",
+                      "--success",
+                      "--warning",
+                      "--warning-soft",
+                      "--destructive",
+                      "--destructive-fill",
+                      "--shadow-float",
+                      "--shadow-overlay",
+                      "--sans",
+                      "--mono",
+                      "--ease",
+                      "--dur-fast",
+                      "--dur",
+                      "--dur-panel",
+                      "--hl-keyword",
+                      "--hl-string",
+                      "--hl-number",
+                      "--hl-comment",
+                      "--hl-function",
+                      "--hl-type",
+                      "--hl-attr",
+                      "--hl-meta",
+                      "--hl-add",
+                      "--hl-del",
+                      "--radius-xs",
+                      "--radius-sm",
+                      "--radius-md",
+                      "--radius-lg",
+                      "--radius-xl",
+                      "--radius-pill",
+                      "--app-bg",
+                      "--session-bg",
+                      "--sidebar-bg",
+                      "--sidebar-border",
+                      "--panel-bg",
+                      "--panel-backdrop",
+                      "--card-shadow",
+                      "--button-weight",
+                      "--button-transform",
+                      "--button-shadow",
+                      "--button-hover-bg",
+                      "--bubble-shadow",
+                      "--composer-bg",
+                      "--composer-border",
+                      "--composer-shadow",
+                      "--composer-ring",
+                      "--code-bg",
+                      "--code-fg",
+                      "--code-border",
+                      "--inline-code-bg",
+                      "--link",
+                      "--quote-pad",
+                      "--selection-bg",
+                      "--focus-ring",
+                      "--focus-ring-width",
+                      "--focus-ring-offset",
+                      "--ui-letter-spacing",
+                      "--heading-weight",
+                      "--greeting-size",
+                      "--greeting-fg",
+                      "--greeting-paint"
+                    ]
+                  },
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "codex": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["tokens"],
+              "properties": {
+                "tokens": {
+                  "type": "object",
+                  "minProperties": 1,
+                  "propertyNames": {
+                    "enum": [
+                      "--bg",
+                      "--surface",
+                      "--fg",
+                      "--fg-2",
+                      "--muted",
+                      "--muted-fg",
+                      "--bubble",
+                      "--bubble-fg",
+                      "--bubble-link",
+                      "--border",
+                      "--border-strong",
+                      "--ring",
+                      "--brand",
+                      "--brand-fill",
+                      "--brand-fg",
+                      "--brand-soft",
+                      "--primary",
+                      "--primary-fg",
+                      "--success",
+                      "--warning",
+                      "--warning-soft",
+                      "--destructive",
+                      "--destructive-fill",
+                      "--shadow-float",
+                      "--shadow-overlay",
+                      "--sans",
+                      "--mono",
+                      "--ease",
+                      "--dur-fast",
+                      "--dur",
+                      "--dur-panel",
+                      "--hl-keyword",
+                      "--hl-string",
+                      "--hl-number",
+                      "--hl-comment",
+                      "--hl-function",
+                      "--hl-type",
+                      "--hl-attr",
+                      "--hl-meta",
+                      "--hl-add",
+                      "--hl-del",
+                      "--radius-xs",
+                      "--radius-sm",
+                      "--radius-md",
+                      "--radius-lg",
+                      "--radius-xl",
+                      "--radius-pill",
+                      "--app-bg",
+                      "--session-bg",
+                      "--sidebar-bg",
+                      "--sidebar-border",
+                      "--panel-bg",
+                      "--panel-backdrop",
+                      "--card-shadow",
+                      "--button-weight",
+                      "--button-transform",
+                      "--button-shadow",
+                      "--button-hover-bg",
+                      "--bubble-shadow",
+                      "--composer-bg",
+                      "--composer-border",
+                      "--composer-shadow",
+                      "--composer-ring",
+                      "--code-bg",
+                      "--code-fg",
+                      "--code-border",
+                      "--inline-code-bg",
+                      "--link",
+                      "--quote-pad",
+                      "--selection-bg",
+                      "--focus-ring",
+                      "--focus-ring-width",
+                      "--focus-ring-offset",
+                      "--ui-letter-spacing",
+                      "--heading-weight",
+                      "--greeting-size",
+                      "--greeting-fg",
+                      "--greeting-paint"
+                    ]
+                  },
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "font": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["family", "src", "license"],
+      "properties": {
+        "family": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9 _-]{0,59}$"
+        },
+        "src": {
+          "type": "string",
+          "pattern": "^fonts/[A-Za-z0-9][A-Za-z0-9._-]*\\.woff2$"
+        },
+        "weight": {
+          "type": "string",
+          "pattern": "^[1-9]00( [1-9]00)?$",
+          "default": "400"
+        },
+        "style": {
+          "enum": ["normal", "italic"],
+          "default": "normal"
+        },
+        "license": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "字體的授權（例如 OFL-1.1）。"
+        }
+      }
+    }
+  }
+}

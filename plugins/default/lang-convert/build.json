@@ -1,0 +1,4 @@
+{
+  "$comment": "建置時另外複製的檔案（相對倉庫根目錄 → 相對插件資料夾），見 scripts/build-plugins.mjs。",
+  "copy": [["plugins/default/lang-convert/src/zhtw.css", "dist/lang-convert.css"]]
+}

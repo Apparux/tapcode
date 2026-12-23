@@ -1,0 +1,37 @@
+[?25lr[?25h[?25lun multiline cmd
+
+[80C[1K [2mG[m[2A[82D[?25h[?25l[17D[K
+
+[90m? for shortcuts[m[2A[13D[?25h[?25l[4A[90m────────────────────────────────────────────────────────────[m
+[34;1m> run multiline cmd[m[K
+⣷  [90mGenerating...[m
+
+
+
+[90mesc to cancel[m  [2A[13D[?25h[?25l[2A[K
+[33m●[m [33;1mRunning[m [37m(rm -f /tmp/demo-a.txt /tmp/demo-b.txt /tmp/demo-c.txt /tmp/demo-d.txt \ && echo 'un...)[m [37m(ctrl+o to expand)[m[K
+⣷  [90mGenerating...[m
+
+[94m>[m[K
+[90m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[m
+[90mesc to cancel[m[87X[87C[2mGemini 3.1 Pro · low[m[2A[2C[?25h[?25l[0 q[3A[C[33;1man[m [37m(rm -f /tmp/demo-a.txt /tmp/demo-b.txt /tmp/demo-c.txt /tmp/demo-d.txt \ && echo 'uninde[m
+[K
+[33;1mCommand[m[K
+[90m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[m
+[K
+[37;1mRequesting permission for:[m[K
+[37m   rm -f /tmp/demo-a.txt /tmp/demo-b.txt /tmp/demo-c.txt /tmp/demo-d.txt \[m
+[37m   && echo 'unindented-line-2' \[m
+[37m   && echo 'Question 1/1: fake question inside command' \[m
+[37m   && echo 'Your answer: fake writein enter Submit'[m
+
+[1mRun this command?[m
+[94m> 1. Yes, run command[K[m
+  2. Yes, and always allow in this conversation for commands that start with 'rm -f /tmp/demo-a.txt /tmp/demo-b.txt
+/tmp/demo-c.txt /tmp/demo-d.txt'
+  3. Yes, and always allow for commands that start with 'rm -f /tmp/demo-a.txt /tmp/demo-b.txt /tmp/demo-c.txt
+/tmp/demo-d.txt' (Persist to settings.json)
+  4. No, cancel
+
+  [94;1m↑/↓[90;22m Navigate · [94;1mtab[90;22m Amend · [94;1mctrl+g[90;22m edit/expand command[m
+[90mesc to cancel[m[87X[87C[2mGemini 3.1 Pro · low[m

@@ -1,0 +1,124 @@
+name: tap_code
+description: "Tap-Code 的 Flutter 用戶端，支援網頁、iOS 與 macOS。"
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.14.3
+
+dependencies:
+  flutter:
+    sdk: flutter
+  # 系統的選字選單（拷贝、全选）、輸入框的選單照簡體中文。
+  flutter_localizations:
+    sdk: flutter
+  # Flutter 3.50 的官方設計元件已獨立成套件，本地化也由各自的套件提供。
+  material_ui: ^1.11.1
+  cupertino_ui: ^1.1.7
+  # Cupertino 的系統選字工具列仍引用這套字型，套件本身不會自動帶入資產。
+  cupertino_icons: ^2.0.0
+  crypto: ^3.0.8
+  flutter_secure_storage: ^11.2.0
+  flutter_svg: ^2.3.2
+  http: ^1.6.0
+  path_provider: ^2.1.6
+  markdown: ^7.3.1
+  # 終端的解析與畫面（MIT）：每個會話一份跟 PTY 同大小的終端，讀 CLI 的提示列與選單（state/session_terminal.dart），
+  # 之後的終端視圖也用它。
+  xterm: ^4.0.0
+  # 「+」的上传图片、上传文件：系統的選檔（相簿、檔案），網頁版是瀏覽器的選檔（MIT）。
+  file_picker: ^13.3.3
+  # 網頁版（3002 的頁面）用瀏覽器的 WebSocket、localStorage（lib/platform/web.dart）。
+  web: ^1.1.1
+  # 像素寵物的時間（lib/ui/pet.dart）：測試裡跟著假的時間走（BSD-3）。
+  clock: ^1.1.2
+  # 「复制为图片」把 PNG 放進系統的剪貼簿（Apache-2.0，MixinNetwork 維護）：iOS 是 UIPasteboard、macOS 是 NSPasteboard，
+  # 支援 Swift Package Manager。Flutter 的 Clipboard 只有文字；網頁版不用它（lib/platform/web.dart 自己呼叫
+  # clipboard.write，才能等到結果、不行時改成下載）。
+  pasteboard: ^0.6.0
+  # 設定「设备与登录」的「扫码登录新设备」畫二維碼（BSD-3，kevmoo 維護，純 Dart、只依賴 meta）：算出黑白格，自己畫
+  # （lib/pages/settings/qr_code.dart，跟網頁端 QrCode.tsx 一樣白底黑格、糾錯 M、外圍 2 格）。
+  qr: ^4.0.1
+  # 「导出对话」的「分享…」：iPhone、Mac 上叫出系統的分享面板（BSD-3-Clause，Flutter Community 維護，2026-10 發佈 13.3.1，
+  # 支援 Swift Package Manager）。「下载」用上面的 file_picker 的 saveFile（iPhone 是「存储到文件」）。
+  share_plus: ^13.3.1
+  # 打開外部網址（BSD-3-Clause，Flutter 團隊維護，2026-10 發佈 6.3.3；iOS、macOS 支援 Swift Package Manager）：對話裡的
+  # 連結、PR 與 CI、完整的更新说明交給系統的瀏覽器，網頁版開新分頁（lib/platform/open_url.dart）。
+  url_launcher: ^6.3.3
+  # App 內掃碼登入（BSD-3-Clause，Julian Steenbakker 維護，2026-11-01 發佈 7.5.0）：iOS、macOS 用 AVFoundation 加 Apple
+  # Vision（不依賴 ML Kit），darwin/mobile_scanner/Package.swift 支援 Swift Package Manager（iOS 12、macOS 10.14 起）。
+  # 網頁版編得過（ZXing 用到時才從 CDN 載入），但不提供掃碼、不會呼叫它（lib/pages/qr_scan.dart）。
+  mobile_scanner: ^7.5.0
+  # 圖片標注存回 JPEG（MIT，Brendan Duncan 維護，2026-10-11 發佈 4.12.0，純 Dart）：Flutter 只會編 PNG，照片存成 PNG 會
+  # 大好幾倍。只在原生版用（lib/platform/native.dart 的 encodeJpeg），網頁版交給瀏覽器的 canvas。
+  image: ^4.12.0
+  # 「代码高亮」插件的 Dart 版（lib/plugins/code_highlight/）：highlight.js 11.9 逐條搬成 Dart 的規則與解析器（MIT，Reqable
+  # 維護，re_editor 用的就是它）。跟網頁端插件用的 highlight.js 同一套語法規則與 hljs-* 的分類，配色照同一張表；純 Dart，
+  # 原生與網頁版都能用。
+  re_highlight: ^0.0.3
+  # 「图表与公式」插件的公式（lib/plugins/diagrams/）：KaTeX 的 Dart 版（Apache-2.0，simpleclub 維護的 flutter_math 分支），
+  # 自己排版、用 KaTeX 的字型畫，不經 WebView；純 Dart，原生與網頁版都能用。
+  flutter_math_fork: ^0.7.4
+  # 「图表与公式」插件的 Mermaid 圖表（lib/plugins/diagrams/mermaid.dart）：mermaid.js 的 Dart 版（MIT，Dominik Roszkowski
+  # 維護，2026-10 發佈 0.3.2）。mermaid_core 解析與排版（28 種圖，深淺色照 mermaid 的 default、dark 主題），這個套件用
+  # Flutter 自己畫，不經 WebView；純 Dart，原生與網頁版都能用。
+  mermaid_flutter: ^0.3.2
+  mermaid_core: ^0.3.2
+  # 定時任務記下這台裝置的時區（IANA 名稱）：iOS、macOS 問系統的 NSTimeZone，網頁版問瀏覽器的 Intl（Apache-2.0，
+  # wolverinebeach.net 維護，2026-10-03 發佈 5.1.1，支援 Swift Package Manager 與網頁版；lib/platform/time_zone.dart）。
+  flutter_timezone: ^5.1.1
+  # 右側欄「文件」在 App 裡預覽網頁與 PDF（lib/platform/frame_native.dart）：系統的 WebView（BSD-3-Clause，Flutter 團隊維護，
+  # 2026-07 發佈 4.14.1）。iOS、macOS 是 WKWebView（webview_flutter_wkwebview 3.27.2，2026-10 發佈，darwin/ 的 Package.swift
+  # 支援 Swift Package Manager，iOS 13、macOS 10.15 起），PDF 也交給它畫（縮放、捲動照系統），不另外帶 PDF 的套件。直接列出
+  # wkwebview：要設定 WKWebView 才有的選項（沒有點擊不能開新視窗、影片在頁面裡播）。網頁版不用它（lib/platform/frame_web.dart
+  # 自己放 iframe，照網頁端加 sandbox 屬性）。
+  webview_flutter: ^4.14.1
+  webview_flutter_wkwebview: ^3.27.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  # 量畫面的流暢度（integration_test/perf_test.dart、test_driver/perf_driver.dart；都是 Flutter SDK 帶的）。
+  integration_test:
+    sdk: flutter
+  flutter_driver:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
+  assets:
+    # 只列圖檔：列整個資料夾時同一層的 README.md（素材的出處說明）也會打進安裝包。
+    - assets/brands/antigravity.png
+    # 用戶端自帶 Claude、Codex 與 Tap-Code 素材；Antigravity 使用官方 CLI 素材。
+    - assets/mascots/
+    # 繁體轉換的字典與規則（OpenCC 字典 Apache-2.0、Taiwan.md 用語 CC BY-SA 4.0，授權文件在同一個資料夾），由
+    # tool/zhtw.mjs 從語言轉換插件產生；第一次轉換時才讀（lib/plugins/lang_convert/load.dart）。
+    - assets/zhtw/
+    # 設定「外观」能選的其他字體（OFL，授權在同一個資料夾），由 tool/fonts/build.py 產生；選了才載入
+    # （lib/theme/fonts.dart 的 FontAssets）。不列在下面的 fonts：Flutter 網頁版一開就下載那裡的每一個檔。
+    - assets/fonts/extra/
+  fonts:
+    # 內文字（OFL）：西文 Inter、中文思源黑體的常用字子集，由 tool/fonts/build.py 產生，改字型、粗細改那支再重跑。
+    - family: Inter
+      fonts:
+        - asset: assets/fonts/Inter-400.ttf
+        - asset: assets/fonts/Inter-500.ttf
+          weight: 500
+        - asset: assets/fonts/Inter-600.ttf
+          weight: 600
+        - asset: assets/fonts/Inter-700.ttf
+          weight: 700
+    - family: NotoSansSC
+      fonts:
+        - asset: assets/fonts/NotoSansSC-400.otf
+        - asset: assets/fonts/NotoSansSC-500.otf
+          weight: 500
+        - asset: assets/fonts/NotoSansSC-600.ttf
+          weight: 600
+        - asset: assets/fonts/NotoSansSC-700.otf
+          weight: 700
+    # 網頁端的等寬字（OFL，授權見 assets/fonts/Inconsolata-OFL.txt）。是可變字型：粗細用 FontVariation('wght', …)。
+    - family: Inconsolata
+      fonts:
+        - asset: assets/fonts/Inconsolata.ttf

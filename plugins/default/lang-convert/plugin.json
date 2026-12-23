@@ -1,0 +1,47 @@
+{
+  "id": "lang-convert",
+  "name": "语言转换",
+  "version": "2.0.0",
+  "apiVersion": 2,
+  "author": "Tap-Code",
+  "license": "MIT",
+  "icon": "languages",
+  "tags": [
+    "输入",
+    "中文"
+  ],
+  "summary": "在输入卡把文字转成另一种中文写法，发送前自动转换、同步预览",
+  "description": "简体、繁体（台湾用语、香港、OpenCC 标准）与日文新字体之间互相转换，源语言和目标语言都可以选。简体转台湾用语时还能选日常或正式写法、在预览里点选换写法，并维护个人词库。",
+  "entry": "dist/main.js",
+  "permissions": [
+    "composer.read",
+    "composer.write",
+    "composer.watch",
+    "storage"
+  ],
+  "contributes": {
+    "composerActions": [
+      {
+        "id": "convert",
+        "title": "转换"
+      }
+    ],
+    "draftTransforms": [
+      {
+        "id": "convert",
+        "title": "发送前转换"
+      }
+    ],
+    "draftPreviews": [
+      {
+        "id": "preview",
+        "title": "同步预览"
+      }
+    ],
+    "settingsPage": {
+      "title": "语言转换"
+    }
+  },
+  "preinstalled": true,
+  "defaultEnabled": false
+}

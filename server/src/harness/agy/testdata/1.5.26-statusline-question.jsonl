@@ -1,0 +1,8 @@
+{"rel_ms": 0, "product": "antigravity", "conversation_id": "", "agent_state": "authenticating"}
+{"rel_ms": 10, "product": "antigravity", "conversation_id": "", "agent_state": "authenticating"}
+{"rel_ms": 318, "product": "antigravity", "conversation_id": "", "agent_state": "authenticating"}
+{"rel_ms": 1147, "product": "antigravity", "conversation_id": "", "agent_state": "authenticating"}
+{"rel_ms": 1398, "product": "antigravity", "conversation_id": "66666666-7777-8888-9999-aaaaaaaaaaaa", "agent_state": "tool_use", "model": {"id": "Gemini 4 Neon (Medium)", "display_name": "Gemini 4 Neon (Medium)", "effort": "medium"}}
+{"rel_ms": 7861, "product": "antigravity", "conversation_id": "66666666-7777-8888-9999-aaaaaaaaaaaa", "agent_state": "working", "model": {"id": "Gemini 4 Neon (Medium)", "display_name": "Gemini 4 Neon (Medium)", "effort": "medium"}}
+{"rel_ms": 8032, "product": "antigravity", "conversation_id": "66666666-7777-8888-9999-aaaaaaaaaaaa", "agent_state": "idle", "model": {"id": "Gemini 4 Neon (Medium)", "display_name": "Gemini 4 Neon (Medium)", "effort": "medium"}}
+{"rel_ms": 10464, "product": "antigravity", "conversation_id": "66666666-7777-8888-9999-aaaaaaaaaaaa", "agent_state": "idle", "model": {"id": "Gemini 4 Neon (Medium)", "display_name": "Gemini 4 Neon (Medium)", "effort": "medium"}}

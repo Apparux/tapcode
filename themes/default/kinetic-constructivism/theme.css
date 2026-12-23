@@ -1,0 +1,331 @@
+/*
+ * 构成（Kinetic Constructivism）：第二層的掛勾樣式。顏色、圓角、陰影、焦點框、選取色、按鈕滑過的底、
+ * 側欄與輸入卡的線色都在 theme.json 的設計變數；這裡只放變數做不到的（docs/extensions/themes.md 的
+ * T-20 到 T-25）。還做不到的寫在 REQUEST.md。
+ *
+ * 深淺兩套（在主題頁選，沒選過用浅色）。只用設計變數、不分深淺的規則兩套共用；寫死顏色的規則開頭接上
+ * [data-scheme='light'] 或 [data-scheme='dark']，一條浅色、一條深色，排在一起。
+ * - 浅色：紙 #efe9dc、墨 #17130e、構成紅 #e0231b、群青藍 #1c4a87、金黃 #f4b301。
+ * - 深色（海報反過來印）：墨底 #171513、紙色的字與框 #efe9dc、構成紅 #ef4a3e（危險的字與框 #ff5f52）、
+ *   群青藍 #6f9ae6、金黃 #f4b301。
+ */
+
+/* ---------- 形：圓角變數管不到 50% 的圓，這幾顆圓鈕另外改成方的（狀態小圓點照舊是圓的） ---------- */
+:root[data-theme='kinetic-constructivism'] [data-part='send-button'],
+:root[data-theme='kinetic-constructivism'] [data-part='jump-button'],
+:root[data-theme='kinetic-constructivism'] [data-part='float-button'] {
+  border-radius: 0;
+}
+
+/* ---------- 焦點：構成紅的那一圈在變數裡。面板、對話框、選單這類容器拿到焦點時照核心原本的淡藍框，
+   不然整塊被紅框住，像出錯 ---------- */
+:root[data-theme='kinetic-constructivism'][data-scheme='light'] [data-part='panel']:focus-visible,
+:root[data-theme='kinetic-constructivism'][data-scheme='light'] [data-part='sheet']:focus-visible,
+:root[data-theme='kinetic-constructivism'][data-scheme='light'] [data-part='menu']:focus-visible,
+:root[data-theme='kinetic-constructivism'][data-scheme='light']
+  [data-part='popover']:focus-visible {
+  outline: 2px solid rgb(28 74 135 / 0.55);
+  outline-offset: 2px;
+}
+:root[data-theme='kinetic-constructivism'][data-scheme='dark'] [data-part='panel']:focus-visible,
+:root[data-theme='kinetic-constructivism'][data-scheme='dark'] [data-part='sheet']:focus-visible,
+:root[data-theme='kinetic-constructivism'][data-scheme='dark'] [data-part='menu']:focus-visible,
+:root[data-theme='kinetic-constructivism'][data-scheme='dark'] [data-part='popover']:focus-visible {
+  outline: 2px solid rgb(111 154 230 / 0.6);
+  outline-offset: 2px;
+}
+
+/* ---------- 選取：浅色是金黃底（變數），程式碼區塊是墨底淺字，選到的字改成墨色才看得清楚。
+   深色是半透明的金黃（疊在墨底上是暗金），紙色的字與程式碼的字照原色就看得清楚，不用改 ---------- */
+:root[data-theme='kinetic-constructivism'][data-scheme='light'] [data-part='code-block']::selection,
+:root[data-theme='kinetic-constructivism'][data-scheme='light']
+  [data-part='markdown']
+  pre
+  code::selection {
+  color: #17130e;
+}
+
+/* ---------- 字：標籤用 Space Mono 大寫加字距；時間與數字用 Space Mono ---------- */
+/* 中文照樣用系統的中文字型（字體清單在等寬字型後面接上中文字型）。 */
+:root[data-theme='kinetic-constructivism'] [data-part='nav-label'],
+:root[data-theme='kinetic-constructivism'] [data-part='settings-title'] {
+  color: var(--fg);
+  font-family:
+    'Space Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Monaco, 'Cascadia Mono', Consolas,
+    'Liberation Mono', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC',
+    'Noto Sans CJK SC', monospace;
+  font-weight: 700;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+}
+/* 小標籤（回合選單的編號與說明、模型名稱）、輸入卡的選項、浮在畫面上的鈕（「读取更早的内容」、
+   看圖的縮放倍率）：大寫加字距。分大小寫的膠囊（Git 分支、路徑）是另一個掛勾，不轉。 */
+:root[data-theme='kinetic-constructivism'] [data-part='label'],
+:root[data-theme='kinetic-constructivism'] [data-part='chip'],
+:root[data-theme='kinetic-constructivism'] [data-part='float-button'] {
+  font-family:
+    'Space Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Monaco, 'Cascadia Mono', Consolas,
+    'Liberation Mono', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC',
+    'Noto Sans CJK SC', monospace;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+}
+/* 時間、時刻與數量：「1m 23s」轉大寫會跟「1M」看混，不轉。小標籤裡有資料夾的數量。 */
+:root[data-theme='kinetic-constructivism'] [data-part='time'],
+:root[data-theme='kinetic-constructivism'] [data-part='turn-meta'],
+:root[data-theme='kinetic-constructivism'] [data-part='badge'] {
+  font-family:
+    'Space Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Monaco, 'Cascadia Mono', Consolas,
+    'Liberation Mono', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC',
+    'Noto Sans CJK SC', monospace;
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+}
+/* 標題用 Archivo（只有拉丁字母；中文照樣是系統字型）。 */
+:root[data-theme='kinetic-constructivism'] [data-part='topbar-title'] {
+  font-family:
+    'Archivo',
+    -apple-system,
+    BlinkMacSystemFont,
+    'SF Pro Text',
+    'Segoe UI',
+    'PingFang SC',
+    'Hiragino Sans GB',
+    'Microsoft YaHei',
+    'Noto Sans SC',
+    'Noto Sans CJK SC',
+    system-ui,
+    sans-serif;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+:root[data-theme='kinetic-constructivism'] [data-part='sidebar-head'] {
+  font-family:
+    'Archivo',
+    -apple-system,
+    BlinkMacSystemFont,
+    'SF Pro Text',
+    'Segoe UI',
+    'PingFang SC',
+    'Hiragino Sans GB',
+    'Microsoft YaHei',
+    'Noto Sans SC',
+    'Noto Sans CJK SC',
+    system-ui,
+    sans-serif;
+}
+
+/* ---------- 骨架：側欄、右側欄、標籤列、頂欄用 2px 的線分開（浅色墨線、深色紙線；側欄的線色是
+   --sidebar-border） ---------- */
+:root[data-theme='kinetic-constructivism'] [data-part='sidebar'] {
+  border-right-width: 2px;
+}
+:root[data-theme='kinetic-constructivism'] [data-part='panel'] {
+  border-width: 2px;
+}
+:root[data-theme='kinetic-constructivism'][data-scheme='light'] [data-part='tabbar'] {
+  box-shadow: inset 0 -2px 0 #17130e;
+}
+:root[data-theme='kinetic-constructivism'][data-scheme='dark'] [data-part='tabbar'] {
+  box-shadow: inset 0 -2px 0 #efe9dc;
+}
+:root[data-theme='kinetic-constructivism'][data-scheme='light'] [data-part='topbar'] {
+  border-bottom: 2px solid #17130e;
+}
+:root[data-theme='kinetic-constructivism'][data-scheme='dark'] [data-part='topbar'] {
+  border-bottom: 2px solid #efe9dc;
+}
+/* 作用中的標籤：像一張剪下來的紙片。浅色紙底、2px 墨框；深色墨底、2px 紙框。 */
+:root[data-theme='kinetic-constructivism'][data-scheme='light'] [data-part='tab-indicator'] {
+  background: #efe9dc;
+  box-shadow: 0 0 0 2px #17130e;
+}
+:root[data-theme='kinetic-constructivism'][data-scheme='dark'] [data-part='tab-indicator'] {
+  background: #171513;
+  box-shadow: 0 0 0 2px #efe9dc;
+}
+/* 正在看的會話：同樣是紙片（原本是墨底紙字，列裡的時間與狀態換不了顏色，放在墨底上太淡，見 REQUEST.md）。
+   深色反過來：墨底、2px 紙框。 */
+:root[data-theme='kinetic-constructivism'][data-scheme='light']
+  [data-part='sidebar-row'][data-state~='active'] {
+  background: #efe9dc;
+  box-shadow: inset 0 0 0 2px #17130e;
+}
+:root[data-theme='kinetic-constructivism'][data-scheme='dark']
+  [data-part='sidebar-row'][data-state~='active'] {
+  background: #171513;
+  box-shadow: inset 0 0 0 2px #efe9dc;
+}
+
+/* ---------- 按鈕：2px 框；滑過填滿框的顏色（底是 --button-hover-bg），字換成底色。
+   浅色墨框、滑過墨底紙字；深色紙框、滑過紙底墨字 ---------- */
+:root[data-theme='kinetic-constructivism'] [data-part='button'] {
+  letter-spacing: 0.04em;
+  transition:
+    background-color 300ms var(--ease),
+    color 300ms var(--ease);
+}
+:root[data-theme='kinetic-constructivism'][data-scheme='light'] [data-part='button'] {
+  border: 2px solid #17130e;
+}
+:root[data-theme='kinetic-constructivism'][data-scheme='dark'] [data-part='button'] {
+  border: 2px solid #efe9dc;
+}
+:root[data-theme='kinetic-constructivism'][data-scheme='light']
+  [data-part='button']:not([data-variant='danger'], [data-variant='danger-fill']):hover:not(
+    :disabled
+  ) {
+  color: #efe9dc;
+}
+:root[data-theme='kinetic-constructivism'][data-scheme='dark']
+  [data-part='button']:not([data-variant='danger'], [data-variant='danger-fill']):hover:not(
+    :disabled
+  ) {
+  color: #171513;
+}
+:root[data-theme='kinetic-constructivism'][data-scheme='light']
+  [data-part='button'][data-variant='primary']:hover:not(:disabled) {
+  background: #17130e;
+}
+:root[data-theme='kinetic-constructivism'][data-scheme='dark']
+  [data-part='button'][data-variant='primary']:hover:not(:disabled) {
+  background: #efe9dc;
+}
+/* 安靜的危險按鈕：紅框，滑過是紅底，不畫成跟一般按鈕一樣的墨色或紙色（S-25）。浅色紅底白字；
+   深色的紅比較亮，白字不夠清楚，用墨字（6.1:1）。紅底的危險按鈕照核心。 */
+:root[data-theme='kinetic-constructivism'][data-scheme='light']
+  [data-part='button'][data-variant='danger'] {
+  border-color: #e0231b;
+}
+:root[data-theme='kinetic-constructivism'][data-scheme='dark']
+  [data-part='button'][data-variant='danger'] {
+  border-color: #ff5f52;
+}
+:root[data-theme='kinetic-constructivism'][data-scheme='light']
+  [data-part='button'][data-variant='danger']:hover:not(:disabled) {
+  background: #e0231b;
+  color: #ffffff;
+}
+:root[data-theme='kinetic-constructivism'][data-scheme='dark']
+  [data-part='button'][data-variant='danger']:hover:not(:disabled) {
+  background: #ff5f52;
+  color: #171513;
+}
+:root[data-theme='kinetic-constructivism'][data-scheme='light']
+  [data-part='icon-button']:hover:not(:disabled) {
+  background: rgb(23 19 14 / 0.1);
+}
+:root[data-theme='kinetic-constructivism'][data-scheme='dark']
+  [data-part='icon-button']:hover:not(:disabled) {
+  background: rgb(239 233 220 / 0.12);
+}
+/* 送出鍵與開關：裡面一圈 2px 的框（浅色墨、深色紙；開關打開是構成紅）。 */
+:root[data-theme='kinetic-constructivism'][data-scheme='light']
+  [data-part='send-button']:not(:disabled),
+:root[data-theme='kinetic-constructivism'][data-scheme='light'] [data-part='switch'] {
+  box-shadow: inset 0 0 0 2px #17130e;
+}
+:root[data-theme='kinetic-constructivism'][data-scheme='dark']
+  [data-part='send-button']:not(:disabled),
+:root[data-theme='kinetic-constructivism'][data-scheme='dark'] [data-part='switch'] {
+  box-shadow: inset 0 0 0 2px #efe9dc;
+}
+
+/* ---------- 輸入卡：2px 框（線色是 --composer-border）；打字的時候左邊一條構成紅，不是整圈的光圈 ---------- */
+:root[data-theme='kinetic-constructivism'] [data-part='composer'] {
+  border-width: 2px;
+}
+:root[data-theme='kinetic-constructivism'] [data-part='composer'][data-state~='focused'] {
+  border-color: var(--composer-border);
+}
+:root[data-theme='kinetic-constructivism'][data-scheme='light']
+  [data-part='composer'][data-state~='focused'] {
+  box-shadow: inset 6px 0 0 #e0231b;
+}
+:root[data-theme='kinetic-constructivism'][data-scheme='dark']
+  [data-part='composer'][data-state~='focused'] {
+  box-shadow: inset 6px 0 0 #ef4a3e;
+}
+
+/* ---------- 對話 ---------- */
+:root[data-theme='kinetic-constructivism'] [data-part='markdown'] a {
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+}
+:root[data-theme='kinetic-constructivism'][data-scheme='light'] [data-part='markdown'] blockquote {
+  border-left: 4px solid #e0231b;
+}
+:root[data-theme='kinetic-constructivism'][data-scheme='dark'] [data-part='markdown'] blockquote {
+  border-left: 4px solid #ef4a3e;
+}
+/* 「回到最新」：實心的方塊，浅色墨底紙字、深色紙底墨字。 */
+:root[data-theme='kinetic-constructivism'] [data-part='jump-button'] {
+  box-shadow: none;
+}
+:root[data-theme='kinetic-constructivism'][data-scheme='light'] [data-part='jump-button'] {
+  background: #17130e;
+  color: #efe9dc;
+}
+:root[data-theme='kinetic-constructivism'][data-scheme='dark'] [data-part='jump-button'] {
+  background: #efe9dc;
+  color: #171513;
+}
+/* 工作中膠囊：底色的方塊加 2px 框（浅色紙底墨框、深色墨底紙框）。原本是墨底紙字，裡面的用時換不了顏色，
+   放在墨底上太淡，見 REQUEST.md。 */
+:root[data-theme='kinetic-constructivism'] [data-part='live-capsule'] {
+  box-shadow: none;
+}
+:root[data-theme='kinetic-constructivism'][data-scheme='light'] [data-part='live-capsule'] {
+  border: 2px solid #17130e;
+  background: #efe9dc;
+}
+:root[data-theme='kinetic-constructivism'][data-scheme='dark'] [data-part='live-capsule'] {
+  border: 2px solid #efe9dc;
+  background: #171513;
+}
+
+/* ---------- 新会话頁：問候語用 Archivo 粗體，底下一條構成紅 ---------- */
+/* 原本是 ::after 畫的一條斜切短紅條，掛勾做不到，改成同色、同粗細的底線（見 REQUEST.md）。 */
+:root[data-theme='kinetic-constructivism'] [data-part='greeting'] {
+  font-family:
+    'Archivo',
+    -apple-system,
+    BlinkMacSystemFont,
+    'SF Pro Text',
+    'Segoe UI',
+    'PingFang SC',
+    'Hiragino Sans GB',
+    'Microsoft YaHei',
+    'Noto Sans SC',
+    'Noto Sans CJK SC',
+    system-ui,
+    sans-serif;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+  text-decoration-line: underline;
+  text-decoration-thickness: 0.28em;
+  text-underline-offset: 0.32em;
+}
+:root[data-theme='kinetic-constructivism'][data-scheme='light'] [data-part='greeting'] {
+  text-decoration-color: #e0231b;
+}
+:root[data-theme='kinetic-constructivism'][data-scheme='dark'] [data-part='greeting'] {
+  text-decoration-color: #ef4a3e;
+}
+
+/* 分段選擇（新会话、匯出與設定頁）：選中的那一段反白（浅色墨底紙字、深色紙底墨字）。 */
+:root[data-theme='kinetic-constructivism'] [data-part='segment'][data-state~='selected'] {
+  box-shadow: none;
+}
+:root[data-theme='kinetic-constructivism'][data-scheme='light']
+  [data-part='segment'][data-state~='selected'] {
+  background: #17130e;
+  color: #efe9dc;
+}
+:root[data-theme='kinetic-constructivism'][data-scheme='dark']
+  [data-part='segment'][data-state~='selected'] {
+  background: #efe9dc;
+  color: #171513;
+}

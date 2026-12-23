@@ -1,0 +1,3 @@
+# 第三方原檔（OpenCC 字典與型別），與上游逐位元相同，不重新排版。
+plugins/default/lang-convert/src/zhtw/opencc/
+plugins/default/lang-convert/data/opencc/

@@ -1,0 +1,23 @@
+// Application-level settings for the Runner target.
+//
+// This may be replaced with something auto-generated from metadata (e.g., pubspec.yaml) in the
+// future. If not, the values below would default to using the project name when this becomes a
+// 'flutter create' template.
+
+// App 的名稱：.app 的檔名與 Info.plist 的 CFBundleName、CFBundleDisplayName，Finder、启动台、聚焦搜索、程序坞、視窗標題與選單列的
+// App 選單都照它。跟舊托管服務的 Tap-Code.app（帶連字號）分開，統一使用不含連字號與中文的「Tap Code」。
+// 檔名有空白：腳本裡的路徑一律加引號（build-macos.sh 照這一行找 App）。
+PRODUCT_NAME = Tap Code
+
+// 執行檔與 Swift 模組不照 PRODUCT_NAME 推（預設會是「Tap-Code 客户端」與「Tap_Code_客户端」）：程序名稱只留 16 個位元組，
+// 中文會在 ps、top 裡切成亂碼；也不再跟托管服務的 App 同名（它的執行檔是 Tap-Code，macos/check-app.sh 用
+// `pkill -x Tap-Code` 結束它，以前連用戶端一起結束）。模組名稱照改名之前的。
+EXECUTABLE_NAME = Tap-Code-Client
+PRODUCT_MODULE_NAME = Tap_Code
+
+// The application's bundle identifier
+// 改名時不動：記住的伺服器、偏好與舊沙盒的移轉都照這個 ID，換了就像新裝的。
+PRODUCT_BUNDLE_IDENTIFIER = com.tap-code.client
+
+// The copyright displayed in application information
+PRODUCT_COPYRIGHT = Copyright © 2026 com.tap-code. All rights reserved.

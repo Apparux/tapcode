@@ -1,0 +1,113 @@
+{
+  "_说明": "统筹收到的一则消息是不是用户自己打的（统筹页「对话」分页那一种）。后端 server/src/transcript.rs 的 leader_own_prompt 与页面 app/lib/logic/team_session.dart 的 leaderPrompt、leaderTabOf 用同一份案例测试。",
+  "cases": [
+    {
+      "own": true,
+      "text": "请拆分任务"
+    },
+    {
+      "own": true,
+      "text": "【Tap-Code 团队说明】你是团队「文档组」的统筹，负责拆分用户的需求。\n以下是用户的消息：\n请拆分任务"
+    },
+    {
+      "own": true,
+      "text": "【Tap-Code 团队说明】说明 以下是用户的消息： 请继续"
+    },
+    {
+      "own": true,
+      "text": "【Tap-Code 团队说明】说明\n以下是用户的消息：\n【Tap-Code 团队通知】这是用户自己贴的通知原文"
+    },
+    {
+      "own": true,
+      "text": " 【Tap-Code 团队通知】前面有空白，不是接上的开头"
+    },
+    {
+      "own": true,
+      "text": "[验证结果]没有空白，不是旧的验证结果"
+    },
+    {
+      "own": true,
+      "text": "/compact"
+    },
+    {
+      "own": false,
+      "text": "【Tap-Code 团队说明】你是团队「文档组」的统筹。\n以下是用户的消息："
+    },
+    {
+      "own": false,
+      "text": "【Tap-Code 团队通知】成员有新的进展（由 Tap-Code 自动发送，不是用户的消息）：\n1. 「后端开发」完成了 T01 的一轮工作"
+    },
+    {
+      "own": false,
+      "text": "【Tap-Code 团队看守】T03 已 15 分钟无进展"
+    },
+    {
+      "own": false,
+      "text": "【Tap-Code 验证结果】后端测试 · 通过 · 用时 4 分钟"
+    },
+    {
+      "own": false,
+      "text": "【Tap-Code 团队说明】说明\n以下是用户的消息：\n【Tap-Code 验证结果】后端测试 · 失败 · 用时 2 分钟"
+    },
+    {
+      "own": false,
+      "text": "[验证结果] 后端测试 · 通过 · 用时 3 分钟\n日志：/var/lib/tap-code/verify/1.log"
+    },
+    {
+      "own": false,
+      "text": "[验证结果] Flutter 整套测试 · 已中断"
+    },
+    {
+      "own": false,
+      "text": "【角色说明】负责拆分需求"
+    },
+    {
+      "own": false,
+      "text": "【角色说明已更新】角色说明已清除。"
+    },
+    {
+      "own": false,
+      "text": "【Tap-Code 角色说明已更新】\n负责后端"
+    },
+    {
+      "own": false,
+      "text": "【Tap-Code 附加内容（续）】\n以下是本次的消息："
+    },
+    {
+      "own": true,
+      "text": "【Tap-Code 团队通知】成员有新的进展（由 Tap-Code 自动发送，不是用户的消息）：\n1. 进展\n\n以下是用户的消息：\n请继续"
+    },
+    {
+      "own": true,
+      "text": "【Tap-Code 角色说明】\n负责拆分\n\n以下是用户的消息：\n请继续"
+    },
+    {
+      "own": true,
+      "text": "【角色说明】负责拆分\n以下是用户的消息：\n请继续"
+    },
+    {
+      "own": true,
+      "text": "【Tap-Code 团队说明】说明\r\n以下是用户的消息：\r\n请继续"
+    },
+    {
+      "own": false,
+      "text": "【Tap-Code 团队通知】用户请求评价成员（请求 ID：req）。\n（续）\n请为下列成员打分"
+    },
+    {
+      "own": false,
+      "text": "【Tap-Code 团队说明】说明\n以下是用户的消息：\n[验证结果] 后端测试 · 通过"
+    },
+    {
+      "own": false,
+      "text": "[验证结果] 后端测试 · 通过 · 用时 3 分钟\r\n日志：/var/lib/tap-code/verify/1.log"
+    },
+    {
+      "own": false,
+      "text": "[验证结果] 后端测试 · 失败\r\n"
+    },
+    {
+      "own": false,
+      "text": "【Tap-Code 团队通知】成员有新的进展\r\n1. 进展"
+    }
+  ]
+}

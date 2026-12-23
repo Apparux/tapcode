@@ -1,0 +1,505 @@
+{
+ "folder": "themes",
+ "path": "/srv/tap-code/themes",
+ "apiVersion": 1,
+ "themes": [
+  {
+   "id": "apple-style",
+   "group": "default",
+   "manifest": {
+    "id": "apple-style",
+    "name": "Apple 风格",
+    "version": "2.1.0",
+    "apiVersion": 1,
+    "author": "Tap-Code",
+    "summary": "深浅两套，在主题页切换（默认浅色）：白底或 Apple 的近黑底与 Apple 蓝；胶囊按钮、大圆角与很轻的阴影，你的消息是蓝色气泡",
+    "description": "参考 Apple 风格。深浅两套，在主题页选用哪一套（默认浅色，也可以跟随系统）。浅色是白底、#f5f5f7 的灰色侧栏、近黑的字；深色照 Apple 自己的深色模式：#1d1d1f 的底、更深一点的 #161617 侧栏、#f5f5f7 的字、#a1a1a6 的次要文字，链接是深色用的亮蓝 #2997ff，代码块是纯黑的底。两套都是 Apple 蓝当唯一的强调色；你的消息是 iMessage 那样的蓝色气泡，按钮是胶囊形，气泡与输入卡是 18px 圆角，用很轻的阴影分层（深色再加一圈淡白的细线），不用粗边框，没有渐层；开关是 iOS 的绿色（深色用 iOS 深色的绿）；字体是系统的 SF，标题 600、字距收一点。原稿有几种搭配对比不够（蓝字放在灰底、次要文字放在灰底、红绿当字太淡），这里文字用的颜色都换成 Apple 自己较深的版本；深色里 iOS 的 #0a84ff 配白字只有 3.6:1，按钮、发送键与气泡照用 #0071e3（白字 4.7:1）。文字都过 WCAG AA。终端照旧是深色窗口。",
+    "source": "https://www.stylekit.top/zh/styles/apple-style",
+    "tags": [
+     "主题",
+     "浅色",
+     "深色"
+    ],
+    "defaultVariant": "light",
+    "variants": {
+     "dark": {
+      "tokens": {
+       "--bg": "#1d1d1f",
+       "--border": "#38383a",
+       "--brand": "#2997ff",
+       "--brand-fill": "#0071e3",
+       "--bubble": "#0071e3",
+       "--fg": "#f5f5f7",
+       "--muted-fg": "#a1a1a6",
+       "--surface": "#161617"
+      }
+     },
+     "light": {
+      "tokens": {
+       "--border": "#e3e3e8",
+       "--brand": "#0066cc",
+       "--brand-fill": "#0071e3",
+       "--bubble": "#0071e3",
+       "--fg": "#1d1d1f",
+       "--muted-fg": "#6e6e73",
+       "--surface": "#f5f5f7"
+      }
+     }
+    },
+    "preview": {
+     "accent": "#0071e3",
+     "bg": "#ffffff",
+     "border": "#e3e3e8",
+     "bubble": "#0071e3",
+     "fg": "#1d1d1f",
+     "muted": "#6e6e73",
+     "surface": "#f5f5f7"
+    }
+   },
+   "installed": false,
+   "enabled": true,
+   "problems": [],
+   "hash": "31b0924d5e834764"
+  },
+  {
+   "id": "claude",
+   "group": "default",
+   "manifest": {
+    "id": "claude",
+    "name": "Claude",
+    "version": "1.0.0",
+    "apiVersion": 1,
+    "author": "mundizzle（Tap-Code 移植）",
+    "summary": "Anthropic 的品牌色：暖白纸底或近黑底、橘色强调；终端也换成同一组颜色（可以关掉）",
+    "description": "移植自 mundizzle/claude-theme（MIT），照 Anthropic 的品牌色。浅色：暖白纸底（#faf9f5）、近黑的字（#141413）、浅灰的分隔线（#e8e6dc），菜单与输入卡是白色。深色：近黑底（#141413）、面板与输入卡 #262624。强调色是品牌橘，链接是品牌蓝，代码上色用品牌的橘、绿、琥珀、青绿与淡紫。原作有几种颜色在浅色底上对比不够（橘色当字 2.96:1、蓝色链接 2.78:1、白字放在橘色按钮上 3.12:1、代码上色大多不到 3:1），这里换成同色相、深一点的版本：按钮与强调的橘色是 #b25435（白字 4.99:1），链接 #406f9e，浅色的代码上色都在 4.5:1 以上；成功色往绿偏一点（原作的绿偏黄，看起来不像「成功」）。终端也换成原作给 Ghostty 的那两组颜色，浅色的终端是暖白底；在这一页的「终端配色」可以关掉，关掉时终端照旧是原生的深色，代码块不受影响。",
+    "source": "https://github.com/mundizzle/claude-theme",
+    "tags": [
+     "主题",
+     "浅色",
+     "深色",
+     "终端配色"
+    ],
+    "defaultVariant": "light",
+    "variants": {
+     "dark": {
+      "tokens": {
+       "--bg": "#141413",
+       "--border": "#30302e",
+       "--brand": "#d97757",
+       "--brand-fill": "#b25435",
+       "--bubble": "#30302e",
+       "--fg": "#faf9f5",
+       "--link": "#6a9bcc",
+       "--muted-fg": "#a6a49b",
+       "--surface": "#1d1d1b",
+       "--term-black": "#262624"
+      }
+     },
+     "light": {
+      "tokens": {
+       "--bg": "#faf9f5",
+       "--border": "#e8e6dc",
+       "--brand": "#b25435",
+       "--bubble": "#f0eee6",
+       "--fg": "#141413",
+       "--link": "#406f9e",
+       "--muted-fg": "#6b6a65",
+       "--surface": "#f5f4ee",
+       "--term-black": "#141413"
+      }
+     }
+    },
+    "preview": {
+     "accent": "#b25435",
+     "bg": "#faf9f5",
+     "border": "#e8e6dc",
+     "bubble": "#f0eee6",
+     "fg": "#141413",
+     "muted": "#6b6a65",
+     "surface": "#f5f4ee"
+    }
+   },
+   "installed": false,
+   "enabled": true,
+   "problems": [],
+   "hash": "847e0fc69faa4835"
+  },
+  {
+   "id": "harness",
+   "group": "default",
+   "manifest": {
+    "id": "harness",
+    "name": "Harness",
+    "version": "1.0.0",
+    "apiVersion": 1,
+    "author": "Tap-Code",
+    "summary": "黑白为主，强调色跟着 CLI 换：Claude Code 的会话是 Claude 橘，Codex 的会话是 Codex 蓝",
+    "description": "黑白为主：浅色是纯白底、黑字，深色是纯黑底、白字；链接、选中的那一列、选取文字与焦点框都是黑白。强调色跟着正在看的会话用的 CLI（harness）换：Claude Code 的会话是 Claude 橘（#ba5b3c），Codex 的会话是 Codex 蓝（#3941ff），主要按钮、发送键、打开的开关、强度滑杆与会话栏的小圆点都跟着换；会话栏里一列一列各照各的 CLI，终端与其他 CLI 的会话照最近看的那一个。代码块：浅色是浅灰底配 GitHub 浅色的代码上色，深色是近黑底配 GitHub 深色的。终端照旧是原生的深色窗口。像素小螃蟹、像素 Codex 是 Tap-Code 自己的（设置 → 外观「像素小图」），每个主题都有。",
+    "tags": [
+     "主题",
+     "浅色",
+     "深色",
+     "跟着 CLI"
+    ],
+    "defaultVariant": "light",
+    "variants": {
+     "dark": {
+      "tokens": {
+       "--bg": "#000000",
+       "--border": "#262626",
+       "--brand": "#f5f5f5",
+       "--brand-fill": "#f5f5f5",
+       "--bubble": "#1c1c1c",
+       "--fg": "#f5f5f5",
+       "--link": "#f5f5f5",
+       "--muted-fg": "#a3a3a3",
+       "--surface": "#0b0b0b"
+      }
+     },
+     "light": {
+      "tokens": {
+       "--bg": "#ffffff",
+       "--border": "#e6e6e6",
+       "--brand": "#0d0d0d",
+       "--brand-fill": "#0d0d0d",
+       "--bubble": "#f2f2f2",
+       "--fg": "#0d0d0d",
+       "--link": "#0d0d0d",
+       "--muted-fg": "#6b6b6b",
+       "--surface": "#f9f9f9"
+      }
+     }
+    },
+    "preview": {
+     "accent": "#ba5b3c",
+     "bg": "#ffffff",
+     "border": "#e6e6e6",
+     "bubble": "#f2f2f2",
+     "fg": "#0d0d0d",
+     "muted": "#6b6b6b",
+     "surface": "#f9f9f9"
+    }
+   },
+   "installed": false,
+   "enabled": true,
+   "problems": [],
+   "hash": "a3baad5fe1d60e80"
+  },
+  {
+   "id": "kinetic-constructivism",
+   "group": "default",
+   "manifest": {
+    "id": "kinetic-constructivism",
+    "name": "构成",
+    "version": "2.1.0",
+    "apiVersion": 1,
+    "author": "Tap-Code",
+    "summary": "深浅两套，在主题页切换（默认浅色）：浅色是米白纸底与暖墨，深色把海报反过来印，暖黑墨底、纸色的字与框；构成红、群青蓝、金黄三种强调色，直角，不用阴影",
+    "description": "参考 Kinetic Constructivism（构成主义海报的风格）：强调色只有构成红、群青蓝、金黄三种，平涂、不用渐层与柔和的阴影；一律直角（状态小圆点照旧是圆的）；标签、时间与数字用 Space Mono，分组标题大写加字距；标题用 Archivo 粗体（中文照样是系统字体）；键盘焦点是一圈构成红。深浅两套，在主题页选用哪一套（默认浅色，也可以跟随系统）：浅色是米白纸底、暖墨，浮起来的东西（菜单、面板、小框）用 2px 墨框与底分开，你的消息是金黄底、墨框，选到的字是金黄底；深色是把海报反过来印：暖黑的墨底、纸色的字，菜单、面板、按钮与输入卡用 2px 纸色框，构成红与群青蓝调亮一些（#ef4a3e、#6f9ae6），金黄照旧，你的消息照样是金黄底墨字，主要按钮与发送键是红底墨字，选到的字是暗金黄底。原稿有几种搭配对比不够（墨字放在蓝底、墨字放在红按钮）：浅色改成纸色字或白字，深色的红调亮了，红底墨字就够清楚；成功改用绿色（浅色深绿、深色亮绿）。终端照旧是深色窗口。",
+    "source": "https://www.stylekit.top/zh/styles/kinetic-constructivism",
+    "tags": [
+     "主题",
+     "浅色",
+     "深色"
+    ],
+    "defaultVariant": "light",
+    "variants": {
+     "dark": {
+      "tokens": {
+       "--bg": "#171513",
+       "--border": "#4a453d",
+       "--brand": "#6f9ae6",
+       "--brand-fill": "#ef4a3e",
+       "--bubble": "#f4b301",
+       "--fg": "#efe9dc",
+       "--muted-fg": "#a59e90",
+       "--radius-pill": "0",
+       "--radius-xs": "0",
+       "--surface": "#211e1a"
+      }
+     },
+     "light": {
+      "tokens": {
+       "--bg": "#efe9dc",
+       "--border": "#b5afa4",
+       "--brand": "#1c4a87",
+       "--brand-fill": "#e0231b",
+       "--bubble": "#f4b301",
+       "--fg": "#17130e",
+       "--muted-fg": "#5c574f",
+       "--radius-pill": "0",
+       "--radius-xs": "0",
+       "--surface": "#e3ddd0"
+      }
+     }
+    },
+    "preview": {
+     "accent": "#e0231b",
+     "bg": "#efe9dc",
+     "border": "#17130e",
+     "bubble": "#f4b301",
+     "fg": "#17130e",
+     "muted": "#7d7769",
+     "surface": "#e4ddcf"
+    }
+   },
+   "installed": false,
+   "enabled": true,
+   "problems": [],
+   "hash": "ae5500ed81a34f2e"
+  },
+  {
+   "id": "liquid-glass",
+   "group": "default",
+   "manifest": {
+    "id": "liquid-glass",
+    "name": "液态玻璃",
+    "version": "2.1.0",
+    "apiVersion": 1,
+    "author": "Tap-Code",
+    "summary": "深浅两套，在主题页切换（默认深色）：深蓝或近白的底，几团紫、粉、青的柔光；半透明的玻璃面板、大圆角，输入时一圈彩虹",
+    "description": "参考 Liquid Glass。深浅两套，在主题页选用哪一套（默认深色，也可以跟随系统）。深色是深蓝的渐层底，几团紫、粉、青的柔光；侧栏、标签栏、输入卡与你的消息是半透明的白色玻璃（上缘一道亮边）。浅色是白天的液态玻璃：近白、带一点紫的底，几团淡淡的紫、粉、青柔光；侧栏、标签栏、输入卡与你的消息是白色半透明的玻璃，上缘一道白色亮边、一圈很淡的深色细框，字是深墨蓝。两套都是大圆角；主要按钮与发送键是紫红到紫的渐层，输入卡打字时边上一圈彩虹；新会话的问候语是紫到粉的渐层字（浅色用深一点的紫到粉）。大面积的玻璃不做背景模糊（底是平滑的渐层与柔光，看起来几乎一样，手机上卷动也不费力），只有暂时浮起来的菜单、面板才用真的毛玻璃。原稿白字放在粉红、青色底上对比不够，这里按钮改用较深的紫红到紫，文字都过 WCAG AA。终端照旧是深色窗口。",
+    "source": "https://www.stylekit.top/zh/styles/liquid-glass",
+    "tags": [
+     "主题",
+     "浅色",
+     "深色"
+    ],
+    "defaultVariant": "dark",
+    "variants": {
+     "dark": {
+      "tokens": {
+       "--app-bg": "radial-gradient(42vmax 42vmax at 10% 14%, rgb(168 85 247 / 0.3), transparent 62%), radial-gradient(38vmax 38vmax at 92% 8%, rgb(78 205 196 / 0.18), transparent 62%), radial-gradient(46vmax 46vmax at 78% 96%, rgb(255 45 146 / 0.2), transparent 62%), linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f0f23 100%)",
+       "--bg": "#191a31",
+       "--border": "rgb(255 255 255 / 0.12)",
+       "--brand": "#c9b6fd",
+       "--brand-fill": "#7c3aed",
+       "--bubble": "rgb(168 85 247 / 0.26)",
+       "--fg": "#ffffff",
+       "--link": "#4ecdc4",
+       "--muted-fg": "rgb(255 255 255 / 0.62)",
+       "--sidebar-bg": "rgb(255 255 255 / 0.07)",
+       "--surface": "#151629"
+      }
+     },
+     "light": {
+      "tokens": {
+       "--app-bg": "radial-gradient(42vmax 42vmax at 10% 14%, rgb(168 85 247 / 0.2), transparent 62%), radial-gradient(38vmax 38vmax at 92% 8%, rgb(78 205 196 / 0.2), transparent 62%), radial-gradient(46vmax 46vmax at 78% 96%, rgb(255 45 146 / 0.15), transparent 62%), linear-gradient(135deg, #f8f6fe 0%, #f2f0fb 50%, #f7f3fa 100%)",
+       "--bg": "#f5f3fc",
+       "--border": "rgb(26 26 46 / 0.1)",
+       "--brand": "#6d28d9",
+       "--brand-fill": "#7c3aed",
+       "--bubble": "rgb(255 255 255 / 0.62)",
+       "--fg": "#1a1a2e",
+       "--link": "#0e6660",
+       "--muted-fg": "rgb(26 26 46 / 0.66)",
+       "--sidebar-bg": "rgb(255 255 255 / 0.5)",
+       "--surface": "#eeebf8"
+      }
+     }
+    },
+    "preview": {
+     "accent": "#a855f7",
+     "bg": "#1a1a2e",
+     "border": "#3d3d5c",
+     "bubble": "#5b3a8f",
+     "fg": "#ffffff",
+     "muted": "#a3a3b8",
+     "surface": "#2a2a44"
+    }
+   },
+   "installed": false,
+   "enabled": true,
+   "problems": [],
+   "hash": "1cfb7f80928b9a89"
+  },
+  {
+   "id": "notion-style",
+   "group": "default",
+   "manifest": {
+    "id": "notion-style",
+    "name": "Notion 风格",
+    "version": "2.1.0",
+    "apiVersion": 1,
+    "author": "Tap-Code",
+    "summary": "深浅两套，在主题页切换（默认浅色）：白底米色侧栏或 Notion 的深灰底；小圆角、几乎看不见的分隔线，你的消息是蓝色底的区块",
+    "description": "参考 Notion 风格。深浅两套，在主题页选用哪一套（默认浅色，也可以跟随系统）。浅色：白底的内容区、米色的侧栏（#f7f6f3）、暖灰黑的字（#37352f），你的消息是 Notion 的「蓝色底」区块（#e7f3f8），代码块是浅米色，行内代码是灰底红字。深色照 Notion 自己的深色模式：页面 #191919、侧栏 #202020、菜单与浮出的小框 #252525，字是白色约 81%（#d4d4d4），分隔线是 9% 的白，选中的列与滑过是很淡的一层白；你的消息是 Notion 深色的「蓝色底」区块（#1f282d），代码块是比底稍亮的灰（#202020），行内代码是淡灰底配 #ff7369 的红字，代码上色换成深底用的一组。两套都是：分隔线细到几乎看不见；小圆角（按钮 6px、卡片 8px），除了状态小圆点不用胶囊形；没有渐层，滑过、按下只换底色，不移动、不缩放；链接是字色加一条淡底线，菜单用 Notion 自己那组多层的细阴影。原稿有几种颜色对比不够（主要按钮 #2eaadc 配白字只有 2.66:1，Notion 的蓝 #2383e2 配白字 3.9:1，浅色的次要文字 #9b9a97、深色约 45% 的白，红与黄当字太淡），这里换成较深或较亮的版本：主要按钮与发送键两套都是 #0b6bcb（白字 5.3:1），文字都过 WCAG AA。终端照旧是深色窗口。",
+    "source": "https://www.stylekit.top/zh/styles/notion-style",
+    "tags": [
+     "主题",
+     "浅色",
+     "深色"
+    ],
+    "defaultVariant": "light",
+    "variants": {
+     "dark": {
+      "tokens": {
+       "--bg": "#191919",
+       "--border": "rgb(255 255 255 / 0.094)",
+       "--brand": "#4a9df2",
+       "--brand-fill": "#0b6bcb",
+       "--bubble": "#1f282d",
+       "--fg": "#d4d4d4",
+       "--link": "#d4d4d4",
+       "--muted-fg": "#9b9b9b",
+       "--radius-pill": "6px",
+       "--surface": "#202020"
+      }
+     },
+     "light": {
+      "tokens": {
+       "--border": "rgb(55 53 47 / 0.12)",
+       "--brand": "#0b6bcb",
+       "--bubble": "#e7f3f8",
+       "--fg": "#37352f",
+       "--link": "#37352f",
+       "--muted-fg": "#6f6e69",
+       "--radius-pill": "6px",
+       "--surface": "#f7f6f3"
+      }
+     }
+    },
+    "preview": {
+     "accent": "#0b6bcb",
+     "bg": "#ffffff",
+     "border": "#e9e9e7",
+     "bubble": "#e7f3f8",
+     "fg": "#37352f",
+     "muted": "#6f6e69",
+     "surface": "#f7f6f3"
+    }
+   },
+   "installed": false,
+   "enabled": true,
+   "problems": [],
+   "hash": "aca6fd5ae3b82a10"
+  },
+  {
+   "id": "stripe-style",
+   "group": "default",
+   "manifest": {
+    "id": "stripe-style",
+    "name": "Stripe 风格",
+    "version": "2.1.0",
+    "apiVersion": 1,
+    "author": "Tap-Code",
+    "summary": "深浅两套，在主题页切换（默认浅色）：白底或 Stripe 的深海军蓝，Stripe 紫的按钮与消息，分层的细阴影",
+    "description": "参考 Stripe 风格。深浅两套，在主题页选用哪一套（默认浅色，也可以跟随系统）。浅色：白底、#f6f9fc 的淡蓝灰侧栏、深海军蓝的字（#0a2540）；输入卡、菜单与浮出的小框用 Stripe 那组两层的细阴影分层；代码块是深海军蓝；新会话页的底是 Stripe 的紫色细网格，上缘一团紫到青的淡光。深色：Stripe 的深海军蓝，底比 #0a2540 再深一点（#061b31），侧栏、输入卡与引用是 #0a2540，菜单与面板再亮一点；字是 #f6f9fc，次要文字是偏蓝的灰，分隔线是淡淡的蓝灰；浮起来的东西用一圈深色细边加深色阴影分层；代码块比底更深；新会话页的网格换成淡紫的线，紫到青的光亮一点。两套共同：Stripe 紫（#635bff）用在主要按钮、发送键、开关、键盘焦点框与你的消息，一律配白字（4.7:1）；当字用的紫浅色是深一点的 #5851ea，深色是亮一点的 #a5a0ff。按钮与代码块 8px 圆角，输入卡 12px。按钮静止时有细阴影（主要按钮上缘一道内高光），鼠标滑过浮起一点、阴影变大，按下缩一点、往里压；打字时输入卡的边框换成紫色、外面一圈淡紫。链接是紫字加一条淡紫底线，行内代码是带细框的小方块，引用画成方块，问候大一号。原稿有几种搭配对比不够（弱化文字 #9ca3af 只有 2.54:1、紫底配深色字 3.31:1、深蓝底配灰字 2.06:1），这里次要文字浅色换成 #5f6b7c、深色是 #8fa1b5，紫底一律配白字，深蓝底配浅色字，红色字浅色换深一点、深色换亮一点，两套的文字都过 WCAG AA。终端照旧是深色窗口。",
+    "source": "https://www.stylekit.top/zh/styles/stripe-style",
+    "tags": [
+     "主题",
+     "浅色",
+     "深色"
+    ],
+    "defaultVariant": "light",
+    "variants": {
+     "dark": {
+      "tokens": {
+       "--bg": "#061b31",
+       "--border": "#1b3a58",
+       "--brand": "#a5a0ff",
+       "--brand-fill": "#635bff",
+       "--bubble": "#635bff",
+       "--fg": "#f6f9fc",
+       "--muted-fg": "#8fa1b5",
+       "--surface": "#0a2540"
+      }
+     },
+     "light": {
+      "tokens": {
+       "--border": "#e3e8ee",
+       "--brand": "#5851ea",
+       "--brand-fill": "#635bff",
+       "--bubble": "#635bff",
+       "--fg": "#0a2540",
+       "--muted-fg": "#5f6b7c",
+       "--surface": "#f6f9fc"
+      }
+     }
+    },
+    "preview": {
+     "accent": "#635bff",
+     "bg": "#ffffff",
+     "border": "#e3e8ee",
+     "bubble": "#635bff",
+     "fg": "#0a2540",
+     "muted": "#5f6b7c",
+     "surface": "#f6f9fc"
+    }
+   },
+   "installed": false,
+   "enabled": true,
+   "problems": [],
+   "hash": "616b192dd81c1a18"
+  },
+  {
+   "id": "parallax-sections",
+   "group": "custom",
+   "manifest": {
+    "id": "parallax-sections",
+    "name": "视差滚动",
+    "version": "1.0.0",
+    "apiVersion": 1,
+    "author": "Tap-Code",
+    "summary": "深浅两套，在主题页切换（默认深色）：夜里是深夜蓝到地平线的渐层，白天是淡蓝的天；最底下三层山脊剪影，对话在固定的背景前卷动",
+    "description": "参考 Parallax Sections（视差滚动）：整页是固定不动的天空，最底下三层由远到近的山脊剪影，山顶一道亮边；对话、侧栏与输入卡在这片背景前卷动，就是视差的层次。深浅两套，在主题页选用哪一套（默认深色，也可以跟随系统）：深色是深夜蓝，越往下越亮，地平线后面透出皇室蓝与天蓝的光，山脊越近越深，新会话页上方多一片星空；浅色是淡蓝的天，地平线一层白雾，山脊是淡蓝，越近越深一点，新会话页上方飘着几朵平涂的白云。侧栏是另一层半透明的面板，输入卡、菜单与面板是玻璃（只有暂时浮起来的菜单、面板才用真的模糊，手机上卷动不费力）；按钮是胶囊形，一般按钮是细框的玻璃，主要按钮与发送键是 #2563eb 的蓝；你的消息是 #1e3a5f 的海军蓝卡片，代码块是深蓝；卡片与气泡 16px 圆角，问候是粗体、字距收紧的大字；动画慢一点、只换底色与光，不位移、不缩放。原稿白字放在亮蓝 #3b82f6、浅蓝、天蓝底上只有 3.68:1、1.8:1、2.77:1，这里按钮改用较深的 #2563eb（白字 5.2:1），浅蓝只当字的颜色；浅色的次要文字是 #475569，压在山脊上也有 5.2:1，文字都过 WCAG AA。终端照旧是深色窗口。",
+    "source": "https://www.stylekit.top/zh/styles/parallax-sections",
+    "tags": [
+     "主题",
+     "浅色",
+     "深色"
+    ],
+    "defaultVariant": "dark",
+    "variants": {
+     "dark": {
+      "tokens": {
+       "--app-bg": "radial-gradient(120vmax 50vmax at 50% 112%, rgb(59 130 246 / 0.34), transparent 60%), radial-gradient(60vmax 30vmax at 72% 104%, rgb(14 165 233 / 0.2), transparent 62%), linear-gradient(180deg, #0f172a 0%, #12223f 55%, #172f57 100%)",
+       "--bg": "#0f172a",
+       "--border": "rgb(147 197 253 / 0.14)",
+       "--brand": "#93c5fd",
+       "--brand-fill": "#2563eb",
+       "--bubble": "#1e3a5f",
+       "--fg": "#f8fafc",
+       "--link": "#93c5fd",
+       "--muted-fg": "rgb(248 250 252 / 0.62)",
+       "--primary": "#2563eb",
+       "--radius-xs": "6px",
+       "--sidebar-bg": "rgb(2 6 23 / 0.42)",
+       "--surface": "#0b1220"
+      }
+     },
+     "light": {
+      "tokens": {
+       "--app-bg": "radial-gradient(120vmax 50vmax at 50% 112%, rgb(255 255 255 / 0.95), transparent 60%), radial-gradient(60vmax 30vmax at 72% 104%, rgb(186 230 253 / 0.45), transparent 62%), linear-gradient(180deg, #e3edfa 0%, #edf3fc 50%, #f6f9fd 100%)",
+       "--bg": "#eaf1fb",
+       "--border": "rgb(30 58 95 / 0.12)",
+       "--brand": "#1d4ed8",
+       "--brand-fill": "#2563eb",
+       "--bubble": "#1e3a5f",
+       "--fg": "#1e3a5f",
+       "--link": "#1d4ed8",
+       "--muted-fg": "#475569",
+       "--primary": "#2563eb",
+       "--radius-xs": "6px",
+       "--sidebar-bg": "rgb(255 255 255 / 0.5)",
+       "--surface": "#e2ebf8"
+      }
+     }
+    },
+    "preview": {
+     "accent": "#2563eb",
+     "bg": "#eaf1fb",
+     "border": "#c9d6e8",
+     "bubble": "#1e3a5f",
+     "fg": "#1e3a5f",
+     "muted": "#475569",
+     "surface": "#e2ebf8"
+    }
+   },
+   "installed": false,
+   "enabled": true,
+   "problems": [],
+   "hash": "a21909516da5354a"
+  }
+ ]
+}

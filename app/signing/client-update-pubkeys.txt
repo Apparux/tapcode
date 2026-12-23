@@ -1,0 +1,2 @@
+# Tap-Code 用戶端自更新 Ed25519 公鑰（輪替期間同時保留新舊兩把）
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBRVkO3IdeKUC0XS0R0rWi54V2OQLzJVNWImRhmqReyU tap-code-client-update-v1

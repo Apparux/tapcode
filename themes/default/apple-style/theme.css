@@ -1,0 +1,126 @@
+/*
+ * Apple 风格：第二層的掛勾樣式（docs/extensions/themes.md 的 T-20 到 T-25）。
+ * 從舊的內建主題 web/src/themeApple.css 轉過來。顏色、陰影、焦點框、選取的底色、輸入卡的邊框與陰影、
+ * 側欄的細線、行內程式碼的底、問候的字級都在 theme.json 的設計變數；這裡只放變數做不到的：
+ * 只改單一元件的圓角（圓角變數一級管很多元件）、按鈕的細灰框與按下縮一點、側欄選中的列、
+ * 開關的綠色、標題的字距、連結的底線。做不到的寫在 REQUEST.md。
+ * 深淺兩套在主題頁選（預設浅色）：寫死顏色的規則開頭接上 [data-scheme='light'] 或 [data-scheme='dark']，
+ * 只用設計變數的規則兩套共用。
+ */
+
+/* ---------- 字：標題 600、字距收一點 ---------- */
+:root[data-theme='apple-style'] [data-part='topbar-title'] {
+  letter-spacing: -0.01em;
+}
+:root[data-theme='apple-style'] [data-part='settings-title'] {
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+/* 新会话頁的問候：字級在 --greeting-size，這裡把字距再收一點。 */
+:root[data-theme='apple-style'] [data-part='greeting'] {
+  letter-spacing: -0.02em;
+}
+
+/* ---------- 骨架 ---------- */
+/* 正在看的那一列：跟 macOS 側欄一樣的圓角塊，浅色是淡灰，深色是淡淡的白。 */
+:root[data-theme='apple-style'][data-scheme='light']
+  [data-part='sidebar-row'][data-state~='active'] {
+  background: rgb(0 0 0 / 0.07);
+  color: var(--fg);
+}
+:root[data-theme='apple-style'][data-scheme='dark']
+  [data-part='sidebar-row'][data-state~='active'] {
+  background: rgb(255 255 255 / 0.1);
+  color: var(--fg);
+}
+/* 深色滑過的列：核心用 --muted（#2c2c2e），跟正在看的那塊幾乎一樣亮，這裡淡一點才分得出來。
+   正在看的那塊不再加亮：上面藍字的「工作中」要留 4.5:1。 */
+:root[data-theme='apple-style'][data-scheme='dark']
+  [data-part='sidebar-row']:not([data-state~='active']):not([data-state~='selected']):not(
+    :disabled
+  ):hover {
+  background: rgb(255 255 255 / 0.05);
+}
+/* 分頁列選中的那塊：細陰影（深色換成一圈淡白的細線，黑影在深底上看不到）。 */
+:root[data-theme='apple-style'] [data-part='tab-indicator'] {
+  border-radius: 8px;
+}
+:root[data-theme='apple-style'][data-scheme='light'] [data-part='tab-indicator'] {
+  box-shadow:
+    0 0 0 0.5px rgb(0 0 0 / 0.12),
+    0 1px 3px rgb(0 0 0 / 0.08);
+}
+:root[data-theme='apple-style'][data-scheme='dark'] [data-part='tab-indicator'] {
+  box-shadow:
+    0 0 0 0.5px rgb(255 255 255 / 0.12),
+    0 1px 3px rgb(0 0 0 / 0.4);
+}
+
+/* ---------- 按鈕：膠囊形、細灰框，按下縮一點 ---------- */
+:root[data-theme='apple-style'] [data-part='button'] {
+  border-radius: var(--radius-pill);
+  transition:
+    background-color 200ms var(--ease),
+    transform 200ms var(--ease);
+}
+:root[data-theme='apple-style'][data-scheme='light'] [data-part='button'] {
+  border-color: #d2d2d7;
+}
+:root[data-theme='apple-style'][data-scheme='dark'] [data-part='button'] {
+  border-color: #424245;
+}
+/* 深色的藍底、紅底按鈕不加灰框：深底上灰框會在填色外面多一圈。 */
+:root[data-theme='apple-style'][data-scheme='dark'] [data-part='button'][data-variant='primary'],
+:root[data-theme='apple-style'][data-scheme='dark']
+  [data-part='button'][data-variant='danger-fill'] {
+  border-color: transparent;
+}
+/* 主要按鈕滑過：浅色亮一點。深色不寫，照核心往底色暗一點（白字 5.7:1；亮一點的藍配白字不到 4.5:1）。 */
+:root[data-theme='apple-style'][data-scheme='light']
+  [data-part='button'][data-variant='primary']:not(:disabled):hover {
+  background: #0077ed;
+}
+:root[data-theme='apple-style'] [data-part='button']:not(:disabled):active,
+:root[data-theme='apple-style'] [data-part='send-button']:not(:disabled):active {
+  transform: scale(0.98);
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-theme='apple-style'] [data-part='button']:not(:disabled):active,
+  :root[data-theme='apple-style'] [data-part='send-button']:not(:disabled):active {
+    transform: none;
+  }
+}
+/* 開關：iOS 的綠色（深色用 iOS 深色模式的綠）。 */
+:root[data-theme='apple-style'][data-scheme='light'] [data-part='switch'][data-state~='checked'] {
+  background: #34c759;
+}
+:root[data-theme='apple-style'][data-scheme='dark'] [data-part='switch'][data-state~='checked'] {
+  background: #30d158;
+}
+
+/* ---------- 輸入卡：18px 圓角（沒有邊框、輕陰影、打字時的淡藍光圈都在設計變數與核心） ---------- */
+:root[data-theme='apple-style'] [data-part='composer'] {
+  border-radius: 18px;
+}
+
+/* ---------- 對話：iMessage 那樣的藍泡泡 ---------- */
+:root[data-theme='apple-style'] [data-part='bubble-user'] {
+  border-radius: 18px;
+}
+/* 氣泡裡的連結跟字一樣是白色，靠底線分出來。 */
+:root[data-theme='apple-style'] [data-part='bubble-user'] a {
+  text-decoration: underline;
+}
+/* 正文的連結：平常不加底線，滑過才有（顏色是 --link，照品牌色：浅色 #0066cc、深色 #2997ff）。 */
+:root[data-theme='apple-style'] [data-part='markdown'] a {
+  text-decoration: none;
+}
+:root[data-theme='apple-style'] [data-part='markdown'] a:hover {
+  text-decoration: underline;
+}
+:root[data-theme='apple-style'] [data-part='markdown'] code {
+  border-radius: 6px;
+}
+:root[data-theme='apple-style'] [data-part='code-block'] {
+  border-radius: 14px;
+}

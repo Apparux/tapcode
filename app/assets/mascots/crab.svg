@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 10" width="160" height="100" shape-rendering="crispEdges">
+  <!-- 照 Claude Code 啟動畫面的小螃蟹（▐▛███▜▌ / ▝▜█████▛▘ / ▘▘ ▝▝）重畫的像素圖：終端的一格是兩個像素寬、
+       兩個像素高的四分之一方塊，格子本身瘦長，所以每個像素寬 1、高 2。眼睛是挖空的兩格。 -->
+  <g fill="#d97757">
+    <rect x="2" y="0" width="12" height="2"/>
+    <rect x="2" y="2" width="2" height="2"/>
+    <rect x="5" y="2" width="6" height="2"/>
+    <rect x="12" y="2" width="2" height="2"/>
+    <rect x="0" y="4" width="16" height="2"/>
+    <rect x="2" y="6" width="12" height="2"/>
+    <rect x="3" y="8" width="1" height="2"/>
+    <rect x="5" y="8" width="1" height="2"/>
+    <rect x="10" y="8" width="1" height="2"/>
+    <rect x="12" y="8" width="1" height="2"/>
+  </g>
+</svg>

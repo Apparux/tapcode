@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  允許明文 http：區域網路與 Tailscale 上的執行內核多半沒有憑證，跟 iOS 的 NSAllowsArbitraryLoads 一樣。這份設定管的是
+  WebView 與 Java 層的連線（右側欄的文件、開發預覽）；Dart 自己的 HttpClient、WebSocket 不經過它。信任的憑證照系統預設
+  （只信系統內建的 CA，不信使用者自己裝的）。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

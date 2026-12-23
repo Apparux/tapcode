@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<!-- 系統畫的部分（選檔與存檔面板、分享、輸入框的右鍵選單、關於視窗）照簡體中文，跟 iOS 版一樣。 -->
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>zh-Hans</string>
+	</array>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIconFile</key>
+	<string></string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<!-- App 的名稱「Tap Code」（Configs/AppInfo.xcconfig 的 PRODUCT_NAME），跟 .app 的檔名一樣。 -->
+	<key>CFBundleName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundleDisplayName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(FLUTTER_BUILD_NAME)</string>
+	<!-- 點 Bark 通知、通用 Webhook 的 appUrl（tapcode://session/<會話>?server=<backendId>）打開這個 App 裡的那個會話：網址經
+	     AppDelegate.swift 的 AppLinks 交給 Dart（lib/state/app_links.dart）。托管服務的 Tap-Code.app（macos/）沒有登記網址。 -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>tapcode</string>
+			</array>
+		</dict>
+	</array>
+	<key>CFBundleVersion</key>
+	<string>$(FLUTTER_BUILD_NUMBER)</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+	<!-- 右側欄「文件」預覽網頁與 PDF 的 WebView（WKWebView）照 ATS 管：執行機器多半經 Tailscale 或區域網路用 http 連，允許它
+	     載入 http 的網頁（App 自己的請求不經 ATS）。 -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoadsInWebContent</key>
+		<true/>
+	</dict>
+	<!-- 設定「服务器」與登入頁的「扫描二维码」（mobile_scanner），沙盒另外要 com.apple.security.device.camera。 -->
+	<key>NSCameraUsageDescription</key>
+	<string>扫描已登录设备上的配对二维码，登录运行 Tap-Code 的执行机器。</string>
+	<!-- macOS 15 起連區域網路裡的位址要使用者同意，詢問時顯示這一句（跟 iOS 版一樣）。 -->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>连接局域网中运行 Tap-Code 的执行机器。</string>
+	<!-- 文件預覽的「下载」存進「下载」資料夾：App 不用沙盒，不需另加權限，但系統第一次寫入時仍會詢問，詢問時顯示這一句。 -->
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>将预览的文件保存至「下载」文件夹。</string>
+	<key>NSHumanReadableCopyright</key>
+	<string>$(PRODUCT_COPYRIGHT)</string>
+	<key>NSMainNibFile</key>
+	<string>MainMenu</string>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+</dict>
+</plist>

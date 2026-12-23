@@ -1,0 +1,252 @@
+/*
+ * Stripe 风格：第二層的掛勾樣式。顏色、陰影、鍵盤焦點的外框、選取、程式碼區塊、行內程式碼的底與問候的字級
+ * 都在 theme.json 的設計變數；這裡只放變數做不到的：新会话頁的格線與淡光、標題的字距、按鈕與送出鍵的陰影和
+ * 滑過、按下的動態、輸入卡的圓角與聚焦光圈、連結的底線、行內程式碼的細框、引用的方塊、你的訊息裡的選取與連結。
+ * 深淺兩套在主題頁選（預設浅色）：寫死顏色的規則開頭接上 [data-scheme='light'] 或 [data-scheme='dark']，
+ * 只用設計變數的規則兩套共用。
+ * 只選 data-part、只用外觀屬性（docs/extensions/themes.md 的 T-20 到 T-25）；做不到的寫在 REQUEST.md。
+ */
+
+/* ---------- 新会话頁：Stripe 的紫色細格線（往外淡掉），上緣一團紫到青的淡光 ---------- */
+:root[data-theme='stripe-style'][data-scheme='light'] [data-part='draft'] {
+  background:
+    radial-gradient(40% min(240px, 45vw) at 36% 0%, rgb(99 91 255 / 0.15), transparent 70%),
+    radial-gradient(34% min(210px, 40vw) at 66% 0%, rgb(0 212 255 / 0.12), transparent 70%),
+    radial-gradient(ellipse 70% 60% at 50% 38%, transparent 25%, var(--bg) 80%),
+    linear-gradient(to right, rgb(99 91 255 / 0.1) 1px, transparent 1px) center top / 40px 40px,
+    linear-gradient(to bottom, rgb(99 91 255 / 0.1) 1px, transparent 1px) center top / 40px 40px,
+    var(--bg);
+}
+/* 深色：同樣的格線與淡光畫在深海軍藍上。線換成淡紫（深紫的線在深底上看不到），光亮一點。 */
+:root[data-theme='stripe-style'][data-scheme='dark'] [data-part='draft'] {
+  background:
+    radial-gradient(40% min(240px, 45vw) at 36% 0%, rgb(99 91 255 / 0.3), transparent 70%),
+    radial-gradient(34% min(210px, 40vw) at 66% 0%, rgb(0 212 255 / 0.18), transparent 70%),
+    radial-gradient(ellipse 70% 60% at 50% 38%, transparent 25%, var(--bg) 80%),
+    linear-gradient(to right, rgb(165 160 255 / 0.08) 1px, transparent 1px) center top / 40px 40px,
+    linear-gradient(to bottom, rgb(165 160 255 / 0.08) 1px, transparent 1px) center top / 40px 40px,
+    var(--bg);
+}
+/* 問候：字級在 --greeting-size（30px），字距再收一點。 */
+:root[data-theme='stripe-style'] [data-part='greeting'] {
+  letter-spacing: -0.02em;
+}
+
+/* ---------- 字：標題 600、字距收一點 ---------- */
+:root[data-theme='stripe-style'] [data-part='topbar-title'],
+:root[data-theme='stripe-style'] [data-part='settings-title'] {
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+/* ---------- 側欄：正在看的那一列是淡紫底（核心的 --brand-soft）、紫字（--brand：浅色 #5851ea、深色 #a5a0ff） ---------- */
+:root[data-theme='stripe-style'] [data-part='sidebar-row'][data-state~='active'] {
+  color: var(--brand);
+}
+
+/* ---------- 按鈕：靜止時有細陰影（主要按鈕上緣一道內高光），滑過浮起 1px、陰影變大，按下縮一點、往裡壓 ----------
+   「危險」按鈕（虛線框、紅字）照核心，不加陰影也不動，所以沒用 --button-shadow（它也會畫在危險按鈕底下）。
+   陰影分成一般（排除危險與主要）與主要兩組，兩組選不到同一顆按鈕，特異度不會互相蓋掉。
+   陰影的顏色分深淺：浅色是淡淡的黑；深色的底上淡黑看不到，改成上緣一道淡淡的亮邊加較深的陰影，
+   主要按鈕是 Stripe 紫的光。同一組的靜止、滑過、按下都接同一種 [data-scheme]，先後照舊。 */
+:root[data-theme='stripe-style'] [data-part='button'] {
+  transition:
+    background-color 200ms var(--ease),
+    box-shadow 200ms var(--ease),
+    transform 200ms var(--ease);
+}
+:root[data-theme='stripe-style'][data-scheme='light']
+  [data-part='button']:not([data-variant='danger'], [data-variant='primary']) {
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
+}
+:root[data-theme='stripe-style'][data-scheme='light'] [data-part='button'][data-variant='primary'] {
+  box-shadow:
+    0 2px 5px rgb(99 91 255 / 0.4),
+    inset 0 1px 0 rgb(255 255 255 / 0.2);
+}
+:root[data-theme='stripe-style'][data-scheme='dark']
+  [data-part='button']:not([data-variant='danger'], [data-variant='primary']) {
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.05),
+    0 1px 2px rgb(0 0 0 / 0.3);
+}
+:root[data-theme='stripe-style'][data-scheme='dark'] [data-part='button'][data-variant='primary'] {
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 0.3),
+    0 2px 8px rgb(99 91 255 / 0.4),
+    inset 0 1px 0 rgb(255 255 255 / 0.2);
+}
+/* 主要按鈕滑過換成深一點的紫（白字 5.6:1），兩套一樣。 */
+:root[data-theme='stripe-style'] [data-part='button'][data-variant='primary']:not(:disabled):hover {
+  background: #5851ea;
+}
+/* 手機點過之後 :hover 會一直留著，滑過的陰影與浮起只給滑鼠。 */
+@media (hover: hover) {
+  :root[data-theme='stripe-style'][data-scheme='light']
+    [data-part='button']:not([data-variant='danger'], [data-variant='primary']):not(
+      :disabled
+    ):hover {
+    box-shadow:
+      0 2px 4px rgb(0 0 0 / 0.04),
+      0 4px 10px rgb(0 0 0 / 0.07);
+  }
+  :root[data-theme='stripe-style'][data-scheme='light']
+    [data-part='button'][data-variant='primary']:not(:disabled):hover {
+    box-shadow:
+      0 2px 4px rgb(99 91 255 / 0.2),
+      0 4px 8px rgb(99 91 255 / 0.2),
+      inset 0 1px 0 rgb(255 255 255 / 0.2);
+  }
+  :root[data-theme='stripe-style'][data-scheme='dark']
+    [data-part='button']:not([data-variant='danger'], [data-variant='primary']):not(
+      :disabled
+    ):hover {
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.07),
+      0 2px 4px rgb(0 0 0 / 0.25),
+      0 4px 10px rgb(0 0 0 / 0.3);
+  }
+  :root[data-theme='stripe-style'][data-scheme='dark']
+    [data-part='button'][data-variant='primary']:not(:disabled):hover {
+    box-shadow:
+      0 2px 4px rgb(0 0 0 / 0.3),
+      0 4px 14px rgb(99 91 255 / 0.45),
+      inset 0 1px 0 rgb(255 255 255 / 0.2);
+  }
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  :root[data-theme='stripe-style']
+    [data-part='button']:not([data-variant='danger']):not(:disabled):hover {
+    transform: translateY(-1px);
+  }
+}
+/* 按下：往裡壓（所有裝置；排在滑過後面才蓋得過）。 */
+:root[data-theme='stripe-style'][data-scheme='light']
+  [data-part='button']:not([data-variant='danger'], [data-variant='primary']):not(
+    :disabled
+  ):active {
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.1);
+}
+:root[data-theme='stripe-style'][data-scheme='light']
+  [data-part='button'][data-variant='primary']:not(:disabled):active {
+  box-shadow: inset 0 2px 4px rgb(0 0 0 / 0.2);
+}
+:root[data-theme='stripe-style'][data-scheme='dark']
+  [data-part='button']:not([data-variant='danger'], [data-variant='primary']):not(
+    :disabled
+  ):active {
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.35);
+}
+:root[data-theme='stripe-style'][data-scheme='dark']
+  [data-part='button'][data-variant='primary']:not(:disabled):active {
+  box-shadow: inset 0 2px 4px rgb(0 0 0 / 0.3);
+}
+
+/* ---------- 送出鍵：紫色的浮起陰影與上緣內高光（中斷鍵照核心，沒有陰影） ---------- */
+:root[data-theme='stripe-style'] [data-part='send-button'] {
+  transition:
+    background-color 150ms,
+    opacity 150ms,
+    transform 150ms var(--ease);
+}
+:root[data-theme='stripe-style'][data-scheme='light']
+  [data-part='send-button']:not([data-state~='working']) {
+  box-shadow:
+    0 2px 5px rgb(99 91 255 / 0.35),
+    inset 0 1px 0 rgb(255 255 255 / 0.2);
+}
+:root[data-theme='stripe-style'][data-scheme='dark']
+  [data-part='send-button']:not([data-state~='working']) {
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 0.3),
+    0 2px 8px rgb(99 91 255 / 0.4),
+    inset 0 1px 0 rgb(255 255 255 / 0.2);
+}
+
+/* 按下縮一點（按鈕 0.98、送出鍵 0.95），只在沒有要求減少動態效果時。 */
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-theme='stripe-style']
+    [data-part='button']:not([data-variant='danger']):not(:disabled):active {
+    transform: scale(0.98);
+  }
+  :root[data-theme='stripe-style'] [data-part='send-button']:not(:disabled):active {
+    transform: scale(0.95);
+  }
+}
+
+/* ---------- 輸入卡：12px 圓角；打字時邊框換成紫色、外面一圈淡紫 ----------
+   不能輸入（blocked）時不畫，照核心的較深灰框與一般陰影，跟第 1 版一樣。
+   深色的邊框用亮一點的紫，光圈濃一點（深底上 0.2 的紫幾乎看不到）。 */
+:root[data-theme='stripe-style'] [data-part='composer'] {
+  border-radius: 12px;
+}
+:root[data-theme='stripe-style'][data-scheme='light']
+  [data-part='composer'][data-state~='focused']:not([data-state~='blocked']) {
+  border-color: rgb(99 91 255 / 0.6);
+  box-shadow:
+    0 0 0 3px rgb(99 91 255 / 0.2),
+    var(--composer-shadow);
+}
+:root[data-theme='stripe-style'][data-scheme='dark']
+  [data-part='composer'][data-state~='focused']:not([data-state~='blocked']) {
+  border-color: rgb(165 160 255 / 0.55);
+  box-shadow:
+    0 0 0 3px rgb(99 91 255 / 0.3),
+    var(--composer-shadow);
+}
+
+/* ---------- 對話 ---------- */
+/* 你的訊息：選取的字是深一點的底（白字照樣看得清）；連結加底線。氣泡的字在子元素裡，那個元素自己就符合
+   核心的 ::selection，[data-part='bubble-user']::selection 傳不到，所以在氣泡上改 --selection-bg。
+   兩套的氣泡都是 Stripe 紫配白字，所以共用。 */
+:root[data-theme='stripe-style'] [data-part='bubble-user'] {
+  --selection-bg: rgb(10 37 64 / 0.4);
+}
+:root[data-theme='stripe-style'] [data-part='bubble-user'] a {
+  text-decoration: underline;
+}
+/* 正文的連結：字色照 --link，加一條淡紫底線（只靠顏色跟正文的字分不太開），滑過底線變實。
+   底線是連結的紫調淡（浅色 #5851ea、深色 #a5a0ff）；滑過那條兩套共用，要排在兩條後面才蓋得過。 */
+:root[data-theme='stripe-style'][data-scheme='light'] [data-part='markdown'] a {
+  text-decoration-color: rgb(88 81 234 / 0.35);
+  text-underline-offset: 3px;
+  transition: text-decoration-color 200ms var(--ease);
+}
+:root[data-theme='stripe-style'][data-scheme='dark'] [data-part='markdown'] a {
+  text-decoration-color: rgb(165 160 255 / 0.4);
+  text-underline-offset: 3px;
+  transition: text-decoration-color 200ms var(--ease);
+}
+:root[data-theme='stripe-style'] [data-part='markdown'] a:hover {
+  text-decoration-color: currentColor;
+}
+/* 行內程式碼：底色在 --inline-code-bg，這裡加細框（--border）、4px 圓角與正文的字色（--fg），跟 Stripe 文件
+   一樣；浅色算出來是 #e3e8ee 的框、#0a2540 的字，深色是淡藍灰的框、#f6f9fc 的字。用變數兩套共用：要是只給
+   浅色接 [data-scheme]，特異度會蓋過下面「程式碼區塊裡的 code 不要框」那條。
+   程式碼區塊裡的 code 不要框，字色照區塊的。 */
+:root[data-theme='stripe-style'] [data-part='markdown'] code {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--fg);
+}
+:root[data-theme='stripe-style'] [data-part='markdown'] pre code {
+  border: 0;
+  color: inherit;
+}
+/* 程式碼區塊：底色與邊框在 --code-bg、--code-border（浅色是深海軍藍，深色比底更深），圓角 8px；註解與前置處理
+   換成偏藍的灰（--hl-comment、--hl-meta），跟深藍底同一系。 */
+:root[data-theme='stripe-style'] [data-part='code-block'] {
+  border-radius: 8px;
+}
+
+/* 引用：淡藍灰的方塊、細框、8px 圓角（內距在 --quote-pad）。深色是側欄那種 #0a2540 的方塊、淡藍灰的框。 */
+:root[data-theme='stripe-style'][data-scheme='light'] [data-part='markdown'] blockquote {
+  border: 1px solid #e3e8ee;
+  border-radius: 8px;
+  background: #f6f9fc;
+}
+:root[data-theme='stripe-style'][data-scheme='dark'] [data-part='markdown'] blockquote {
+  border: 1px solid #1b3a58;
+  border-radius: 8px;
+  background: #0a2540;
+}

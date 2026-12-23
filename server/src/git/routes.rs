@@ -1,0 +1,419 @@
+//! 以會話為單位的 git API：`/api/v1/sessions/{id}/git/...`。工作目錄一律由
+//! `Manager::work_dir` 決定（現在是專案目錄，之後每個會話有自己的 worktree 時改成它）。
+//! 寫入成功後回傳新的狀態，前端直接換上、再讓相關的查詢重抓。
+
+use super::cmd::{GitError, Kind, Repo};
+use super::{log, pr, refs, write, Status};
+use crate::AppState;
+use axum::{
+    extract::{
+        rejection::{JsonRejection, QueryRejection},
+        Path, Query, State,
+    },
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde_json::json;
+use std::{path::PathBuf, sync::Arc};
+
+pub fn router() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/sessions/{id}/git", get(status))
+        .route("/sessions/{id}/git/compare", get(compare))
+        .route("/sessions/{id}/git/diff", get(diff))
+        .route(
+            "/sessions/{id}/git/branches",
+            get(branches).post(create_branch),
+        )
+        .route("/sessions/{id}/git/branches/delete", post(delete_branch))
+        .route("/sessions/{id}/git/log", get(log_page))
+        .route("/sessions/{id}/git/commits/{hash}", get(commit))
+        .route("/sessions/{id}/git/commits/{hash}/diff", get(commit_diff))
+        .route("/sessions/{id}/git/push-preview", get(push_preview))
+        .route("/sessions/{id}/git/stash", get(stashes).post(stash))
+        .route("/sessions/{id}/git/unstash", post(unstash))
+        .route("/sessions/{id}/git/commit", post(commit_files))
+        .route("/sessions/{id}/git/discard", post(discard))
+        .route("/sessions/{id}/git/revert-hunk", post(revert_hunk))
+        .route("/sessions/{id}/git/pr", get(pull_info).post(create_pull))
+        .route("/sessions/{id}/git/resolve", post(resolve))
+        .route("/sessions/{id}/git/checkout", post(checkout))
+        .route("/sessions/{id}/git/merge", post(merge))
+        .route("/sessions/{id}/git/rebase", post(rebase))
+        .route("/sessions/{id}/git/fetch", post(fetch))
+        .route("/sessions/{id}/git/update", post(update))
+        .route("/sessions/{id}/git/pull", post(pull))
+        .route("/sessions/{id}/git/push", post(push))
+        .route("/sessions/{id}/git/abort", post(abort))
+        .route("/sessions/{id}/git/continue", post(proceed))
+        .route("/sessions/{id}/git/skip", post(skip))
+        .route("/sessions/{id}/git/cherry-pick", post(cherry_pick))
+        .route("/sessions/{id}/git/revert", post(revert))
+        .route("/sessions/{id}/git/reset", post(reset))
+        .route("/sessions/{id}/git/tag", post(tag))
+        .route("/sessions/{id}/git/detach", post(detach))
+}
+
+/// 失敗的回應：`{ error, kind, detail }`。參數不對是 400，遠端認證或網路是 502，逾時 504，
+/// 其他（衝突、未完全合併、有改動擋住…）是 409。
+pub struct Failure(StatusCode, GitError);
+
+impl From<GitError> for Failure {
+    fn from(error: GitError) -> Self {
+        let code = match error.kind {
+            Kind::Invalid => StatusCode::BAD_REQUEST,
+            Kind::Auth | Kind::Network => StatusCode::BAD_GATEWAY,
+            Kind::Timeout => StatusCode::GATEWAY_TIMEOUT,
+            _ => StatusCode::CONFLICT,
+        };
+        Self(code, error)
+    }
+}
+
+impl IntoResponse for Failure {
+    fn into_response(self) -> Response {
+        (self.0, Json(&self.1)).into_response()
+    }
+}
+
+type Reply<T> = Result<Json<T>, Failure>;
+
+fn missing() -> Failure {
+    Failure(
+        StatusCode::NOT_FOUND,
+        GitError::new(Kind::Invalid, "会话不存在"),
+    )
+}
+
+/// 會話的工作目錄（在 worktree 裡工作的會話是那個 worktree）；worktree 被外部刪掉時回錯誤。
+fn work_dir(state: &AppState, id: &str) -> Result<PathBuf, Failure> {
+    match state.sessions.work_dir(id) {
+        Ok(Some(dir)) => Ok(dir),
+        Ok(None) => Err(missing()),
+        Err(error) => Err(Failure(
+            StatusCode::CONFLICT,
+            GitError::new(Kind::Invalid, &error.to_string()),
+        )),
+    }
+}
+
+async fn repo(state: &AppState, id: &str) -> Result<Repo, Failure> {
+    Ok(Repo::open(&work_dir(state, id)?).await?)
+}
+
+fn body<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, Failure> {
+    body.map(|Json(value)| value).map_err(|rejection| {
+        GitError::invalid(format!("请求格式不对：{}", rejection.body_text())).into()
+    })
+}
+
+fn query<T: DeserializeOwned>(query: Result<Query<T>, QueryRejection>) -> Result<T, Failure> {
+    query
+        .map(|Query(value)| value)
+        .map_err(|_| GitError::invalid("缺少参数").into())
+}
+
+fn other(error: anyhow::Error) -> Failure {
+    GitError::new(Kind::Other, error.to_string()).into()
+}
+
+/// 寫入成功：新的狀態加上那一句話（以及拉取要你選、推送失敗等補充）。寫入之後讀不到狀態（逾時、倉庫忙）時不帶
+/// `status`，照樣回成功：寫入已經做了，回失敗會讓使用者重複提交或推送；頁面沒拿到狀態時自己重讀。
+#[derive(Serialize)]
+struct Written {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<Status>,
+    #[serde(flatten)]
+    done: write::Done,
+}
+
+async fn written(repo: &Repo, done: write::Done) -> Reply<Written> {
+    let status = super::status(&repo.dir).await.ok();
+    Ok(Json(Written { status, done }))
+}
+
+// ---------- 讀取 ----------
+
+/// 工作目錄的狀態：分支、與上游的差距、改了哪些檔案、是否停在合併或變基中途。
+async fn status(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Reply<Status> {
+    let dir = work_dir(&state, &id)?;
+    Ok(Json(super::status(&dir).await.map_err(other)?))
+}
+
+/// 「对比分支」：這個分支相對預設分支分岔點的改動；沒有可以比較的分支時是 null。
+async fn compare(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Reply<Option<super::BranchChanges>> {
+    let dir = work_dir(&state, &id)?;
+    Ok(Json(super::branch(&dir).await.map_err(other)?))
+}
+
+#[derive(Deserialize)]
+struct DiffQuery {
+    path: String,
+    /// `branch`：對預設分支的分岔點；省略時對 HEAD。
+    base: Option<String>,
+}
+
+async fn diff(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    params: Result<Query<DiffQuery>, QueryRejection>,
+) -> Reply<serde_json::Value> {
+    let params: DiffQuery = query(params)?;
+    let dir = work_dir(&state, &id)?;
+    let (text, truncated) = match params.base.as_deref() {
+        Some("branch") => super::branch_diff(&dir, &params.path).await,
+        _ => super::diff(&dir, &params.path).await,
+    }
+    .map_err(|error| Failure::from(GitError::invalid(error.to_string())))?;
+    Ok(Json(json!({"text": text, "truncated": truncated})))
+}
+
+async fn branches(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Reply<refs::Branches> {
+    Ok(Json(refs::list(&repo(&state, &id).await?).await?))
+}
+
+#[derive(Deserialize)]
+struct LogQuery {
+    #[serde(default)]
+    scope: log::Scope,
+    #[serde(default)]
+    query: String,
+    #[serde(default)]
+    skip: usize,
+    limit: Option<usize>,
+}
+
+async fn log_page(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    params: Result<Query<LogQuery>, QueryRejection>,
+) -> Reply<log::Page> {
+    let params: LogQuery = query(params)?;
+    let repo = repo(&state, &id).await?;
+    Ok(Json(
+        log::page(
+            &repo,
+            params.scope,
+            &params.query,
+            params.skip,
+            params.limit.unwrap_or(200),
+        )
+        .await?,
+    ))
+}
+
+async fn commit(
+    State(state): State<Arc<AppState>>,
+    Path((id, hash)): Path<(String, String)>,
+) -> Reply<log::Detail> {
+    let repo = repo(&state, &id).await?;
+    Ok(Json(log::detail(&repo, &hash).await?))
+}
+
+#[derive(Deserialize)]
+struct PathQuery {
+    path: String,
+}
+
+async fn commit_diff(
+    State(state): State<Arc<AppState>>,
+    Path((id, hash)): Path<(String, String)>,
+    params: Result<Query<PathQuery>, QueryRejection>,
+) -> Reply<serde_json::Value> {
+    let params: PathQuery = query(params)?;
+    let repo = repo(&state, &id).await?;
+    let (text, truncated) = log::file_diff(&repo, &hash, &params.path).await?;
+    Ok(Json(json!({"text": text, "truncated": truncated})))
+}
+
+#[derive(Deserialize)]
+struct BranchQuery {
+    branch: Option<String>,
+}
+
+async fn push_preview(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    params: Result<Query<BranchQuery>, QueryRejection>,
+) -> Reply<write::PushPreview> {
+    let params: BranchQuery = query(params)?;
+    let repo = repo(&state, &id).await?;
+    Ok(Json(
+        write::push_preview(&repo, params.branch.as_deref()).await?,
+    ))
+}
+
+async fn stashes(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Reply<Vec<write::Stash>> {
+    Ok(Json(write::stashes(&repo(&state, &id).await?).await?))
+}
+
+// ---------- 寫入 ----------
+
+/// 寫入的 handler 都長一樣：找到會話的倉庫、讀 JSON、做、回新的狀態。
+macro_rules! writes {
+    ($($name:ident: $request:ty => $op:path;)*) => {$(
+        async fn $name(
+            State(state): State<Arc<AppState>>,
+            Path(id): Path<String>,
+            request: Result<Json<$request>, JsonRejection>,
+        ) -> Reply<Written> {
+            let request: $request = body(request)?;
+            let repo = repo(&state, &id).await?;
+            let done = $op(&repo, &request).await?;
+            state.pr_feed.kick(&id);
+            written(&repo, done).await
+        }
+    )*};
+}
+
+writes! {
+    commit_files: write::CommitRequest => write::commit_and_push;
+    resolve: write::ResolveRequest => write::resolve;
+    checkout: write::CheckoutRequest => write::checkout;
+    create_branch: write::BranchRequest => write::create_branch;
+    delete_branch: write::DeleteRequest => write::delete_branch;
+    merge: write::MergeRequest => write::merge;
+    rebase: write::RebaseRequest => write::rebase;
+    fetch: write::FetchRequest => write::fetch;
+    update: write::UpdateRequest => write::update_branch;
+    pull: write::PullRequest => write::pull;
+    push: write::PushRequest => write::push;
+    stash: write::StashRequest => write::stash;
+    unstash: write::StashTarget => write::unstash;
+    cherry_pick: write::HashRequest => write::cherry_pick;
+    revert: write::HashRequest => write::revert;
+    reset: write::ResetRequest => write::reset;
+    tag: write::TagRequest => write::tag;
+    detach: write::HashRequest => write::detach;
+}
+
+#[derive(Deserialize)]
+struct PathsRequest {
+    paths: Vec<String>,
+}
+
+async fn discard(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    request: Result<Json<PathsRequest>, JsonRejection>,
+) -> Reply<Written> {
+    let request = body(request)?;
+    let repo = repo(&state, &id).await?;
+    let done = write::discard(&repo, &request.paths).await?;
+    written(&repo, done).await
+}
+
+/// 目前分支的 PR 與 CI（見 pr.rs）：gh 用不了時是 available: false 與原因，不算錯誤。
+async fn pull_info(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Reply<pr::PullInfo> {
+    let repo = repo(&state, &id).await?;
+    let status = super::status(&repo.dir).await.map_err(other)?;
+    Ok(Json(pr::info(&repo, &status).await))
+}
+
+/// 在功能分支上建立 PR（還沒推送的先推送）。
+async fn create_pull(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    request: Result<Json<pr::CreateRequest>, JsonRejection>,
+) -> Reply<Written> {
+    let request = body(request)?;
+    let repo = repo(&state, &id).await?;
+    let status = super::status(&repo.dir).await.map_err(other)?;
+    let done = pr::create(&repo, &status, &request).await?;
+    state.pr_feed.kick(&id);
+    written(&repo, done).await
+}
+
+/// 只撤銷一個檔案的其中一段（見 write::revert_hunk）。
+async fn revert_hunk(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    request: Result<Json<write::HunkRequest>, JsonRejection>,
+) -> Reply<Written> {
+    let request = body(request)?;
+    let repo = repo(&state, &id).await?;
+    let done = write::revert_hunk(&repo, &request).await?;
+    written(&repo, done).await
+}
+
+/// 中止、繼續、跳過不帶參數。
+macro_rules! steps {
+    ($($name:ident => $op:path;)*) => {$(
+        async fn $name(State(state): State<Arc<AppState>>, Path(id): Path<String>) -> Reply<Written> {
+            let repo = repo(&state, &id).await?;
+            let done = $op(&repo).await?;
+            written(&repo, done).await
+        }
+    )*};
+}
+
+steps! {
+    abort => write::abort;
+    proceed => write::proceed;
+    skip => write::skip;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn repo(dir: &std::path::Path) -> Repo {
+        Repo {
+            dir: dir.to_path_buf(),
+            top: dir.to_path_buf(),
+            git_dir: dir.join(".git"),
+            common: dir.join(".git"),
+        }
+    }
+
+    fn done() -> write::Done {
+        write::Done {
+            message: "已提交".into(),
+            choice: None,
+            warning: None,
+        }
+    }
+
+    /// 寫入已經成功、接著讀狀態失敗（這裡用損壞的倉庫重現，逾時同理）：照樣回成功，只是不帶 status。
+    #[tokio::test]
+    async fn a_write_that_succeeded_stays_successful_when_the_status_cannot_be_read() {
+        let broken = tempfile::tempdir().unwrap();
+        std::fs::write(broken.path().join(".git"), "").unwrap();
+        let Ok(Json(reply)) = written(&repo(broken.path()), done()).await else {
+            panic!("寫入成功後讀不到狀態，不應該回失敗");
+        };
+        let json = serde_json::to_value(&reply).unwrap();
+        assert!(json.get("status").is_none(), "{json}");
+        assert_eq!(json["message"], "已提交");
+
+        // 讀得到時照舊帶新的狀態。
+        let good = tempfile::tempdir().unwrap();
+        assert!(std::process::Command::new("git")
+            .arg("-C")
+            .arg(good.path())
+            .args(["init", "-q", "-b", "main"])
+            .status()
+            .unwrap()
+            .success());
+        let Ok(Json(reply)) = written(&repo(good.path()), done()).await else {
+            panic!("讀得到狀態時應該成功");
+        };
+        let json = serde_json::to_value(&reply).unwrap();
+        assert_eq!(json["status"]["repo"], true);
+    }
+}

@@ -1,0 +1,200 @@
+{
+ "version": "11.12.0",
+ "samples": [
+  {
+   "language": "bash",
+   "code": "for f in *.log; do\n  echo \"$f: ${#f}\" | grep -v '^#' > /dev/null  # 注释\ndone\nexport PATH=\"$HOME/bin:$PATH\"",
+   "html": "<span class=\"hljs-keyword\">for</span> f <span class=\"hljs-keyword\">in</span> *.<span class=\"hljs-built_in\">log</span>; <span class=\"hljs-keyword\">do</span>\n  <span class=\"hljs-built_in\">echo</span> <span class=\"hljs-string\">&quot;<span class=\"hljs-variable\">$f</span>: <span class=\"hljs-variable\">${#f}</span>&quot;</span> | grep -v <span class=\"hljs-string\">&#x27;^#&#x27;</span> &gt; /dev/null  <span class=\"hljs-comment\"># 注释</span>\n<span class=\"hljs-keyword\">done</span>\n<span class=\"hljs-built_in\">export</span> PATH=<span class=\"hljs-string\">&quot;<span class=\"hljs-variable\">$HOME</span>/bin:<span class=\"hljs-variable\">$PATH</span>&quot;</span>"
+  },
+  {
+   "language": "c",
+   "code": "#include <stdio.h>\nint main(void) {\n  printf(\"%d\\n\", 42); /* c */\n  return 0;\n}",
+   "html": "<span class=\"hljs-meta\">#<span class=\"hljs-keyword\">include</span> <span class=\"hljs-string\">&lt;stdio.h&gt;</span></span>\n<span class=\"hljs-type\">int</span> <span class=\"hljs-title function_\">main</span><span class=\"hljs-params\">(<span class=\"hljs-type\">void</span>)</span> {\n  <span class=\"hljs-built_in\">printf</span>(<span class=\"hljs-string\">&quot;%d\\n&quot;</span>, <span class=\"hljs-number\">42</span>); <span class=\"hljs-comment\">/* c */</span>\n  <span class=\"hljs-keyword\">return</span> <span class=\"hljs-number\">0</span>;\n}"
+  },
+  {
+   "language": "cpp",
+   "code": "template <typename T>\nclass Box : public Base {\n public:\n  std::vector<T> items{};\n  auto size() const -> size_t { return items.size(); }\n};",
+   "html": "<span class=\"hljs-keyword\">template</span> &lt;<span class=\"hljs-keyword\">typename</span> T&gt;\n<span class=\"hljs-keyword\">class</span> <span class=\"hljs-title class_\">Box</span> : <span class=\"hljs-keyword\">public</span> Base {\n <span class=\"hljs-keyword\">public</span>:\n  std::vector&lt;T&gt; items{};\n  <span class=\"hljs-function\"><span class=\"hljs-keyword\">auto</span> <span class=\"hljs-title\">size</span><span class=\"hljs-params\">()</span> <span class=\"hljs-type\">const</span> -&gt; <span class=\"hljs-type\">size_t</span> </span>{ <span class=\"hljs-keyword\">return</span> items.<span class=\"hljs-built_in\">size</span>(); }\n};"
+  },
+  {
+   "language": "csharp",
+   "code": "public async Task<int> Run(string name) {\n  var x = $\"hi {name}\"; // c\n  return await Task.FromResult(1);\n}",
+   "html": "<span class=\"hljs-function\"><span class=\"hljs-keyword\">public</span> <span class=\"hljs-keyword\">async</span> Task&lt;<span class=\"hljs-built_in\">int</span>&gt; <span class=\"hljs-title\">Run</span>(<span class=\"hljs-params\"><span class=\"hljs-built_in\">string</span> name</span>)</span> {\n  <span class=\"hljs-keyword\">var</span> x = <span class=\"hljs-string\">$&quot;hi <span class=\"hljs-subst\">{name}</span>&quot;</span>; <span class=\"hljs-comment\">// c</span>\n  <span class=\"hljs-keyword\">return</span> <span class=\"hljs-keyword\">await</span> Task.FromResult(<span class=\"hljs-number\">1</span>);\n}"
+  },
+  {
+   "language": "css",
+   "code": ".button:hover > span::before {\n  color: #fff !important;\n  margin: 0 calc(1rem + 2px);\n}\n@media (max-width: 600px) { a { b: c } }",
+   "html": "<span class=\"hljs-selector-class\">.button</span><span class=\"hljs-selector-pseudo\">:hover</span> &gt; <span class=\"hljs-selector-tag\">span</span><span class=\"hljs-selector-pseudo\">::before</span> {\n  <span class=\"hljs-attribute\">color</span>: <span class=\"hljs-number\">#fff</span> <span class=\"hljs-meta\">!important</span>;\n  <span class=\"hljs-attribute\">margin</span>: <span class=\"hljs-number\">0</span> <span class=\"hljs-built_in\">calc</span>(<span class=\"hljs-number\">1rem</span> + <span class=\"hljs-number\">2px</span>);\n}\n<span class=\"hljs-keyword\">@media</span> (<span class=\"hljs-attribute\">max-width</span>: <span class=\"hljs-number\">600px</span>) { <span class=\"hljs-selector-tag\">a</span> { <span class=\"hljs-selector-tag\">b</span>: c } }"
+  },
+  {
+   "language": "dart",
+   "code": "import 'dart:io';\n\n@override\nFuture<void> main() async {\n  final name = 'a${b}';\n  print(name); // c\n}\nclass Box<T> extends Base implements Comparable<Box<T>> {\n  static const limit = 1_000_000;\n  final List<T> items = [];\n  int get size => items.length;\n  Stream<int> count() async* { yield 0x1F; }\n}",
+   "html": "<span class=\"hljs-keyword\">import</span> <span class=\"hljs-string\">&#x27;dart:io&#x27;</span>;\n\n<span class=\"hljs-meta\">@override</span>\n<span class=\"hljs-title class_\">Future</span>&lt;<span class=\"hljs-keyword\">void</span>&gt; <span class=\"hljs-title function_\">main</span>() <span class=\"hljs-keyword\">async</span> {\n  <span class=\"hljs-keyword\">final</span> name = <span class=\"hljs-string\">&#x27;a<span class=\"hljs-subst\">${b}</span>&#x27;</span>;\n  <span class=\"hljs-title function_\">print</span>(name); <span class=\"hljs-comment\">// c</span>\n}\n<span class=\"hljs-class\"><span class=\"hljs-keyword\">class</span> <span class=\"hljs-title\">Box</span>&lt;<span class=\"hljs-title\">T</span>&gt; <span class=\"hljs-keyword\">extends</span> <span class=\"hljs-title\">Base</span> <span class=\"hljs-keyword\">implements</span> <span class=\"hljs-title\">Comparable</span>&lt;<span class=\"hljs-title\">Box</span>&lt;<span class=\"hljs-title\">T</span>&gt;&gt; </span>{\n  <span class=\"hljs-keyword\">static</span> <span class=\"hljs-keyword\">const</span> limit = <span class=\"hljs-number\">1_000_000</span>;\n  <span class=\"hljs-keyword\">final</span> <span class=\"hljs-title class_\">List</span>&lt;T&gt; items = [];\n  <span class=\"hljs-built_in\">int</span> <span class=\"hljs-keyword\">get</span> size =&gt; items.length;\n  <span class=\"hljs-title class_\">Stream</span>&lt;<span class=\"hljs-built_in\">int</span>&gt; <span class=\"hljs-title function_\">count</span>() <span class=\"hljs-keyword\">async</span>* { <span class=\"hljs-keyword\">yield</span> <span class=\"hljs-number\">0x1F</span>; }\n}"
+  },
+  {
+   "language": "diff",
+   "code": "--- a/x.ts\n+++ b/x.ts\n@@ -1,3 +1,3 @@\n context\n-old line\n+new line",
+   "html": "<span class=\"hljs-comment\">--- a/x.ts</span>\n<span class=\"hljs-comment\">+++ b/x.ts</span>\n<span class=\"hljs-meta\">@@ -1,3 +1,3 @@</span>\n context\n<span class=\"hljs-deletion\">-old line</span>\n<span class=\"hljs-addition\">+new line</span>"
+  },
+  {
+   "language": "dockerfile",
+   "code": "FROM node:22-alpine AS build\nRUN npm ci && npm run build\nCOPY --from=build /app /srv\nENV PORT=3000\nCMD [\"node\", \"server.js\"]",
+   "html": "<span class=\"hljs-keyword\">FROM</span> node:<span class=\"hljs-number\">22</span>-alpine AS build\n<span class=\"hljs-keyword\">RUN</span><span class=\"language-bash\"> npm ci &amp;&amp; npm run build</span>\n<span class=\"hljs-keyword\">COPY</span><span class=\"language-bash\"> --from=build /app /srv</span>\n<span class=\"hljs-keyword\">ENV</span> PORT=<span class=\"hljs-number\">3000</span>\n<span class=\"hljs-keyword\">CMD</span><span class=\"language-bash\"> [<span class=\"hljs-string\">&quot;node&quot;</span>, <span class=\"hljs-string\">&quot;server.js&quot;</span>]</span>"
+  },
+  {
+   "language": "elixir",
+   "code": "defmodule Greeter do\n  @moduledoc \"hi\"\n  def hello(name) when is_binary(name), do: \"Hello #{name}\"\nend",
+   "html": "<span class=\"hljs-class\"><span class=\"hljs-keyword\">defmodule</span> <span class=\"hljs-title\">Greeter</span></span> <span class=\"hljs-keyword\">do</span>\n  <span class=\"hljs-variable\">@moduledoc</span> <span class=\"hljs-string\">&quot;hi&quot;</span>\n  <span class=\"hljs-function\"><span class=\"hljs-keyword\">def</span> <span class=\"hljs-title\">hello</span></span>(name) <span class=\"hljs-keyword\">when</span> is_binary(name), <span class=\"hljs-symbol\">do:</span> <span class=\"hljs-string\">&quot;Hello <span class=\"hljs-subst\">#{name}</span>&quot;</span>\n<span class=\"hljs-keyword\">end</span>"
+  },
+  {
+   "language": "go",
+   "code": "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tx := map[string]int{\"a\": 1} // c\n\tfmt.Println(x, true, nil)\n}",
+   "html": "<span class=\"hljs-keyword\">package</span> main\n\n<span class=\"hljs-keyword\">import</span> <span class=\"hljs-string\">&quot;fmt&quot;</span>\n\n<span class=\"hljs-function\"><span class=\"hljs-keyword\">func</span> <span class=\"hljs-title\">main</span><span class=\"hljs-params\">()</span></span> {\n\tx := <span class=\"hljs-keyword\">map</span>[<span class=\"hljs-type\">string</span>]<span class=\"hljs-type\">int</span>{<span class=\"hljs-string\">&quot;a&quot;</span>: <span class=\"hljs-number\">1</span>} <span class=\"hljs-comment\">// c</span>\n\tfmt.Println(x, <span class=\"hljs-literal\">true</span>, <span class=\"hljs-literal\">nil</span>)\n}"
+  },
+  {
+   "language": "graphql",
+   "code": "query User($id: ID!) {\n  user(id: $id) { name ...Fields @include(if: true) }\n}",
+   "html": "<span class=\"hljs-keyword\">query</span> User<span class=\"hljs-punctuation\">(</span><span class=\"hljs-variable\">$id</span>: ID<span class=\"hljs-punctuation\">!</span><span class=\"hljs-punctuation\">)</span> <span class=\"hljs-punctuation\">{</span>\n  user<span class=\"hljs-punctuation\">(</span><span class=\"hljs-symbol\">id</span><span class=\"hljs-punctuation\">:</span> <span class=\"hljs-variable\">$id</span>) <span class=\"hljs-punctuation\">{</span> name <span class=\"hljs-punctuation\">...</span>Fields <span class=\"hljs-meta\">@include</span><span class=\"hljs-punctuation\">(</span><span class=\"hljs-symbol\">if</span><span class=\"hljs-punctuation\">:</span> <span class=\"hljs-literal\">true</span><span class=\"hljs-punctuation\">)</span> <span class=\"hljs-punctuation\">}</span>\n<span class=\"hljs-punctuation\">}</span>"
+  },
+  {
+   "language": "haskell",
+   "code": "module Main where\n\nmain :: IO ()\nmain = do\n  let xs = [1..10] -- c\n  print (sum xs)",
+   "html": "<span class=\"hljs-keyword\">module</span> Main <span class=\"hljs-keyword\">where</span>\n\n<span class=\"hljs-title\">main</span> :: <span class=\"hljs-type\">IO</span> ()\n<span class=\"hljs-title\">main</span> = <span class=\"hljs-keyword\">do</span>\n  <span class=\"hljs-keyword\">let</span> xs = [<span class=\"hljs-number\">1</span>..<span class=\"hljs-number\">10</span>] <span class=\"hljs-comment\">-- c</span>\n  print (sum xs)"
+  },
+  {
+   "language": "ini",
+   "code": "[server]\nhost = \"0.0.0.0\"\nport = 8080\n; comment\nenabled = true",
+   "html": "<span class=\"hljs-section\">[server]</span>\n<span class=\"hljs-attr\">host</span> = <span class=\"hljs-string\">&quot;0.0.0.0&quot;</span>\n<span class=\"hljs-attr\">port</span> = <span class=\"hljs-number\">8080</span>\n<span class=\"hljs-comment\">; comment</span>\n<span class=\"hljs-attr\">enabled</span> = <span class=\"hljs-literal\">true</span>"
+  },
+  {
+   "language": "java",
+   "code": "@Override\npublic static void main(String[] args) throws Exception {\n  List<String> xs = new ArrayList<>(); // c\n  System.out.println(\"x\" + 1);\n}\nprivate Map<String, List<Integer>> index = new HashMap<>();\nint[][] grid = new int[3][3];\nstatic <T extends Comparable<? super T>> T max(List<? extends T> xs) { return xs.get(0); }\nString kind = switch (n) { case 1 -> \"one\"; default -> \"many\"; };",
+   "html": "<span class=\"hljs-meta\">@Override</span>\n<span class=\"hljs-keyword\">public</span> <span class=\"hljs-keyword\">static</span> <span class=\"hljs-type\">void</span> <span class=\"hljs-title function_\">main</span><span class=\"hljs-params\">(String[] args)</span> <span class=\"hljs-keyword\">throws</span> Exception {\n  <span class=\"hljs-type\">List</span>&lt;String&gt; <span class=\"hljs-variable\">xs</span> <span class=\"hljs-operator\">=</span> <span class=\"hljs-keyword\">new</span> <span class=\"hljs-title class_\">ArrayList</span>&lt;&gt;(); <span class=\"hljs-comment\">// c</span>\n  System.out.println(<span class=\"hljs-string\">&quot;x&quot;</span> + <span class=\"hljs-number\">1</span>);\n}\n<span class=\"hljs-keyword\">private</span> <span class=\"hljs-type\">Map</span>&lt;String, List&lt;Integer&gt;&gt; <span class=\"hljs-variable\">index</span> <span class=\"hljs-operator\">=</span> <span class=\"hljs-keyword\">new</span> <span class=\"hljs-title class_\">HashMap</span>&lt;&gt;();\n<span class=\"hljs-type\">int</span>[][] <span class=\"hljs-variable\">grid</span> <span class=\"hljs-operator\">=</span> <span class=\"hljs-keyword\">new</span> <span class=\"hljs-title class_\">int</span>[<span class=\"hljs-number\">3</span>][<span class=\"hljs-number\">3</span>];\n<span class=\"hljs-keyword\">static</span> &lt;T <span class=\"hljs-keyword\">extends</span> <span class=\"hljs-title class_\">Comparable</span>&lt;? <span class=\"hljs-built_in\">super</span> T&gt;&gt; <span class=\"hljs-type\">T</span> <span class=\"hljs-title function_\">max</span><span class=\"hljs-params\">(List&lt;? extends T&gt; xs)</span> { <span class=\"hljs-keyword\">return</span> xs.get(<span class=\"hljs-number\">0</span>); }\n<span class=\"hljs-type\">String</span> <span class=\"hljs-variable\">kind</span> <span class=\"hljs-operator\">=</span> <span class=\"hljs-keyword\">switch</span> (n) { <span class=\"hljs-keyword\">case</span> <span class=\"hljs-number\">1</span> -&gt; <span class=\"hljs-string\">&quot;one&quot;</span>; <span class=\"hljs-keyword\">default</span> -&gt; <span class=\"hljs-string\">&quot;many&quot;</span>; };"
+  },
+  {
+   "language": "javascript",
+   "code": "const s = `a${b}c`;\nclass A extends B {\n  async go() { return await fetch('/x'); } // c\n}\n/re[gex]+/g.test(s);",
+   "html": "<span class=\"hljs-keyword\">const</span> s = <span class=\"hljs-string\">`a<span class=\"hljs-subst\">${b}</span>c`</span>;\n<span class=\"hljs-keyword\">class</span> <span class=\"hljs-title class_\">A</span> <span class=\"hljs-keyword\">extends</span> <span class=\"hljs-title class_ inherited__\">B</span> {\n  <span class=\"hljs-keyword\">async</span> <span class=\"hljs-title function_\">go</span>(<span class=\"hljs-params\"></span>) { <span class=\"hljs-keyword\">return</span> <span class=\"hljs-keyword\">await</span> <span class=\"hljs-title function_\">fetch</span>(<span class=\"hljs-string\">&#x27;/x&#x27;</span>); } <span class=\"hljs-comment\">// c</span>\n}\n/re[gex]+/g.<span class=\"hljs-title function_\">test</span>(s);"
+  },
+  {
+   "language": "json",
+   "code": "{\n  \"name\": \"tap\",\n  \"version\": 2,\n  \"ok\": true,\n  \"list\": [null, 1.5]\n}",
+   "html": "<span class=\"hljs-punctuation\">{</span>\n  <span class=\"hljs-attr\">&quot;name&quot;</span><span class=\"hljs-punctuation\">:</span> <span class=\"hljs-string\">&quot;tap&quot;</span><span class=\"hljs-punctuation\">,</span>\n  <span class=\"hljs-attr\">&quot;version&quot;</span><span class=\"hljs-punctuation\">:</span> <span class=\"hljs-number\">2</span><span class=\"hljs-punctuation\">,</span>\n  <span class=\"hljs-attr\">&quot;ok&quot;</span><span class=\"hljs-punctuation\">:</span> <span class=\"hljs-literal\"><span class=\"hljs-keyword\">true</span></span><span class=\"hljs-punctuation\">,</span>\n  <span class=\"hljs-attr\">&quot;list&quot;</span><span class=\"hljs-punctuation\">:</span> <span class=\"hljs-punctuation\">[</span><span class=\"hljs-literal\"><span class=\"hljs-keyword\">null</span></span><span class=\"hljs-punctuation\">,</span> <span class=\"hljs-number\">1.5</span><span class=\"hljs-punctuation\">]</span>\n<span class=\"hljs-punctuation\">}</span>"
+  },
+  {
+   "language": "kotlin",
+   "code": "data class User(val name: String) {\n  fun greet() = \"Hi $name\" // c\n}\nval x: Int? = null",
+   "html": "<span class=\"hljs-keyword\">data</span> <span class=\"hljs-keyword\">class</span> <span class=\"hljs-title class_\">User</span>(<span class=\"hljs-keyword\">val</span> name: String) {\n  <span class=\"hljs-function\"><span class=\"hljs-keyword\">fun</span> <span class=\"hljs-title\">greet</span><span class=\"hljs-params\">()</span></span> = <span class=\"hljs-string\">&quot;Hi <span class=\"hljs-variable\">$name</span>&quot;</span> <span class=\"hljs-comment\">// c</span>\n}\n<span class=\"hljs-keyword\">val</span> x: <span class=\"hljs-built_in\">Int</span>? = <span class=\"hljs-literal\">null</span>"
+  },
+  {
+   "language": "latex",
+   "code": "\\documentclass{article}\n\\begin{document}\nHello $x^2$ % c\n\\section{Intro}\n\\end{document}",
+   "html": "<span class=\"hljs-keyword\">\\documentclass</span>{article}\n<span class=\"hljs-keyword\">\\begin</span>{document}\nHello <span class=\"hljs-built_in\">$</span>x<span class=\"hljs-built_in\">^</span>2<span class=\"hljs-built_in\">$</span> <span class=\"hljs-comment\">% c</span>\n<span class=\"hljs-keyword\">\\section</span>{Intro}\n<span class=\"hljs-keyword\">\\end</span>{document}"
+  },
+  {
+   "language": "lua",
+   "code": "local function add(a, b)\n  return a + b -- c\nend\nprint(add(1, 2), \"x\")",
+   "html": "<span class=\"hljs-keyword\">local</span> <span class=\"hljs-function\"><span class=\"hljs-keyword\">function</span> <span class=\"hljs-title\">add</span><span class=\"hljs-params\">(a, b)</span></span>\n  <span class=\"hljs-keyword\">return</span> a + b <span class=\"hljs-comment\">-- c</span>\n<span class=\"hljs-keyword\">end</span>\n<span class=\"hljs-built_in\">print</span>(add(<span class=\"hljs-number\">1</span>, <span class=\"hljs-number\">2</span>), <span class=\"hljs-string\">&quot;x&quot;</span>)"
+  },
+  {
+   "language": "makefile",
+   "code": "CC := gcc\nall: main.o\n\t$(CC) -o app main.o  # c\n.PHONY: all",
+   "html": "CC := gcc\n<span class=\"hljs-section\">all: main.o</span>\n\t<span class=\"hljs-variable\">$(CC)</span> -o app main.o  <span class=\"hljs-comment\"># c</span>\n<span class=\"hljs-meta\"><span class=\"hljs-keyword\">.PHONY</span>: all</span>"
+  },
+  {
+   "language": "markdown",
+   "code": "# 标题\n\n- **粗** and *斜* `code`\n\n```js\nlet a = 1\n```\n\n[link](http://x.y)",
+   "html": "<span class=\"hljs-section\"># 标题</span>\n\n<span class=\"hljs-bullet\">-</span> <span class=\"hljs-strong\">**粗**</span> and <span class=\"hljs-emphasis\">*斜*</span> <span class=\"hljs-code\">`code`</span>\n\n<span class=\"hljs-code\">```js\nlet a = 1\n```</span>\n\n[<span class=\"hljs-string\">link</span>](<span class=\"hljs-link\">http://x.y</span>)"
+  },
+  {
+   "language": "nginx",
+   "code": "server {\n  listen 443 ssl;\n  location /api/ {\n    proxy_pass http://127.0.0.1:3001; # c\n  }\n}",
+   "html": "<span class=\"hljs-section\">server</span> {\n  <span class=\"hljs-attribute\">listen</span> <span class=\"hljs-number\">443</span> ssl;\n  <span class=\"hljs-section\">location</span> /api/ {\n    <span class=\"hljs-attribute\">proxy_pass</span> http://127.0.0.1:3001; <span class=\"hljs-comment\"># c</span>\n  }\n}"
+  },
+  {
+   "language": "objectivec",
+   "code": "#import <Foundation/Foundation.h>\n@interface A : NSObject\n- (void)run:(NSString *)name;\n@end",
+   "html": "<span class=\"hljs-meta\">#import <span class=\"hljs-string\">&lt;Foundation/Foundation.h&gt;</span></span>\n<span class=\"hljs-class\"><span class=\"hljs-keyword\">@interface</span> <span class=\"hljs-title\">A</span> : <span class=\"hljs-title\">NSObject</span></span>\n- (<span class=\"hljs-type\">void</span>)run:(<span class=\"hljs-built_in\">NSString</span> *)name;\n<span class=\"hljs-keyword\">@end</span>"
+  },
+  {
+   "language": "perl",
+   "code": "my $x = \"hi\";\nforeach my $i (1..3) { print \"$i\\n\"; } # c\nmy @a = qw(a b);\nuse v5.38;\nclass Point 1.0 {\n  field $x :param = 0;\n  method norm :lvalue ($y) { return sqrt($x ** 2 + .5); }\n}\nmy $mask = 0b1010 | 0x1F;",
+   "html": "<span class=\"hljs-keyword\">my</span> <span class=\"hljs-variable\">$x</span> = <span class=\"hljs-string\">&quot;hi&quot;</span>;\n<span class=\"hljs-keyword\">foreach</span> <span class=\"hljs-keyword\">my</span> <span class=\"hljs-variable\">$i</span> (<span class=\"hljs-number\">1</span>..<span class=\"hljs-number\">3</span>) { <span class=\"hljs-keyword\">print</span> <span class=\"hljs-string\">&quot;<span class=\"hljs-variable\">$i</span>\\n&quot;</span>; } <span class=\"hljs-comment\"># c</span>\n<span class=\"hljs-keyword\">my</span> <span class=\"hljs-variable\">@a</span> = <span class=\"hljs-string\">qw(a b)</span>;\n<span class=\"hljs-keyword\">use</span> <span class=\"hljs-number\">v5.38</span>;\n<span class=\"hljs-class\"><span class=\"hljs-keyword\">class</span> <span class=\"hljs-title\">Point</span> <span class=\"hljs-number\">1.0</span> </span>{\n  <span class=\"hljs-keyword\">field</span> <span class=\"hljs-variable\">$x<span class=\"hljs-attr\"> :param</span></span> = <span class=\"hljs-number\">0</span>;\n  <span class=\"hljs-function\"><span class=\"hljs-keyword\">method</span> <span class=\"hljs-title\">norm</span><span class=\"hljs-attr\"> :lvalue ($y)</span> </span>{ <span class=\"hljs-keyword\">return</span> <span class=\"hljs-keyword\">sqrt</span>(<span class=\"hljs-variable\">$x</span> ** <span class=\"hljs-number\">2</span> + .<span class=\"hljs-number\">5</span>); }\n}\n<span class=\"hljs-keyword\">my</span> <span class=\"hljs-variable\">$mask</span> = <span class=\"hljs-number\">0b1010</span> | <span class=\"hljs-number\">0x1F</span>;"
+  },
+  {
+   "language": "php",
+   "code": "<?php\nfunction greet(string $name): string {\n  return \"Hi {$name}\"; // c\n}\n$x = [1, 2];",
+   "html": "<span class=\"hljs-meta\">&lt;?php</span>\n<span class=\"hljs-function\"><span class=\"hljs-keyword\">function</span> <span class=\"hljs-title\">greet</span>(<span class=\"hljs-params\"><span class=\"hljs-keyword\">string</span> <span class=\"hljs-variable\">$name</span></span>): <span class=\"hljs-title\">string</span> </span>{\n  <span class=\"hljs-keyword\">return</span> <span class=\"hljs-string\">&quot;Hi <span class=\"hljs-subst\">{$name}</span>&quot;</span>; <span class=\"hljs-comment\">// c</span>\n}\n<span class=\"hljs-variable\">$x</span> = [<span class=\"hljs-number\">1</span>, <span class=\"hljs-number\">2</span>];"
+  },
+  {
+   "language": "powershell",
+   "code": "Get-ChildItem -Path $env:HOME | Where-Object { $_.Length -gt 1KB } # c\n$x = @{ a = 1 }",
+   "html": "<span class=\"hljs-built_in\">Get-ChildItem</span> <span class=\"hljs-literal\">-Path</span> <span class=\"hljs-variable\">$env:HOME</span> | <span class=\"hljs-built_in\">Where-Object</span> { <span class=\"hljs-variable\">$_</span>.Length <span class=\"hljs-operator\">-gt</span> <span class=\"hljs-number\">1</span>KB } <span class=\"hljs-comment\"># c</span>\n<span class=\"hljs-variable\">$x</span> = <span class=\"hljs-selector-tag\">@</span>{ a = <span class=\"hljs-number\">1</span> }"
+  },
+  {
+   "language": "protobuf",
+   "code": "syntax = \"proto3\";\nmessage User {\n  string name = 1; // c\n  repeated int32 ids = 2;\n}",
+   "html": "syntax = <span class=\"hljs-string\">&quot;proto3&quot;</span>;\n<span class=\"hljs-keyword\">message </span><span class=\"hljs-title class_\">User</span> {\n  <span class=\"hljs-type\">string</span> name = <span class=\"hljs-number\">1</span>; <span class=\"hljs-comment\">// c</span>\n  <span class=\"hljs-keyword\">repeated</span> <span class=\"hljs-type\">int32</span> ids = <span class=\"hljs-number\">2</span>;\n}"
+  },
+  {
+   "language": "python",
+   "code": "@dataclass\nclass User(Base):\n    def greet(self, name: str = \"x\") -> str:\n        return f\"hi {name}\"  # c\nprint(True, None, 0x1f)",
+   "html": "<span class=\"hljs-meta\">@dataclass</span>\n<span class=\"hljs-keyword\">class</span> <span class=\"hljs-title class_\">User</span>(<span class=\"hljs-title class_ inherited__\">Base</span>):\n    <span class=\"hljs-keyword\">def</span> <span class=\"hljs-title function_\">greet</span>(<span class=\"hljs-params\">self, name: <span class=\"hljs-built_in\">str</span> = <span class=\"hljs-string\">&quot;x&quot;</span></span>) -&gt; <span class=\"hljs-built_in\">str</span>:\n        <span class=\"hljs-keyword\">return</span> <span class=\"hljs-string\">f&quot;hi <span class=\"hljs-subst\">{name}</span>&quot;</span>  <span class=\"hljs-comment\"># c</span>\n<span class=\"hljs-built_in\">print</span>(<span class=\"hljs-literal\">True</span>, <span class=\"hljs-literal\">None</span>, <span class=\"hljs-number\">0x1f</span>)"
+  },
+  {
+   "language": "r",
+   "code": "x <- c(1, 2, 3) # c\nf <- function(a, b = TRUE) {\n  paste(\"x\", a)\n}",
+   "html": "x <span class=\"hljs-operator\">&lt;-</span> <span class=\"hljs-built_in\">c</span><span class=\"hljs-punctuation\">(</span><span class=\"hljs-number\">1</span><span class=\"hljs-punctuation\">,</span> <span class=\"hljs-number\">2</span><span class=\"hljs-punctuation\">,</span> <span class=\"hljs-number\">3</span><span class=\"hljs-punctuation\">)</span> <span class=\"hljs-comment\"># c</span>\nf <span class=\"hljs-operator\">&lt;-</span> <span class=\"hljs-keyword\">function</span><span class=\"hljs-punctuation\">(</span>a<span class=\"hljs-punctuation\">,</span> b <span class=\"hljs-operator\">=</span> <span class=\"hljs-literal\">TRUE</span><span class=\"hljs-punctuation\">)</span> <span class=\"hljs-punctuation\">{</span>\n  paste<span class=\"hljs-punctuation\">(</span><span class=\"hljs-string\">&quot;x&quot;</span><span class=\"hljs-punctuation\">,</span> a<span class=\"hljs-punctuation\">)</span>\n<span class=\"hljs-punctuation\">}</span>"
+  },
+  {
+   "language": "ruby",
+   "code": "class User < Base\n  attr_reader :name\n  def greet = \"Hi #{name}\" # c\nend\nputs [1, 2].map { |x| x * 2 }",
+   "html": "<span class=\"hljs-keyword\">class</span> <span class=\"hljs-title class_\">User</span> &lt; <span class=\"hljs-title class_ inherited__\">Base</span>\n  <span class=\"hljs-built_in\">attr_reader</span> <span class=\"hljs-symbol\">:name</span>\n  <span class=\"hljs-keyword\">def</span> <span class=\"hljs-title function_\">greet</span> = <span class=\"hljs-string\">&quot;Hi <span class=\"hljs-subst\">#{name}</span>&quot;</span> <span class=\"hljs-comment\"># c</span>\n<span class=\"hljs-keyword\">end</span>\nputs [<span class=\"hljs-number\">1</span>, <span class=\"hljs-number\">2</span>].map { |<span class=\"hljs-params\">x</span>| x * <span class=\"hljs-number\">2</span> }"
+  },
+  {
+   "language": "rust",
+   "code": "use std::io;\n\n#[derive(Debug)]\nstruct A<T> { x: Vec<T> }\nfn main() -> Result<(), io::Error> {\n    let s = \"x\"; // c\n    println!(\"{}\", s);\n    Ok(())\n}",
+   "html": "<span class=\"hljs-keyword\">use</span> std::io;\n\n<span class=\"hljs-meta\">#[derive(Debug)]</span>\n<span class=\"hljs-keyword\">struct</span> <span class=\"hljs-title class_\">A</span>&lt;T&gt; { x: <span class=\"hljs-type\">Vec</span>&lt;T&gt; }\n<span class=\"hljs-keyword\">fn</span> <span class=\"hljs-title function_\">main</span>() <span class=\"hljs-punctuation\">-&gt;</span> <span class=\"hljs-type\">Result</span>&lt;(), io::Error&gt; {\n    <span class=\"hljs-keyword\">let</span> <span class=\"hljs-variable\">s</span> = <span class=\"hljs-string\">&quot;x&quot;</span>; <span class=\"hljs-comment\">// c</span>\n    <span class=\"hljs-built_in\">println!</span>(<span class=\"hljs-string\">&quot;{}&quot;</span>, s);\n    <span class=\"hljs-title function_ invoke__\">Ok</span>(())\n}"
+  },
+  {
+   "language": "scala",
+   "code": "object Main extends App {\n  case class P(x: Int)\n  val xs = List(1, 2).map(_ * 2) // c\n  println(s\"$xs\")\n}",
+   "html": "<span class=\"hljs-class\"><span class=\"hljs-keyword\">object</span> <span class=\"hljs-title\">Main</span> <span class=\"hljs-keyword\">extends</span> <span class=\"hljs-title\">App</span> </span>{\n  <span class=\"hljs-keyword\">case</span> <span class=\"hljs-class\"><span class=\"hljs-keyword\">class</span> <span class=\"hljs-title\">P</span>(<span class=\"hljs-params\">x: <span class=\"hljs-type\">Int</span></span>)</span>\n  <span class=\"hljs-keyword\">val</span> xs = <span class=\"hljs-type\">List</span>(<span class=\"hljs-number\">1</span>, <span class=\"hljs-number\">2</span>).map(_ * <span class=\"hljs-number\">2</span>) <span class=\"hljs-comment\">// c</span>\n  println(<span class=\"hljs-string\">s&quot;<span class=\"hljs-subst\">$xs</span>&quot;</span>)\n}"
+  },
+  {
+   "language": "scss",
+   "code": "$brand: #5e56de;\n.card {\n  &:hover { color: darken($brand, 10%); }\n  @include media(sm) { padding: 0; }\n}",
+   "html": "<span class=\"hljs-variable\">$brand</span>: <span class=\"hljs-number\">#5e56de</span>;\n<span class=\"hljs-selector-class\">.card</span> {\n  &amp;<span class=\"hljs-selector-pseudo\">:hover</span> { <span class=\"hljs-attribute\">color</span>: <span class=\"hljs-built_in\">darken</span>(<span class=\"hljs-variable\">$brand</span>, <span class=\"hljs-number\">10%</span>); }\n  <span class=\"hljs-keyword\">@include</span> media(sm) { <span class=\"hljs-attribute\">padding</span>: <span class=\"hljs-number\">0</span>; }\n}"
+  },
+  {
+   "language": "shell",
+   "code": "$ npm install\nadded 12 packages in 2s\n$ echo \"done\"\ndone",
+   "html": "<span class=\"hljs-meta prompt_\">$ </span><span class=\"language-bash\">npm install</span>\nadded 12 packages in 2s\n<span class=\"hljs-meta prompt_\">$ </span><span class=\"language-bash\"><span class=\"hljs-built_in\">echo</span> <span class=\"hljs-string\">&quot;done&quot;</span></span>\ndone"
+  },
+  {
+   "language": "sql",
+   "code": "SELECT u.name, COUNT(*) AS n\nFROM users u -- c\nWHERE u.created_at > '2026-01-01' AND u.id IN (1, 2)\nGROUP BY u.name;",
+   "html": "<span class=\"hljs-keyword\">SELECT</span> u.name, <span class=\"hljs-built_in\">COUNT</span>(<span class=\"hljs-operator\">*</span>) <span class=\"hljs-keyword\">AS</span> n\n<span class=\"hljs-keyword\">FROM</span> users u <span class=\"hljs-comment\">-- c</span>\n<span class=\"hljs-keyword\">WHERE</span> u.created_at <span class=\"hljs-operator\">&gt;</span> <span class=\"hljs-string\">&#x27;2026-01-01&#x27;</span> <span class=\"hljs-keyword\">AND</span> u.id <span class=\"hljs-keyword\">IN</span> (<span class=\"hljs-number\">1</span>, <span class=\"hljs-number\">2</span>)\n<span class=\"hljs-keyword\">GROUP</span> <span class=\"hljs-keyword\">BY</span> u.name;"
+  },
+  {
+   "language": "swift",
+   "code": "import SwiftUI\n\nstruct ContentView: View {\n  @State private var n = 0 // c\n  var body: some View { Text(\"Hi \\(n)\") }\n}\nfinal class Store<Item: Hashable>: ObservableObject, Sendable {\n  class func make() -> Store { Store() }\n  class var shared: Store { make() }\n  @MainActor func load() async throws {}\n  package let id = 1\n}",
+   "html": "<span class=\"hljs-keyword\">import</span> SwiftUI\n\n<span class=\"hljs-keyword\">struct</span> <span class=\"hljs-title class_\">ContentView</span>: <span class=\"hljs-title class_ inherited__\">View</span> {\n  <span class=\"hljs-meta\">@State</span> <span class=\"hljs-keyword\">private</span> <span class=\"hljs-keyword\">var</span> n <span class=\"hljs-operator\">=</span> <span class=\"hljs-number\">0</span> <span class=\"hljs-comment\">// c</span>\n  <span class=\"hljs-keyword\">var</span> body: <span class=\"hljs-keyword\">some</span> <span class=\"hljs-type\">View</span> { <span class=\"hljs-type\">Text</span>(<span class=\"hljs-string\">&quot;Hi <span class=\"hljs-subst\">\\(n)</span>&quot;</span>) }\n}\n<span class=\"hljs-keyword\">final</span> <span class=\"hljs-keyword\">class</span> <span class=\"hljs-title class_\">Store</span>&lt;<span class=\"hljs-type\">Item</span>: <span class=\"hljs-type\">Hashable</span>&gt;: <span class=\"hljs-title class_ inherited__\">ObservableObject</span>, <span class=\"hljs-title class_ inherited__\">Sendable</span> {\n  <span class=\"hljs-keyword\">class</span> <span class=\"hljs-keyword\">func</span> <span class=\"hljs-title function_\">make</span>() -&gt; <span class=\"hljs-type\">Store</span> { <span class=\"hljs-type\">Store</span>() }\n  <span class=\"hljs-keyword\">class</span> <span class=\"hljs-keyword\">var</span> shared: <span class=\"hljs-type\">Store</span> { make() }\n  <span class=\"hljs-meta\">@MainActor</span> <span class=\"hljs-keyword\">func</span> <span class=\"hljs-title function_\">load</span>() <span class=\"hljs-keyword\">async</span> <span class=\"hljs-keyword\">throws</span> {}\n  <span class=\"hljs-keyword\">package</span> <span class=\"hljs-keyword\">let</span> id <span class=\"hljs-operator\">=</span> <span class=\"hljs-number\">1</span>\n}"
+  },
+  {
+   "language": "typescript",
+   "code": "export function login(name: string) {\n  const message = '这一行很长';\n  return name.trim();\n}\ninterface A<T> extends B { x?: T }\ntype U = A<number> | null;\nnamespace Shop.Models { export const namespace = 'x'; }\nconst config = { port: 3000, host: 'a' } satisfies Config;\nclass Cart {\n  constructor(private readonly items: Item[], total?: number) {}\n  add(item: Item, qty = 1): void { self.postMessage(item); }\n}\nawait using res = await open(path);",
+   "html": "<span class=\"hljs-keyword\">export</span> <span class=\"hljs-keyword\">function</span> <span class=\"hljs-title function_\">login</span>(<span class=\"hljs-params\"><span class=\"hljs-attr\">name</span>: <span class=\"hljs-built_in\">string</span></span>) {\n  <span class=\"hljs-keyword\">const</span> message = <span class=\"hljs-string\">&#x27;这一行很长&#x27;</span>;\n  <span class=\"hljs-keyword\">return</span> name.<span class=\"hljs-title function_\">trim</span>();\n}\n<span class=\"hljs-keyword\">interface</span> A&lt;T&gt; <span class=\"hljs-keyword\">extends</span> B { <span class=\"hljs-attr\">x</span>?: T }\n<span class=\"hljs-keyword\">type</span> U = A&lt;<span class=\"hljs-built_in\">number</span>&gt; | <span class=\"hljs-literal\">null</span>;\n<span class=\"hljs-keyword\">namespace</span> <span class=\"hljs-title class_\">Shop</span>.<span class=\"hljs-property\">Models</span> { <span class=\"hljs-keyword\">export</span> <span class=\"hljs-keyword\">const</span> namespace = <span class=\"hljs-string\">&#x27;x&#x27;</span>; }\n<span class=\"hljs-keyword\">const</span> config = { <span class=\"hljs-attr\">port</span>: <span class=\"hljs-number\">3000</span>, <span class=\"hljs-attr\">host</span>: <span class=\"hljs-string\">&#x27;a&#x27;</span> } <span class=\"hljs-keyword\">satisfies</span> <span class=\"hljs-title class_\">Config</span>;\n<span class=\"hljs-keyword\">class</span> <span class=\"hljs-title class_\">Cart</span> {\n  <span class=\"hljs-title function_\">constructor</span>(<span class=\"hljs-params\"><span class=\"hljs-keyword\">private</span> <span class=\"hljs-keyword\">readonly</span> <span class=\"hljs-attr\">items</span>: <span class=\"hljs-title class_\">Item</span>[], <span class=\"hljs-attr\">total</span>?: <span class=\"hljs-built_in\">number</span></span>) {}\n  <span class=\"hljs-title function_\">add</span>(<span class=\"hljs-attr\">item</span>: <span class=\"hljs-title class_\">Item</span>, qty = <span class=\"hljs-number\">1</span>): <span class=\"hljs-built_in\">void</span> { <span class=\"hljs-variable language_\">self</span>.<span class=\"hljs-title function_\">postMessage</span>(item); }\n}\n<span class=\"hljs-keyword\">await</span> <span class=\"hljs-keyword\">using</span> res = <span class=\"hljs-keyword\">await</span> <span class=\"hljs-title function_\">open</span>(path);"
+  },
+  {
+   "language": "xml",
+   "code": "<!DOCTYPE html>\n<html lang=\"zh\">\n  <!-- c -->\n  <style>a { color: red }</style>\n  <script>let x = 1</script>\n  <p class=\"x\">&amp; hi</p>\n</html>",
+   "html": "<span class=\"hljs-meta\">&lt;!DOCTYPE <span class=\"hljs-keyword\">html</span>&gt;</span>\n<span class=\"hljs-tag\">&lt;<span class=\"hljs-name\">html</span> <span class=\"hljs-attr\">lang</span>=<span class=\"hljs-string\">&quot;zh&quot;</span>&gt;</span>\n  <span class=\"hljs-comment\">&lt;!-- c --&gt;</span>\n  <span class=\"hljs-tag\">&lt;<span class=\"hljs-name\">style</span>&gt;</span><span class=\"language-css\"><span class=\"hljs-selector-tag\">a</span> { <span class=\"hljs-attribute\">color</span>: red }</span><span class=\"hljs-tag\">&lt;/<span class=\"hljs-name\">style</span>&gt;</span>\n  <span class=\"hljs-tag\">&lt;<span class=\"hljs-name\">script</span>&gt;</span><span class=\"language-javascript\"><span class=\"hljs-keyword\">let</span> x = <span class=\"hljs-number\">1</span></span><span class=\"hljs-tag\">&lt;/<span class=\"hljs-name\">script</span>&gt;</span>\n  <span class=\"hljs-tag\">&lt;<span class=\"hljs-name\">p</span> <span class=\"hljs-attr\">class</span>=<span class=\"hljs-string\">&quot;x&quot;</span>&gt;</span><span class=\"hljs-symbol\">&amp;amp;</span> hi<span class=\"hljs-tag\">&lt;/<span class=\"hljs-name\">p</span>&gt;</span>\n<span class=\"hljs-tag\">&lt;/<span class=\"hljs-name\">html</span>&gt;</span>"
+  },
+  {
+   "language": "yaml",
+   "code": "name: CI\non:\n  push:\n    branches: [main] # c\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo \"hi\"",
+   "html": "<span class=\"hljs-attr\">name:</span> <span class=\"hljs-string\">CI</span>\n<span class=\"hljs-attr\">on:</span>\n  <span class=\"hljs-attr\">push:</span>\n    <span class=\"hljs-attr\">branches:</span> [<span class=\"hljs-string\">main</span>] <span class=\"hljs-comment\"># c</span>\n<span class=\"hljs-attr\">jobs:</span>\n  <span class=\"hljs-attr\">build:</span>\n    <span class=\"hljs-attr\">runs-on:</span> <span class=\"hljs-string\">ubuntu-latest</span>\n    <span class=\"hljs-attr\">steps:</span>\n      <span class=\"hljs-bullet\">-</span> <span class=\"hljs-attr\">run:</span> <span class=\"hljs-string\">echo</span> <span class=\"hljs-string\">&quot;hi&quot;</span>"
+  }
+ ]
+}

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 22 22" width="220" height="220" shape-rendering="crispEdges">
+  <!-- Tap-Code 圖示（public/icon.svg：深色圓角底上一個 > 加藍色的方塊游標）的像素版，跟小螃蟹一樣是瘦長的像素
+       （寬 1、高 2）：> 一階往右兩格、尖端一格，圓角是每個角挖掉兩階。側欄畫成 22px，一個單位剛好一個像素。
+       不跟著 CLI 換。 -->
+  <path fill="#0a0d12" d="M2 0h18v2h1v2h1v14h-1v2h-1v2H2v-2H1v-2H0V4h1V2h1z"/>
+  <g fill="#e6edf3">
+    <rect x="5" y="6" width="2" height="2"/>
+    <rect x="7" y="8" width="2" height="2"/>
+    <rect x="9" y="10" width="1" height="2"/>
+    <rect x="7" y="12" width="2" height="2"/>
+    <rect x="5" y="14" width="2" height="2"/>
+  </g>
+  <rect x="11" y="6" width="5" height="10" fill="#79c0ff"/>
+</svg>

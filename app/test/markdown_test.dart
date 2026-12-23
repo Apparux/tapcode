@@ -1,0 +1,502 @@
+// CLI 的回覆（app/lib/ui/markdown.dart）：解析照網頁端 web/src/markdown.ts（web/src/markdown.test.ts 能搬的案例照搬、
+// 預期值不改）、檔案小膠囊與連結、清單編號的寬度、選字拷貝，以及截圖（淺色、深色，378 寬：402 寬的手機左右各留 12），
+// 跟網頁端用 app/tool/spec/measure.mjs 量的 markdown 情境比。
+import 'dart:ui' as ui;
+
+import 'package:flutter/gestures.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph, RenderRepaintBoundary, SelectedContent;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:markdown/markdown.dart' as md;
+import 'package:tap_code/theme/theme.dart';
+import 'package:tap_code/ui/markdown.dart';
+import 'package:tap_code/ui/ui_scale.dart';
+import 'package:tap_code/ui/view_prefs.dart' show ChatText;
+
+import 'login_test.dart' show phone, wrap;
+
+/// 解析結果畫成 markdown-it 寫法的 HTML（刪除線是 <s>、空元素不加斜線、表格的對齊寫在 style），網頁端的預期值才能照搬。
+String render(String text) => '${md.HtmlRenderer().render(parseMarkdown(text))}\n'
+    .replaceAll(' />', '>')
+    .replaceAll('<del>', '<s>')
+    .replaceAll('</del>', '</s>')
+    .replaceAllMapped(RegExp(r' align="(left|right|center)"'), (m) => ' style="text-align:${m[1]}"');
+
+/// 跟 app/tool/preview/fake-claude.mjs 的 MARKDOWN_SAMPLE 同一份（網頁端的參考圖畫的就是它），改了兩邊一起改。
+const sample = r'''# 格式示例
+
+这是一段正文：**粗体**、*斜体*、~~删除线~~与行内代码 `npm test`。**原因：**接着写原因，全角标点结尾的粗体照样生效。
+
+## 文件与链接
+
+- 入口在 `web/src/App.tsx`，后端在 `server/src/main.rs:42`。
+- `process.env` 是代码，不是文件。
+- 文档见 https://example.com/docs
+- 计划写在 [plan.md](file:///tmp/plan.md)，代码在 [Tap-Code](https://github.com/tapaixx/tapcode)。
+  - 第二层的圆点
+    - 第三层的圆点
+
+### 发布步骤
+
+1. 拉取最新代码
+2. 安装依赖
+   - 先清除缓存
+   - 再执行 `npm ci`
+3. 运行测试
+4. 构建前端
+5. 构建后端
+6. 打包
+7. 上传
+8. 生成说明
+9. 通知测试
+10. 等待确认
+11. 发布正式版
+12. 归档
+
+#### 引用
+
+> 引用的文字：这一段是引用，
+> 第二行接在后面。
+
+##### 代码
+
+```ts
+// 登录：去掉名字前后的空格
+export function login(name: string) {
+  const message = '这一行很长，用来看代码块在手机上怎么换行：超过宽度就折到下一行';
+  return name.trim();
+}
+```
+
+| 文件 | 改动 | 说明 |
+| --- | ---: | --- |
+| `web/src/App.tsx` | +12 | 登录页的入口 |
+| `server/src/main.rs` | -3 | 删除不再使用的路由，顺便整理错误信息与日志的格式 |
+
+---
+
+最后一段：**完成**，详情见 [发布说明](https://example.com/release)。''';
+
+/// 截圖的那一塊：回覆本身（378 寬、主題的底色），比畫面高也整塊截下來。
+const shot = ValueKey('markdown-shot');
+
+Widget reply(String text, {ValueChanged<String>? onFile, ValueChanged<String>? onLink, CodeHighlighter? highlight}) =>
+    Align(
+      alignment: Alignment.topLeft,
+      child: OverflowBox(
+        alignment: Alignment.topLeft,
+        minHeight: 0,
+        maxHeight: double.infinity,
+        child: RepaintBoundary(
+          key: shot,
+          child: Builder(
+            builder: (context) => ColoredBox(
+              color: TapTheme.colorsOf(context).bg,
+              child: SizedBox(
+                width: 378,
+                child: MarkdownView(text, onFile: onFile, onLink: onLink, highlight: highlight),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+/// 畫面上含有這段字、可以點的字段的點擊。
+TapGestureRecognizer? recognizerFor(WidgetTester tester, String text) {
+  for (final rich in tester.widgetList<RichText>(find.byType(RichText))) {
+    TapGestureRecognizer? found;
+    rich.text.visitChildren((span) {
+      if (span is TextSpan && span.text == text && span.recognizer is TapGestureRecognizer) {
+        found = span.recognizer! as TapGestureRecognizer;
+        return false;
+      }
+      return true;
+    });
+    if (found != null) return found;
+  }
+  return null;
+}
+
+/// 含有這段字的那一段（RichText）左緣離回覆左緣多遠。
+double leftOf(WidgetTester tester, String text) =>
+    tester.getTopLeft(find.byWidgetPredicate((w) => w is RichText && w.text.toPlainText().contains(text)).first).dx -
+    tester.getTopLeft(find.byType(MarkdownView)).dx;
+
+void main() {
+  for (final brightness in Brightness.values) {
+    testWidgets('回覆的 Markdown（${brightness.name}）', (tester) async {
+      await phone(tester);
+      await tester.pumpWidget(wrap(reply(sample, onFile: (_) {}, onLink: (_) {}), brightness));
+      await tester.pumpAndSettle();
+      expect(find.byType(MarkdownView), findsOneWidget);
+      await expectLater(find.byKey(shot), matchesGoldenFile('goldens/markdown_${brightness.name}.png'));
+    });
+  }
+
+  // ── web/src/markdown.test.ts ──
+
+  group('Markdown', () {
+    test('粗體以全形標點結尾、後面直接接文字時照樣是粗體', () {
+      expect(render('**原因：**iPhone 的鍵盤'), contains('<strong>原因：</strong>iPhone'));
+      expect(render('- **插件市場改成清單：**每列是插件'), contains('<strong>插件市場改成清單：</strong>每列是插件'));
+      expect(render('「**引號裡**」與 **English** text'), contains('「<strong>引號裡</strong>」與 <strong>English</strong> text'));
+    });
+
+    test('只把帶協定的網址變成連結：檔名不會變成 http:// 網址；file:// 連結照樣畫出來', () {
+      final html = render('看 README.md、main.rs 與 https://example.com/a');
+      expect(html, contains('<a href="https://example.com/a"'));
+      expect(html, isNot(contains('http://README.md')));
+      expect(html, isNot(contains('http://main.rs')));
+      expect(render('[计划](file:///tmp/plan.md)'), contains('<a href="file:///tmp/plan.md"'));
+      expect(render('[x](javascript:alert(1))'), isNot(contains('<a ')));
+    });
+
+    // 網頁端對話裡先畫成縮圖的位置（md-image）；這裡還沒有縮圖，畫成拿不到圖時的樣子（見下面的元件測試）。
+    test('圖片：網址與說明照原文', () {
+      expect(render('![截圖](docs/shot.png)'), contains('<img src="docs/shot.png" alt="截圖">'));
+    });
+  });
+
+  group('插件加的畫法', () {
+    // 數學公式、mermaid 這類圍欄區塊的插件還沒有 Dart 版：照網頁端沒開插件時的樣子。
+    test('沒開插件時照原文', () {
+      expect(render(r'$E=mc^2$'), '<p>\$E=mc^2\$</p>\n');
+      expect(render('```mermaid\nA\n```'), contains('language-mermaid'));
+    });
+
+    testWidgets('程式碼上色：照語言上色，認不得的照原樣', (tester) async {
+      TextSpan? highlight(String code, String language, TapColors colors, {int? limit}) => language == 'ts'
+          ? TextSpan(
+              text: code.trim(),
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            )
+          : null;
+      InlineSpan codeOf(String text) => tester
+          .widgetList<RichText>(find.byType(RichText))
+          .firstWhere((rich) => rich.text.toPlainText().contains('let a'))
+          .text;
+      await tester.pumpWidget(wrap(reply('```ts\nlet a\n```', highlight: highlight), Brightness.light));
+      final colored = codeOf('let a') as TextSpan;
+      expect(colored.children, hasLength(1));
+      expect((colored.children!.single as TextSpan).style?.fontWeight, FontWeight.w700);
+      await tester.pumpWidget(wrap(reply('```zzz\nlet a\n```', highlight: highlight), Brightness.light));
+      expect((codeOf('let a') as TextSpan).text, 'let a');
+    });
+  });
+
+  group('有序清單的編號寬度', () {
+    String list(int from, int count) => [for (var i = 0; i < count; i++) '${from + i}. 項目${from + i}'].join('\n');
+
+    // markdown.ts 標的 md-ol-2、md-ol-3 是左邊內距 2.6em、3.3em（一位數 1.9em），14 號字是 36.4、46.2、26.6。
+    testWidgets('照最大的編號有幾位數標上寬度', (tester) async {
+      await phone(tester);
+      for (final (text, indent) in [
+        (list(1, 9), 26.6),
+        (list(1, 12), 36.4),
+        (list(13, 6), 36.4),
+        (list(98, 3), 46.2),
+      ]) {
+        await tester.pumpWidget(wrap(reply(text), Brightness.light));
+        final first = RegExp(r'^\d+').firstMatch(text)![0];
+        expect(leftOf(tester, '項目$first'), moreOrLessEquals(indent, epsilon: 0.01), reason: text);
+      }
+    });
+
+    testWidgets('巢狀的清單各算各的', (tester) async {
+      await phone(tester);
+      await tester.pumpWidget(wrap(reply('${list(1, 3)}\n   1. 子項甲\n   2. 子項乙'), Brightness.light));
+      expect(leftOf(tester, '項目1'), moreOrLessEquals(26.6, epsilon: 0.01));
+      expect(leftOf(tester, '子項甲'), moreOrLessEquals(26.6 * 2, epsilon: 0.01));
+    });
+  });
+
+  // ── markdown-it 與它的外掛的行為（預期值是網頁端那一套設定畫出來的） ──
+
+  group('跟 markdown-it 一樣', () {
+    test('中日韓的字前後的粗體、斜體照 cjk-friendly；底線照 CommonMark', () {
+      expect(render('中文**粗体**中文'), '<p>中文<strong>粗体</strong>中文</p>\n');
+      expect(render('这是**一句话。**然后'), '<p>这是<strong>一句话。</strong>然后</p>\n');
+      expect(render('*斜体*，与_下划线_与__粗__'), '<p><em>斜体</em>，与_下划线_与__粗__</p>\n');
+      expect(render('snake_case_name 与 a*b*c'), '<p>snake_case_name 与 a<em>b</em>c</p>\n');
+    });
+
+    test('刪除線只認兩個 ~', () {
+      expect(render('~单~ 与 ~~双~~ 与 ~~~三~~~'), '<p>~单~ 与 <s>双</s> 与 ~<s>三</s>~</p>\n');
+    });
+
+    test('自動連結：帶協定的網址、// 開頭的網址與電子郵件；www. 不算；網址路徑接著的全形標點與字照 linkify-it 算進去', () {
+      expect(
+        render('联系 foo@bar.com 或 www.example.com'),
+        '<p>联系 <a href="mailto:foo@bar.com">foo@bar.com</a> 或 www.example.com</p>\n',
+      );
+      expect(render('看 https://example.com/a，然后'), contains('>https://example.com/a，然后</a>'));
+      expect(render('链接 https://example.com/path?x=1&y=2.'), contains('>https://example.com/path?x=1&y=2</a>.'));
+      expect(
+        render('//example.com 与 ftp://a.b/c'),
+        contains('<a href="//example.com">//example.com</a> 与 <a href="ftp://a.b/c">'),
+      );
+      expect(render('**https://a.com/x**'), '<p><strong><a href="https://a.com/x">https://a.com/x</a></strong></p>\n');
+      expect(render('[https://a.com](https://b.com)'), '<p><a href="https://b.com">https://a.com</a></p>\n');
+    });
+
+    test('原始 HTML 照字顯示；段落裡的換行是空格，行尾兩個空格或反斜線是換行', () {
+      expect(render('<b>粗</b>'), '<p><b>粗</b></p>\n');
+      expect(
+        parseMarkdown('<b>粗</b>').single,
+        isA<md.Element>().having((e) => e.children!.single, 'children', isA<md.Text>()),
+      );
+      expect(render('<br class="x">'), '<p><br class="x"></p>\n');
+      expect(
+        parseMarkdown('<br class="x">').single,
+        isA<md.Element>().having((e) => e.children!.single, 'children', isA<md.Text>()),
+      );
+      expect(render('a  \nb\\\nc'), '<p>a<br>\nb<br>\nc</p>\n');
+    });
+
+    test('安全換行標籤 <br>／<br/> 在表格與正文皆解析為換行，程式碼與跳脫寫法維持原樣', () {
+      expect(render('第一行<br>第二行<br/>第三行<br />第四行<BR>第五行'), '<p>第一行<br>\n第二行<br>\n第三行<br>\n第四行<br>\n第五行</p>\n');
+      final tableHtml = render('| 項目 | 说明 |\n| --- | --- |\n| A | 第一行<br>第二行<br />`code` |');
+      expect(tableHtml, contains('<td>第一行<br>\n第二行<br>\n<code>code</code></td>'));
+      // 行內程式碼、圍欄程式碼與跳脫寫法不應轉成換行元素。
+      expect(render('行内 `<br>` 与 \\<br>'), '<p>行内 <code><br></code> 与 <br></p>\n');
+      expect(parseMarkdown('`<br>`').single.textContent, '<br>');
+      expect(
+        parseMarkdown(r'\<br>').single,
+        isA<md.Element>().having((e) => e.children!.every((n) => n is md.Text), 'allText', true),
+      );
+      expect(render('```html\n<br>\n```'), contains('class="language-html"><br>\n</code>'));
+    });
+  });
+
+  group('檔案路徑（Conversation.tsx 的 previewPath）', () {
+    test('可預覽的路徑去掉行號；程式碼、網址、資料夾不算', () {
+      expect(previewPath('web/src/App.tsx'), 'web/src/App.tsx');
+      expect(previewPath('server/src/main.rs:42'), 'server/src/main.rs');
+      expect(previewPath('docs/a.md#L3-L9'), 'docs/a.md');
+      expect(previewPath('README.md'), 'README.md');
+      expect(previewPath('file:///tmp/plan.md'), '/tmp/plan.md');
+      expect(previewPath('process.env'), isNull);
+      expect(previewPath('main.dart'), isNull);
+      expect(previewPath('lib/main.dart'), 'lib/main.dart');
+      expect(previewPath('https://example.com/a.md'), isNull);
+      expect(previewPath('a b/c.md'), isNull);
+      expect(previewPath('src/'), isNull);
+      expect(previewPath('a b/c.md', strict: false), 'a b/c.md');
+      expect(previewPath(r'C:\Users\demo\Desktop\main.rs:42'), r'C:\Users\demo\Desktop\main.rs');
+      expect(previewPath(r'app\lib\main.dart'), r'app\lib\main.dart');
+      expect(previewPath('file:///C:/Users/demo/plan.md#L3-L9'), 'C:/Users/demo/plan.md');
+      expect(previewPath(r'src\'), isNull);
+    });
+  });
+
+  // 檔案路徑小膠囊改採連結色字、surface 柔底與 1px border 細邊框，不再繪製點狀底線。
+  testWidgets('檔案小膠囊：連結色文字與連續細邊框，不繪製品牌色點線', (tester) async {
+    tester.view.physicalSize = const Size(402, 200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      wrap(
+        Align(
+          alignment: Alignment.topLeft,
+          child: RepaintBoundary(
+            key: shot,
+            child: Builder(
+              builder: (context) => ColoredBox(
+                color: TapTheme.colorsOf(context).bg,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(10.4, 10.3, 10, 10),
+                  child: SizedBox(width: 300, child: MarkdownView('看 `login.test.ts` 的结果', onFile: (_) {})),
+                ),
+              ),
+            ),
+          ),
+        ),
+        Brightness.light,
+      ),
+    );
+    await tester.pump();
+    final c = TapTheme.colorsOf(tester.element(find.byKey(shot)));
+    final rich = tester.widget<RichText>(
+      find.byWidgetPredicate((widget) => widget is RichText && widget.text.toPlainText().contains('login.test.ts')),
+    );
+    TextStyle? chipStyle;
+    rich.text.visitChildren((span) {
+      if (span is TextSpan && span.text == 'login.test.ts') {
+        chipStyle = span.style;
+        return false;
+      }
+      return true;
+    });
+    expect(chipStyle?.color, c.link);
+
+    final paragraph = tester.renderObject<RenderParagraph>(
+      find.byWidgetPredicate((widget) => widget is RichText && widget.text.toPlainText().contains('login.test.ts')),
+    );
+    final at = paragraph.text.toPlainText().indexOf('login.test.ts');
+    final box = paragraph
+        .getBoxesForSelection(TextSelection(baseOffset: at, extentOffset: at + 'login.test.ts'.length))
+        .first
+        .toRect()
+        .shift(paragraph.localToGlobal(Offset.zero));
+    final boundary = tester.renderObject<RenderRepaintBoundary>(find.byKey(shot));
+    final (width, data) = (await tester.runAsync(() async {
+      final image = await boundary.toImage();
+      final bytes = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+      final width = image.width;
+      image.dispose();
+      return (width, bytes!);
+    }))!;
+    Color pixel(int x, int y) {
+      final offset = (y * width + x) * 4;
+      return Color.fromARGB(255, data.getUint8(offset), data.getUint8(offset + 1), data.getUint8(offset + 2));
+    }
+
+    bool near(Color a, Color b) =>
+        ((a.r - b.r) * 255).abs() < 12 && ((a.g - b.g) * 255).abs() < 12 && ((a.b - b.b) * 255).abs() < 12;
+    final left = box.left.ceil() + 2;
+    final right = box.right.floor() - 2;
+    // 下緣應出現連續細邊框（c.border 疊在 c.bg 上），不出現舊的品牌色 55% 點線。
+    final dotted = Color.lerp(c.bg, c.brand, 0.55)!;
+    var bestBorderRowCount = 0;
+    var dottedPixels = 0;
+    for (var y = box.bottom.floor() - 1; y <= box.bottom.ceil() + 6; y++) {
+      var borderCount = 0;
+      for (var x = left; x < right; x++) {
+        final px = pixel(x, y);
+        if (near(px, c.border)) borderCount++;
+        if (near(px, dotted)) dottedPixels++;
+      }
+      if (borderCount > bestBorderRowCount) bestBorderRowCount = borderCount;
+    }
+    expect(bestBorderRowCount, greaterThan((right - left) ~/ 2));
+    expect(dottedPixels, 0);
+  });
+
+  testWidgets('點檔案小膠囊與檔案連結預覽那個檔，一般的連結交給 onLink；沒有 onFile 時行內程式碼不是小膠囊', (tester) async {
+    final files = <String>[];
+    final links = <String>[];
+    await tester.pumpWidget(wrap(reply(sample, onFile: files.add, onLink: links.add), Brightness.light));
+    recognizerFor(tester, 'web/src/App.tsx')!.onTap!();
+    recognizerFor(tester, 'server/src/main.rs:42')!.onTap!();
+    expect(recognizerFor(tester, 'process.env'), isNull);
+    recognizerFor(tester, 'plan.md')!.onTap!();
+    recognizerFor(tester, 'https://example.com/docs')!.onTap!();
+    expect(files, ['web/src/App.tsx', 'server/src/main.rs', '/tmp/plan.md']);
+    expect(links, ['https://example.com/docs']);
+
+    await tester.pumpWidget(wrap(reply(sample, onLink: links.add), Brightness.light));
+    expect(recognizerFor(tester, 'web/src/App.tsx'), isNull);
+    // 沒有預覽時檔案連結照一般的連結。
+    recognizerFor(tester, 'plan.md')!.onTap!();
+    expect(links.last, 'file:///tmp/plan.md');
+  });
+
+  testWidgets('沒標語言、整段是路徑的程式碼區塊也是檔案小膠囊（網頁端 markFiles 也標它）', (tester) async {
+    final files = <String>[];
+    await tester.pumpWidget(
+      wrap(reply('```\nweb/src/App.tsx\n```\n\n```ts\nweb/src/App.tsx\n```', onFile: files.add), Brightness.light),
+    );
+    final tappable = [
+      for (final rich in tester.widgetList<RichText>(find.byType(RichText)))
+        if (rich.text case TextSpan(:final TapGestureRecognizer recognizer)) recognizer,
+    ];
+    expect(tappable, hasLength(1));
+    tappable.single.onTap!();
+    expect(files, ['web/src/App.tsx']);
+  });
+
+  testWidgets('表格：放得下時照內容的寬度靠左；連每一欄最窄都放不下時左右捲動', (tester) async {
+    await phone(tester);
+    await tester.pumpWidget(wrap(reply('| a | b |\n|---|---|\n| 1 | 2 |'), Brightness.light));
+    expect(find.byType(SingleChildScrollView), findsNothing);
+    expect(tester.getSize(find.byType(Table)).width, lessThan(100));
+    final wide = List.filled(16, '欄').join(' | ');
+    await tester.pumpWidget(
+      wrap(reply('| $wide |\n|${List.filled(16, '---').join('|')}|\n| $wide |'), Brightness.light),
+    );
+    expect(find.byType(SingleChildScrollView), findsOneWidget);
+    expect(tester.getSize(find.byType(Table)).width, greaterThan(378));
+  });
+
+  testWidgets('回覆裡的圖片畫成拿不到圖時的樣子：說明文字，沒有說明時是檔名', (tester) async {
+    await tester.pumpWidget(wrap(reply('看 ![截圖](docs/shot.png) 與 ![](a/b/flow.png)'), Brightness.light));
+    expect(find.text('截圖'), findsOneWidget);
+    expect(find.text('flow.png'), findsOneWidget);
+  });
+
+  // `.md pre { font-size: calc(var(--chat-text, 14px) * 0.84) }`：`--chat-text` 只設在對話（`.chat`）上，其他地方（右側欄的
+  // Markdown 預覽、派工的回覆）照 14px，跟正文的字級無關；內距 10 12 是固定的 CSS 像素。
+  testWidgets('程式碼區塊的字：對話裡照對話字號的 0.84，其他地方固定是 14 的 0.84；電腦上連內距照 desktopPx 換算', (tester) async {
+    await phone(tester);
+    const text = '正文\n\n```\nreturn 1;\n```';
+    final code = find.byWidgetPredicate((widget) => widget is RichText && widget.text.toPlainText() == 'return 1;');
+    double size() => (tester.widget<RichText>(code).text as TextSpan).style!.fontSize!;
+    // 右側欄的 Markdown 預覽（正文 13）：程式碼照樣是 11.76。
+    await tester.pumpWidget(wrap(const MarkdownView(text, fontSize: 13), Brightness.light));
+    expect(size(), closeTo(11.76, 0.001));
+    // 對話裡（對話字號 16）：16 × 0.84。
+    await tester.pumpWidget(wrap(const ChatText(size: 16, child: MarkdownView(text)), Brightness.light));
+    expect(size(), closeTo(13.44, 0.001));
+    // 電腦（滑鼠操作，畫面放大 14/13）：螢幕上照樣是 11.76，框線 1 加內距 12、10。
+    tester.view.reset();
+    tester.view.physicalSize = const Size(1280, 860);
+    tester.view.devicePixelRatio = 1;
+    await tester.pumpWidget(
+      wrap(const UiScale(touch: false, child: MarkdownView(text, fontSize: 13)), Brightness.light),
+    );
+    expect(size() * 14 / 13, closeTo(11.76, 0.001));
+    final box = tester.getRect(find.ancestor(of: code, matching: find.byType(Container)).first);
+    final drawn = tester.getRect(code);
+    expect(drawn.left - box.left, closeTo(13, 0.01));
+    expect(drawn.top - box.top, closeTo(11, 0.01));
+  });
+
+  testWidgets('全選拷貝：段落、清單項之間接換行，表格的格子之間接 tab；清單的標記與黏住內距的字不會拷進去', (tester) async {
+    SelectedContent? selected;
+    await tester.pumpWidget(
+      wrap(
+        SelectionArea(
+          onSelectionChanged: (content) => selected = content,
+          child: reply('第一段 `web/src/App.tsx` 结尾\n\n1. 一\n2. 二\n\n| a | b |\n|---|---|\n| 1 | 2 |', onFile: (_) {}),
+        ),
+        Brightness.light,
+      ),
+    );
+    // 選字容器在畫完之後才一層一層登記，等畫面停下來（使用者長按時早就停了）。
+    await tester.pumpAndSettle();
+    tester.state<SelectableRegionState>(find.byType(SelectableRegion)).selectAll(SelectionChangedCause.keyboard);
+    await tester.pump();
+    expect(selected?.plainText, '第一段 web/src/App.tsx 结尾\n一\n二\na\tb\n1\t2');
+  });
+
+  testWidgets('表格內的 <br> 與 <br /> 正常換行、不顯示原始標籤且清除換行前多餘空格', (tester) async {
+    await phone(tester);
+    const mdTable = '| 项 | 说明 |\n| --- | ---: |\n| 1 | 第一行 <br> 第二行<br />第三行 |';
+    await tester.pumpWidget(wrap(reply(mdTable, onFile: (_) {}), Brightness.light));
+    await tester.pumpAndSettle();
+
+    final cellFinder = find.byWidgetPredicate(
+      (widget) => widget is RichText && widget.text.toPlainText().contains('第一行'),
+    );
+    expect(cellFinder, findsOneWidget);
+    final plain = tester.widget<RichText>(cellFinder).text.toPlainText();
+    expect(plain, '第一行\n第二行\n第三行');
+    expect(plain, isNot(contains('<br')));
+    final paragraph = tester.renderObject<RenderParagraph>(cellFinder);
+    final lineTops = paragraph
+        .getBoxesForSelection(TextSelection(baseOffset: 0, extentOffset: plain.length))
+        .map((box) => box.top.round())
+        .toSet();
+    expect(lineTops.length, 3);
+    expect(markdownFindCount(mdTable, '第二行'), 1);
+
+    // 表格內 <br> 折行後的寬度應顯著小於同一串文字未換行的單行寬度。
+    final brokenWidth = tester.getSize(find.byType(Table)).width;
+    const singleLineTable = '| 项 | 说明 |\n| --- | ---: |\n| 1 | 第一行 第二行 第三行 |';
+    await tester.pumpWidget(wrap(reply(singleLineTable, onFile: (_) {}), Brightness.light));
+    await tester.pumpAndSettle();
+    final singleWidth = tester.getSize(find.byType(Table)).width;
+    expect(brokenWidth, lessThan(singleWidth));
+  });
+}

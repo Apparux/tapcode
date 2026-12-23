@@ -1,0 +1,126 @@
+/*
+ * Notion 风格：第二層的掛勾樣式（docs/extensions/themes.md 的 T-20 到 T-25）。
+ * 圓角、顏色、陰影、焦點框、輸入卡與程式碼區塊的配色都在 theme.json 的設計變數；這裡只放變數做不到的。
+ * 只選 data-part、只用外觀屬性；受保護的畫面（批准卡片、CLI 選單卡片等）核心不套這些規則。
+ * 深淺兩套在主題頁選（預設浅色）：寫死顏色的規則開頭接上 [data-scheme]，浅色、深色各一份；
+ * 形狀、字重與只用設計變數的規則兩套共用。
+ */
+
+/* ---------- 形：膠囊靠 --radius-pill 變成 6px，按鈕靠 --radius-sm；下面是變數管不到的 ----------
+   送出、回到最新與浮在畫面上的圓鈕是 50% 的圓；氣泡跟卡片同一級（卡片不改）；
+   確認用的交接卡片與 Git 的錯誤提示用的是較大的圓角。 */
+:root[data-theme='notion-style'] [data-part='send-button'],
+:root[data-theme='notion-style'] [data-part='jump-button'],
+:root[data-theme='notion-style'] [data-part='float-button'],
+:root[data-theme='notion-style'] [data-part='bubble-user'],
+:root[data-theme='notion-style'] [data-part='handoff-card'],
+:root[data-theme='notion-style'] [data-part='notice'] {
+  border-radius: 6px;
+}
+
+/* ---------- 側欄與頂欄：正在看的那一列是淡淡一層灰（深色是一層很淡的白），分隔線細到幾乎看不見 ---------- */
+:root[data-theme='notion-style'][data-scheme='light']
+  [data-part='sidebar-row'][data-state~='active'] {
+  background: rgb(55 53 47 / 0.08);
+}
+:root[data-theme='notion-style'][data-scheme='dark']
+  [data-part='sidebar-row'][data-state~='active'] {
+  background: rgb(255 255 255 / 0.08);
+}
+:root[data-theme='notion-style'][data-scheme='light'] [data-part='topbar'] {
+  border-bottom-color: rgb(55 53 47 / 0.09);
+}
+:root[data-theme='notion-style'][data-scheme='dark'] [data-part='topbar'] {
+  border-bottom-color: rgb(255 255 255 / 0.07);
+}
+
+/* ---------- 按鈕：只換底色，不移動、不縮放 ----------
+   滑過的底色是 --button-hover-bg；按下再深一點（浅色是米灰，深色是多一點的白）。
+   危險按鈕照核心的紅色回饋，不換成米灰。 */
+:root[data-theme='notion-style'][data-scheme='light']
+  [data-part='button']:not(
+    [data-variant='primary'],
+    [data-variant='danger'],
+    [data-variant='danger-fill']
+  ):not(:disabled):active,
+:root[data-theme='notion-style'][data-scheme='light']
+  [data-part='icon-button']:not(:disabled):active {
+  background: #e3e1db;
+}
+:root[data-theme='notion-style'][data-scheme='dark']
+  [data-part='button']:not(
+    [data-variant='primary'],
+    [data-variant='danger'],
+    [data-variant='danger-fill']
+  ):not(:disabled):active,
+:root[data-theme='notion-style'][data-scheme='dark']
+  [data-part='icon-button']:not(:disabled):active {
+  background: rgb(255 255 255 / 0.14);
+}
+/* 主要按鈕滑過、按下換深一點的藍：兩套的 --brand-fill 都是 #0b6bcb，所以共用。 */
+:root[data-theme='notion-style'] [data-part='button'][data-variant='primary']:not(:disabled):hover,
+:root[data-theme='notion-style']
+  [data-part='button'][data-variant='primary']:not(:disabled):active {
+  background: #0a5eb3;
+}
+
+/* ---------- 輸入卡：8px 圓角；打字時邊框換成淡藍、外面一圈淡藍 ---------- */
+:root[data-theme='notion-style'] [data-part='composer'] {
+  border-radius: 8px;
+}
+:root[data-theme='notion-style'] [data-part='composer'][data-state~='focused'] {
+  border-color: rgb(35 131 226 / 0.57);
+  box-shadow: 0 0 0 2px rgb(35 131 226 / 0.25);
+}
+
+/* ---------- 回覆：連結是字色（--link）加一條淡底線，滑過時底線變成字色 ---------- */
+:root[data-theme='notion-style'][data-scheme='light'] [data-part='markdown'] a {
+  text-decoration-color: rgb(55 53 47 / 0.4);
+}
+:root[data-theme='notion-style'][data-scheme='light'] [data-part='markdown'] a:hover {
+  text-decoration-color: #37352f;
+}
+:root[data-theme='notion-style'][data-scheme='dark'] [data-part='markdown'] a {
+  text-decoration-color: rgb(255 255 255 / 0.3);
+}
+:root[data-theme='notion-style'][data-scheme='dark'] [data-part='markdown'] a:hover {
+  text-decoration-color: #d4d4d4;
+}
+
+/* 行內程式碼：Notion 的灰底（--inline-code-bg）紅字，3px 圓角。
+   浅色是 #c4302b（白底上的灰底約 4.7:1），深色是 Notion 深色的紅 #ff7369（#191919 上的灰底 5.5:1）。 */
+:root[data-theme='notion-style'] [data-part='markdown'] code {
+  border-radius: 3px;
+}
+:root[data-theme='notion-style'][data-scheme='light'] [data-part='markdown'] code {
+  color: #c4302b;
+}
+:root[data-theme='notion-style'][data-scheme='dark'] [data-part='markdown'] code {
+  color: #ff7369;
+}
+/* 程式碼區塊：浅色是淺米色、深色是比底稍亮的灰（--code-bg、--code-fg），4px 圓角。
+   裡面的 code 不吃行內程式碼的紅字：選擇器跟紅字一樣接上 data-scheme，才蓋得過。 */
+:root[data-theme='notion-style'] [data-part='code-block'] {
+  border-radius: 4px;
+}
+:root[data-theme='notion-style'][data-scheme='light'] [data-part='markdown'] pre code,
+:root[data-theme='notion-style'][data-scheme='dark'] [data-part='markdown'] pre code {
+  color: inherit;
+}
+
+/* 引用：左邊的粗線跟字同色。 */
+:root[data-theme='notion-style'] [data-part='markdown'] blockquote {
+  border-left-color: currentColor;
+}
+
+/* ---------- 工作中膠囊：核心深色的光暈寫死紫色，深色換成 Notion 的藍（浅色照核心，不動） ---------- */
+:root[data-theme='notion-style'][data-scheme='dark'] [data-part='live-capsule'] {
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 0.4),
+    0 10px 26px -14px rgb(35 131 226 / 0.45);
+}
+
+/* ---------- 新会话頁：問候語像 Notion 的頁面標題（字級是 --greeting-size） ---------- */
+:root[data-theme='notion-style'] [data-part='greeting'] {
+  font-weight: 700;
+}

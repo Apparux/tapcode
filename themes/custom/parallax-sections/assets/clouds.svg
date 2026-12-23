@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="700" viewBox="0 0 1600 700">
+  <g fill="#ffffff" opacity="0.55" transform="translate(800 110) scale(0.8)">
+    <rect x="-140" y="-22" width="280" height="44" rx="22"/>
+    <circle cx="-70" cy="-24" r="46"/>
+    <circle cx="5" cy="-48" r="62"/>
+    <circle cx="78" cy="-20" r="42"/>
+  </g>
+  <g fill="#ffffff" opacity="0.7" transform="translate(330 170) scale(1.1)">
+    <rect x="-140" y="-22" width="280" height="44" rx="22"/>
+    <circle cx="-70" cy="-24" r="46"/>
+    <circle cx="5" cy="-48" r="62"/>
+    <circle cx="78" cy="-20" r="42"/>
+  </g>
+  <g fill="#ffffff" opacity="0.75" transform="translate(1260 210) scale(1.25)">
+    <rect x="-140" y="-22" width="280" height="44" rx="22"/>
+    <circle cx="-70" cy="-24" r="46"/>
+    <circle cx="5" cy="-48" r="62"/>
+    <circle cx="78" cy="-20" r="42"/>
+  </g>
+  <g fill="#ffffff" opacity="0.6" transform="translate(640 300) scale(0.6)">
+    <rect x="-140" y="-22" width="280" height="44" rx="22"/>
+    <circle cx="-70" cy="-24" r="46"/>
+    <circle cx="5" cy="-48" r="62"/>
+    <circle cx="78" cy="-20" r="42"/>
+  </g>
+  <g fill="#ffffff" opacity="0.45" transform="translate(1480 70) scale(0.55)">
+    <rect x="-140" y="-22" width="280" height="44" rx="22"/>
+    <circle cx="-70" cy="-24" r="46"/>
+    <circle cx="5" cy="-48" r="62"/>
+    <circle cx="78" cy="-20" r="42"/>
+  </g>
+</svg>

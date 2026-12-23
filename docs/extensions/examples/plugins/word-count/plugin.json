@@ -1,0 +1,17 @@
+{
+  "$schema": "../../../schemas/plugin.schema.json",
+  "id": "word-count",
+  "name": "字数统计",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "author": "Tap-Code",
+  "license": "MIT",
+  "icon": "hash",
+  "summary": "统计输入框草稿或一则回复的字数",
+  "entry": "main.js",
+  "permissions": ["composer.read", "message.read", "notify"],
+  "contributes": {
+    "composerActions": [{ "id": "count", "title": "统计字数", "icon": "hash" }],
+    "messageActions": [{ "id": "count-reply", "title": "统计这则回复的字数", "icon": "hash" }]
+  }
+}

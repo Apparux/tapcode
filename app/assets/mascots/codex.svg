@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 10" width="160" height="100" shape-rendering="crispEdges">
+  <!-- 像素 Codex：跟像素小螃蟹一樣用終端的四分之一方塊畫（每個像素寬 1、高 2）。Codex 圖示是圓圓的一團、
+       中間挖出提示符 >_；顏色照它的漸層由上往下一列一階（#b1a7ff → #7a9dff → #3941ff）。 -->
+  <rect x="3" y="0" width="10" height="2" fill="#a6a5ff"/>
+  <rect x="1" y="2" width="3" height="2" fill="#90a1ff"/>
+  <rect x="5" y="2" width="10" height="2" fill="#90a1ff"/>
+  <rect x="0" y="4" width="5" height="2" fill="#7a9dff"/>
+  <rect x="6" y="4" width="10" height="2" fill="#7a9dff"/>
+  <rect x="1" y="6" width="3" height="2" fill="#6078ff"/>
+  <rect x="5" y="6" width="2" height="2" fill="#6078ff"/>
+  <rect x="11" y="6" width="4" height="2" fill="#6078ff"/>
+  <rect x="3" y="8" width="10" height="2" fill="#4653ff"/>
+</svg>

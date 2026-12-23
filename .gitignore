@@ -1,0 +1,25 @@
+node_modules/
+server/target/
+.tap-code/
+*.tsbuildinfo
+test-results/
+*.log
+.env
+
+# 預設插件建置出來的程式（npm run build:plugins）
+plugins/*/*/dist/
+
+# 標注腳本建置出來的檔（npm run build 的 bridge 那一步）
+bridge/dist/
+
+# 個人的 agent 工具設定與說明（Claude Code 的 CLAUDE.md 轉接檔、.claude/、CLAUDE.local.md）：屬個人規範，不進倉庫
+CLAUDE.md
+CLAUDE.local.md
+.claude/
+
+# 專案根目錄的本機驗證設定
+/tap-code.json
+
+# Python 位元組碼快取
+__pycache__/
+*.pyc

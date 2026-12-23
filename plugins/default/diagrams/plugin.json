@@ -1,0 +1,30 @@
+{
+  "id": "diagrams",
+  "name": "图表与公式",
+  "version": "2.0.0",
+  "apiVersion": 2,
+  "author": "Tap-Code",
+  "license": "MIT",
+  "icon": "workflow",
+  "tags": [
+    "阅读",
+    "图表"
+  ],
+  "summary": "回复里的 Mermaid 画成流程图、时序图，$…$ 画成数学公式",
+  "description": "回复里的 ```mermaid 代码块画成流程图、时序图、类图、状态图、甘特图等，颜色跟着浅色、深色主题；点图表可以放大看。数学公式写成 $…$、$$…$$、\\(…\\) 或 \\[…\\] 的画成公式（照 Pandoc 的规则，$5 和 $10 这种金额不会被当成公式）。写法有误时照原文显示。用 Mermaid（MIT）与 KaTeX（MIT），画面上第一次出现图表或公式时才载入。",
+  "entry": "dist/main.js",
+  "permissions": [
+    "markdown.render"
+  ],
+  "contributes": {
+    "markdownRenderers": [
+      {
+        "language": "mermaid",
+        "output": "svg",
+        "title": "图表"
+      }
+    ],
+    "math": true
+  },
+  "preinstalled": true
+}

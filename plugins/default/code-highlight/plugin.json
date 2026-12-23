@@ -1,0 +1,29 @@
+{
+  "id": "code-highlight",
+  "name": "代码高亮",
+  "version": "2.0.0",
+  "apiVersion": 2,
+  "author": "Tap-Code",
+  "license": "MIT",
+  "icon": "code-xml",
+  "tags": [
+    "阅读",
+    "代码"
+  ],
+  "summary": "回复里的代码块照语言上色，颜色跟着主题",
+  "description": "回复、计划与 Markdown 文件预览里标了语言的代码块照语言上色：关键字、字符串、数字、注释、函数、类型各有颜色，diff 的增删红绿分开。认得 TypeScript、JavaScript、Python、Rust、Go、Java、Swift、Kotlin、C/C++、C#、SQL、Shell、YAML、JSON、HTML、CSS 等近四十种常见语言；没标语言的代码块照原样显示，不猜语言。用 highlight.js（BSD-3-Clause），打开插件后第一次用到时才载入。",
+  "entry": "dist/main.js",
+  "permissions": [
+    "markdown.highlight"
+  ],
+  "contributes": {
+    "highlighters": [
+      {
+        "languages": [
+          "*"
+        ]
+      }
+    ]
+  },
+  "preinstalled": true
+}

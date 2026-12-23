@@ -1,0 +1,9 @@
+# tool/test_all.dart 不合併、照舊一個檔一個程序跑的測試檔（從 app/ 算起，一行一個；# 之後寫原因）。
+# 合在一起跑時結果跟逐檔跑不一樣、在 tool/test_all_group.dart 的 group 前後又無法還原的檔放這裡。
+# 自動認得出來的（拿掉 HttpOverrides、取現在時間、檔案開頭的測試設定）不用列，見 tool/test_all.dart 的 _cannotMerge。
+#
+# 目前沒有需要排除而逐檔執行的測試檔：
+# - 截圖裡的字上下差一格（settings_test、dev_preview_session_test、file_download_test、key_focus_screens_test、
+#   self_annotate_session_test 留下的）是引擎的段落快取，test/text_cache_reset.dart 的 clearTextCaches（由 test_all_group.dart 在每個檔開始前呼叫）清掉。
+# - status_plugins_desktop_test 留下的 Markdown 上色、inspector_test 讀到的檔案清單，在每個檔開始前換回。
+# 以後要列進來前，先確認是哪一個全域狀態互相干擾，以及能否在 group 前還原。

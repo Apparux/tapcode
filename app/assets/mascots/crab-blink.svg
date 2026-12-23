@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 10" width="160" height="100" shape-rendering="crispEdges">
+  <!-- 眨眼：眼睛那兩格補起來，一閃就回來（眼睛只有一格寬，補一半看起來像眼睛變小，不像閉眼）。 -->
+  <g fill="#d97757">
+    <rect x="2" y="0" width="12" height="4"/>
+    <rect x="0" y="4" width="16" height="2"/>
+    <rect x="2" y="6" width="12" height="2"/>
+    <rect x="3" y="8" width="1" height="2"/>
+    <rect x="5" y="8" width="1" height="2"/>
+    <rect x="10" y="8" width="1" height="2"/>
+    <rect x="12" y="8" width="1" height="2"/>
+  </g>
+</svg>

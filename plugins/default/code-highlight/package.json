@@ -1,0 +1,8 @@
+{
+  "name": "@tap-code-plugin/code-highlight",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "highlight.js": "^11.12.0"
+  }
+}

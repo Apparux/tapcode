@@ -1,0 +1,18 @@
+{
+  "$schema": "../../../schemas/plugin.schema.json",
+  "id": "csv-table",
+  "name": "CSV 表格",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "author": "Tap-Code",
+  "license": "MIT",
+  "icon": "table",
+  "summary": "把回复里的 csv、tsv 代码块画成表格",
+  "entry": "main.js",
+  "permissions": ["markdown.render"],
+  "contributes": {
+    "markdownRenderers": [
+      { "language": "csv", "aliases": ["tsv"], "output": "html", "title": "表格" }
+    ]
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "name": "@tap-code/bridge",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit -p . && vite build && vite build --mode early"
+  },
+  "dependencies": {
+    "modern-screenshot": "^4.7.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.0",
+    "vite": "^7.3.0",
+    "vitest": "^4.1.12"
+  }
+}

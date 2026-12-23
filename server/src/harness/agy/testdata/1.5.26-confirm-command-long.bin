@@ -1,0 +1,39 @@
+[?25lr[?25h[?25lun long command
+
+[81C[1K [2mG[m[2A[83D[?25h[?25l[16D[K[?25h[?25l[J[4A[90m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[m
+[94m>[m[K
+[90m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[m
+[90m? for shortcuts[m[85X[85C[2mGemini 3.1 Pro · low[m[2A[2C[?25h[?25lM[58C[K
+[34;1m> run long command[m
+⣷  [90mGe[94mnerat[90ming...[m[K
+[90m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[m
+[94m>[m
+[90m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[m
+[90mesc to cancel[m[87X[87C[2mGemini 3.1 Pro · low[m[2A[2C[?25h[?25l[2A[3C[90mn[94merati[m
+
+[9D[?25h[?25l[2A[K
+[33m○[m [33;1mRunning[m [37m(rm -f /tmp/demo-long-start.txt \ && echo 'step 01 checking /tmp/demo-item-01.txt' \...)[m [37m(ctrl+o to expand)[m[K
+⣷  [90mRunning command...[m
+
+[94m>[m[K
+[90m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[m
+[90mesc to cancel[m[87X[87C[2mGemini 3.1 Pro · low[m[2A[2C[?25h[?25l[0 q[3A[33m●[m [33;1mRan[m [37m(rm -f /tmp/demo-long-start.txt \ && echo 'step 01 checking /tmp/demo-item-01.txt' \ &&.[m[P
+[K
+[33;1mCommand[m[K
+[90m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[m
+[K
+[37;1mRequesting permission for:[m[K
+[37m   rm -f /tmp/demo-long-start.txt \[m
+[37m   && echo 'step 01 checking /tmp/demo-item-01.txt' \[m
+[37m   && echo 'step 02 checking /tmp/demo-item-02.txt' \[m
+[37m   && echo 'step 03 checking /tmp/demo-item-03.txt' \[m
+[37m   ⋯ (42 lines hidden)[m
+
+[1mRun this command?[m
+[94m> 1. Yes, run command[K[m
+  2. Yes, and always allow in this conversation for commands that start with 'rm -f /tmp/demo-long-start.txt'
+  3. Yes, and always allow for commands that start with 'rm -f /tmp/demo-long-start.txt' (Persist to settings.json)
+  4. No, cancel
+
+  [94;1m↑/↓[90;22m Navigate · [94;1mtab[90;22m Amend · [94;1mctrl+g[90;22m edit/expand command[m
+[90mesc to cancel[m[87X[87C[2mGemini 3.1 Pro · low[m

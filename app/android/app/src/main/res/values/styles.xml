@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      系統深色模式關著時的主題。LaunchTheme 從程序啟動到 Flutter 畫出第一格（Android 12 以上的啟動畫面底色在
+      values-v31/styles.xml）。底色在 colors.xml。
+    -->
+    <style name="LaunchTheme" parent="@android:style/Theme.Light.NoTitleBar">
+        <item name="android:windowBackground">@color/app_background</item>
+    </style>
+    <!-- Flutter 畫出第一格之後的主題：Flutter 畫面後面的視窗底色（鍵盤升降、旋轉時露出的那一塊）。 -->
+    <style name="NormalTheme" parent="@android:style/Theme.Light.NoTitleBar">
+        <item name="android:windowBackground">@color/app_background</item>
+    </style>
+</resources>

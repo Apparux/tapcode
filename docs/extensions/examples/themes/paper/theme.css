@@ -1,0 +1,31 @@
+/* 纸张：第二層的掛勾樣式。只選 data-part、只用外觀屬性（docs/extensions/themes.md 的 T-20 到 T-25）。 */
+
+/* 主要按鈕底下一道淺淺的壓痕，像蓋在紙上的印。 */
+:root[data-theme='paper'] [data-part='button'][data-variant='primary'] {
+  box-shadow: inset 0 -1px 0 rgb(0 0 0 / 0.18);
+  letter-spacing: 0.02em;
+}
+
+/* 回覆裡的標題用襯線字，引用的左線用品牌色。 */
+:root[data-theme='paper'] [data-part='markdown'] h1,
+:root[data-theme='paper'] [data-part='markdown'] h2,
+:root[data-theme='paper'] [data-part='markdown'] h3 {
+  font-family: 'Iowan Old Style', 'Songti SC', 'Noto Serif CJK SC', serif;
+  letter-spacing: 0.01em;
+}
+:root[data-theme='paper'] [data-part='markdown'] blockquote {
+  border-left-color: var(--brand);
+  color: var(--fg-2);
+}
+
+/* 側欄選中的那一列用淡的品牌色。 */
+:root[data-theme='paper'] [data-part='sidebar-row'][data-state~='active'] {
+  background: var(--brand-soft);
+}
+
+/* 滑鼠滑過按鈕時浮起一點（只在有滑鼠的裝置）。 */
+@media (hover: hover) {
+  :root[data-theme='paper'] [data-part='button']:hover {
+    transform: translateY(-1px);
+  }
+}

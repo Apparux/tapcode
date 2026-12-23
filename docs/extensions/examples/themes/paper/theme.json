@@ -1,0 +1,79 @@
+{
+  "$schema": "../../../schemas/theme.schema.json",
+  "id": "paper",
+  "name": "纸张",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "author": "Tap-Code",
+  "license": "MIT",
+  "summary": "米白纸底、墨色文字，安静的阅读感",
+  "description": "适合长时间阅读回复：纸张的底色、温暖的墨色、细的分隔线。浅色与深色两种，跟着系统切换。",
+  "tags": ["阅读", "浅色", "深色"],
+  "variants": {
+    "light": {
+      "tokens": {
+        "--bg": "#f7f3ea",
+        "--surface": "#efe9dc",
+        "--fg": "#26221c",
+        "--fg-2": "#4a443a",
+        "--muted": "#ebe4d6",
+        "--muted-fg": "#766f62",
+        "--border": "#ddd4c3",
+        "--border-strong": "#c9bfac",
+        "--brand": "#8a5a2b",
+        "--brand-fill": "#8a5a2b",
+        "--brand-fg": "#fffaf0",
+        "--brand-soft": "#efe2d0",
+        "--primary": "#26221c",
+        "--primary-fg": "#f7f3ea",
+        "--bubble": "#e9dfcb",
+        "--bubble-fg": "#26221c",
+        "--link": "#7a4a1f",
+        "--radius-sm": "6px",
+        "--radius-md": "8px",
+        "--radius-lg": "10px",
+        "--radius-xl": "12px",
+        "--code-bg": "#2b2620",
+        "--code-fg": "#f1e9da",
+        "--shadow-float": "0 1px 2px rgb(38 34 28 / 0.08), 0 6px 20px rgb(38 34 28 / 0.06)"
+      }
+    },
+    "dark": {
+      "tokens": {
+        "--bg": "#1d1a16",
+        "--surface": "#24201b",
+        "--fg": "#eee6d6",
+        "--fg-2": "#cfc6b4",
+        "--muted": "#2c2721",
+        "--muted-fg": "#9c9384",
+        "--border": "#3a342c",
+        "--border-strong": "#4a4238",
+        "--brand": "#d9a066",
+        "--brand-fill": "#d9a066",
+        "--brand-fg": "#1d1a16",
+        "--brand-soft": "#3a2e22",
+        "--primary": "#eee6d6",
+        "--primary-fg": "#1d1a16",
+        "--bubble": "#332c24",
+        "--bubble-fg": "#eee6d6",
+        "--link": "#e3b17d",
+        "--radius-sm": "6px",
+        "--radius-md": "8px",
+        "--radius-lg": "10px",
+        "--radius-xl": "12px",
+        "--code-bg": "#15130f",
+        "--code-fg": "#eee6d6"
+      }
+    }
+  },
+  "css": "theme.css",
+  "preview": {
+    "bg": "#f7f3ea",
+    "surface": "#efe9dc",
+    "fg": "#26221c",
+    "muted": "#766f62",
+    "accent": "#8a5a2b",
+    "bubble": "#e9dfcb",
+    "border": "#ddd4c3"
+  }
+}

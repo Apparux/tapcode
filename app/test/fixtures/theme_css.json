@@ -1,0 +1,1249 @@
+{
+ "themes": {
+  "apple-style": {
+   "group": "default",
+   "manifest": {
+    "$schema": "../../docs/extensions/schemas/theme.schema.json",
+    "id": "apple-style",
+    "name": "Apple 风格",
+    "version": "2.1.0",
+    "apiVersion": 1,
+    "author": "Tap-Code",
+    "license": "MIT",
+    "summary": "深浅两套，在主题页切换（默认浅色）：白底或 Apple 的近黑底与 Apple 蓝；胶囊按钮、大圆角与很轻的阴影，你的消息是蓝色气泡",
+    "description": "参考 Apple 风格。深浅两套，在主题页选用哪一套（默认浅色，也可以跟随系统）。浅色是白底、#f5f5f7 的灰色侧栏、近黑的字；深色照 Apple 自己的深色模式：#1d1d1f 的底、更深一点的 #161617 侧栏、#f5f5f7 的字、#a1a1a6 的次要文字，链接是深色用的亮蓝 #2997ff，代码块是纯黑的底。两套都是 Apple 蓝当唯一的强调色；你的消息是 iMessage 那样的蓝色气泡，按钮是胶囊形，气泡与输入卡是 18px 圆角，用很轻的阴影分层（深色再加一圈淡白的细线），不用粗边框，没有渐层；开关是 iOS 的绿色（深色用 iOS 深色的绿）；字体是系统的 SF，标题 600、字距收一点。原稿有几种搭配对比不够（蓝字放在灰底、次要文字放在灰底、红绿当字太淡），这里文字用的颜色都换成 Apple 自己较深的版本；深色里 iOS 的 #0a84ff 配白字只有 3.6:1，按钮、发送键与气泡照用 #0071e3（白字 4.7:1）。文字都过 WCAG AA。终端照旧是深色窗口。",
+    "source": "https://www.stylekit.top/zh/styles/apple-style",
+    "tags": [
+     "主题",
+     "浅色",
+     "深色"
+    ],
+    "defaultVariant": "light",
+    "variants": {
+     "light": {
+      "tokens": {
+       "--surface": "#f5f5f7",
+       "--fg": "#1d1d1f",
+       "--fg-2": "#424245",
+       "--muted": "#f0f0f2",
+       "--muted-fg": "#6e6e73",
+       "--bubble": "#0071e3",
+       "--bubble-fg": "#ffffff",
+       "--bubble-link": "#ffffff",
+       "--border": "#e3e3e8",
+       "--border-strong": "#c7c7cc",
+       "--ring": "#0071e3",
+       "--brand": "#0066cc",
+       "--brand-fill": "#0071e3",
+       "--brand-fg": "#ffffff",
+       "--brand-soft": "rgb(0 113 227 / 0.1)",
+       "--success": "#1e7e34",
+       "--warning": "#a05a00",
+       "--warning-soft": "rgb(255 149 0 / 0.14)",
+       "--destructive": "#d70015",
+       "--shadow-float": "0 0 0 0.5px rgb(0 0 0 / 0.08), 0 4px 12px rgb(0 0 0 / 0.08)",
+       "--shadow-overlay": "0 0 0 0.5px rgb(0 0 0 / 0.1), 0 8px 24px rgb(0 0 0 / 0.12)",
+       "--term-bg": "#1d1d1f",
+       "--term-border": "#1d1d1f",
+       "--ease": "cubic-bezier(0.25, 0.1, 0.25, 1)",
+       "--sidebar-border": "#d2d2d7",
+       "--composer-border": "transparent",
+       "--composer-shadow": "0 0 0 0.5px rgb(0 0 0 / 0.1), 0 4px 12px rgb(0 0 0 / 0.08)",
+       "--inline-code-bg": "#f5f5f7",
+       "--selection-bg": "rgb(0 113 227 / 0.2)",
+       "--focus-ring": "rgb(0 113 227 / 0.45)",
+       "--focus-ring-width": "3px",
+       "--focus-ring-offset": "1px",
+       "--greeting-size": "30px"
+      }
+     },
+     "dark": {
+      "tokens": {
+       "--bg": "#1d1d1f",
+       "--surface": "#161617",
+       "--fg": "#f5f5f7",
+       "--fg-2": "#d2d2d7",
+       "--muted": "#2c2c2e",
+       "--muted-fg": "#a1a1a6",
+       "--bubble": "#0071e3",
+       "--bubble-fg": "#ffffff",
+       "--bubble-link": "#ffffff",
+       "--border": "#38383a",
+       "--border-strong": "#48484a",
+       "--ring": "#2997ff",
+       "--brand": "#2997ff",
+       "--brand-fill": "#0071e3",
+       "--brand-fg": "#ffffff",
+       "--brand-soft": "rgb(41 151 255 / 0.14)",
+       "--success": "#30d158",
+       "--warning": "#ff9f0a",
+       "--warning-soft": "rgb(255 159 10 / 0.16)",
+       "--destructive": "#ff453a",
+       "--destructive-fill": "#d70015",
+       "--shadow-float": "0 0 0 0.5px rgb(255 255 255 / 0.1), 0 4px 12px rgb(0 0 0 / 0.4)",
+       "--shadow-overlay": "0 0 0 0.5px rgb(255 255 255 / 0.12), 0 8px 24px rgb(0 0 0 / 0.5)",
+       "--term-bg": "#1d1d1f",
+       "--term-border": "#38383a",
+       "--code-bg": "#000000",
+       "--code-border": "#000000",
+       "--ease": "cubic-bezier(0.25, 0.1, 0.25, 1)",
+       "--sidebar-border": "#424245",
+       "--composer-border": "transparent",
+       "--composer-shadow": "0 0 0 0.5px rgb(255 255 255 / 0.14), 0 4px 12px rgb(0 0 0 / 0.35)",
+       "--inline-code-bg": "#2c2c2e",
+       "--selection-bg": "rgb(41 151 255 / 0.3)",
+       "--focus-ring": "rgb(41 151 255 / 0.7)",
+       "--focus-ring-width": "3px",
+       "--focus-ring-offset": "1px",
+       "--greeting-size": "30px"
+      }
+     }
+    },
+    "css": "theme.css",
+    "preview": {
+     "bg": "#ffffff",
+     "surface": "#f5f5f7",
+     "fg": "#1d1d1f",
+     "muted": "#6e6e73",
+     "accent": "#0071e3",
+     "bubble": "#0071e3",
+     "border": "#e3e3e8"
+    }
+   },
+   "css": "/*\n * Apple 风格：第二層的掛勾樣式（docs/extensions/themes.md 的 T-20 到 T-25）。\n * 從舊的內建主題 web/src/themeApple.css 轉過來。顏色、陰影、焦點框、選取的底色、輸入卡的邊框與陰影、\n * 側欄的細線、行內程式碼的底、問候的字級都在 theme.json 的設計變數；這裡只放變數做不到的：\n * 只改單一元件的圓角（圓角變數一級管很多元件）、按鈕的細灰框與按下縮一點、側欄選中的列、\n * 開關的綠色、標題的字距、連結的底線。做不到的寫在 REQUEST.md。\n * 深淺兩套在主題頁選（預設浅色）：寫死顏色的規則開頭接上 [data-scheme='light'] 或 [data-scheme='dark']，\n * 只用設計變數的規則兩套共用。\n */\n\n/* ---------- 字：標題 600、字距收一點 ---------- */\n:root[data-theme='apple-style'] [data-part='topbar-title'] {\n  letter-spacing: -0.01em;\n}\n:root[data-theme='apple-style'] [data-part='settings-title'] {\n  font-weight: 600;\n  letter-spacing: -0.01em;\n}\n/* 新会话頁的問候：字級在 --greeting-size，這裡把字距再收一點。 */\n:root[data-theme='apple-style'] [data-part='greeting'] {\n  letter-spacing: -0.02em;\n}\n\n/* ---------- 骨架 ---------- */\n/* 正在看的那一列：跟 macOS 側欄一樣的圓角塊，浅色是淡灰，深色是淡淡的白。 */\n:root[data-theme='apple-style'][data-scheme='light']\n  [data-part='sidebar-row'][data-state~='active'] {\n  background: rgb(0 0 0 / 0.07);\n  color: var(--fg);\n}\n:root[data-theme='apple-style'][data-scheme='dark']\n  [data-part='sidebar-row'][data-state~='active'] {\n  background: rgb(255 255 255 / 0.1);\n  color: var(--fg);\n}\n/* 深色滑過的列：核心用 --muted（#2c2c2e），跟正在看的那塊幾乎一樣亮，這裡淡一點才分得出來。\n   正在看的那塊不再加亮：上面藍字的「工作中」要留 4.5:1。 */\n:root[data-theme='apple-style'][data-scheme='dark']\n  [data-part='sidebar-row']:not([data-state~='active']):not([data-state~='selected']):not(\n    :disabled\n  ):hover {\n  background: rgb(255 255 255 / 0.05);\n}\n/* 分頁列選中的那塊：細陰影（深色換成一圈淡白的細線，黑影在深底上看不到）。 */\n:root[data-theme='apple-style'] [data-part='tab-indicator'] {\n  border-radius: 8px;\n}\n:root[data-theme='apple-style'][data-scheme='light'] [data-part='tab-indicator'] {\n  box-shadow:\n    0 0 0 0.5px rgb(0 0 0 / 0.12),\n    0 1px 3px rgb(0 0 0 / 0.08);\n}\n:root[data-theme='apple-style'][data-scheme='dark'] [data-part='tab-indicator'] {\n  box-shadow:\n    0 0 0 0.5px rgb(255 255 255 / 0.12),\n    0 1px 3px rgb(0 0 0 / 0.4);\n}\n\n/* ---------- 按鈕：膠囊形、細灰框，按下縮一點 ---------- */\n:root[data-theme='apple-style'] [data-part='button'] {\n  border-radius: var(--radius-pill);\n  transition:\n    background-color 200ms var(--ease),\n    transform 200ms var(--ease);\n}\n:root[data-theme='apple-style'][data-scheme='light'] [data-part='button'] {\n  border-color: #d2d2d7;\n}\n:root[data-theme='apple-style'][data-scheme='dark'] [data-part='button'] {\n  border-color: #424245;\n}\n/* 深色的藍底、紅底按鈕不加灰框：深底上灰框會在填色外面多一圈。 */\n:root[data-theme='apple-style'][data-scheme='dark'] [data-part='button'][data-variant='primary'],\n:root[data-theme='apple-style'][data-scheme='dark']\n  [data-part='button'][data-variant='danger-fill'] {\n  border-color: transparent;\n}\n/* 主要按鈕滑過：浅色亮一點。深色不寫，照核心往底色暗一點（白字 5.7:1；亮一點的藍配白字不到 4.5:1）。 */\n:root[data-theme='apple-style'][data-scheme='light']\n  [data-part='button'][data-variant='primary']:not(:disabled):hover {\n  background: #0077ed;\n}\n:root[data-theme='apple-style'] [data-part='button']:not(:disabled):active,\n:root[data-theme='apple-style'] [data-part='send-button']:not(:disabled):active {\n  transform: scale(0.98);\n}\n@media (prefers-reduced-motion: reduce) {\n  :root[data-theme='apple-style'] [data-part='button']:not(:disabled):active,\n  :root[data-theme='apple-style'] [data-part='send-button']:not(:disabled):active {\n    transform: none;\n  }\n}\n/* 開關：iOS 的綠色（深色用 iOS 深色模式的綠）。 */\n:root[data-theme='apple-style'][data-scheme='light'] [data-part='switch'][data-state~='checked'] {\n  background: #34c759;\n}\n:root[data-theme='apple-style'][data-scheme='dark'] [data-part='switch'][data-state~='checked'] {\n  background: #30d158;\n}\n\n/* ---------- 輸入卡：18px 圓角（沒有邊框、輕陰影、打字時的淡藍光圈都在設計變數與核心） ---------- */\n:root[data-theme='apple-style'] [data-part='composer'] {\n  border-radius: 18px;\n}\n\n/* ---------- 對話：iMessage 那樣的藍泡泡 ---------- */\n:root[data-theme='apple-style'] [data-part='bubble-user'] {\n  border-radius: 18px;\n}\n/* 氣泡裡的連結跟字一樣是白色，靠底線分出來。 */\n:root[data-theme='apple-style'] [data-part='bubble-user'] a {\n  text-decoration: underline;\n}\n/* 正文的連結：平常不加底線，滑過才有（顏色是 --link，照品牌色：浅色 #0066cc、深色 #2997ff）。 */\n:root[data-theme='apple-style'] [data-part='markdown'] a {\n  text-decoration: none;\n}\n:root[data-theme='apple-style'] [data-part='markdown'] a:hover {\n  text-decoration: underline;\n}\n:root[data-theme='apple-style'] [data-part='markdown'] code {\n  border-radius: 6px;\n}\n:root[data-theme='apple-style'] [data-part='code-block'] {\n  border-radius: 14px;\n}\n",
+   "style": ":root[data-theme=\"apple-style\"] :is(.topbar-title h1):not([data-protected], [data-protected] *) {\n  letter-spacing: -0.01em;\n}\n:root[data-theme=\"apple-style\"] :is(.settings-title):not([data-protected], [data-protected] *) {\n  font-weight: 600;\n  letter-spacing: -0.01em;\n}\n:root[data-theme=\"apple-style\"] :is(.draft-hello):not([data-protected], [data-protected] *) {\n  letter-spacing: -0.02em;\n}\n:root[data-theme=\"apple-style\"][data-scheme=\"light\"] :is(.nav-row.is-active):not([data-protected], [data-protected] *) {\n  background: rgb(0 0 0 / 0.07);\n  color: var(--fg);\n}\n:root[data-theme=\"apple-style\"][data-scheme=\"dark\"] :is(.nav-row.is-active):not([data-protected], [data-protected] *) {\n  background: rgb(255 255 255 / 0.1);\n  color: var(--fg);\n}\n:root[data-theme=\"apple-style\"][data-scheme=\"dark\"] :is(.nav-row):hover:not(:is(.nav-row.is-active)):not(:is(.nav-row.is-selected)):not(:disabled):not([data-protected], [data-protected] *) {\n  background: rgb(255 255 255 / 0.05);\n}\n:root[data-theme=\"apple-style\"] :is(.tab-indicator):not([data-protected], [data-protected] *) {\n  border-radius: 8px;\n}\n:root[data-theme=\"apple-style\"][data-scheme=\"light\"] :is(.tab-indicator):not([data-protected], [data-protected] *) {\n  box-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.12),\n    0 1px 3px rgb(0 0 0 / 0.08);\n}\n:root[data-theme=\"apple-style\"][data-scheme=\"dark\"] :is(.tab-indicator):not([data-protected], [data-protected] *) {\n  box-shadow: 0 0 0 0.5px rgb(255 255 255 / 0.12),\n    0 1px 3px rgb(0 0 0 / 0.4);\n}\n:root[data-theme=\"apple-style\"] :is(.button):not([data-protected], [data-protected] *) {\n  border-radius: var(--radius-pill);\n  transition: background-color 200ms var(--ease),\n    transform 200ms var(--ease);\n}\n:root[data-theme=\"apple-style\"][data-scheme=\"light\"] :is(.button):not([data-protected], [data-protected] *) {\n  border-color: #d2d2d7;\n}\n:root[data-theme=\"apple-style\"][data-scheme=\"dark\"] :is(.button):not([data-protected], [data-protected] *) {\n  border-color: #424245;\n}\n:root[data-theme=\"apple-style\"][data-scheme=\"dark\"] :is(.button.is-primary):not([data-protected], [data-protected] *),\n:root[data-theme=\"apple-style\"][data-scheme=\"dark\"] :is(.button.is-danger):not([data-protected], [data-protected] *) {\n  border-color: transparent;\n}\n:root[data-theme=\"apple-style\"][data-scheme=\"light\"] :is(.button.is-primary):hover:not(:disabled):not([data-protected], [data-protected] *) {\n  background: #0077ed;\n}\n:root[data-theme=\"apple-style\"] :is(.button):active:not(:disabled):not([data-protected], [data-protected] *),\n:root[data-theme=\"apple-style\"] :is(.send-button):active:not(:disabled):not([data-protected], [data-protected] *) {\n  transform: scale(0.98);\n}\n@media (prefers-reduced-motion: reduce) {\n:root[data-theme=\"apple-style\"] :is(.button):active:not(:disabled):not([data-protected], [data-protected] *),\n:root[data-theme=\"apple-style\"] :is(.send-button):active:not(:disabled):not([data-protected], [data-protected] *) {\n  transform: none;\n}\n}\n:root[data-theme=\"apple-style\"][data-scheme=\"light\"] :is(input[role='switch']:checked):not([data-protected], [data-protected] *) {\n  background: #34c759;\n}\n:root[data-theme=\"apple-style\"][data-scheme=\"dark\"] :is(input[role='switch']:checked):not([data-protected], [data-protected] *) {\n  background: #30d158;\n}\n:root[data-theme=\"apple-style\"] :is(.composer):not([data-protected], [data-protected] *) {\n  border-radius: 18px;\n}\n:root[data-theme=\"apple-style\"] :is(.chat-user .bubble):not([data-protected], [data-protected] *) {\n  border-radius: 18px;\n}\n:root[data-theme=\"apple-style\"] :is(.chat-user .bubble) a:not([data-protected], [data-protected] *) {\n  text-decoration: underline;\n}\n:root[data-theme=\"apple-style\"] :is(.md) a:not([data-protected], [data-protected] *) {\n  text-decoration: none;\n}\n:root[data-theme=\"apple-style\"] :is(.md) a:hover:not([data-protected], [data-protected] *) {\n  text-decoration: underline;\n}\n:root[data-theme=\"apple-style\"] :is(.md) code:not([data-protected], [data-protected] *) {\n  border-radius: 6px;\n}\n:root[data-theme=\"apple-style\"] :is(.md pre):not([data-protected], [data-protected] *) {\n  border-radius: 14px;\n}",
+   "problems": []
+  },
+  "kinetic-constructivism": {
+   "group": "default",
+   "manifest": {
+    "$schema": "../../docs/extensions/schemas/theme.schema.json",
+    "id": "kinetic-constructivism",
+    "name": "构成",
+    "version": "2.1.0",
+    "apiVersion": 1,
+    "author": "Tap-Code",
+    "license": "MIT",
+    "summary": "深浅两套，在主题页切换（默认浅色）：浅色是米白纸底与暖墨，深色把海报反过来印，暖黑墨底、纸色的字与框；构成红、群青蓝、金黄三种强调色，直角，不用阴影",
+    "description": "参考 Kinetic Constructivism（构成主义海报的风格）：强调色只有构成红、群青蓝、金黄三种，平涂、不用渐层与柔和的阴影；一律直角（状态小圆点照旧是圆的）；标签、时间与数字用 Space Mono，分组标题大写加字距；标题用 Archivo 粗体（中文照样是系统字体）；键盘焦点是一圈构成红。深浅两套，在主题页选用哪一套（默认浅色，也可以跟随系统）：浅色是米白纸底、暖墨，浮起来的东西（菜单、面板、小框）用 2px 墨框与底分开，你的消息是金黄底、墨框，选到的字是金黄底；深色是把海报反过来印：暖黑的墨底、纸色的字，菜单、面板、按钮与输入卡用 2px 纸色框，构成红与群青蓝调亮一些（#ef4a3e、#6f9ae6），金黄照旧，你的消息照样是金黄底墨字，主要按钮与发送键是红底墨字，选到的字是暗金黄底。原稿有几种搭配对比不够（墨字放在蓝底、墨字放在红按钮）：浅色改成纸色字或白字，深色的红调亮了，红底墨字就够清楚；成功改用绿色（浅色深绿、深色亮绿）。终端照旧是深色窗口。",
+    "source": "https://www.stylekit.top/zh/styles/kinetic-constructivism",
+    "tags": [
+     "主题",
+     "浅色",
+     "深色"
+    ],
+    "variants": {
+     "light": {
+      "tokens": {
+       "--bg": "#efe9dc",
+       "--surface": "#e3ddd0",
+       "--fg": "#17130e",
+       "--fg-2": "#3c3730",
+       "--muted": "#dbd5c9",
+       "--muted-fg": "#5c574f",
+       "--border": "#b5afa4",
+       "--border-strong": "#17130e",
+       "--ring": "#e0231b",
+       "--brand": "#1c4a87",
+       "--brand-fill": "#e0231b",
+       "--brand-soft": "rgb(28 74 135 / 0.12)",
+       "--focus-ring": "#e0231b",
+       "--focus-ring-width": "3px",
+       "--focus-ring-offset": "1px",
+       "--selection-bg": "#f4b301",
+       "--bubble": "#f4b301",
+       "--bubble-fg": "#17130e",
+       "--bubble-link": "#17130e",
+       "--bubble-shadow": "0 0 0 2px #17130e",
+       "--success": "#1b5e34",
+       "--warning": "#f4b301",
+       "--warning-soft": "rgb(244 179 1 / 0.28)",
+       "--destructive": "#e0231b",
+       "--radius-xs": "0",
+       "--radius-sm": "0",
+       "--radius-md": "0",
+       "--radius-lg": "0",
+       "--radius-xl": "0",
+       "--radius-pill": "0",
+       "--shadow-float": "0 0 0 2px #17130e",
+       "--shadow-overlay": "0 0 0 2px #17130e",
+       "--button-weight": "700",
+       "--button-hover-bg": "#17130e",
+       "--sidebar-border": "#17130e",
+       "--composer-border": "#17130e",
+       "--composer-shadow": "none",
+       "--term-bg": "#17130e",
+       "--term-border": "#17130e",
+       "--inline-code-bg": "rgb(23 19 14 / 0.09)",
+       "--ease": "cubic-bezier(0.16, 1, 0.3, 1)"
+      }
+     },
+     "dark": {
+      "tokens": {
+       "--bg": "#171513",
+       "--surface": "#211e1a",
+       "--fg": "#efe9dc",
+       "--fg-2": "#cfc8ba",
+       "--muted": "#2c2924",
+       "--muted-fg": "#a59e90",
+       "--border": "#4a453d",
+       "--border-strong": "#5e584e",
+       "--ring": "#ef4a3e",
+       "--brand": "#6f9ae6",
+       "--brand-fill": "#ef4a3e",
+       "--brand-fg": "#171513",
+       "--brand-soft": "rgb(111 154 230 / 0.16)",
+       "--focus-ring": "#ef4a3e",
+       "--focus-ring-width": "3px",
+       "--focus-ring-offset": "1px",
+       "--selection-bg": "rgb(244 179 1 / 0.4)",
+       "--bubble": "#f4b301",
+       "--bubble-fg": "#171513",
+       "--bubble-link": "#171513",
+       "--bubble-shadow": "none",
+       "--success": "#52b374",
+       "--warning": "#f4b301",
+       "--warning-soft": "rgb(244 179 1 / 0.2)",
+       "--destructive": "#ff5f52",
+       "--destructive-fill": "#e0231b",
+       "--radius-xs": "0",
+       "--radius-sm": "0",
+       "--radius-md": "0",
+       "--radius-lg": "0",
+       "--radius-xl": "0",
+       "--radius-pill": "0",
+       "--shadow-float": "0 0 0 2px #efe9dc",
+       "--shadow-overlay": "0 0 0 2px #efe9dc",
+       "--button-weight": "700",
+       "--button-hover-bg": "#efe9dc",
+       "--sidebar-border": "#efe9dc",
+       "--composer-border": "#efe9dc",
+       "--composer-shadow": "none",
+       "--term-bg": "#0d0b09",
+       "--term-border": "#4a453d",
+       "--inline-code-bg": "rgb(239 233 220 / 0.1)",
+       "--ease": "cubic-bezier(0.16, 1, 0.3, 1)"
+      }
+     }
+    },
+    "defaultVariant": "light",
+    "css": "theme.css",
+    "fonts": [
+     {
+      "family": "Archivo",
+      "src": "fonts/archivo-latin-wght-normal.woff2",
+      "weight": "100 900",
+      "style": "normal",
+      "license": "OFL-1.1"
+     },
+     {
+      "family": "Space Mono",
+      "src": "fonts/space-mono-latin-400-normal.woff2",
+      "weight": "400",
+      "style": "normal",
+      "license": "OFL-1.1"
+     },
+     {
+      "family": "Space Mono",
+      "src": "fonts/space-mono-latin-700-normal.woff2",
+      "weight": "700",
+      "style": "normal",
+      "license": "OFL-1.1"
+     }
+    ],
+    "preview": {
+     "bg": "#efe9dc",
+     "surface": "#e4ddcf",
+     "fg": "#17130e",
+     "muted": "#7d7769",
+     "accent": "#e0231b",
+     "bubble": "#f4b301",
+     "border": "#17130e"
+    }
+   },
+   "css": "/*\n * 构成（Kinetic Constructivism）：第二層的掛勾樣式。顏色、圓角、陰影、焦點框、選取色、按鈕滑過的底、\n * 側欄與輸入卡的線色都在 theme.json 的設計變數；這裡只放變數做不到的（docs/extensions/themes.md 的\n * T-20 到 T-25）。還做不到的寫在 REQUEST.md。\n *\n * 深淺兩套（在主題頁選，沒選過用浅色）。只用設計變數、不分深淺的規則兩套共用；寫死顏色的規則開頭接上\n * [data-scheme='light'] 或 [data-scheme='dark']，一條浅色、一條深色，排在一起。\n * - 浅色：紙 #efe9dc、墨 #17130e、構成紅 #e0231b、群青藍 #1c4a87、金黃 #f4b301。\n * - 深色（海報反過來印）：墨底 #171513、紙色的字與框 #efe9dc、構成紅 #ef4a3e（危險的字與框 #ff5f52）、\n *   群青藍 #6f9ae6、金黃 #f4b301。\n */\n\n/* ---------- 形：圓角變數管不到 50% 的圓，這幾顆圓鈕另外改成方的（狀態小圓點照舊是圓的） ---------- */\n:root[data-theme='kinetic-constructivism'] [data-part='send-button'],\n:root[data-theme='kinetic-constructivism'] [data-part='jump-button'],\n:root[data-theme='kinetic-constructivism'] [data-part='float-button'] {\n  border-radius: 0;\n}\n\n/* ---------- 焦點：構成紅的那一圈在變數裡。面板、對話框、選單這類容器拿到焦點時照核心原本的淡藍框，\n   不然整塊被紅框住，像出錯 ---------- */\n:root[data-theme='kinetic-constructivism'][data-scheme='light'] [data-part='panel']:focus-visible,\n:root[data-theme='kinetic-constructivism'][data-scheme='light'] [data-part='sheet']:focus-visible,\n:root[data-theme='kinetic-constructivism'][data-scheme='light'] [data-part='menu']:focus-visible,\n:root[data-theme='kinetic-constructivism'][data-scheme='light']\n  [data-part='popover']:focus-visible {\n  outline: 2px solid rgb(28 74 135 / 0.55);\n  outline-offset: 2px;\n}\n:root[data-theme='kinetic-constructivism'][data-scheme='dark'] [data-part='panel']:focus-visible,\n:root[data-theme='kinetic-constructivism'][data-scheme='dark'] [data-part='sheet']:focus-visible,\n:root[data-theme='kinetic-constructivism'][data-scheme='dark'] [data-part='menu']:focus-visible,\n:root[data-theme='kinetic-constructivism'][data-scheme='dark'] [data-part='popover']:focus-visible {\n  outline: 2px solid rgb(111 154 230 / 0.6);\n  outline-offset: 2px;\n}\n\n/* ---------- 選取：浅色是金黃底（變數），程式碼區塊是墨底淺字，選到的字改成墨色才看得清楚。\n   深色是半透明的金黃（疊在墨底上是暗金），紙色的字與程式碼的字照原色就看得清楚，不用改 ---------- */\n:root[data-theme='kinetic-constructivism'][data-scheme='light'] [data-part='code-block']::selection,\n:root[data-theme='kinetic-constructivism'][data-scheme='light']\n  [data-part='markdown']\n  pre\n  code::selection {\n  color: #17130e;\n}\n\n/* ---------- 字：標籤用 Space Mono 大寫加字距；時間與數字用 Space Mono ---------- */\n/* 中文照樣用系統的中文字型（字體清單在等寬字型後面接上中文字型）。 */\n:root[data-theme='kinetic-constructivism'] [data-part='nav-label'],\n:root[data-theme='kinetic-constructivism'] [data-part='settings-title'] {\n  color: var(--fg);\n  font-family:\n    'Space Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Monaco, 'Cascadia Mono', Consolas,\n    'Liberation Mono', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC',\n    'Noto Sans CJK SC', monospace;\n  font-weight: 700;\n  letter-spacing: 0.2em;\n  text-transform: uppercase;\n  font-variant-numeric: tabular-nums;\n}\n/* 小標籤（回合選單的編號與說明、模型名稱）、輸入卡的選項、浮在畫面上的鈕（「读取更早的内容」、\n   看圖的縮放倍率）：大寫加字距。分大小寫的膠囊（Git 分支、路徑）是另一個掛勾，不轉。 */\n:root[data-theme='kinetic-constructivism'] [data-part='label'],\n:root[data-theme='kinetic-constructivism'] [data-part='chip'],\n:root[data-theme='kinetic-constructivism'] [data-part='float-button'] {\n  font-family:\n    'Space Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Monaco, 'Cascadia Mono', Consolas,\n    'Liberation Mono', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC',\n    'Noto Sans CJK SC', monospace;\n  letter-spacing: 0.06em;\n  text-transform: uppercase;\n  font-variant-numeric: tabular-nums;\n}\n/* 時間、時刻與數量：「1m 23s」轉大寫會跟「1M」看混，不轉。小標籤裡有資料夾的數量。 */\n:root[data-theme='kinetic-constructivism'] [data-part='time'],\n:root[data-theme='kinetic-constructivism'] [data-part='turn-meta'],\n:root[data-theme='kinetic-constructivism'] [data-part='badge'] {\n  font-family:\n    'Space Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Monaco, 'Cascadia Mono', Consolas,\n    'Liberation Mono', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC',\n    'Noto Sans CJK SC', monospace;\n  letter-spacing: 0.02em;\n  font-variant-numeric: tabular-nums;\n}\n/* 標題用 Archivo（只有拉丁字母；中文照樣是系統字型）。 */\n:root[data-theme='kinetic-constructivism'] [data-part='topbar-title'] {\n  font-family:\n    'Archivo',\n    -apple-system,\n    BlinkMacSystemFont,\n    'SF Pro Text',\n    'Segoe UI',\n    'PingFang SC',\n    'Hiragino Sans GB',\n    'Microsoft YaHei',\n    'Noto Sans SC',\n    'Noto Sans CJK SC',\n    system-ui,\n    sans-serif;\n  font-weight: 800;\n  letter-spacing: -0.01em;\n}\n:root[data-theme='kinetic-constructivism'] [data-part='sidebar-head'] {\n  font-family:\n    'Archivo',\n    -apple-system,\n    BlinkMacSystemFont,\n    'SF Pro Text',\n    'Segoe UI',\n    'PingFang SC',\n    'Hiragino Sans GB',\n    'Microsoft YaHei',\n    'Noto Sans SC',\n    'Noto Sans CJK SC',\n    system-ui,\n    sans-serif;\n}\n\n/* ---------- 骨架：側欄、右側欄、標籤列、頂欄用 2px 的線分開（浅色墨線、深色紙線；側欄的線色是\n   --sidebar-border） ---------- */\n:root[data-theme='kinetic-constructivism'] [data-part='sidebar'] {\n  border-right-width: 2px;\n}\n:root[data-theme='kinetic-constructivism'] [data-part='panel'] {\n  border-width: 2px;\n}\n:root[data-theme='kinetic-constructivism'][data-scheme='light'] [data-part='tabbar'] {\n  box-shadow: inset 0 -2px 0 #17130e;\n}\n:root[data-theme='kinetic-constructivism'][data-scheme='dark'] [data-part='tabbar'] {\n  box-shadow: inset 0 -2px 0 #efe9dc;\n}\n:root[data-theme='kinetic-constructivism'][data-scheme='light'] [data-part='topbar'] {\n  border-bottom: 2px solid #17130e;\n}\n:root[data-theme='kinetic-constructivism'][data-scheme='dark'] [data-part='topbar'] {\n  border-bottom: 2px solid #efe9dc;\n}\n/* 作用中的標籤：像一張剪下來的紙片。浅色紙底、2px 墨框；深色墨底、2px 紙框。 */\n:root[data-theme='kinetic-constructivism'][data-scheme='light'] [data-part='tab-indicator'] {\n  background: #efe9dc;\n  box-shadow: 0 0 0 2px #17130e;\n}\n:root[data-theme='kinetic-constructivism'][data-scheme='dark'] [data-part='tab-indicator'] {\n  background: #171513;\n  box-shadow: 0 0 0 2px #efe9dc;\n}\n/* 正在看的會話：同樣是紙片（原本是墨底紙字，列裡的時間與狀態換不了顏色，放在墨底上太淡，見 REQUEST.md）。\n   深色反過來：墨底、2px 紙框。 */\n:root[data-theme='kinetic-constructivism'][data-scheme='light']\n  [data-part='sidebar-row'][data-state~='active'] {\n  background: #efe9dc;\n  box-shadow: inset 0 0 0 2px #17130e;\n}\n:root[data-theme='kinetic-constructivism'][data-scheme='dark']\n  [data-part='sidebar-row'][data-state~='active'] {\n  background: #171513;\n  box-shadow: inset 0 0 0 2px #efe9dc;\n}\n\n/* ---------- 按鈕：2px 框；滑過填滿框的顏色（底是 --button-hover-bg），字換成底色。\n   浅色墨框、滑過墨底紙字；深色紙框、滑過紙底墨字 ---------- */\n:root[data-theme='kinetic-constructivism'] [data-part='button'] {\n  letter-spacing: 0.04em;\n  transition:\n    background-color 300ms var(--ease),\n    color 300ms var(--ease);\n}\n:root[data-theme='kinetic-constructivism'][data-scheme='light'] [data-part='button'] {\n  border: 2px solid #17130e;\n}\n:root[data-theme='kinetic-constructivism'][data-scheme='dark'] [data-part='button'] {\n  border: 2px solid #efe9dc;\n}\n:root[data-theme='kinetic-constructivism'][data-scheme='light']\n  [data-part='button']:not([data-variant='danger'], [data-variant='danger-fill']):hover:not(\n    :disabled\n  ) {\n  color: #efe9dc;\n}\n:root[data-theme='kinetic-constructivism'][data-scheme='dark']\n  [data-part='button']:not([data-variant='danger'], [data-variant='danger-fill']):hover:not(\n    :disabled\n  ) {\n  color: #171513;\n}\n:root[data-theme='kinetic-constructivism'][data-scheme='light']\n  [data-part='button'][data-variant='primary']:hover:not(:disabled) {\n  background: #17130e;\n}\n:root[data-theme='kinetic-constructivism'][data-scheme='dark']\n  [data-part='button'][data-variant='primary']:hover:not(:disabled) {\n  background: #efe9dc;\n}\n/* 安靜的危險按鈕：紅框，滑過是紅底，不畫成跟一般按鈕一樣的墨色或紙色（S-25）。浅色紅底白字；\n   深色的紅比較亮，白字不夠清楚，用墨字（6.1:1）。紅底的危險按鈕照核心。 */\n:root[data-theme='kinetic-constructivism'][data-scheme='light']\n  [data-part='button'][data-variant='danger'] {\n  border-color: #e0231b;\n}\n:root[data-theme='kinetic-constructivism'][data-scheme='dark']\n  [data-part='button'][data-variant='danger'] {\n  border-color: #ff5f52;\n}\n:root[data-theme='kinetic-constructivism'][data-scheme='light']\n  [data-part='button'][data-variant='danger']:hover:not(:disabled) {\n  background: #e0231b;\n  color: #ffffff;\n}\n:root[data-theme='kinetic-constructivism'][data-scheme='dark']\n  [data-part='button'][data-variant='danger']:hover:not(:disabled) {\n  background: #ff5f52;\n  color: #171513;\n}\n:root[data-theme='kinetic-constructivism'][data-scheme='light']\n  [data-part='icon-button']:hover:not(:disabled) {\n  background: rgb(23 19 14 / 0.1);\n}\n:root[data-theme='kinetic-constructivism'][data-scheme='dark']\n  [data-part='icon-button']:hover:not(:disabled) {\n  background: rgb(239 233 220 / 0.12);\n}\n/* 送出鍵與開關：裡面一圈 2px 的框（浅色墨、深色紙；開關打開是構成紅）。 */\n:root[data-theme='kinetic-constructivism'][data-scheme='light']\n  [data-part='send-button']:not(:disabled),\n:root[data-theme='kinetic-constructivism'][data-scheme='light'] [data-part='switch'] {\n  box-shadow: inset 0 0 0 2px #17130e;\n}\n:root[data-theme='kinetic-constructivism'][data-scheme='dark']\n  [data-part='send-button']:not(:disabled),\n:root[data-theme='kinetic-constructivism'][data-scheme='dark'] [data-part='switch'] {\n  box-shadow: inset 0 0 0 2px #efe9dc;\n}\n\n/* ---------- 輸入卡：2px 框（線色是 --composer-border）；打字的時候左邊一條構成紅，不是整圈的光圈 ---------- */\n:root[data-theme='kinetic-constructivism'] [data-part='composer'] {\n  border-width: 2px;\n}\n:root[data-theme='kinetic-constructivism'] [data-part='composer'][data-state~='focused'] {\n  border-color: var(--composer-border);\n}\n:root[data-theme='kinetic-constructivism'][data-scheme='light']\n  [data-part='composer'][data-state~='focused'] {\n  box-shadow: inset 6px 0 0 #e0231b;\n}\n:root[data-theme='kinetic-constructivism'][data-scheme='dark']\n  [data-part='composer'][data-state~='focused'] {\n  box-shadow: inset 6px 0 0 #ef4a3e;\n}\n\n/* ---------- 對話 ---------- */\n:root[data-theme='kinetic-constructivism'] [data-part='markdown'] a {\n  text-decoration-thickness: 2px;\n  text-underline-offset: 3px;\n}\n:root[data-theme='kinetic-constructivism'][data-scheme='light'] [data-part='markdown'] blockquote {\n  border-left: 4px solid #e0231b;\n}\n:root[data-theme='kinetic-constructivism'][data-scheme='dark'] [data-part='markdown'] blockquote {\n  border-left: 4px solid #ef4a3e;\n}\n/* 「回到最新」：實心的方塊，浅色墨底紙字、深色紙底墨字。 */\n:root[data-theme='kinetic-constructivism'] [data-part='jump-button'] {\n  box-shadow: none;\n}\n:root[data-theme='kinetic-constructivism'][data-scheme='light'] [data-part='jump-button'] {\n  background: #17130e;\n  color: #efe9dc;\n}\n:root[data-theme='kinetic-constructivism'][data-scheme='dark'] [data-part='jump-button'] {\n  background: #efe9dc;\n  color: #171513;\n}\n/* 工作中膠囊：底色的方塊加 2px 框（浅色紙底墨框、深色墨底紙框）。原本是墨底紙字，裡面的用時換不了顏色，\n   放在墨底上太淡，見 REQUEST.md。 */\n:root[data-theme='kinetic-constructivism'] [data-part='live-capsule'] {\n  box-shadow: none;\n}\n:root[data-theme='kinetic-constructivism'][data-scheme='light'] [data-part='live-capsule'] {\n  border: 2px solid #17130e;\n  background: #efe9dc;\n}\n:root[data-theme='kinetic-constructivism'][data-scheme='dark'] [data-part='live-capsule'] {\n  border: 2px solid #efe9dc;\n  background: #171513;\n}\n\n/* ---------- 新会话頁：問候語用 Archivo 粗體，底下一條構成紅 ---------- */\n/* 原本是 ::after 畫的一條斜切短紅條，掛勾做不到，改成同色、同粗細的底線（見 REQUEST.md）。 */\n:root[data-theme='kinetic-constructivism'] [data-part='greeting'] {\n  font-family:\n    'Archivo',\n    -apple-system,\n    BlinkMacSystemFont,\n    'SF Pro Text',\n    'Segoe UI',\n    'PingFang SC',\n    'Hiragino Sans GB',\n    'Microsoft YaHei',\n    'Noto Sans SC',\n    'Noto Sans CJK SC',\n    system-ui,\n    sans-serif;\n  font-weight: 900;\n  letter-spacing: -0.02em;\n  text-decoration-line: underline;\n  text-decoration-thickness: 0.28em;\n  text-underline-offset: 0.32em;\n}\n:root[data-theme='kinetic-constructivism'][data-scheme='light'] [data-part='greeting'] {\n  text-decoration-color: #e0231b;\n}\n:root[data-theme='kinetic-constructivism'][data-scheme='dark'] [data-part='greeting'] {\n  text-decoration-color: #ef4a3e;\n}\n\n/* 分段選擇（新会话、匯出與設定頁）：選中的那一段反白（浅色墨底紙字、深色紙底墨字）。 */\n:root[data-theme='kinetic-constructivism'] [data-part='segment'][data-state~='selected'] {\n  box-shadow: none;\n}\n:root[data-theme='kinetic-constructivism'][data-scheme='light']\n  [data-part='segment'][data-state~='selected'] {\n  background: #17130e;\n  color: #efe9dc;\n}\n:root[data-theme='kinetic-constructivism'][data-scheme='dark']\n  [data-part='segment'][data-state~='selected'] {\n  background: #efe9dc;\n  color: #171513;\n}\n",
+   "style": ":root[data-theme=\"kinetic-constructivism\"] :is(.send-button):not([data-protected], [data-protected] *),\n:root[data-theme=\"kinetic-constructivism\"] :is(.jump-button):not([data-protected], [data-protected] *),\n:root[data-theme=\"kinetic-constructivism\"] :is(.steer-button, .chat-find-open, .chat-older > button, .viewer-close, .viewer-zoom):not([data-protected], [data-protected] *) {\n  border-radius: 0;\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"light\"] :is(.inspector > .insp):focus-visible:not([data-protected], [data-protected] *),\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"light\"] :is(.sheet):focus-visible:not([data-protected], [data-protected] *),\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"light\"] :is(.context-menu, .option-menu):focus-visible:not([data-protected], [data-protected] *),\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"light\"] :is(.status-pop, .share-menu, .turn-list, .turn-detail, .turn-pick, .turn-pick-detail):focus-visible:not([data-protected], [data-protected] *) {\n  outline: 2px solid rgb(28 74 135 / 0.55);\n  outline-offset: 2px;\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"dark\"] :is(.inspector > .insp):focus-visible:not([data-protected], [data-protected] *),\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"dark\"] :is(.sheet):focus-visible:not([data-protected], [data-protected] *),\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"dark\"] :is(.context-menu, .option-menu):focus-visible:not([data-protected], [data-protected] *),\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"dark\"] :is(.status-pop, .share-menu, .turn-list, .turn-detail, .turn-pick, .turn-pick-detail):focus-visible:not([data-protected], [data-protected] *) {\n  outline: 2px solid rgb(111 154 230 / 0.6);\n  outline-offset: 2px;\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"light\"] :is(.md pre):not([data-protected], [data-protected] *)::selection,\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"light\"] :is(.md) pre code:not([data-protected], [data-protected] *)::selection {\n  color: #17130e;\n}\n:root[data-theme=\"kinetic-constructivism\"] :is(.nav-label):not([data-protected], [data-protected] *),\n:root[data-theme=\"kinetic-constructivism\"] :is(.settings-title):not([data-protected], [data-protected] *) {\n  color: var(--fg);\n  font-family: 'Space Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Monaco, 'Cascadia Mono', Consolas,\n    'Liberation Mono', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC',\n    'Noto Sans CJK SC', monospace;\n  font-weight: 700;\n  letter-spacing: 0.2em;\n  text-transform: uppercase;\n  font-variant-numeric: tabular-nums;\n}\n:root[data-theme=\"kinetic-constructivism\"] :is(.turn-row-meta, .turn-detail-head, .turn-pick-n, .turn-pick-meta, .work-model):not([data-protected], [data-protected] *),\n:root[data-theme=\"kinetic-constructivism\"] :is(.option-chip):not([data-protected], [data-protected] *),\n:root[data-theme=\"kinetic-constructivism\"] :is(.steer-button, .chat-find-open, .chat-older > button, .viewer-close, .viewer-zoom):not([data-protected], [data-protected] *) {\n  font-family: 'Space Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Monaco, 'Cascadia Mono', Consolas,\n    'Liberation Mono', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC',\n    'Noto Sans CJK SC', monospace;\n  letter-spacing: 0.06em;\n  text-transform: uppercase;\n  font-variant-numeric: tabular-nums;\n}\n:root[data-theme=\"kinetic-constructivism\"] :is(.steps-time, .live-time, .nav-row time):not([data-protected], [data-protected] *),\n:root[data-theme=\"kinetic-constructivism\"] :is(.turn-meta):not([data-protected], [data-protected] *),\n:root[data-theme=\"kinetic-constructivism\"] :is(.subagent-state, .plan-state, .plugin-status, .git-tag, .history-badge, .folder-count, .cred-badge, .git-ref):not([data-protected], [data-protected] *) {\n  font-family: 'Space Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Monaco, 'Cascadia Mono', Consolas,\n    'Liberation Mono', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC',\n    'Noto Sans CJK SC', monospace;\n  letter-spacing: 0.02em;\n  font-variant-numeric: tabular-nums;\n}\n:root[data-theme=\"kinetic-constructivism\"] :is(.topbar-title h1):not([data-protected], [data-protected] *) {\n  font-family: 'Archivo',\n    -apple-system,\n    BlinkMacSystemFont,\n    'SF Pro Text',\n    'Segoe UI',\n    'PingFang SC',\n    'Hiragino Sans GB',\n    'Microsoft YaHei',\n    'Noto Sans SC',\n    'Noto Sans CJK SC',\n    system-ui,\n    sans-serif;\n  font-weight: 800;\n  letter-spacing: -0.01em;\n}\n:root[data-theme=\"kinetic-constructivism\"] :is(.sidebar-head):not([data-protected], [data-protected] *) {\n  font-family: 'Archivo',\n    -apple-system,\n    BlinkMacSystemFont,\n    'SF Pro Text',\n    'Segoe UI',\n    'PingFang SC',\n    'Hiragino Sans GB',\n    'Microsoft YaHei',\n    'Noto Sans SC',\n    'Noto Sans CJK SC',\n    system-ui,\n    sans-serif;\n}\n:root[data-theme=\"kinetic-constructivism\"] :is(.sidebar):not([data-protected], [data-protected] *) {\n  border-right-width: 2px;\n}\n:root[data-theme=\"kinetic-constructivism\"] :is(.inspector > .insp):not([data-protected], [data-protected] *) {\n  border-width: 2px;\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"light\"] :is(.tabbar):not([data-protected], [data-protected] *) {\n  box-shadow: inset 0 -2px 0 #17130e;\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"dark\"] :is(.tabbar):not([data-protected], [data-protected] *) {\n  box-shadow: inset 0 -2px 0 #efe9dc;\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"light\"] :is(.topbar):not([data-protected], [data-protected] *) {\n  border-bottom: 2px solid #17130e;\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"dark\"] :is(.topbar):not([data-protected], [data-protected] *) {\n  border-bottom: 2px solid #efe9dc;\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"light\"] :is(.tab-indicator):not([data-protected], [data-protected] *) {\n  background: #efe9dc;\n  box-shadow: 0 0 0 2px #17130e;\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"dark\"] :is(.tab-indicator):not([data-protected], [data-protected] *) {\n  background: #171513;\n  box-shadow: 0 0 0 2px #efe9dc;\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"light\"] :is(.nav-row.is-active):not([data-protected], [data-protected] *) {\n  background: #efe9dc;\n  box-shadow: inset 0 0 0 2px #17130e;\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"dark\"] :is(.nav-row.is-active):not([data-protected], [data-protected] *) {\n  background: #171513;\n  box-shadow: inset 0 0 0 2px #efe9dc;\n}\n:root[data-theme=\"kinetic-constructivism\"] :is(.button):not([data-protected], [data-protected] *) {\n  letter-spacing: 0.04em;\n  transition: background-color 300ms var(--ease),\n    color 300ms var(--ease);\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"light\"] :is(.button):not([data-protected], [data-protected] *) {\n  border: 2px solid #17130e;\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"dark\"] :is(.button):not([data-protected], [data-protected] *) {\n  border: 2px solid #efe9dc;\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"light\"] :is(.button):hover:not(:is(.button.is-quiet-danger), :is(.button.is-danger)):not(:disabled):not([data-protected], [data-protected] *) {\n  color: #efe9dc;\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"dark\"] :is(.button):hover:not(:is(.button.is-quiet-danger), :is(.button.is-danger)):not(:disabled):not([data-protected], [data-protected] *) {\n  color: #171513;\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"light\"] :is(.button.is-primary):hover:not(:disabled):not([data-protected], [data-protected] *) {\n  background: #17130e;\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"dark\"] :is(.button.is-primary):hover:not(:disabled):not([data-protected], [data-protected] *) {\n  background: #efe9dc;\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"light\"] :is(.button.is-quiet-danger):not([data-protected], [data-protected] *) {\n  border-color: #e0231b;\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"dark\"] :is(.button.is-quiet-danger):not([data-protected], [data-protected] *) {\n  border-color: #ff5f52;\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"light\"] :is(.button.is-quiet-danger):hover:not(:disabled):not([data-protected], [data-protected] *) {\n  background: #e0231b;\n  color: #ffffff;\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"dark\"] :is(.button.is-quiet-danger):hover:not(:disabled):not([data-protected], [data-protected] *) {\n  background: #ff5f52;\n  color: #171513;\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"light\"] :is(.icon-button):hover:not(:disabled):not([data-protected], [data-protected] *) {\n  background: rgb(23 19 14 / 0.1);\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"dark\"] :is(.icon-button):hover:not(:disabled):not([data-protected], [data-protected] *) {\n  background: rgb(239 233 220 / 0.12);\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"light\"] :is(.send-button):not(:disabled):not([data-protected], [data-protected] *),\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"light\"] :is(input[role='switch']):not([data-protected], [data-protected] *) {\n  box-shadow: inset 0 0 0 2px #17130e;\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"dark\"] :is(.send-button):not(:disabled):not([data-protected], [data-protected] *),\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"dark\"] :is(input[role='switch']):not([data-protected], [data-protected] *) {\n  box-shadow: inset 0 0 0 2px #efe9dc;\n}\n:root[data-theme=\"kinetic-constructivism\"] :is(.composer):not([data-protected], [data-protected] *) {\n  border-width: 2px;\n}\n:root[data-theme=\"kinetic-constructivism\"] :is(.composer:focus-within):not([data-protected], [data-protected] *) {\n  border-color: var(--composer-border);\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"light\"] :is(.composer:focus-within):not([data-protected], [data-protected] *) {\n  box-shadow: inset 6px 0 0 #e0231b;\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"dark\"] :is(.composer:focus-within):not([data-protected], [data-protected] *) {\n  box-shadow: inset 6px 0 0 #ef4a3e;\n}\n:root[data-theme=\"kinetic-constructivism\"] :is(.md) a:not([data-protected], [data-protected] *) {\n  text-decoration-thickness: 2px;\n  text-underline-offset: 3px;\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"light\"] :is(.md) blockquote:not([data-protected], [data-protected] *) {\n  border-left: 4px solid #e0231b;\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"dark\"] :is(.md) blockquote:not([data-protected], [data-protected] *) {\n  border-left: 4px solid #ef4a3e;\n}\n:root[data-theme=\"kinetic-constructivism\"] :is(.jump-button):not([data-protected], [data-protected] *) {\n  box-shadow: none;\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"light\"] :is(.jump-button):not([data-protected], [data-protected] *) {\n  background: #17130e;\n  color: #efe9dc;\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"dark\"] :is(.jump-button):not([data-protected], [data-protected] *) {\n  background: #efe9dc;\n  color: #171513;\n}\n:root[data-theme=\"kinetic-constructivism\"] :is(.chat-live):not([data-protected], [data-protected] *) {\n  box-shadow: none;\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"light\"] :is(.chat-live):not([data-protected], [data-protected] *) {\n  border: 2px solid #17130e;\n  background: #efe9dc;\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"dark\"] :is(.chat-live):not([data-protected], [data-protected] *) {\n  border: 2px solid #efe9dc;\n  background: #171513;\n}\n:root[data-theme=\"kinetic-constructivism\"] :is(.draft-hello):not([data-protected], [data-protected] *) {\n  font-family: 'Archivo',\n    -apple-system,\n    BlinkMacSystemFont,\n    'SF Pro Text',\n    'Segoe UI',\n    'PingFang SC',\n    'Hiragino Sans GB',\n    'Microsoft YaHei',\n    'Noto Sans SC',\n    'Noto Sans CJK SC',\n    system-ui,\n    sans-serif;\n  font-weight: 900;\n  letter-spacing: -0.02em;\n  text-decoration-line: underline;\n  text-decoration-thickness: 0.28em;\n  text-underline-offset: 0.32em;\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"light\"] :is(.draft-hello):not([data-protected], [data-protected] *) {\n  text-decoration-color: #e0231b;\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"dark\"] :is(.draft-hello):not([data-protected], [data-protected] *) {\n  text-decoration-color: #ef4a3e;\n}\n:root[data-theme=\"kinetic-constructivism\"] :is(.segment.is-selected, .settings-seg label.is-selected):not([data-protected], [data-protected] *) {\n  box-shadow: none;\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"light\"] :is(.segment.is-selected, .settings-seg label.is-selected):not([data-protected], [data-protected] *) {\n  background: #17130e;\n  color: #efe9dc;\n}\n:root[data-theme=\"kinetic-constructivism\"][data-scheme=\"dark\"] :is(.segment.is-selected, .settings-seg label.is-selected):not([data-protected], [data-protected] *) {\n  background: #efe9dc;\n  color: #171513;\n}",
+   "problems": []
+  },
+  "liquid-glass": {
+   "group": "default",
+   "manifest": {
+    "$schema": "../../docs/extensions/schemas/theme.schema.json",
+    "id": "liquid-glass",
+    "name": "液态玻璃",
+    "version": "2.1.0",
+    "apiVersion": 1,
+    "author": "Tap-Code",
+    "license": "MIT",
+    "summary": "深浅两套，在主题页切换（默认深色）：深蓝或近白的底，几团紫、粉、青的柔光；半透明的玻璃面板、大圆角，输入时一圈彩虹",
+    "description": "参考 Liquid Glass。深浅两套，在主题页选用哪一套（默认深色，也可以跟随系统）。深色是深蓝的渐层底，几团紫、粉、青的柔光；侧栏、标签栏、输入卡与你的消息是半透明的白色玻璃（上缘一道亮边）。浅色是白天的液态玻璃：近白、带一点紫的底，几团淡淡的紫、粉、青柔光；侧栏、标签栏、输入卡与你的消息是白色半透明的玻璃，上缘一道白色亮边、一圈很淡的深色细框，字是深墨蓝。两套都是大圆角；主要按钮与发送键是紫红到紫的渐层，输入卡打字时边上一圈彩虹；新会话的问候语是紫到粉的渐层字（浅色用深一点的紫到粉）。大面积的玻璃不做背景模糊（底是平滑的渐层与柔光，看起来几乎一样，手机上卷动也不费力），只有暂时浮起来的菜单、面板才用真的毛玻璃。原稿白字放在粉红、青色底上对比不够，这里按钮改用较深的紫红到紫，文字都过 WCAG AA。终端照旧是深色窗口。",
+    "source": "https://www.stylekit.top/zh/styles/liquid-glass",
+    "tags": [
+     "主题",
+     "浅色",
+     "深色"
+    ],
+    "defaultVariant": "dark",
+    "variants": {
+     "light": {
+      "tokens": {
+       "--bg": "#f5f3fc",
+       "--surface": "#eeebf8",
+       "--fg": "#1a1a2e",
+       "--fg-2": "rgb(26 26 46 / 0.8)",
+       "--muted": "rgb(26 26 46 / 0.05)",
+       "--muted-fg": "rgb(26 26 46 / 0.66)",
+       "--border": "rgb(26 26 46 / 0.1)",
+       "--border-strong": "rgb(26 26 46 / 0.2)",
+       "--ring": "#9333ea",
+       "--focus-ring": "rgb(124 58 237 / 0.6)",
+       "--selection-bg": "rgb(168 85 247 / 0.24)",
+       "--brand": "#6d28d9",
+       "--brand-fill": "#7c3aed",
+       "--brand-fg": "#ffffff",
+       "--brand-soft": "rgb(124 58 237 / 0.1)",
+       "--link": "#0e6660",
+       "--bubble": "rgb(255 255 255 / 0.62)",
+       "--bubble-fg": "#1a1a2e",
+       "--bubble-link": "#0e6660",
+       "--bubble-shadow": "inset 0 1px 0 rgb(255 255 255 / 0.9), 0 0 0 1px rgb(26 26 46 / 0.08), 0 8px 24px -14px rgb(76 29 149 / 0.3)",
+       "--success": "#166534",
+       "--warning": "#854d0e",
+       "--warning-soft": "rgb(234 179 8 / 0.16)",
+       "--destructive": "#b91c1c",
+       "--destructive-fill": "#dc2626",
+       "--shadow-float": "inset 0 1px 0 rgb(255 255 255 / 0.8), 0 0 0 1px rgb(26 26 46 / 0.08), 0 16px 40px -12px rgb(76 29 149 / 0.22)",
+       "--shadow-overlay": "inset 0 1px 0 rgb(255 255 255 / 0.8), 0 0 0 1px rgb(26 26 46 / 0.08), 0 24px 56px -16px rgb(76 29 149 / 0.3)",
+       "--app-bg": "radial-gradient(42vmax 42vmax at 10% 14%, rgb(168 85 247 / 0.2), transparent 62%), radial-gradient(38vmax 38vmax at 92% 8%, rgb(78 205 196 / 0.2), transparent 62%), radial-gradient(46vmax 46vmax at 78% 96%, rgb(255 45 146 / 0.15), transparent 62%), linear-gradient(135deg, #f8f6fe 0%, #f2f0fb 50%, #f7f3fa 100%)",
+       "--session-bg": "transparent",
+       "--sidebar-bg": "rgb(255 255 255 / 0.5)",
+       "--sidebar-border": "rgb(26 26 46 / 0.08)",
+       "--panel-bg": "rgb(251 250 255 / 0.88)",
+       "--panel-backdrop": "blur(24px) saturate(1.6)",
+       "--button-shadow": "inset 0 1px 0 rgb(255 255 255 / 0.7), 0 1px 2px rgb(26 26 46 / 0.06)",
+       "--button-hover-bg": "rgb(255 255 255 / 0.85)",
+       "--composer-bg": "rgb(255 255 255 / 0.62)",
+       "--composer-border": "rgb(26 26 46 / 0.1)",
+       "--composer-shadow": "inset 0 1px 0 rgb(255 255 255 / 0.9), 0 16px 40px -16px rgb(76 29 149 / 0.28)",
+       "--composer-ring": "linear-gradient(90deg, #ff6b6b, #ffd93d, #6bcb77, #4ecdc4, #a855f7, #ff6b6b)",
+       "--code-bg": "#1a1a2e",
+       "--code-border": "rgb(255 255 255 / 0.08)",
+       "--inline-code-bg": "rgb(124 58 237 / 0.08)",
+       "--greeting-size": "28px",
+       "--greeting-fg": "transparent",
+       "--greeting-paint": "linear-gradient(90deg, #7c3aed, #db2777)"
+      }
+     },
+     "dark": {
+      "tokens": {
+       "--bg": "#191a31",
+       "--surface": "#151629",
+       "--fg": "#ffffff",
+       "--fg-2": "rgb(255 255 255 / 0.82)",
+       "--muted": "rgb(255 255 255 / 0.08)",
+       "--muted-fg": "rgb(255 255 255 / 0.62)",
+       "--border": "rgb(255 255 255 / 0.12)",
+       "--border-strong": "rgb(255 255 255 / 0.26)",
+       "--ring": "#a855f7",
+       "--focus-ring": "rgb(168 85 247 / 0.75)",
+       "--selection-bg": "rgb(168 85 247 / 0.4)",
+       "--brand": "#c9b6fd",
+       "--brand-fill": "#7c3aed",
+       "--brand-fg": "#ffffff",
+       "--brand-soft": "rgb(168 85 247 / 0.18)",
+       "--link": "#4ecdc4",
+       "--bubble": "rgb(168 85 247 / 0.26)",
+       "--bubble-fg": "#ffffff",
+       "--bubble-link": "#bdeee9",
+       "--bubble-shadow": "inset 0 1px 0 rgb(255 255 255 / 0.16), 0 0 0 1px rgb(255 255 255 / 0.14)",
+       "--success": "#6bcb77",
+       "--warning": "#ffd93d",
+       "--warning-soft": "rgb(255 217 61 / 0.14)",
+       "--destructive": "#ff8080",
+       "--destructive-fill": "#dc2626",
+       "--shadow-float": "inset 0 1px 0 rgb(255 255 255 / 0.16), 0 0 0 1px rgb(255 255 255 / 0.16), 0 16px 40px -12px rgb(0 0 0 / 0.55)",
+       "--shadow-overlay": "inset 0 1px 0 rgb(255 255 255 / 0.16), 0 0 0 1px rgb(255 255 255 / 0.16), 0 24px 56px -16px rgb(0 0 0 / 0.7)",
+       "--app-bg": "radial-gradient(42vmax 42vmax at 10% 14%, rgb(168 85 247 / 0.3), transparent 62%), radial-gradient(38vmax 38vmax at 92% 8%, rgb(78 205 196 / 0.18), transparent 62%), radial-gradient(46vmax 46vmax at 78% 96%, rgb(255 45 146 / 0.2), transparent 62%), linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f0f23 100%)",
+       "--session-bg": "transparent",
+       "--sidebar-bg": "rgb(255 255 255 / 0.07)",
+       "--sidebar-border": "rgb(255 255 255 / 0.16)",
+       "--panel-bg": "rgb(26 27 50 / 0.78)",
+       "--panel-backdrop": "blur(24px) saturate(1.6)",
+       "--button-shadow": "inset 0 1px 0 rgb(255 255 255 / 0.16)",
+       "--button-hover-bg": "rgb(255 255 255 / 0.11)",
+       "--composer-bg": "rgb(255 255 255 / 0.07)",
+       "--composer-border": "rgb(255 255 255 / 0.16)",
+       "--composer-shadow": "inset 0 1px 0 rgb(255 255 255 / 0.16), 0 16px 40px -16px rgb(0 0 0 / 0.6)",
+       "--composer-ring": "linear-gradient(90deg, #ff6b6b, #ffd93d, #6bcb77, #4ecdc4, #a855f7, #ff6b6b)",
+       "--term-bg": "#0f0f23",
+       "--term-border": "rgb(255 255 255 / 0.12)",
+       "--code-bg": "rgb(8 8 20 / 0.55)",
+       "--code-border": "rgb(255 255 255 / 0.1)",
+       "--inline-code-bg": "rgb(255 255 255 / 0.1)",
+       "--greeting-size": "28px",
+       "--greeting-fg": "transparent",
+       "--greeting-paint": "linear-gradient(90deg, #c084fc, #ff5fa8)"
+      }
+     }
+    },
+    "css": "theme.css",
+    "preview": {
+     "bg": "#1a1a2e",
+     "surface": "#2a2a44",
+     "fg": "#ffffff",
+     "muted": "#a3a3b8",
+     "accent": "#a855f7",
+     "bubble": "#5b3a8f",
+     "border": "#3d3d5c"
+    }
+   },
+   "css": "/*\n * 液态玻璃：第二層的掛勾樣式，轉自舊版的 web/src/themeGlass.css。只選 data-part、只用外觀屬性\n * （docs/extensions/themes.md 的 T-20 到 T-25）。能用設計變數的都寫在 theme.json：整頁的漸層底與透明的\n * 會話區、側欄、面板與選單的毛玻璃、輸入卡與彩虹圈、選取與鍵盤焦點、問候的漸層字；這裡只放變數做不到的。\n * 深淺兩套在主題頁選（預設深色）：寫死顏色的規則開頭接上 [data-scheme]，深色是透一點白的玻璃、白色的亮邊，\n * 浅色是白色半透明的玻璃、白色的亮邊加一圈很淡的深色細框；只用變數或兩套都適用的顏色（紫紅到紫的漸層）的規則共用。\n * 效能：大面積的玻璃不用 backdrop-filter（底是平滑的漸層與柔光，模糊之後看起來幾乎一樣，iPhone 上\n * 捲動卻要一直重算）；只有暫時浮起來的面板、選單（--panel-backdrop）與膠囊才用真的模糊。\n */\n\n/* ---------- 玻璃：側欄上緣的亮邊、標籤列、右側欄 ---------- */\n:root[data-theme='liquid-glass'][data-scheme='dark'] [data-part='sidebar'] {\n  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.16);\n}\n:root[data-theme='liquid-glass'][data-scheme='dark'] [data-part='tabbar'] {\n  background: rgb(255 255 255 / 0.04);\n  box-shadow: inset 0 -1px 0 rgb(255 255 255 / 0.16);\n}\n/* 右側欄跟左側欄共用 --sidebar-bg（玻璃）；這裡照舊版幾乎不透明，只透出一點底下的柔光。 */\n:root[data-theme='liquid-glass'][data-scheme='dark'] [data-part='panel'] {\n  background: rgb(21 22 41 / 0.86);\n}\n/* 選中的分頁、側欄裡作用中的會話：亮一點的玻璃，上緣一道亮邊、一圈細框。 */\n:root[data-theme='liquid-glass'][data-scheme='dark'] [data-part='tab-indicator'],\n:root[data-theme='liquid-glass'][data-scheme='dark']\n  [data-part='sidebar-row'][data-state~='active'] {\n  background: rgb(255 255 255 / 0.11);\n  box-shadow:\n    inset 0 1px 0 rgb(255 255 255 / 0.16),\n    0 0 0 1px rgb(255 255 255 / 0.16);\n}\n/* 浅色：白色半透明的玻璃，上緣一道白色亮邊；分隔線是很淡的深墨藍。 */\n:root[data-theme='liquid-glass'][data-scheme='light'] [data-part='sidebar'] {\n  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.9);\n}\n:root[data-theme='liquid-glass'][data-scheme='light'] [data-part='tabbar'] {\n  background: rgb(255 255 255 / 0.3);\n  box-shadow: inset 0 -1px 0 rgb(26 26 46 / 0.08);\n}\n:root[data-theme='liquid-glass'][data-scheme='light'] [data-part='panel'] {\n  background: rgb(250 249 255 / 0.88);\n}\n/* 選中的分頁、作用中的會話：更白的玻璃，上緣亮邊、一圈很淡的深色細框、一點紫色的影子。 */\n:root[data-theme='liquid-glass'][data-scheme='light'] [data-part='tab-indicator'],\n:root[data-theme='liquid-glass'][data-scheme='light']\n  [data-part='sidebar-row'][data-state~='active'] {\n  background: rgb(255 255 255 / 0.72);\n  box-shadow:\n    inset 0 1px 0 rgb(255 255 255 / 0.9),\n    0 0 0 1px rgb(26 26 46 / 0.08),\n    0 2px 8px -2px rgb(76 29 149 / 0.14);\n}\n\n/* ---------- 按鈕：玻璃膠囊；主要按鈕與送出鍵是紫紅到紫的漸層，滑過亮一圈光 ---------- */\n/* 上緣的亮邊是 --button-shadow，滑過的底是 --button-hover-bg。 */\n:root[data-theme='liquid-glass'] [data-part='button'] {\n  border-radius: 20px;\n  transition:\n    background-color 300ms var(--ease),\n    box-shadow 300ms var(--ease),\n    transform 300ms var(--ease);\n}\n/* 紅底的危險按鈕照核心的紅色，不畫成玻璃：不能把危險的動作畫得像安全的。 */\n:root[data-theme='liquid-glass'][data-scheme='dark']\n  [data-part='button']:not([data-variant='primary'], [data-variant='danger-fill']) {\n  border-color: rgb(255 255 255 / 0.16);\n  background: rgb(255 255 255 / 0.07);\n}\n/* 玻璃的底蓋過了核心滑過的樣子，這裡把 --button-hover-bg 接回來（要排在玻璃那條後面）。 */\n:root[data-theme='liquid-glass'][data-scheme='dark']\n  [data-part='button']:not(\n    :disabled,\n    [data-variant='primary'],\n    [data-variant='danger-fill']\n  ):hover {\n  background: var(--button-hover-bg);\n}\n/* 浅色：白色的玻璃、很淡的深色細框；安靜的危險按鈕（紅色虛線框）也照核心，不蓋成玻璃。 */\n:root[data-theme='liquid-glass'][data-scheme='light']\n  [data-part='button']:not(\n    [data-variant='primary'],\n    [data-variant='danger'],\n    [data-variant='danger-fill']\n  ) {\n  border-color: rgb(26 26 46 / 0.12);\n  background: rgb(255 255 255 / 0.55);\n}\n:root[data-theme='liquid-glass'][data-scheme='light']\n  [data-part='button']:not(\n    :disabled,\n    [data-variant='primary'],\n    [data-variant='danger'],\n    [data-variant='danger-fill']\n  ):hover {\n  background: var(--button-hover-bg);\n}\n:root[data-theme='liquid-glass'] [data-part='button'][data-variant='primary'],\n:root[data-theme='liquid-glass'] [data-part='send-button']:not(:disabled) {\n  border-color: transparent;\n  background: linear-gradient(135deg, #c026d3, #7c3aed);\n  color: #ffffff;\n}\n:root[data-theme='liquid-glass'] [data-part='button'][data-variant='primary']:not(:disabled):hover,\n:root[data-theme='liquid-glass'] [data-part='send-button']:not(:disabled):hover {\n  box-shadow:\n    inset 0 1px 0 rgb(255 255 255 / 0.16),\n    0 0 20px rgb(168 85 247 / 0.35);\n}\n:root[data-theme='liquid-glass'] [data-part='button']:not(:disabled):active,\n:root[data-theme='liquid-glass'] [data-part='send-button']:not(:disabled):active {\n  transform: scale(0.98);\n}\n/* 工作中的送出鍵是中斷：照核心是紅色（停下來的意思不變），漸層換成玫紅到紅。 */\n:root[data-theme='liquid-glass'] [data-part='send-button'][data-state~='working']:not(:disabled) {\n  background: linear-gradient(135deg, #e11d48, #b91c1c);\n}\n:root[data-theme='liquid-glass']\n  [data-part='send-button'][data-state~='working']:not(:disabled):hover {\n  box-shadow:\n    inset 0 1px 0 rgb(255 255 255 / 0.16),\n    0 0 20px rgb(225 29 72 / 0.35);\n}\n/* 設定裡打開的開關跟主要按鈕一樣是漸層。 */\n:root[data-theme='liquid-glass'] [data-part='switch'][data-state~='checked'] {\n  background: linear-gradient(135deg, #c026d3, #7c3aed);\n}\n\n/* ---------- 輸入卡：24px 圓角；聚焦時只亮彩虹圈（--composer-ring），不加核心的淡紫外框與光暈 ---------- */\n:root[data-theme='liquid-glass'] [data-part='composer'] {\n  border-radius: 24px;\n}\n:root[data-theme='liquid-glass'] [data-part='composer'][data-state~='focused'] {\n  border-color: var(--composer-border);\n  box-shadow: var(--composer-shadow);\n}\n\n/* ---------- 對話：大圓角；「工作中」膠囊與回到最新是浮著的毛玻璃 ---------- */\n:root[data-theme='liquid-glass'] [data-part='bubble-user'] {\n  border-radius: 20px;\n}\n:root[data-theme='liquid-glass'] [data-part='markdown'] code {\n  border-radius: 6px;\n}\n:root[data-theme='liquid-glass'] [data-part='code-block'] {\n  border-radius: 16px;\n}\n:root[data-theme='liquid-glass'] [data-part='live-capsule'],\n:root[data-theme='liquid-glass'] [data-part='jump-button'] {\n  -webkit-backdrop-filter: blur(16px) saturate(1.6);\n  backdrop-filter: blur(16px) saturate(1.6);\n}\n:root[data-theme='liquid-glass'][data-scheme='dark'] [data-part='live-capsule'],\n:root[data-theme='liquid-glass'][data-scheme='dark'] [data-part='jump-button'] {\n  background: rgb(30 31 58 / 0.8);\n  box-shadow:\n    inset 0 1px 0 rgb(255 255 255 / 0.16),\n    0 0 0 1px rgb(255 255 255 / 0.16),\n    0 8px 24px -8px rgb(0 0 0 / 0.6);\n}\n:root[data-theme='liquid-glass'][data-scheme='light'] [data-part='live-capsule'],\n:root[data-theme='liquid-glass'][data-scheme='light'] [data-part='jump-button'] {\n  background: rgb(255 255 255 / 0.72);\n  box-shadow:\n    inset 0 1px 0 rgb(255 255 255 / 0.9),\n    0 0 0 1px rgb(26 26 46 / 0.08),\n    0 8px 24px -8px rgb(76 29 149 / 0.28);\n}\n\n/* ---------- 新会话頁：問候的漸層字與字級在 theme.json，這裡加粗 ---------- */\n:root[data-theme='liquid-glass'] [data-part='greeting'] {\n  font-weight: 700;\n}\n\n/* 系統要求減少動態效果：按下時不縮。 */\n@media (prefers-reduced-motion: reduce) {\n  :root[data-theme='liquid-glass'] [data-part='button']:not(:disabled):active,\n  :root[data-theme='liquid-glass'] [data-part='send-button']:not(:disabled):active {\n    transform: scale(1);\n  }\n}\n",
+   "style": ":root[data-theme=\"liquid-glass\"][data-scheme=\"dark\"] :is(.sidebar):not([data-protected], [data-protected] *) {\n  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.16);\n}\n:root[data-theme=\"liquid-glass\"][data-scheme=\"dark\"] :is(.tabbar):not([data-protected], [data-protected] *) {\n  background: rgb(255 255 255 / 0.04);\n  box-shadow: inset 0 -1px 0 rgb(255 255 255 / 0.16);\n}\n:root[data-theme=\"liquid-glass\"][data-scheme=\"dark\"] :is(.inspector > .insp):not([data-protected], [data-protected] *) {\n  background: rgb(21 22 41 / 0.86);\n}\n:root[data-theme=\"liquid-glass\"][data-scheme=\"dark\"] :is(.tab-indicator):not([data-protected], [data-protected] *),\n:root[data-theme=\"liquid-glass\"][data-scheme=\"dark\"] :is(.nav-row.is-active):not([data-protected], [data-protected] *) {\n  background: rgb(255 255 255 / 0.11);\n  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.16),\n    0 0 0 1px rgb(255 255 255 / 0.16);\n}\n:root[data-theme=\"liquid-glass\"][data-scheme=\"light\"] :is(.sidebar):not([data-protected], [data-protected] *) {\n  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.9);\n}\n:root[data-theme=\"liquid-glass\"][data-scheme=\"light\"] :is(.tabbar):not([data-protected], [data-protected] *) {\n  background: rgb(255 255 255 / 0.3);\n  box-shadow: inset 0 -1px 0 rgb(26 26 46 / 0.08);\n}\n:root[data-theme=\"liquid-glass\"][data-scheme=\"light\"] :is(.inspector > .insp):not([data-protected], [data-protected] *) {\n  background: rgb(250 249 255 / 0.88);\n}\n:root[data-theme=\"liquid-glass\"][data-scheme=\"light\"] :is(.tab-indicator):not([data-protected], [data-protected] *),\n:root[data-theme=\"liquid-glass\"][data-scheme=\"light\"] :is(.nav-row.is-active):not([data-protected], [data-protected] *) {\n  background: rgb(255 255 255 / 0.72);\n  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.9),\n    0 0 0 1px rgb(26 26 46 / 0.08),\n    0 2px 8px -2px rgb(76 29 149 / 0.14);\n}\n:root[data-theme=\"liquid-glass\"] :is(.button):not([data-protected], [data-protected] *) {\n  border-radius: 20px;\n  transition: background-color 300ms var(--ease),\n    box-shadow 300ms var(--ease),\n    transform 300ms var(--ease);\n}\n:root[data-theme=\"liquid-glass\"][data-scheme=\"dark\"] :is(.button):not(:is(.button.is-primary), :is(.button.is-danger)):not([data-protected], [data-protected] *) {\n  border-color: rgb(255 255 255 / 0.16);\n  background: rgb(255 255 255 / 0.07);\n}\n:root[data-theme=\"liquid-glass\"][data-scheme=\"dark\"] :is(.button):hover:not(:disabled, :is(.button.is-primary), :is(.button.is-danger)):not([data-protected], [data-protected] *) {\n  background: var(--button-hover-bg);\n}\n:root[data-theme=\"liquid-glass\"][data-scheme=\"light\"] :is(.button):not(:is(.button.is-primary), :is(.button.is-quiet-danger), :is(.button.is-danger)):not([data-protected], [data-protected] *) {\n  border-color: rgb(26 26 46 / 0.12);\n  background: rgb(255 255 255 / 0.55);\n}\n:root[data-theme=\"liquid-glass\"][data-scheme=\"light\"] :is(.button):hover:not(:disabled, :is(.button.is-primary), :is(.button.is-quiet-danger), :is(.button.is-danger)):not([data-protected], [data-protected] *) {\n  background: var(--button-hover-bg);\n}\n:root[data-theme=\"liquid-glass\"] :is(.button.is-primary):not([data-protected], [data-protected] *),\n:root[data-theme=\"liquid-glass\"] :is(.send-button):not(:disabled):not([data-protected], [data-protected] *) {\n  border-color: transparent;\n  background: linear-gradient(135deg, #c026d3, #7c3aed);\n  color: #ffffff;\n}\n:root[data-theme=\"liquid-glass\"] :is(.button.is-primary):hover:not(:disabled):not([data-protected], [data-protected] *),\n:root[data-theme=\"liquid-glass\"] :is(.send-button):hover:not(:disabled):not([data-protected], [data-protected] *) {\n  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.16),\n    0 0 20px rgb(168 85 247 / 0.35);\n}\n:root[data-theme=\"liquid-glass\"] :is(.button):active:not(:disabled):not([data-protected], [data-protected] *),\n:root[data-theme=\"liquid-glass\"] :is(.send-button):active:not(:disabled):not([data-protected], [data-protected] *) {\n  transform: scale(0.98);\n}\n:root[data-theme=\"liquid-glass\"] :is(.send-button.is-stop):not(:disabled):not([data-protected], [data-protected] *) {\n  background: linear-gradient(135deg, #e11d48, #b91c1c);\n}\n:root[data-theme=\"liquid-glass\"] :is(.send-button.is-stop):hover:not(:disabled):not([data-protected], [data-protected] *) {\n  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.16),\n    0 0 20px rgb(225 29 72 / 0.35);\n}\n:root[data-theme=\"liquid-glass\"] :is(input[role='switch']:checked):not([data-protected], [data-protected] *) {\n  background: linear-gradient(135deg, #c026d3, #7c3aed);\n}\n:root[data-theme=\"liquid-glass\"] :is(.composer):not([data-protected], [data-protected] *) {\n  border-radius: 24px;\n}\n:root[data-theme=\"liquid-glass\"] :is(.composer:focus-within):not([data-protected], [data-protected] *) {\n  border-color: var(--composer-border);\n  box-shadow: var(--composer-shadow);\n}\n:root[data-theme=\"liquid-glass\"] :is(.chat-user .bubble):not([data-protected], [data-protected] *) {\n  border-radius: 20px;\n}\n:root[data-theme=\"liquid-glass\"] :is(.md) code:not([data-protected], [data-protected] *) {\n  border-radius: 6px;\n}\n:root[data-theme=\"liquid-glass\"] :is(.md pre):not([data-protected], [data-protected] *) {\n  border-radius: 16px;\n}\n:root[data-theme=\"liquid-glass\"] :is(.chat-live):not([data-protected], [data-protected] *),\n:root[data-theme=\"liquid-glass\"] :is(.jump-button):not([data-protected], [data-protected] *) {\n  -webkit-backdrop-filter: blur(16px) saturate(1.6);\n  backdrop-filter: blur(16px) saturate(1.6);\n}\n:root[data-theme=\"liquid-glass\"][data-scheme=\"dark\"] :is(.chat-live):not([data-protected], [data-protected] *),\n:root[data-theme=\"liquid-glass\"][data-scheme=\"dark\"] :is(.jump-button):not([data-protected], [data-protected] *) {\n  background: rgb(30 31 58 / 0.8);\n  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.16),\n    0 0 0 1px rgb(255 255 255 / 0.16),\n    0 8px 24px -8px rgb(0 0 0 / 0.6);\n}\n:root[data-theme=\"liquid-glass\"][data-scheme=\"light\"] :is(.chat-live):not([data-protected], [data-protected] *),\n:root[data-theme=\"liquid-glass\"][data-scheme=\"light\"] :is(.jump-button):not([data-protected], [data-protected] *) {\n  background: rgb(255 255 255 / 0.72);\n  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.9),\n    0 0 0 1px rgb(26 26 46 / 0.08),\n    0 8px 24px -8px rgb(76 29 149 / 0.28);\n}\n:root[data-theme=\"liquid-glass\"] :is(.draft-hello):not([data-protected], [data-protected] *) {\n  font-weight: 700;\n}\n@media (prefers-reduced-motion: reduce) {\n:root[data-theme=\"liquid-glass\"] :is(.button):active:not(:disabled):not([data-protected], [data-protected] *),\n:root[data-theme=\"liquid-glass\"] :is(.send-button):active:not(:disabled):not([data-protected], [data-protected] *) {\n  transform: scale(1);\n}\n}",
+   "problems": []
+  },
+  "notion-style": {
+   "group": "default",
+   "manifest": {
+    "$schema": "../../docs/extensions/schemas/theme.schema.json",
+    "id": "notion-style",
+    "name": "Notion 风格",
+    "version": "2.1.0",
+    "apiVersion": 1,
+    "author": "Tap-Code",
+    "license": "MIT",
+    "summary": "深浅两套，在主题页切换（默认浅色）：白底米色侧栏或 Notion 的深灰底；小圆角、几乎看不见的分隔线，你的消息是蓝色底的区块",
+    "description": "参考 Notion 风格。深浅两套，在主题页选用哪一套（默认浅色，也可以跟随系统）。浅色：白底的内容区、米色的侧栏（#f7f6f3）、暖灰黑的字（#37352f），你的消息是 Notion 的「蓝色底」区块（#e7f3f8），代码块是浅米色，行内代码是灰底红字。深色照 Notion 自己的深色模式：页面 #191919、侧栏 #202020、菜单与浮出的小框 #252525，字是白色约 81%（#d4d4d4），分隔线是 9% 的白，选中的列与滑过是很淡的一层白；你的消息是 Notion 深色的「蓝色底」区块（#1f282d），代码块是比底稍亮的灰（#202020），行内代码是淡灰底配 #ff7369 的红字，代码上色换成深底用的一组。两套都是：分隔线细到几乎看不见；小圆角（按钮 6px、卡片 8px），除了状态小圆点不用胶囊形；没有渐层，滑过、按下只换底色，不移动、不缩放；链接是字色加一条淡底线，菜单用 Notion 自己那组多层的细阴影。原稿有几种颜色对比不够（主要按钮 #2eaadc 配白字只有 2.66:1，Notion 的蓝 #2383e2 配白字 3.9:1，浅色的次要文字 #9b9a97、深色约 45% 的白，红与黄当字太淡），这里换成较深或较亮的版本：主要按钮与发送键两套都是 #0b6bcb（白字 5.3:1），文字都过 WCAG AA。终端照旧是深色窗口。",
+    "source": "https://www.stylekit.top/zh/styles/notion-style",
+    "tags": [
+     "主题",
+     "浅色",
+     "深色"
+    ],
+    "defaultVariant": "light",
+    "variants": {
+     "light": {
+      "tokens": {
+       "--surface": "#f7f6f3",
+       "--fg": "#37352f",
+       "--fg-2": "rgb(55 53 47 / 0.85)",
+       "--muted": "#f1f1ef",
+       "--muted-fg": "#6f6e69",
+       "--border": "rgb(55 53 47 / 0.12)",
+       "--border-strong": "rgb(55 53 47 / 0.24)",
+       "--ring": "#0b6bcb",
+       "--brand": "#0b6bcb",
+       "--brand-fg": "#ffffff",
+       "--brand-soft": "rgb(35 131 226 / 0.1)",
+       "--link": "#37352f",
+       "--focus-ring": "rgb(35 131 226 / 0.55)",
+       "--focus-ring-offset": "1px",
+       "--selection-bg": "rgb(35 131 226 / 0.28)",
+       "--bubble": "#e7f3f8",
+       "--bubble-fg": "#37352f",
+       "--bubble-link": "#37352f",
+       "--success": "#0f7b6c",
+       "--warning": "#b07d00",
+       "--warning-soft": "rgb(223 171 1 / 0.16)",
+       "--destructive": "#c4302b",
+       "--radius-sm": "6px",
+       "--radius-pill": "6px",
+       "--shadow-float": "rgb(15 15 15 / 0.05) 0 0 0 1px, rgb(15 15 15 / 0.1) 0 3px 6px, rgb(15 15 15 / 0.2) 0 9px 24px",
+       "--shadow-overlay": "rgb(15 15 15 / 0.05) 0 0 0 1px, rgb(15 15 15 / 0.1) 0 5px 10px, rgb(15 15 15 / 0.2) 0 15px 40px",
+       "--button-hover-bg": "#efedea",
+       "--sidebar-border": "rgb(55 53 47 / 0.09)",
+       "--composer-border": "rgb(55 53 47 / 0.16)",
+       "--composer-shadow": "rgb(15 15 15 / 0.04) 0 1px 3px",
+       "--term-bg": "#2f3437",
+       "--term-border": "#2f3437",
+       "--code-bg": "#f7f6f3",
+       "--code-fg": "#37352f",
+       "--code-border": "transparent",
+       "--inline-code-bg": "rgb(135 131 120 / 0.15)",
+       "--hl-keyword": "#6d28d9",
+       "--hl-string": "#15803d",
+       "--hl-number": "#b45309",
+       "--hl-comment": "#6f6e69",
+       "--hl-function": "#1d4ed8",
+       "--hl-type": "#0e7490",
+       "--hl-attr": "#be185d",
+       "--hl-meta": "#6f6e69",
+       "--hl-add": "#15803d",
+       "--hl-del": "#b91c1c",
+       "--greeting-size": "30px",
+       "--ease": "ease"
+      }
+     },
+     "dark": {
+      "tokens": {
+       "--bg": "#191919",
+       "--surface": "#202020",
+       "--fg": "#d4d4d4",
+       "--fg-2": "rgb(212 212 212 / 0.85)",
+       "--muted": "#2f2f2f",
+       "--muted-fg": "#9b9b9b",
+       "--border": "rgb(255 255 255 / 0.094)",
+       "--border-strong": "rgb(255 255 255 / 0.18)",
+       "--ring": "#2383e2",
+       "--brand": "#4a9df2",
+       "--brand-fill": "#0b6bcb",
+       "--brand-fg": "#ffffff",
+       "--brand-soft": "rgb(35 131 226 / 0.16)",
+       "--link": "#d4d4d4",
+       "--focus-ring": "rgb(35 131 226 / 0.8)",
+       "--focus-ring-offset": "1px",
+       "--selection-bg": "rgb(35 131 226 / 0.35)",
+       "--bubble": "#1f282d",
+       "--bubble-fg": "#d4d4d4",
+       "--bubble-link": "#d4d4d4",
+       "--success": "#529e72",
+       "--warning": "#ca9849",
+       "--warning-soft": "rgb(202 152 73 / 0.16)",
+       "--destructive": "#ff7369",
+       "--destructive-fill": "#c4302b",
+       "--radius-sm": "6px",
+       "--radius-pill": "6px",
+       "--shadow-float": "rgb(255 255 255 / 0.094) 0 0 0 1px, rgb(15 15 15 / 0.2) 0 3px 6px, rgb(15 15 15 / 0.4) 0 9px 24px",
+       "--shadow-overlay": "rgb(255 255 255 / 0.094) 0 0 0 1px, rgb(15 15 15 / 0.2) 0 5px 10px, rgb(15 15 15 / 0.4) 0 15px 40px",
+       "--button-hover-bg": "rgb(255 255 255 / 0.055)",
+       "--panel-bg": "#252525",
+       "--sidebar-border": "rgb(255 255 255 / 0.07)",
+       "--composer-border": "rgb(255 255 255 / 0.13)",
+       "--composer-shadow": "rgb(15 15 15 / 0.2) 0 1px 3px",
+       "--term-bg": "#202020",
+       "--term-border": "rgb(255 255 255 / 0.094)",
+       "--code-bg": "#202020",
+       "--code-fg": "#d4d4d4",
+       "--code-border": "transparent",
+       "--inline-code-bg": "rgb(135 131 120 / 0.15)",
+       "--hl-keyword": "#a570db",
+       "--hl-string": "#529e72",
+       "--hl-number": "#c77d48",
+       "--hl-comment": "#9b9b9b",
+       "--hl-function": "#618acc",
+       "--hl-type": "#4dab9a",
+       "--hl-attr": "#d85d9c",
+       "--hl-meta": "#9b9b9b",
+       "--hl-add": "#529e72",
+       "--hl-del": "#e65b58",
+       "--greeting-size": "30px",
+       "--ease": "ease"
+      }
+     }
+    },
+    "css": "theme.css",
+    "preview": {
+     "bg": "#ffffff",
+     "surface": "#f7f6f3",
+     "fg": "#37352f",
+     "muted": "#6f6e69",
+     "accent": "#0b6bcb",
+     "bubble": "#e7f3f8",
+     "border": "#e9e9e7"
+    }
+   },
+   "css": "/*\n * Notion 风格：第二層的掛勾樣式（docs/extensions/themes.md 的 T-20 到 T-25）。\n * 圓角、顏色、陰影、焦點框、輸入卡與程式碼區塊的配色都在 theme.json 的設計變數；這裡只放變數做不到的。\n * 只選 data-part、只用外觀屬性；受保護的畫面（批准卡片、CLI 選單卡片等）核心不套這些規則。\n * 深淺兩套在主題頁選（預設浅色）：寫死顏色的規則開頭接上 [data-scheme]，浅色、深色各一份；\n * 形狀、字重與只用設計變數的規則兩套共用。\n */\n\n/* ---------- 形：膠囊靠 --radius-pill 變成 6px，按鈕靠 --radius-sm；下面是變數管不到的 ----------\n   送出、回到最新與浮在畫面上的圓鈕是 50% 的圓；氣泡跟卡片同一級（卡片不改）；\n   確認用的交接卡片與 Git 的錯誤提示用的是較大的圓角。 */\n:root[data-theme='notion-style'] [data-part='send-button'],\n:root[data-theme='notion-style'] [data-part='jump-button'],\n:root[data-theme='notion-style'] [data-part='float-button'],\n:root[data-theme='notion-style'] [data-part='bubble-user'],\n:root[data-theme='notion-style'] [data-part='handoff-card'],\n:root[data-theme='notion-style'] [data-part='notice'] {\n  border-radius: 6px;\n}\n\n/* ---------- 側欄與頂欄：正在看的那一列是淡淡一層灰（深色是一層很淡的白），分隔線細到幾乎看不見 ---------- */\n:root[data-theme='notion-style'][data-scheme='light']\n  [data-part='sidebar-row'][data-state~='active'] {\n  background: rgb(55 53 47 / 0.08);\n}\n:root[data-theme='notion-style'][data-scheme='dark']\n  [data-part='sidebar-row'][data-state~='active'] {\n  background: rgb(255 255 255 / 0.08);\n}\n:root[data-theme='notion-style'][data-scheme='light'] [data-part='topbar'] {\n  border-bottom-color: rgb(55 53 47 / 0.09);\n}\n:root[data-theme='notion-style'][data-scheme='dark'] [data-part='topbar'] {\n  border-bottom-color: rgb(255 255 255 / 0.07);\n}\n\n/* ---------- 按鈕：只換底色，不移動、不縮放 ----------\n   滑過的底色是 --button-hover-bg；按下再深一點（浅色是米灰，深色是多一點的白）。\n   危險按鈕照核心的紅色回饋，不換成米灰。 */\n:root[data-theme='notion-style'][data-scheme='light']\n  [data-part='button']:not(\n    [data-variant='primary'],\n    [data-variant='danger'],\n    [data-variant='danger-fill']\n  ):not(:disabled):active,\n:root[data-theme='notion-style'][data-scheme='light']\n  [data-part='icon-button']:not(:disabled):active {\n  background: #e3e1db;\n}\n:root[data-theme='notion-style'][data-scheme='dark']\n  [data-part='button']:not(\n    [data-variant='primary'],\n    [data-variant='danger'],\n    [data-variant='danger-fill']\n  ):not(:disabled):active,\n:root[data-theme='notion-style'][data-scheme='dark']\n  [data-part='icon-button']:not(:disabled):active {\n  background: rgb(255 255 255 / 0.14);\n}\n/* 主要按鈕滑過、按下換深一點的藍：兩套的 --brand-fill 都是 #0b6bcb，所以共用。 */\n:root[data-theme='notion-style'] [data-part='button'][data-variant='primary']:not(:disabled):hover,\n:root[data-theme='notion-style']\n  [data-part='button'][data-variant='primary']:not(:disabled):active {\n  background: #0a5eb3;\n}\n\n/* ---------- 輸入卡：8px 圓角；打字時邊框換成淡藍、外面一圈淡藍 ---------- */\n:root[data-theme='notion-style'] [data-part='composer'] {\n  border-radius: 8px;\n}\n:root[data-theme='notion-style'] [data-part='composer'][data-state~='focused'] {\n  border-color: rgb(35 131 226 / 0.57);\n  box-shadow: 0 0 0 2px rgb(35 131 226 / 0.25);\n}\n\n/* ---------- 回覆：連結是字色（--link）加一條淡底線，滑過時底線變成字色 ---------- */\n:root[data-theme='notion-style'][data-scheme='light'] [data-part='markdown'] a {\n  text-decoration-color: rgb(55 53 47 / 0.4);\n}\n:root[data-theme='notion-style'][data-scheme='light'] [data-part='markdown'] a:hover {\n  text-decoration-color: #37352f;\n}\n:root[data-theme='notion-style'][data-scheme='dark'] [data-part='markdown'] a {\n  text-decoration-color: rgb(255 255 255 / 0.3);\n}\n:root[data-theme='notion-style'][data-scheme='dark'] [data-part='markdown'] a:hover {\n  text-decoration-color: #d4d4d4;\n}\n\n/* 行內程式碼：Notion 的灰底（--inline-code-bg）紅字，3px 圓角。\n   浅色是 #c4302b（白底上的灰底約 4.7:1），深色是 Notion 深色的紅 #ff7369（#191919 上的灰底 5.5:1）。 */\n:root[data-theme='notion-style'] [data-part='markdown'] code {\n  border-radius: 3px;\n}\n:root[data-theme='notion-style'][data-scheme='light'] [data-part='markdown'] code {\n  color: #c4302b;\n}\n:root[data-theme='notion-style'][data-scheme='dark'] [data-part='markdown'] code {\n  color: #ff7369;\n}\n/* 程式碼區塊：浅色是淺米色、深色是比底稍亮的灰（--code-bg、--code-fg），4px 圓角。\n   裡面的 code 不吃行內程式碼的紅字：選擇器跟紅字一樣接上 data-scheme，才蓋得過。 */\n:root[data-theme='notion-style'] [data-part='code-block'] {\n  border-radius: 4px;\n}\n:root[data-theme='notion-style'][data-scheme='light'] [data-part='markdown'] pre code,\n:root[data-theme='notion-style'][data-scheme='dark'] [data-part='markdown'] pre code {\n  color: inherit;\n}\n\n/* 引用：左邊的粗線跟字同色。 */\n:root[data-theme='notion-style'] [data-part='markdown'] blockquote {\n  border-left-color: currentColor;\n}\n\n/* ---------- 工作中膠囊：核心深色的光暈寫死紫色，深色換成 Notion 的藍（浅色照核心，不動） ---------- */\n:root[data-theme='notion-style'][data-scheme='dark'] [data-part='live-capsule'] {\n  box-shadow:\n    0 1px 2px rgb(0 0 0 / 0.4),\n    0 10px 26px -14px rgb(35 131 226 / 0.45);\n}\n\n/* ---------- 新会话頁：問候語像 Notion 的頁面標題（字級是 --greeting-size） ---------- */\n:root[data-theme='notion-style'] [data-part='greeting'] {\n  font-weight: 700;\n}\n",
+   "style": ":root[data-theme=\"notion-style\"] :is(.send-button):not([data-protected], [data-protected] *),\n:root[data-theme=\"notion-style\"] :is(.jump-button):not([data-protected], [data-protected] *),\n:root[data-theme=\"notion-style\"] :is(.steer-button, .chat-find-open, .chat-older > button, .viewer-close, .viewer-zoom):not([data-protected], [data-protected] *),\n:root[data-theme=\"notion-style\"] :is(.chat-user .bubble):not([data-protected], [data-protected] *),\n:root[data-theme=\"notion-style\"] :is(.handoff-card):not([data-protected], [data-protected] *),\n:root[data-theme=\"notion-style\"] :is(.link-pill, .reader-note, .shell-hint, .settings-saved, .pinch-badge, .git-notice):not([data-protected], [data-protected] *) {\n  border-radius: 6px;\n}\n:root[data-theme=\"notion-style\"][data-scheme=\"light\"] :is(.nav-row.is-active):not([data-protected], [data-protected] *) {\n  background: rgb(55 53 47 / 0.08);\n}\n:root[data-theme=\"notion-style\"][data-scheme=\"dark\"] :is(.nav-row.is-active):not([data-protected], [data-protected] *) {\n  background: rgb(255 255 255 / 0.08);\n}\n:root[data-theme=\"notion-style\"][data-scheme=\"light\"] :is(.topbar):not([data-protected], [data-protected] *) {\n  border-bottom-color: rgb(55 53 47 / 0.09);\n}\n:root[data-theme=\"notion-style\"][data-scheme=\"dark\"] :is(.topbar):not([data-protected], [data-protected] *) {\n  border-bottom-color: rgb(255 255 255 / 0.07);\n}\n:root[data-theme=\"notion-style\"][data-scheme=\"light\"] :is(.button):active:not(:is(.button.is-primary), :is(.button.is-quiet-danger), :is(.button.is-danger)):not(:disabled):not([data-protected], [data-protected] *),\n:root[data-theme=\"notion-style\"][data-scheme=\"light\"] :is(.icon-button):active:not(:disabled):not([data-protected], [data-protected] *) {\n  background: #e3e1db;\n}\n:root[data-theme=\"notion-style\"][data-scheme=\"dark\"] :is(.button):active:not(:is(.button.is-primary), :is(.button.is-quiet-danger), :is(.button.is-danger)):not(:disabled):not([data-protected], [data-protected] *),\n:root[data-theme=\"notion-style\"][data-scheme=\"dark\"] :is(.icon-button):active:not(:disabled):not([data-protected], [data-protected] *) {\n  background: rgb(255 255 255 / 0.14);\n}\n:root[data-theme=\"notion-style\"] :is(.button.is-primary):hover:not(:disabled):not([data-protected], [data-protected] *),\n:root[data-theme=\"notion-style\"] :is(.button.is-primary):active:not(:disabled):not([data-protected], [data-protected] *) {\n  background: #0a5eb3;\n}\n:root[data-theme=\"notion-style\"] :is(.composer):not([data-protected], [data-protected] *) {\n  border-radius: 8px;\n}\n:root[data-theme=\"notion-style\"] :is(.composer:focus-within):not([data-protected], [data-protected] *) {\n  border-color: rgb(35 131 226 / 0.57);\n  box-shadow: 0 0 0 2px rgb(35 131 226 / 0.25);\n}\n:root[data-theme=\"notion-style\"][data-scheme=\"light\"] :is(.md) a:not([data-protected], [data-protected] *) {\n  text-decoration-color: rgb(55 53 47 / 0.4);\n}\n:root[data-theme=\"notion-style\"][data-scheme=\"light\"] :is(.md) a:hover:not([data-protected], [data-protected] *) {\n  text-decoration-color: #37352f;\n}\n:root[data-theme=\"notion-style\"][data-scheme=\"dark\"] :is(.md) a:not([data-protected], [data-protected] *) {\n  text-decoration-color: rgb(255 255 255 / 0.3);\n}\n:root[data-theme=\"notion-style\"][data-scheme=\"dark\"] :is(.md) a:hover:not([data-protected], [data-protected] *) {\n  text-decoration-color: #d4d4d4;\n}\n:root[data-theme=\"notion-style\"] :is(.md) code:not([data-protected], [data-protected] *) {\n  border-radius: 3px;\n}\n:root[data-theme=\"notion-style\"][data-scheme=\"light\"] :is(.md) code:not([data-protected], [data-protected] *) {\n  color: #c4302b;\n}\n:root[data-theme=\"notion-style\"][data-scheme=\"dark\"] :is(.md) code:not([data-protected], [data-protected] *) {\n  color: #ff7369;\n}\n:root[data-theme=\"notion-style\"] :is(.md pre):not([data-protected], [data-protected] *) {\n  border-radius: 4px;\n}\n:root[data-theme=\"notion-style\"][data-scheme=\"light\"] :is(.md) pre code:not([data-protected], [data-protected] *),\n:root[data-theme=\"notion-style\"][data-scheme=\"dark\"] :is(.md) pre code:not([data-protected], [data-protected] *) {\n  color: inherit;\n}\n:root[data-theme=\"notion-style\"] :is(.md) blockquote:not([data-protected], [data-protected] *) {\n  border-left-color: currentColor;\n}\n:root[data-theme=\"notion-style\"][data-scheme=\"dark\"] :is(.chat-live):not([data-protected], [data-protected] *) {\n  box-shadow: 0 1px 2px rgb(0 0 0 / 0.4),\n    0 10px 26px -14px rgb(35 131 226 / 0.45);\n}\n:root[data-theme=\"notion-style\"] :is(.draft-hello):not([data-protected], [data-protected] *) {\n  font-weight: 700;\n}",
+   "problems": []
+  },
+  "stripe-style": {
+   "group": "default",
+   "manifest": {
+    "$schema": "../../docs/extensions/schemas/theme.schema.json",
+    "id": "stripe-style",
+    "name": "Stripe 风格",
+    "version": "2.1.0",
+    "apiVersion": 1,
+    "author": "Tap-Code",
+    "license": "MIT",
+    "summary": "深浅两套，在主题页切换（默认浅色）：白底或 Stripe 的深海军蓝，Stripe 紫的按钮与消息，分层的细阴影",
+    "description": "参考 Stripe 风格。深浅两套，在主题页选用哪一套（默认浅色，也可以跟随系统）。浅色：白底、#f6f9fc 的淡蓝灰侧栏、深海军蓝的字（#0a2540）；输入卡、菜单与浮出的小框用 Stripe 那组两层的细阴影分层；代码块是深海军蓝；新会话页的底是 Stripe 的紫色细网格，上缘一团紫到青的淡光。深色：Stripe 的深海军蓝，底比 #0a2540 再深一点（#061b31），侧栏、输入卡与引用是 #0a2540，菜单与面板再亮一点；字是 #f6f9fc，次要文字是偏蓝的灰，分隔线是淡淡的蓝灰；浮起来的东西用一圈深色细边加深色阴影分层；代码块比底更深；新会话页的网格换成淡紫的线，紫到青的光亮一点。两套共同：Stripe 紫（#635bff）用在主要按钮、发送键、开关、键盘焦点框与你的消息，一律配白字（4.7:1）；当字用的紫浅色是深一点的 #5851ea，深色是亮一点的 #a5a0ff。按钮与代码块 8px 圆角，输入卡 12px。按钮静止时有细阴影（主要按钮上缘一道内高光），鼠标滑过浮起一点、阴影变大，按下缩一点、往里压；打字时输入卡的边框换成紫色、外面一圈淡紫。链接是紫字加一条淡紫底线，行内代码是带细框的小方块，引用画成方块，问候大一号。原稿有几种搭配对比不够（弱化文字 #9ca3af 只有 2.54:1、紫底配深色字 3.31:1、深蓝底配灰字 2.06:1），这里次要文字浅色换成 #5f6b7c、深色是 #8fa1b5，紫底一律配白字，深蓝底配浅色字，红色字浅色换深一点、深色换亮一点，两套的文字都过 WCAG AA。终端照旧是深色窗口。",
+    "source": "https://www.stylekit.top/zh/styles/stripe-style",
+    "tags": [
+     "主题",
+     "浅色",
+     "深色"
+    ],
+    "defaultVariant": "light",
+    "variants": {
+     "light": {
+      "tokens": {
+       "--surface": "#f6f9fc",
+       "--fg": "#0a2540",
+       "--fg-2": "#425466",
+       "--muted": "#eef2f7",
+       "--muted-fg": "#5f6b7c",
+       "--bubble": "#635bff",
+       "--bubble-fg": "#ffffff",
+       "--bubble-link": "#ffffff",
+       "--border": "#e3e8ee",
+       "--border-strong": "#cfd7df",
+       "--ring": "#635bff",
+       "--brand": "#5851ea",
+       "--brand-fill": "#635bff",
+       "--brand-fg": "#ffffff",
+       "--brand-soft": "rgb(99 91 255 / 0.08)",
+       "--success": "#08795a",
+       "--warning": "#a14c00",
+       "--warning-soft": "rgb(250 170 20 / 0.16)",
+       "--destructive": "#c0123c",
+       "--destructive-fill": "#df1b41",
+       "--shadow-float": "0 2px 4px rgb(0 0 0 / 0.04), 0 8px 16px rgb(0 0 0 / 0.08)",
+       "--shadow-overlay": "0 4px 8px rgb(0 0 0 / 0.06), 0 16px 32px rgb(0 0 0 / 0.1)",
+       "--hl-comment": "#8792a2",
+       "--hl-meta": "#a3acb9",
+       "--code-bg": "#0a2540",
+       "--code-border": "#0a2540",
+       "--inline-code-bg": "#f6f9fc",
+       "--selection-bg": "rgb(99 91 255 / 0.2)",
+       "--focus-ring": "#635bff",
+       "--focus-ring-offset": "1px",
+       "--greeting-size": "30px",
+       "--quote-pad": "8px"
+      }
+     },
+     "dark": {
+      "tokens": {
+       "--bg": "#061b31",
+       "--surface": "#0a2540",
+       "--fg": "#f6f9fc",
+       "--fg-2": "#adbdcc",
+       "--muted": "#10304f",
+       "--muted-fg": "#8fa1b5",
+       "--bubble": "#635bff",
+       "--bubble-fg": "#ffffff",
+       "--bubble-link": "#ffffff",
+       "--border": "#1b3a58",
+       "--border-strong": "#2a4b6b",
+       "--ring": "#7a73ff",
+       "--brand": "#a5a0ff",
+       "--brand-fill": "#635bff",
+       "--brand-fg": "#ffffff",
+       "--brand-soft": "rgb(99 91 255 / 0.18)",
+       "--success": "#33c39a",
+       "--warning": "#f5b453",
+       "--warning-soft": "rgb(245 180 83 / 0.14)",
+       "--destructive": "#ff6b81",
+       "--destructive-fill": "#df1b41",
+       "--shadow-float": "0 0 0 1px rgb(0 0 0 / 0.16), 0 2px 4px rgb(0 0 0 / 0.2), 0 8px 20px rgb(0 0 0 / 0.32)",
+       "--shadow-overlay": "0 0 0 1px rgb(0 0 0 / 0.2), 0 4px 8px rgb(0 0 0 / 0.24), 0 16px 40px rgb(0 0 0 / 0.45)",
+       "--panel-bg": "#0c2a47",
+       "--composer-bg": "#0a2540",
+       "--hl-comment": "#8792a2",
+       "--hl-meta": "#a3acb9",
+       "--code-bg": "#04162a",
+       "--code-border": "#15314e",
+       "--inline-code-bg": "#10304f",
+       "--selection-bg": "rgb(99 91 255 / 0.4)",
+       "--focus-ring": "#8a84ff",
+       "--focus-ring-offset": "1px",
+       "--greeting-size": "30px",
+       "--quote-pad": "8px"
+      }
+     }
+    },
+    "css": "theme.css",
+    "preview": {
+     "bg": "#ffffff",
+     "surface": "#f6f9fc",
+     "fg": "#0a2540",
+     "muted": "#5f6b7c",
+     "accent": "#635bff",
+     "bubble": "#635bff",
+     "border": "#e3e8ee"
+    }
+   },
+   "css": "/*\n * Stripe 风格：第二層的掛勾樣式。顏色、陰影、鍵盤焦點的外框、選取、程式碼區塊、行內程式碼的底與問候的字級\n * 都在 theme.json 的設計變數；這裡只放變數做不到的：新会话頁的格線與淡光、標題的字距、按鈕與送出鍵的陰影和\n * 滑過、按下的動態、輸入卡的圓角與聚焦光圈、連結的底線、行內程式碼的細框、引用的方塊、你的訊息裡的選取與連結。\n * 深淺兩套在主題頁選（預設浅色）：寫死顏色的規則開頭接上 [data-scheme='light'] 或 [data-scheme='dark']，\n * 只用設計變數的規則兩套共用。\n * 只選 data-part、只用外觀屬性（docs/extensions/themes.md 的 T-20 到 T-25）；做不到的寫在 REQUEST.md。\n */\n\n/* ---------- 新会话頁：Stripe 的紫色細格線（往外淡掉），上緣一團紫到青的淡光 ---------- */\n:root[data-theme='stripe-style'][data-scheme='light'] [data-part='draft'] {\n  background:\n    radial-gradient(40% min(240px, 45vw) at 36% 0%, rgb(99 91 255 / 0.15), transparent 70%),\n    radial-gradient(34% min(210px, 40vw) at 66% 0%, rgb(0 212 255 / 0.12), transparent 70%),\n    radial-gradient(ellipse 70% 60% at 50% 38%, transparent 25%, var(--bg) 80%),\n    linear-gradient(to right, rgb(99 91 255 / 0.1) 1px, transparent 1px) center top / 40px 40px,\n    linear-gradient(to bottom, rgb(99 91 255 / 0.1) 1px, transparent 1px) center top / 40px 40px,\n    var(--bg);\n}\n/* 深色：同樣的格線與淡光畫在深海軍藍上。線換成淡紫（深紫的線在深底上看不到），光亮一點。 */\n:root[data-theme='stripe-style'][data-scheme='dark'] [data-part='draft'] {\n  background:\n    radial-gradient(40% min(240px, 45vw) at 36% 0%, rgb(99 91 255 / 0.3), transparent 70%),\n    radial-gradient(34% min(210px, 40vw) at 66% 0%, rgb(0 212 255 / 0.18), transparent 70%),\n    radial-gradient(ellipse 70% 60% at 50% 38%, transparent 25%, var(--bg) 80%),\n    linear-gradient(to right, rgb(165 160 255 / 0.08) 1px, transparent 1px) center top / 40px 40px,\n    linear-gradient(to bottom, rgb(165 160 255 / 0.08) 1px, transparent 1px) center top / 40px 40px,\n    var(--bg);\n}\n/* 問候：字級在 --greeting-size（30px），字距再收一點。 */\n:root[data-theme='stripe-style'] [data-part='greeting'] {\n  letter-spacing: -0.02em;\n}\n\n/* ---------- 字：標題 600、字距收一點 ---------- */\n:root[data-theme='stripe-style'] [data-part='topbar-title'],\n:root[data-theme='stripe-style'] [data-part='settings-title'] {\n  font-weight: 600;\n  letter-spacing: -0.01em;\n}\n\n/* ---------- 側欄：正在看的那一列是淡紫底（核心的 --brand-soft）、紫字（--brand：浅色 #5851ea、深色 #a5a0ff） ---------- */\n:root[data-theme='stripe-style'] [data-part='sidebar-row'][data-state~='active'] {\n  color: var(--brand);\n}\n\n/* ---------- 按鈕：靜止時有細陰影（主要按鈕上緣一道內高光），滑過浮起 1px、陰影變大，按下縮一點、往裡壓 ----------\n   「危險」按鈕（虛線框、紅字）照核心，不加陰影也不動，所以沒用 --button-shadow（它也會畫在危險按鈕底下）。\n   陰影分成一般（排除危險與主要）與主要兩組，兩組選不到同一顆按鈕，特異度不會互相蓋掉。\n   陰影的顏色分深淺：浅色是淡淡的黑；深色的底上淡黑看不到，改成上緣一道淡淡的亮邊加較深的陰影，\n   主要按鈕是 Stripe 紫的光。同一組的靜止、滑過、按下都接同一種 [data-scheme]，先後照舊。 */\n:root[data-theme='stripe-style'] [data-part='button'] {\n  transition:\n    background-color 200ms var(--ease),\n    box-shadow 200ms var(--ease),\n    transform 200ms var(--ease);\n}\n:root[data-theme='stripe-style'][data-scheme='light']\n  [data-part='button']:not([data-variant='danger'], [data-variant='primary']) {\n  box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);\n}\n:root[data-theme='stripe-style'][data-scheme='light'] [data-part='button'][data-variant='primary'] {\n  box-shadow:\n    0 2px 5px rgb(99 91 255 / 0.4),\n    inset 0 1px 0 rgb(255 255 255 / 0.2);\n}\n:root[data-theme='stripe-style'][data-scheme='dark']\n  [data-part='button']:not([data-variant='danger'], [data-variant='primary']) {\n  box-shadow:\n    inset 0 1px 0 rgb(255 255 255 / 0.05),\n    0 1px 2px rgb(0 0 0 / 0.3);\n}\n:root[data-theme='stripe-style'][data-scheme='dark'] [data-part='button'][data-variant='primary'] {\n  box-shadow:\n    0 1px 2px rgb(0 0 0 / 0.3),\n    0 2px 8px rgb(99 91 255 / 0.4),\n    inset 0 1px 0 rgb(255 255 255 / 0.2);\n}\n/* 主要按鈕滑過換成深一點的紫（白字 5.6:1），兩套一樣。 */\n:root[data-theme='stripe-style'] [data-part='button'][data-variant='primary']:not(:disabled):hover {\n  background: #5851ea;\n}\n/* 手機點過之後 :hover 會一直留著，滑過的陰影與浮起只給滑鼠。 */\n@media (hover: hover) {\n  :root[data-theme='stripe-style'][data-scheme='light']\n    [data-part='button']:not([data-variant='danger'], [data-variant='primary']):not(\n      :disabled\n    ):hover {\n    box-shadow:\n      0 2px 4px rgb(0 0 0 / 0.04),\n      0 4px 10px rgb(0 0 0 / 0.07);\n  }\n  :root[data-theme='stripe-style'][data-scheme='light']\n    [data-part='button'][data-variant='primary']:not(:disabled):hover {\n    box-shadow:\n      0 2px 4px rgb(99 91 255 / 0.2),\n      0 4px 8px rgb(99 91 255 / 0.2),\n      inset 0 1px 0 rgb(255 255 255 / 0.2);\n  }\n  :root[data-theme='stripe-style'][data-scheme='dark']\n    [data-part='button']:not([data-variant='danger'], [data-variant='primary']):not(\n      :disabled\n    ):hover {\n    box-shadow:\n      inset 0 1px 0 rgb(255 255 255 / 0.07),\n      0 2px 4px rgb(0 0 0 / 0.25),\n      0 4px 10px rgb(0 0 0 / 0.3);\n  }\n  :root[data-theme='stripe-style'][data-scheme='dark']\n    [data-part='button'][data-variant='primary']:not(:disabled):hover {\n    box-shadow:\n      0 2px 4px rgb(0 0 0 / 0.3),\n      0 4px 14px rgb(99 91 255 / 0.45),\n      inset 0 1px 0 rgb(255 255 255 / 0.2);\n  }\n}\n@media (hover: hover) and (prefers-reduced-motion: no-preference) {\n  :root[data-theme='stripe-style']\n    [data-part='button']:not([data-variant='danger']):not(:disabled):hover {\n    transform: translateY(-1px);\n  }\n}\n/* 按下：往裡壓（所有裝置；排在滑過後面才蓋得過）。 */\n:root[data-theme='stripe-style'][data-scheme='light']\n  [data-part='button']:not([data-variant='danger'], [data-variant='primary']):not(\n    :disabled\n  ):active {\n  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.1);\n}\n:root[data-theme='stripe-style'][data-scheme='light']\n  [data-part='button'][data-variant='primary']:not(:disabled):active {\n  box-shadow: inset 0 2px 4px rgb(0 0 0 / 0.2);\n}\n:root[data-theme='stripe-style'][data-scheme='dark']\n  [data-part='button']:not([data-variant='danger'], [data-variant='primary']):not(\n    :disabled\n  ):active {\n  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.35);\n}\n:root[data-theme='stripe-style'][data-scheme='dark']\n  [data-part='button'][data-variant='primary']:not(:disabled):active {\n  box-shadow: inset 0 2px 4px rgb(0 0 0 / 0.3);\n}\n\n/* ---------- 送出鍵：紫色的浮起陰影與上緣內高光（中斷鍵照核心，沒有陰影） ---------- */\n:root[data-theme='stripe-style'] [data-part='send-button'] {\n  transition:\n    background-color 150ms,\n    opacity 150ms,\n    transform 150ms var(--ease);\n}\n:root[data-theme='stripe-style'][data-scheme='light']\n  [data-part='send-button']:not([data-state~='working']) {\n  box-shadow:\n    0 2px 5px rgb(99 91 255 / 0.35),\n    inset 0 1px 0 rgb(255 255 255 / 0.2);\n}\n:root[data-theme='stripe-style'][data-scheme='dark']\n  [data-part='send-button']:not([data-state~='working']) {\n  box-shadow:\n    0 1px 2px rgb(0 0 0 / 0.3),\n    0 2px 8px rgb(99 91 255 / 0.4),\n    inset 0 1px 0 rgb(255 255 255 / 0.2);\n}\n\n/* 按下縮一點（按鈕 0.98、送出鍵 0.95），只在沒有要求減少動態效果時。 */\n@media (prefers-reduced-motion: no-preference) {\n  :root[data-theme='stripe-style']\n    [data-part='button']:not([data-variant='danger']):not(:disabled):active {\n    transform: scale(0.98);\n  }\n  :root[data-theme='stripe-style'] [data-part='send-button']:not(:disabled):active {\n    transform: scale(0.95);\n  }\n}\n\n/* ---------- 輸入卡：12px 圓角；打字時邊框換成紫色、外面一圈淡紫 ----------\n   不能輸入（blocked）時不畫，照核心的較深灰框與一般陰影，跟第 1 版一樣。\n   深色的邊框用亮一點的紫，光圈濃一點（深底上 0.2 的紫幾乎看不到）。 */\n:root[data-theme='stripe-style'] [data-part='composer'] {\n  border-radius: 12px;\n}\n:root[data-theme='stripe-style'][data-scheme='light']\n  [data-part='composer'][data-state~='focused']:not([data-state~='blocked']) {\n  border-color: rgb(99 91 255 / 0.6);\n  box-shadow:\n    0 0 0 3px rgb(99 91 255 / 0.2),\n    var(--composer-shadow);\n}\n:root[data-theme='stripe-style'][data-scheme='dark']\n  [data-part='composer'][data-state~='focused']:not([data-state~='blocked']) {\n  border-color: rgb(165 160 255 / 0.55);\n  box-shadow:\n    0 0 0 3px rgb(99 91 255 / 0.3),\n    var(--composer-shadow);\n}\n\n/* ---------- 對話 ---------- */\n/* 你的訊息：選取的字是深一點的底（白字照樣看得清）；連結加底線。氣泡的字在子元素裡，那個元素自己就符合\n   核心的 ::selection，[data-part='bubble-user']::selection 傳不到，所以在氣泡上改 --selection-bg。\n   兩套的氣泡都是 Stripe 紫配白字，所以共用。 */\n:root[data-theme='stripe-style'] [data-part='bubble-user'] {\n  --selection-bg: rgb(10 37 64 / 0.4);\n}\n:root[data-theme='stripe-style'] [data-part='bubble-user'] a {\n  text-decoration: underline;\n}\n/* 正文的連結：字色照 --link，加一條淡紫底線（只靠顏色跟正文的字分不太開），滑過底線變實。\n   底線是連結的紫調淡（浅色 #5851ea、深色 #a5a0ff）；滑過那條兩套共用，要排在兩條後面才蓋得過。 */\n:root[data-theme='stripe-style'][data-scheme='light'] [data-part='markdown'] a {\n  text-decoration-color: rgb(88 81 234 / 0.35);\n  text-underline-offset: 3px;\n  transition: text-decoration-color 200ms var(--ease);\n}\n:root[data-theme='stripe-style'][data-scheme='dark'] [data-part='markdown'] a {\n  text-decoration-color: rgb(165 160 255 / 0.4);\n  text-underline-offset: 3px;\n  transition: text-decoration-color 200ms var(--ease);\n}\n:root[data-theme='stripe-style'] [data-part='markdown'] a:hover {\n  text-decoration-color: currentColor;\n}\n/* 行內程式碼：底色在 --inline-code-bg，這裡加細框（--border）、4px 圓角與正文的字色（--fg），跟 Stripe 文件\n   一樣；浅色算出來是 #e3e8ee 的框、#0a2540 的字，深色是淡藍灰的框、#f6f9fc 的字。用變數兩套共用：要是只給\n   浅色接 [data-scheme]，特異度會蓋過下面「程式碼區塊裡的 code 不要框」那條。\n   程式碼區塊裡的 code 不要框，字色照區塊的。 */\n:root[data-theme='stripe-style'] [data-part='markdown'] code {\n  border: 1px solid var(--border);\n  border-radius: 4px;\n  color: var(--fg);\n}\n:root[data-theme='stripe-style'] [data-part='markdown'] pre code {\n  border: 0;\n  color: inherit;\n}\n/* 程式碼區塊：底色與邊框在 --code-bg、--code-border（浅色是深海軍藍，深色比底更深），圓角 8px；註解與前置處理\n   換成偏藍的灰（--hl-comment、--hl-meta），跟深藍底同一系。 */\n:root[data-theme='stripe-style'] [data-part='code-block'] {\n  border-radius: 8px;\n}\n\n/* 引用：淡藍灰的方塊、細框、8px 圓角（內距在 --quote-pad）。深色是側欄那種 #0a2540 的方塊、淡藍灰的框。 */\n:root[data-theme='stripe-style'][data-scheme='light'] [data-part='markdown'] blockquote {\n  border: 1px solid #e3e8ee;\n  border-radius: 8px;\n  background: #f6f9fc;\n}\n:root[data-theme='stripe-style'][data-scheme='dark'] [data-part='markdown'] blockquote {\n  border: 1px solid #1b3a58;\n  border-radius: 8px;\n  background: #0a2540;\n}\n",
+   "style": ":root[data-theme=\"stripe-style\"][data-scheme=\"light\"] :is(.draft):not([data-protected], [data-protected] *) {\n  background: radial-gradient(40% min(240px, 45vw) at 36% 0%, rgb(99 91 255 / 0.15), transparent 70%),\n    radial-gradient(34% min(210px, 40vw) at 66% 0%, rgb(0 212 255 / 0.12), transparent 70%),\n    radial-gradient(ellipse 70% 60% at 50% 38%, transparent 25%, var(--bg) 80%),\n    linear-gradient(to right, rgb(99 91 255 / 0.1) 1px, transparent 1px) center top / 40px 40px,\n    linear-gradient(to bottom, rgb(99 91 255 / 0.1) 1px, transparent 1px) center top / 40px 40px,\n    var(--bg);\n}\n:root[data-theme=\"stripe-style\"][data-scheme=\"dark\"] :is(.draft):not([data-protected], [data-protected] *) {\n  background: radial-gradient(40% min(240px, 45vw) at 36% 0%, rgb(99 91 255 / 0.3), transparent 70%),\n    radial-gradient(34% min(210px, 40vw) at 66% 0%, rgb(0 212 255 / 0.18), transparent 70%),\n    radial-gradient(ellipse 70% 60% at 50% 38%, transparent 25%, var(--bg) 80%),\n    linear-gradient(to right, rgb(165 160 255 / 0.08) 1px, transparent 1px) center top / 40px 40px,\n    linear-gradient(to bottom, rgb(165 160 255 / 0.08) 1px, transparent 1px) center top / 40px 40px,\n    var(--bg);\n}\n:root[data-theme=\"stripe-style\"] :is(.draft-hello):not([data-protected], [data-protected] *) {\n  letter-spacing: -0.02em;\n}\n:root[data-theme=\"stripe-style\"] :is(.topbar-title h1):not([data-protected], [data-protected] *),\n:root[data-theme=\"stripe-style\"] :is(.settings-title):not([data-protected], [data-protected] *) {\n  font-weight: 600;\n  letter-spacing: -0.01em;\n}\n:root[data-theme=\"stripe-style\"] :is(.nav-row.is-active):not([data-protected], [data-protected] *) {\n  color: var(--brand);\n}\n:root[data-theme=\"stripe-style\"] :is(.button):not([data-protected], [data-protected] *) {\n  transition: background-color 200ms var(--ease),\n    box-shadow 200ms var(--ease),\n    transform 200ms var(--ease);\n}\n:root[data-theme=\"stripe-style\"][data-scheme=\"light\"] :is(.button):not(:is(.button.is-quiet-danger), :is(.button.is-primary)):not([data-protected], [data-protected] *) {\n  box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);\n}\n:root[data-theme=\"stripe-style\"][data-scheme=\"light\"] :is(.button.is-primary):not([data-protected], [data-protected] *) {\n  box-shadow: 0 2px 5px rgb(99 91 255 / 0.4),\n    inset 0 1px 0 rgb(255 255 255 / 0.2);\n}\n:root[data-theme=\"stripe-style\"][data-scheme=\"dark\"] :is(.button):not(:is(.button.is-quiet-danger), :is(.button.is-primary)):not([data-protected], [data-protected] *) {\n  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05),\n    0 1px 2px rgb(0 0 0 / 0.3);\n}\n:root[data-theme=\"stripe-style\"][data-scheme=\"dark\"] :is(.button.is-primary):not([data-protected], [data-protected] *) {\n  box-shadow: 0 1px 2px rgb(0 0 0 / 0.3),\n    0 2px 8px rgb(99 91 255 / 0.4),\n    inset 0 1px 0 rgb(255 255 255 / 0.2);\n}\n:root[data-theme=\"stripe-style\"] :is(.button.is-primary):hover:not(:disabled):not([data-protected], [data-protected] *) {\n  background: #5851ea;\n}\n@media (hover: hover) {\n:root[data-theme=\"stripe-style\"][data-scheme=\"light\"] :is(.button):hover:not(:is(.button.is-quiet-danger), :is(.button.is-primary)):not(:disabled):not([data-protected], [data-protected] *) {\n  box-shadow: 0 2px 4px rgb(0 0 0 / 0.04),\n      0 4px 10px rgb(0 0 0 / 0.07);\n}\n:root[data-theme=\"stripe-style\"][data-scheme=\"light\"] :is(.button.is-primary):hover:not(:disabled):not([data-protected], [data-protected] *) {\n  box-shadow: 0 2px 4px rgb(99 91 255 / 0.2),\n      0 4px 8px rgb(99 91 255 / 0.2),\n      inset 0 1px 0 rgb(255 255 255 / 0.2);\n}\n:root[data-theme=\"stripe-style\"][data-scheme=\"dark\"] :is(.button):hover:not(:is(.button.is-quiet-danger), :is(.button.is-primary)):not(:disabled):not([data-protected], [data-protected] *) {\n  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.07),\n      0 2px 4px rgb(0 0 0 / 0.25),\n      0 4px 10px rgb(0 0 0 / 0.3);\n}\n:root[data-theme=\"stripe-style\"][data-scheme=\"dark\"] :is(.button.is-primary):hover:not(:disabled):not([data-protected], [data-protected] *) {\n  box-shadow: 0 2px 4px rgb(0 0 0 / 0.3),\n      0 4px 14px rgb(99 91 255 / 0.45),\n      inset 0 1px 0 rgb(255 255 255 / 0.2);\n}\n}\n@media (hover: hover) and (prefers-reduced-motion: no-preference) {\n:root[data-theme=\"stripe-style\"] :is(.button):hover:not(:is(.button.is-quiet-danger)):not(:disabled):not([data-protected], [data-protected] *) {\n  transform: translateY(-1px);\n}\n}\n:root[data-theme=\"stripe-style\"][data-scheme=\"light\"] :is(.button):active:not(:is(.button.is-quiet-danger), :is(.button.is-primary)):not(:disabled):not([data-protected], [data-protected] *) {\n  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.1);\n}\n:root[data-theme=\"stripe-style\"][data-scheme=\"light\"] :is(.button.is-primary):active:not(:disabled):not([data-protected], [data-protected] *) {\n  box-shadow: inset 0 2px 4px rgb(0 0 0 / 0.2);\n}\n:root[data-theme=\"stripe-style\"][data-scheme=\"dark\"] :is(.button):active:not(:is(.button.is-quiet-danger), :is(.button.is-primary)):not(:disabled):not([data-protected], [data-protected] *) {\n  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.35);\n}\n:root[data-theme=\"stripe-style\"][data-scheme=\"dark\"] :is(.button.is-primary):active:not(:disabled):not([data-protected], [data-protected] *) {\n  box-shadow: inset 0 2px 4px rgb(0 0 0 / 0.3);\n}\n:root[data-theme=\"stripe-style\"] :is(.send-button):not([data-protected], [data-protected] *) {\n  transition: background-color 150ms,\n    opacity 150ms,\n    transform 150ms var(--ease);\n}\n:root[data-theme=\"stripe-style\"][data-scheme=\"light\"] :is(.send-button):not(:is(.send-button.is-stop)):not([data-protected], [data-protected] *) {\n  box-shadow: 0 2px 5px rgb(99 91 255 / 0.35),\n    inset 0 1px 0 rgb(255 255 255 / 0.2);\n}\n:root[data-theme=\"stripe-style\"][data-scheme=\"dark\"] :is(.send-button):not(:is(.send-button.is-stop)):not([data-protected], [data-protected] *) {\n  box-shadow: 0 1px 2px rgb(0 0 0 / 0.3),\n    0 2px 8px rgb(99 91 255 / 0.4),\n    inset 0 1px 0 rgb(255 255 255 / 0.2);\n}\n@media (prefers-reduced-motion: no-preference) {\n:root[data-theme=\"stripe-style\"] :is(.button):active:not(:is(.button.is-quiet-danger)):not(:disabled):not([data-protected], [data-protected] *) {\n  transform: scale(0.98);\n}\n:root[data-theme=\"stripe-style\"] :is(.send-button):active:not(:disabled):not([data-protected], [data-protected] *) {\n  transform: scale(0.95);\n}\n}\n:root[data-theme=\"stripe-style\"] :is(.composer):not([data-protected], [data-protected] *) {\n  border-radius: 12px;\n}\n:root[data-theme=\"stripe-style\"][data-scheme=\"light\"] :is(.composer:focus-within):not(:is(.composer.is-blocked)):not([data-protected], [data-protected] *) {\n  border-color: rgb(99 91 255 / 0.6);\n  box-shadow: 0 0 0 3px rgb(99 91 255 / 0.2),\n    var(--composer-shadow);\n}\n:root[data-theme=\"stripe-style\"][data-scheme=\"dark\"] :is(.composer:focus-within):not(:is(.composer.is-blocked)):not([data-protected], [data-protected] *) {\n  border-color: rgb(165 160 255 / 0.55);\n  box-shadow: 0 0 0 3px rgb(99 91 255 / 0.3),\n    var(--composer-shadow);\n}\n:root[data-theme=\"stripe-style\"] :is(.chat-user .bubble):not([data-protected], [data-protected] *) {\n  --selection-bg: rgb(10 37 64 / 0.4);\n}\n:root[data-theme=\"stripe-style\"] :is(.chat-user .bubble) a:not([data-protected], [data-protected] *) {\n  text-decoration: underline;\n}\n:root[data-theme=\"stripe-style\"][data-scheme=\"light\"] :is(.md) a:not([data-protected], [data-protected] *) {\n  text-decoration-color: rgb(88 81 234 / 0.35);\n  text-underline-offset: 3px;\n  transition: text-decoration-color 200ms var(--ease);\n}\n:root[data-theme=\"stripe-style\"][data-scheme=\"dark\"] :is(.md) a:not([data-protected], [data-protected] *) {\n  text-decoration-color: rgb(165 160 255 / 0.4);\n  text-underline-offset: 3px;\n  transition: text-decoration-color 200ms var(--ease);\n}\n:root[data-theme=\"stripe-style\"] :is(.md) a:hover:not([data-protected], [data-protected] *) {\n  text-decoration-color: currentColor;\n}\n:root[data-theme=\"stripe-style\"] :is(.md) code:not([data-protected], [data-protected] *) {\n  border: 1px solid var(--border);\n  border-radius: 4px;\n  color: var(--fg);\n}\n:root[data-theme=\"stripe-style\"] :is(.md) pre code:not([data-protected], [data-protected] *) {\n  border: 0;\n  color: inherit;\n}\n:root[data-theme=\"stripe-style\"] :is(.md pre):not([data-protected], [data-protected] *) {\n  border-radius: 8px;\n}\n:root[data-theme=\"stripe-style\"][data-scheme=\"light\"] :is(.md) blockquote:not([data-protected], [data-protected] *) {\n  border: 1px solid #e3e8ee;\n  border-radius: 8px;\n  background: #f6f9fc;\n}\n:root[data-theme=\"stripe-style\"][data-scheme=\"dark\"] :is(.md) blockquote:not([data-protected], [data-protected] *) {\n  border: 1px solid #1b3a58;\n  border-radius: 8px;\n  background: #0a2540;\n}",
+   "problems": []
+  },
+  "parallax-sections": {
+   "group": "custom",
+   "manifest": {
+    "$schema": "../../../docs/extensions/schemas/theme.schema.json",
+    "id": "parallax-sections",
+    "name": "视差滚动",
+    "version": "1.0.0",
+    "apiVersion": 1,
+    "author": "Tap-Code",
+    "license": "MIT",
+    "summary": "深浅两套，在主题页切换（默认深色）：夜里是深夜蓝到地平线的渐层，白天是淡蓝的天；最底下三层山脊剪影，对话在固定的背景前卷动",
+    "description": "参考 Parallax Sections（视差滚动）：整页是固定不动的天空，最底下三层由远到近的山脊剪影，山顶一道亮边；对话、侧栏与输入卡在这片背景前卷动，就是视差的层次。深浅两套，在主题页选用哪一套（默认深色，也可以跟随系统）：深色是深夜蓝，越往下越亮，地平线后面透出皇室蓝与天蓝的光，山脊越近越深，新会话页上方多一片星空；浅色是淡蓝的天，地平线一层白雾，山脊是淡蓝，越近越深一点，新会话页上方飘着几朵平涂的白云。侧栏是另一层半透明的面板，输入卡、菜单与面板是玻璃（只有暂时浮起来的菜单、面板才用真的模糊，手机上卷动不费力）；按钮是胶囊形，一般按钮是细框的玻璃，主要按钮与发送键是 #2563eb 的蓝；你的消息是 #1e3a5f 的海军蓝卡片，代码块是深蓝；卡片与气泡 16px 圆角，问候是粗体、字距收紧的大字；动画慢一点、只换底色与光，不位移、不缩放。原稿白字放在亮蓝 #3b82f6、浅蓝、天蓝底上只有 3.68:1、1.8:1、2.77:1，这里按钮改用较深的 #2563eb（白字 5.2:1），浅蓝只当字的颜色；浅色的次要文字是 #475569，压在山脊上也有 5.2:1，文字都过 WCAG AA。终端照旧是深色窗口。",
+    "source": "https://www.stylekit.top/zh/styles/parallax-sections",
+    "tags": [
+     "主题",
+     "浅色",
+     "深色"
+    ],
+    "variants": {
+     "light": {
+      "tokens": {
+       "--bg": "#eaf1fb",
+       "--surface": "#e2ebf8",
+       "--fg": "#1e3a5f",
+       "--fg-2": "rgb(30 58 95 / 0.85)",
+       "--muted": "rgb(30 58 95 / 0.06)",
+       "--muted-fg": "#475569",
+       "--border": "rgb(30 58 95 / 0.12)",
+       "--border-strong": "rgb(30 58 95 / 0.22)",
+       "--ring": "#2563eb",
+       "--focus-ring": "rgb(37 99 235 / 0.65)",
+       "--selection-bg": "rgb(59 130 246 / 0.22)",
+       "--brand": "#1d4ed8",
+       "--brand-fill": "#2563eb",
+       "--brand-fg": "#ffffff",
+       "--brand-soft": "rgb(37 99 235 / 0.12)",
+       "--primary": "#2563eb",
+       "--primary-fg": "#ffffff",
+       "--link": "#1d4ed8",
+       "--bubble": "#1e3a5f",
+       "--bubble-fg": "#f8fafc",
+       "--bubble-link": "#bfdbfe",
+       "--bubble-shadow": "0 10px 24px -12px rgb(30 58 95 / 0.55)",
+       "--success": "#166534",
+       "--warning": "#92400e",
+       "--warning-soft": "rgb(245 158 11 / 0.16)",
+       "--destructive": "#b91c1c",
+       "--destructive-fill": "#dc2626",
+       "--shadow-float": "0 0 0 1px rgb(30 58 95 / 0.06), 0 20px 25px -5px rgb(30 58 95 / 0.12), 0 8px 10px -6px rgb(30 58 95 / 0.1)",
+       "--shadow-overlay": "0 0 0 1px rgb(30 58 95 / 0.08), 0 25px 50px -12px rgb(30 58 95 / 0.32)",
+       "--card-shadow": "0 0 0 1px rgb(30 58 95 / 0.06), 0 10px 15px -3px rgb(30 58 95 / 0.08), 0 4px 6px -4px rgb(30 58 95 / 0.06)",
+       "--app-bg": "radial-gradient(120vmax 50vmax at 50% 112%, rgb(255 255 255 / 0.95), transparent 60%), radial-gradient(60vmax 30vmax at 72% 104%, rgb(186 230 253 / 0.45), transparent 62%), linear-gradient(180deg, #e3edfa 0%, #edf3fc 50%, #f6f9fd 100%)",
+       "--sidebar-bg": "rgb(255 255 255 / 0.5)",
+       "--sidebar-border": "rgb(30 58 95 / 0.1)",
+       "--panel-bg": "rgb(255 255 255 / 0.88)",
+       "--button-shadow": "0 1px 2px rgb(30 58 95 / 0.08)",
+       "--button-hover-bg": "rgb(255 255 255 / 0.95)",
+       "--composer-bg": "rgb(255 255 255 / 0.8)",
+       "--composer-border": "rgb(30 58 95 / 0.14)",
+       "--composer-shadow": "inset 0 1px 0 rgb(255 255 255 / 0.9), 0 20px 40px -16px rgb(30 58 95 / 0.3)",
+       "--code-bg": "#0f1e36",
+       "--code-border": "#0f1e36",
+       "--inline-code-bg": "rgb(30 58 95 / 0.08)",
+       "--greeting-fg": "#1e3a5f",
+       "--radius-xs": "6px",
+       "--radius-sm": "10px",
+       "--radius-md": "12px",
+       "--radius-lg": "16px",
+       "--radius-xl": "24px",
+       "--session-bg": "transparent",
+       "--panel-backdrop": "blur(20px) saturate(1.5)",
+       "--button-weight": "600",
+       "--composer-ring": "linear-gradient(135deg, #3b82f6, #93c5fd 45%, #0ea5e9)",
+       "--code-fg": "#e2e8f0",
+       "--hl-comment": "#8fa3bf",
+       "--hl-meta": "#a5b4c8",
+       "--quote-pad": "10px",
+       "--heading-weight": "700",
+       "--greeting-size": "34px",
+       "--ease": "cubic-bezier(0.16, 1, 0.3, 1)",
+       "--dur-fast": "180ms",
+       "--dur": "320ms",
+       "--dur-panel": "420ms"
+      }
+     },
+     "dark": {
+      "tokens": {
+       "--bg": "#0f172a",
+       "--surface": "#0b1220",
+       "--fg": "#f8fafc",
+       "--fg-2": "rgb(248 250 252 / 0.82)",
+       "--muted": "rgb(147 197 253 / 0.08)",
+       "--muted-fg": "rgb(248 250 252 / 0.62)",
+       "--border": "rgb(147 197 253 / 0.14)",
+       "--border-strong": "rgb(147 197 253 / 0.28)",
+       "--ring": "#3b82f6",
+       "--focus-ring": "rgb(147 197 253 / 0.8)",
+       "--selection-bg": "rgb(59 130 246 / 0.42)",
+       "--brand": "#93c5fd",
+       "--brand-fill": "#2563eb",
+       "--brand-fg": "#ffffff",
+       "--brand-soft": "rgb(59 130 246 / 0.18)",
+       "--primary": "#2563eb",
+       "--primary-fg": "#ffffff",
+       "--link": "#93c5fd",
+       "--bubble": "#1e3a5f",
+       "--bubble-fg": "#f8fafc",
+       "--bubble-link": "#bfdbfe",
+       "--bubble-shadow": "inset 0 1px 0 rgb(255 255 255 / 0.1), 0 0 0 1px rgb(147 197 253 / 0.2), 0 10px 24px -12px rgb(0 0 0 / 0.6)",
+       "--success": "#4ade80",
+       "--warning": "#fbbf24",
+       "--warning-soft": "rgb(251 191 36 / 0.14)",
+       "--destructive": "#f87171",
+       "--destructive-fill": "#dc2626",
+       "--shadow-float": "inset 0 1px 0 rgb(255 255 255 / 0.08), 0 0 0 1px rgb(147 197 253 / 0.12), 0 20px 25px -5px rgb(0 0 0 / 0.4), 0 8px 10px -6px rgb(0 0 0 / 0.4)",
+       "--shadow-overlay": "inset 0 1px 0 rgb(255 255 255 / 0.08), 0 0 0 1px rgb(147 197 253 / 0.16), 0 25px 50px -12px rgb(0 0 0 / 0.7)",
+       "--card-shadow": "0 0 0 1px rgb(147 197 253 / 0.1), 0 10px 15px -3px rgb(0 0 0 / 0.35), 0 4px 6px -4px rgb(0 0 0 / 0.35)",
+       "--radius-xs": "6px",
+       "--radius-sm": "10px",
+       "--radius-md": "12px",
+       "--radius-lg": "16px",
+       "--radius-xl": "24px",
+       "--app-bg": "radial-gradient(120vmax 50vmax at 50% 112%, rgb(59 130 246 / 0.34), transparent 60%), radial-gradient(60vmax 30vmax at 72% 104%, rgb(14 165 233 / 0.2), transparent 62%), linear-gradient(180deg, #0f172a 0%, #12223f 55%, #172f57 100%)",
+       "--session-bg": "transparent",
+       "--sidebar-bg": "rgb(2 6 23 / 0.42)",
+       "--sidebar-border": "rgb(147 197 253 / 0.12)",
+       "--panel-bg": "rgb(15 23 42 / 0.86)",
+       "--panel-backdrop": "blur(20px) saturate(1.5)",
+       "--button-weight": "600",
+       "--button-shadow": "inset 0 1px 0 rgb(255 255 255 / 0.12)",
+       "--button-hover-bg": "rgb(255 255 255 / 0.14)",
+       "--composer-bg": "rgb(15 23 42 / 0.62)",
+       "--composer-border": "rgb(255 255 255 / 0.16)",
+       "--composer-shadow": "inset 0 1px 0 rgb(255 255 255 / 0.1), 0 20px 40px -16px rgb(0 0 0 / 0.65)",
+       "--composer-ring": "linear-gradient(135deg, #3b82f6, #93c5fd 45%, #0ea5e9)",
+       "--code-bg": "rgb(2 6 23 / 0.62)",
+       "--code-fg": "#e2e8f0",
+       "--code-border": "rgb(147 197 253 / 0.14)",
+       "--inline-code-bg": "rgb(147 197 253 / 0.12)",
+       "--hl-comment": "#8fa3bf",
+       "--hl-meta": "#a5b4c8",
+       "--quote-pad": "10px",
+       "--heading-weight": "700",
+       "--greeting-size": "34px",
+       "--greeting-fg": "#f8fafc",
+       "--ease": "cubic-bezier(0.16, 1, 0.3, 1)",
+       "--dur-fast": "180ms",
+       "--dur": "320ms",
+       "--dur-panel": "420ms"
+      }
+     }
+    },
+    "defaultVariant": "dark",
+    "css": "theme.css",
+    "assets": [
+     "assets/ridges-dark.svg",
+     "assets/ridges-light.svg",
+     "assets/stars.svg",
+     "assets/clouds.svg"
+    ],
+    "preview": {
+     "bg": "#eaf1fb",
+     "surface": "#e2ebf8",
+     "fg": "#1e3a5f",
+     "muted": "#475569",
+     "accent": "#2563eb",
+     "bubble": "#1e3a5f",
+     "border": "#c9d6e8"
+    }
+   },
+   "css": "/*\n * 视差滚动：第二層的掛勾樣式。只選 data-part、只用外觀屬性（docs/extensions/themes.md 的 T-20 到 T-25）。\n * 顏色、陰影、圓角、整頁的漸層底與透明的會話區、玻璃面板、輸入卡的藍色光圈都在 theme.json；這裡只放\n * 變數做不到的：底部的山脊、新会话頁的星空與白雲（自己的 SVG）、膠囊按鈕與玻璃按鈕、側欄選中的那一列、\n * 引用方塊、標題字距。深淺兩套在主題頁選（預設深色），只差在顏色的規則開頭接上 [data-scheme]。\n * 效能：大面積的玻璃不用 backdrop-filter，只有暫時浮起來的面板、選單（--panel-backdrop）與小膠囊才模糊；\n * 山脊、星空與白雲是靜態的背景圖。動態只換底色、陰影與框，不位移、不縮放。\n */\n\n/* ---------- 背景：三層山脊固定在最底下（寬度至少 1100px，窄螢幕從中間裁），對話在它前面捲動 ---------- */\n:root[data-theme='parallax-sections'][data-scheme='dark'] [data-part='app'] {\n  background: url('./assets/ridges-dark.svg') center bottom / max(100%, 1100px) auto no-repeat;\n}\n/* 新会话頁：上方一片星空（越往下越稀），像展示頁開場的深夜藍。 */\n:root[data-theme='parallax-sections'][data-scheme='dark'] [data-part='draft'] {\n  background: url('./assets/stars.svg') center top / max(100%, 1100px) auto no-repeat;\n}\n:root[data-theme='parallax-sections'][data-scheme='light'] [data-part='app'] {\n  background: url('./assets/ridges-light.svg') center bottom / max(100%, 1100px) auto no-repeat;\n}\n/* 新会话頁：上方幾朵平塗的白雲（白天的那一面）。 */\n:root[data-theme='parallax-sections'][data-scheme='light'] [data-part='draft'] {\n  background: url('./assets/clouds.svg') center top / max(100%, 1100px) auto no-repeat;\n}\n:root[data-theme='parallax-sections'] [data-part='greeting'] {\n  font-weight: 800;\n  letter-spacing: -0.03em;\n}\n\n/* ---------- 側欄與分頁：選中的那一列是淡藍的玻璃、一圈細框；分頁列跟側欄同一層面板 ---------- */\n:root[data-theme='parallax-sections'] [data-part='sidebar-row'][data-state~='active'],\n:root[data-theme='parallax-sections'] [data-part='tab-indicator'] {\n  background: color-mix(in srgb, var(--brand) 13%, transparent);\n  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 22%, transparent);\n}\n:root[data-theme='parallax-sections'] [data-part='tabbar'] {\n  background: var(--sidebar-bg);\n}\n:root[data-theme='parallax-sections'] [data-part='topbar-title'],\n:root[data-theme='parallax-sections'] [data-part='settings-title'] {\n  letter-spacing: -0.01em;\n}\n\n/* ---------- 按鈕：膠囊形；一般按鈕是細框的玻璃，主要按鈕是 #2563eb 的藍 ---------- */\n:root[data-theme='parallax-sections'] [data-part='button'] {\n  border-radius: var(--radius-pill);\n  transition:\n    background-color 300ms var(--ease),\n    border-color 300ms var(--ease),\n    box-shadow 300ms var(--ease);\n}\n/* 玻璃的底蓋過了核心滑過的樣子，這裡把 --button-hover-bg 接回來（深色是亮一點的玻璃，浅色是白）。 */\n:root[data-theme='parallax-sections']\n  [data-part='button']:not(\n    :disabled,\n    [data-variant='primary'],\n    [data-variant='danger'],\n    [data-variant='danger-fill']\n  ):hover {\n  background: var(--button-hover-bg);\n}\n/* 危險的按鈕（虛線紅框、紅底）照核心，不畫成玻璃：不能把危險的動作畫得像安全的。 */\n:root[data-theme='parallax-sections'][data-scheme='dark']\n  [data-part='button']:not(\n    [data-variant='primary'],\n    [data-variant='danger'],\n    [data-variant='danger-fill']\n  ) {\n  border-color: rgb(255 255 255 / 0.24);\n  background: rgb(255 255 255 / 0.07);\n}\n:root[data-theme='parallax-sections'][data-scheme='dark']\n  [data-part='button']:not(\n    :disabled,\n    [data-variant='primary'],\n    [data-variant='danger'],\n    [data-variant='danger-fill']\n  ):hover {\n  border-color: rgb(255 255 255 / 0.36);\n}\n:root[data-theme='parallax-sections'][data-scheme='dark']\n  [data-part='button']:not(\n    :disabled,\n    [data-variant='primary'],\n    [data-variant='danger'],\n    [data-variant='danger-fill']\n  ):active {\n  background: rgb(255 255 255 / 0.2);\n}\n:root[data-theme='parallax-sections'][data-scheme='light']\n  [data-part='button']:not(\n    [data-variant='primary'],\n    [data-variant='danger'],\n    [data-variant='danger-fill']\n  ) {\n  border-color: rgb(30 58 95 / 0.18);\n  background: rgb(255 255 255 / 0.6);\n}\n:root[data-theme='parallax-sections'][data-scheme='light']\n  [data-part='button']:not(\n    :disabled,\n    [data-variant='primary'],\n    [data-variant='danger'],\n    [data-variant='danger-fill']\n  ):hover {\n  border-color: rgb(30 58 95 / 0.3);\n}\n:root[data-theme='parallax-sections'][data-scheme='light']\n  [data-part='button']:not(\n    :disabled,\n    [data-variant='primary'],\n    [data-variant='danger'],\n    [data-variant='danger-fill']\n  ):active {\n  background: rgb(30 58 95 / 0.08);\n}\n:root[data-theme='parallax-sections'] [data-part='button'][data-variant='primary'] {\n  box-shadow:\n    inset 0 1px 0 rgb(255 255 255 / 0.18),\n    0 6px 16px -6px rgb(37 99 235 / 0.6);\n}\n:root[data-theme='parallax-sections']\n  [data-part='button'][data-variant='primary']:not(:disabled):hover {\n  box-shadow:\n    inset 0 1px 0 rgb(255 255 255 / 0.18),\n    0 0 0 1px rgb(147 197 253 / 0.45),\n    0 10px 24px -8px rgb(59 130 246 / 0.75);\n}\n:root[data-theme='parallax-sections']\n  [data-part='button'][data-variant='primary']:not(:disabled):active {\n  background: #1d4ed8;\n}\n\n/* ---------- 送出鍵：藍色、上緣一道亮邊與藍光；工作中是中斷，照核心的紅色 ---------- */\n:root[data-theme='parallax-sections'] [data-part='send-button']:not([data-state~='working']) {\n  box-shadow:\n    inset 0 1px 0 rgb(255 255 255 / 0.2),\n    0 6px 16px -6px rgb(37 99 235 / 0.7);\n}\n:root[data-theme='parallax-sections']\n  [data-part='send-button']:not(:disabled, [data-state~='working']):hover {\n  box-shadow:\n    inset 0 1px 0 rgb(255 255 255 / 0.2),\n    0 0 0 1px rgb(147 197 253 / 0.45),\n    0 8px 20px -6px rgb(59 130 246 / 0.8);\n}\n\n/* ---------- 輸入卡：聚焦時只亮藍色的光圈（--composer-ring），不加核心的淡色外框與光暈 ---------- */\n:root[data-theme='parallax-sections']\n  [data-part='composer'][data-state~='focused']:not([data-state~='blocked']) {\n  border-color: var(--composer-border);\n  box-shadow: var(--composer-shadow);\n}\n\n/* ---------- 對話：「工作中」膠囊與回到最新是浮著的小塊毛玻璃（底色跟面板一樣） ---------- */\n:root[data-theme='parallax-sections'] [data-part='live-capsule'],\n:root[data-theme='parallax-sections'] [data-part='jump-button'] {\n  background: var(--panel-bg);\n  -webkit-backdrop-filter: blur(14px) saturate(1.5);\n  backdrop-filter: blur(14px) saturate(1.5);\n}\n/* 標題：粗、字距收緊（展示頁的 tracking-tight）。 */\n:root[data-theme='parallax-sections'] [data-part='markdown'] h1,\n:root[data-theme='parallax-sections'] [data-part='markdown'] h2,\n:root[data-theme='parallax-sections'] [data-part='markdown'] h3 {\n  letter-spacing: -0.02em;\n}\n/* 引用：原稿不用單邊的粗框，畫成淡色的方塊（內距是 --quote-pad）。 */\n:root[data-theme='parallax-sections'] [data-part='markdown'] blockquote {\n  border: 1px solid var(--border);\n  border-radius: var(--radius-md);\n  background: var(--muted);\n}\n:root[data-theme='parallax-sections'] [data-part='code-block'] {\n  border-radius: var(--radius-lg);\n}\n\n/* ---------- 設定頁的卡片：一層很淡的玻璃（深色透一點白，浅色是半透明的白） ---------- */\n:root[data-theme='parallax-sections'][data-scheme='dark'] [data-part='card'] {\n  background: rgb(255 255 255 / 0.04);\n}\n:root[data-theme='parallax-sections'][data-scheme='light'] [data-part='card'] {\n  background: rgb(255 255 255 / 0.7);\n}\n",
+   "style": ":root[data-theme=\"parallax-sections\"][data-scheme=\"dark\"] :is(.app):not([data-protected], [data-protected] *) {\n  background: url('./assets/ridges-dark.svg') center bottom / max(100%, 1100px) auto no-repeat;\n}\n:root[data-theme=\"parallax-sections\"][data-scheme=\"dark\"] :is(.draft):not([data-protected], [data-protected] *) {\n  background: url('./assets/stars.svg') center top / max(100%, 1100px) auto no-repeat;\n}\n:root[data-theme=\"parallax-sections\"][data-scheme=\"light\"] :is(.app):not([data-protected], [data-protected] *) {\n  background: url('./assets/ridges-light.svg') center bottom / max(100%, 1100px) auto no-repeat;\n}\n:root[data-theme=\"parallax-sections\"][data-scheme=\"light\"] :is(.draft):not([data-protected], [data-protected] *) {\n  background: url('./assets/clouds.svg') center top / max(100%, 1100px) auto no-repeat;\n}\n:root[data-theme=\"parallax-sections\"] :is(.draft-hello):not([data-protected], [data-protected] *) {\n  font-weight: 800;\n  letter-spacing: -0.03em;\n}\n:root[data-theme=\"parallax-sections\"] :is(.nav-row.is-active):not([data-protected], [data-protected] *),\n:root[data-theme=\"parallax-sections\"] :is(.tab-indicator):not([data-protected], [data-protected] *) {\n  background: color-mix(in srgb, var(--brand) 13%, transparent);\n  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 22%, transparent);\n}\n:root[data-theme=\"parallax-sections\"] :is(.tabbar):not([data-protected], [data-protected] *) {\n  background: var(--sidebar-bg);\n}\n:root[data-theme=\"parallax-sections\"] :is(.topbar-title h1):not([data-protected], [data-protected] *),\n:root[data-theme=\"parallax-sections\"] :is(.settings-title):not([data-protected], [data-protected] *) {\n  letter-spacing: -0.01em;\n}\n:root[data-theme=\"parallax-sections\"] :is(.button):not([data-protected], [data-protected] *) {\n  border-radius: var(--radius-pill);\n  transition: background-color 300ms var(--ease),\n    border-color 300ms var(--ease),\n    box-shadow 300ms var(--ease);\n}\n:root[data-theme=\"parallax-sections\"] :is(.button):hover:not(:disabled, :is(.button.is-primary), :is(.button.is-quiet-danger), :is(.button.is-danger)):not([data-protected], [data-protected] *) {\n  background: var(--button-hover-bg);\n}\n:root[data-theme=\"parallax-sections\"][data-scheme=\"dark\"] :is(.button):not(:is(.button.is-primary), :is(.button.is-quiet-danger), :is(.button.is-danger)):not([data-protected], [data-protected] *) {\n  border-color: rgb(255 255 255 / 0.24);\n  background: rgb(255 255 255 / 0.07);\n}\n:root[data-theme=\"parallax-sections\"][data-scheme=\"dark\"] :is(.button):hover:not(:disabled, :is(.button.is-primary), :is(.button.is-quiet-danger), :is(.button.is-danger)):not([data-protected], [data-protected] *) {\n  border-color: rgb(255 255 255 / 0.36);\n}\n:root[data-theme=\"parallax-sections\"][data-scheme=\"dark\"] :is(.button):active:not(:disabled, :is(.button.is-primary), :is(.button.is-quiet-danger), :is(.button.is-danger)):not([data-protected], [data-protected] *) {\n  background: rgb(255 255 255 / 0.2);\n}\n:root[data-theme=\"parallax-sections\"][data-scheme=\"light\"] :is(.button):not(:is(.button.is-primary), :is(.button.is-quiet-danger), :is(.button.is-danger)):not([data-protected], [data-protected] *) {\n  border-color: rgb(30 58 95 / 0.18);\n  background: rgb(255 255 255 / 0.6);\n}\n:root[data-theme=\"parallax-sections\"][data-scheme=\"light\"] :is(.button):hover:not(:disabled, :is(.button.is-primary), :is(.button.is-quiet-danger), :is(.button.is-danger)):not([data-protected], [data-protected] *) {\n  border-color: rgb(30 58 95 / 0.3);\n}\n:root[data-theme=\"parallax-sections\"][data-scheme=\"light\"] :is(.button):active:not(:disabled, :is(.button.is-primary), :is(.button.is-quiet-danger), :is(.button.is-danger)):not([data-protected], [data-protected] *) {\n  background: rgb(30 58 95 / 0.08);\n}\n:root[data-theme=\"parallax-sections\"] :is(.button.is-primary):not([data-protected], [data-protected] *) {\n  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.18),\n    0 6px 16px -6px rgb(37 99 235 / 0.6);\n}\n:root[data-theme=\"parallax-sections\"] :is(.button.is-primary):hover:not(:disabled):not([data-protected], [data-protected] *) {\n  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.18),\n    0 0 0 1px rgb(147 197 253 / 0.45),\n    0 10px 24px -8px rgb(59 130 246 / 0.75);\n}\n:root[data-theme=\"parallax-sections\"] :is(.button.is-primary):active:not(:disabled):not([data-protected], [data-protected] *) {\n  background: #1d4ed8;\n}\n:root[data-theme=\"parallax-sections\"] :is(.send-button):not(:is(.send-button.is-stop)):not([data-protected], [data-protected] *) {\n  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.2),\n    0 6px 16px -6px rgb(37 99 235 / 0.7);\n}\n:root[data-theme=\"parallax-sections\"] :is(.send-button):hover:not(:disabled, :is(.send-button.is-stop)):not([data-protected], [data-protected] *) {\n  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.2),\n    0 0 0 1px rgb(147 197 253 / 0.45),\n    0 8px 20px -6px rgb(59 130 246 / 0.8);\n}\n:root[data-theme=\"parallax-sections\"] :is(.composer:focus-within):not(:is(.composer.is-blocked)):not([data-protected], [data-protected] *) {\n  border-color: var(--composer-border);\n  box-shadow: var(--composer-shadow);\n}\n:root[data-theme=\"parallax-sections\"] :is(.chat-live):not([data-protected], [data-protected] *),\n:root[data-theme=\"parallax-sections\"] :is(.jump-button):not([data-protected], [data-protected] *) {\n  background: var(--panel-bg);\n  -webkit-backdrop-filter: blur(14px) saturate(1.5);\n  backdrop-filter: blur(14px) saturate(1.5);\n}\n:root[data-theme=\"parallax-sections\"] :is(.md) h1:not([data-protected], [data-protected] *),\n:root[data-theme=\"parallax-sections\"] :is(.md) h2:not([data-protected], [data-protected] *),\n:root[data-theme=\"parallax-sections\"] :is(.md) h3:not([data-protected], [data-protected] *) {\n  letter-spacing: -0.02em;\n}\n:root[data-theme=\"parallax-sections\"] :is(.md) blockquote:not([data-protected], [data-protected] *) {\n  border: 1px solid var(--border);\n  border-radius: var(--radius-md);\n  background: var(--muted);\n}\n:root[data-theme=\"parallax-sections\"] :is(.md pre):not([data-protected], [data-protected] *) {\n  border-radius: var(--radius-lg);\n}\n:root[data-theme=\"parallax-sections\"][data-scheme=\"dark\"] :is(.settings-card, .agent-paths):not([data-protected], [data-protected] *) {\n  background: rgb(255 255 255 / 0.04);\n}\n:root[data-theme=\"parallax-sections\"][data-scheme=\"light\"] :is(.settings-card, .agent-paths):not([data-protected], [data-protected] *) {\n  background: rgb(255 255 255 / 0.7);\n}",
+   "problems": []
+  }
+ },
+ "cases": [
+  {
+   "name": "掛勾、狀態、變化與偽類",
+   "schemes": [
+    "light",
+    "dark"
+   ],
+   "assets": [
+    "assets/bg.png"
+   ],
+   "css": ":root[data-theme='probe'] [data-part='button'] { border-radius: 20px; }\n:root[data-theme='probe'] [data-part='button'][data-variant='primary']:not(:disabled):hover { background: #5851ea; }\n:root[data-theme='probe'] [data-part='button']:not([data-variant='danger'], [data-variant='primary']):not(:disabled):active { box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.1); }\n:root[data-theme='probe'] [data-part='sidebar-row'][data-state~='active'] { color: var(--brand); }\n:root[data-theme='probe'][data-scheme='dark'] [data-part='sidebar-row']:not([data-state~='active']):not([data-state~='selected']):not(:disabled):hover { background: rgb(255 255 255 / 0.05); }\n:root[data-theme='probe'] [data-part='composer'][data-state~='focused']:not([data-state~='blocked']) { border-color: rgb(99 91 255 / 0.6); }\n:root[data-theme='probe'] [data-part='send-button'][data-state~='blocked'] { opacity: 0.6; }\n:root[data-theme='probe'] [data-part='bubble-user'][data-state~='queued'] { border-radius: 4px; }\n:root[data-theme='probe'] [data-part='switch'][data-state~='checked'] { background: #34c759; }\n:root[data-theme='probe'] [data-part='chip'][data-state~='open'] { color: red; }\n:root[data-theme='probe'] [data-part='menu'], :root[data-theme='probe'] [data-part='popover']:focus-visible { outline: 2px solid red; outline-offset: 2px; }",
+   "style": ":root[data-theme=\"probe\"] :is(.button):not([data-protected], [data-protected] *) {\n  border-radius: 20px;\n}\n:root[data-theme=\"probe\"] :is(.button.is-primary):hover:not(:disabled):not([data-protected], [data-protected] *) {\n  background: #5851ea;\n}\n:root[data-theme=\"probe\"] :is(.button):active:not(:is(.button.is-quiet-danger), :is(.button.is-primary)):not(:disabled):not([data-protected], [data-protected] *) {\n  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.1);\n}\n:root[data-theme=\"probe\"] :is(.nav-row.is-active):not([data-protected], [data-protected] *) {\n  color: var(--brand);\n}\n:root[data-theme=\"probe\"][data-scheme=\"dark\"] :is(.nav-row):hover:not(:is(.nav-row.is-active)):not(:is(.nav-row.is-selected)):not(:disabled):not([data-protected], [data-protected] *) {\n  background: rgb(255 255 255 / 0.05);\n}\n:root[data-theme=\"probe\"] :is(.composer:focus-within):not(:is(.composer.is-blocked)):not([data-protected], [data-protected] *) {\n  border-color: rgb(99 91 255 / 0.6);\n}\n:root[data-theme=\"probe\"] :is(.composer.is-blocked .send-button):not([data-protected], [data-protected] *) {\n  opacity: 0.6;\n}\n:root[data-theme=\"probe\"] :is(.chat-user.is-queued .bubble):not([data-protected], [data-protected] *) {\n  border-radius: 4px;\n}\n:root[data-theme=\"probe\"] :is(input[role='switch']:checked):not([data-protected], [data-protected] *) {\n  background: #34c759;\n}\n:root[data-theme=\"probe\"] :is(.option-chip[aria-expanded=\"true\"]):not([data-protected], [data-protected] *) {\n  color: red;\n}\n:root[data-theme=\"probe\"] :is(.context-menu, .option-menu):not([data-protected], [data-protected] *),\n:root[data-theme=\"probe\"] :is(.status-pop, .share-menu, .turn-list, .turn-detail, .turn-pick, .turn-pick-detail):focus-visible:not([data-protected], [data-protected] *) {\n  outline: 2px solid red;\n  outline-offset: 2px;\n}",
+   "problems": []
+  },
+  {
+   "name": "Markdown 與氣泡裡的標籤、偽元素",
+   "schemes": [
+    "light",
+    "dark"
+   ],
+   "assets": [
+    "assets/bg.png"
+   ],
+   "css": ":root[data-theme='probe'] [data-part='markdown'] a { text-decoration: none; }\n:root[data-theme='probe'] [data-part='markdown'] a:hover { text-decoration: underline; }\n:root[data-theme='probe'] [data-part='markdown'] pre code { color: inherit; }\n:root[data-theme='probe'] [data-part='markdown'] > p { color: #333; }\n:root[data-theme='probe'] [data-part='bubble-user'] a { text-decoration: underline; }\n:root[data-theme='probe'] [data-part='code-block']::selection { color: #17130e; }\n:root[data-theme='probe'] [data-part='markdown'] pre code::selection { color: #17130e; }\n:root[data-theme='probe'] [data-part='composer']::placeholder { color: gray; }\n:root[data-theme='probe'] [data-part='sidebar'] [data-part='button'] { color: red; }\n:root[data-theme='probe'] [data-part='sidebar'] > [data-part='sidebar-head'] { color: blue; }",
+   "style": ":root[data-theme=\"probe\"] :is(.md) a:not([data-protected], [data-protected] *) {\n  text-decoration: none;\n}\n:root[data-theme=\"probe\"] :is(.md) a:hover:not([data-protected], [data-protected] *) {\n  text-decoration: underline;\n}\n:root[data-theme=\"probe\"] :is(.md) pre code:not([data-protected], [data-protected] *) {\n  color: inherit;\n}\n:root[data-theme=\"probe\"] :is(.md) > p:not([data-protected], [data-protected] *) {\n  color: #333;\n}\n:root[data-theme=\"probe\"] :is(.chat-user .bubble) a:not([data-protected], [data-protected] *) {\n  text-decoration: underline;\n}\n:root[data-theme=\"probe\"] :is(.md pre):not([data-protected], [data-protected] *)::selection {\n  color: #17130e;\n}\n:root[data-theme=\"probe\"] :is(.md) pre code:not([data-protected], [data-protected] *)::selection {\n  color: #17130e;\n}\n:root[data-theme=\"probe\"] :is(.composer):not([data-protected], [data-protected] *)::placeholder {\n  color: gray;\n}\n:root[data-theme=\"probe\"] :is(.sidebar) :is(.button):not([data-protected], [data-protected] *) {\n  color: red;\n}\n:root[data-theme=\"probe\"] :is(.sidebar) > :is(.sidebar-head):not([data-protected], [data-protected] *) {\n  color: blue;\n}",
+   "problems": []
+  },
+  {
+   "name": "不合規則的選擇器",
+   "schemes": [
+    "light",
+    "dark"
+   ],
+   "assets": [
+    "assets/bg.png"
+   ],
+   "css": ".button { color: red; }\n:root[data-theme='probe'] .button { color: red; }\n:root[data-theme='probe'] #x { color: red; }\n:root[data-theme='probe'] * { color: red; }\n:root[data-theme='probe'] [data-part='button']:has(span) { color: red; }\n:root[data-theme='probe'] [data-part='step']:nth-child(2) { color: red; }\n:root[data-theme='probe'] [data-part='button']::before { color: red; }\n:root[data-theme='other'] [data-part='button'] { color: red; }\n:root[data-theme='probe'] [data-part='nothing'] { color: red; }\n:root[data-theme='probe'] [data-part='button'][data-state~='open'] { color: red; }\n:root[data-theme='probe'] [data-part='button'][data-variant='ghost'] { color: red; }\n:root[data-theme='probe'] a { color: red; }\n:root[data-theme='probe'] [data-part='button'] + [data-part='button'] { color: red; }\n:root[data-theme='probe'] [data-part='button'] ~ [data-part='chip'] { color: red; }\n:root[data-theme='probe'] [data-part='markdown'] [data-part='button']a { color: red; }\n:root[data-theme='probe'] [data-part='button'][data-part='chip'] { color: red; }\n:root[data-theme='probe'] [data-part='button']:not(.x) { color: red; }\n:root[data-theme='probe'] [data-part='button']:not() { color: red; }\n:root[data-theme='probe'] [data-part='button']::selection:hover { color: red; }\n:root[data-theme='probe'] [data-part='markdown'] div { color: red; }\n:root[data-theme='probe'] [data-part='button'][title='x'] { color: red; }\n:root[data-theme='probe'] { color: red; }\n:root[data-theme='probe'][data-scheme='sepia'] [data-part='button'] { color: red; }\n:root[data-theme='probe'] [data-part='chip'] [data-part='button'], .x [data-part='button'] { color: green; }",
+   "style": ":root[data-theme=\"probe\"] :is(.option-chip) :is(.button):not([data-protected], [data-protected] *) {\n  color: green;\n}",
+   "problems": [
+    {
+     "rule": "T-21",
+     "level": "error",
+     "message": "选择器要以 :root[data-theme=\"probe\"] 开头，分深浅时再接 [data-scheme=\"light\"] 或 [data-scheme=\"dark\"]（T-20）：.button"
+    },
+    {
+     "rule": "T-21",
+     "level": "error",
+     "message": "不能用 .button（class、id、* 都不行，T-21）：:root[data-theme='probe'] .button"
+    },
+    {
+     "rule": "T-21",
+     "level": "error",
+     "message": "不能用 #x（class、id、* 都不行，T-21）：:root[data-theme='probe'] #x"
+    },
+    {
+     "rule": "T-21",
+     "level": "error",
+     "message": "不能用 *（class、id、* 都不行，T-21）：:root[data-theme='probe'] *"
+    },
+    {
+     "rule": "T-21",
+     "level": "error",
+     "message": "不能用 :has（T-21）：:root[data-theme='probe'] [data-part='button']:has(span)"
+    },
+    {
+     "rule": "T-21",
+     "level": "error",
+     "message": "不能用 :nth-child（T-21）：:root[data-theme='probe'] [data-part='step']:nth-child(2)"
+    },
+    {
+     "rule": "T-21",
+     "level": "error",
+     "message": "不能用 ::before（T-21）：:root[data-theme='probe'] [data-part='button']::before"
+    },
+    {
+     "rule": "T-21",
+     "level": "error",
+     "message": "选择器要以 :root[data-theme=\"probe\"] 开头，分深浅时再接 [data-scheme=\"light\"] 或 [data-scheme=\"dark\"]（T-20）：:root[data-theme='other'] [data-part='button']"
+    },
+    {
+     "rule": "T-21",
+     "level": "error",
+     "message": "没有这个挂勾：nothing（T-21）：:root[data-theme='probe'] [data-part='nothing']"
+    },
+    {
+     "rule": "T-21",
+     "level": "error",
+     "message": "挂勾 button 没有状态「open」：:root[data-theme='probe'] [data-part='button'][data-state~='open']"
+    },
+    {
+     "rule": "T-21",
+     "level": "error",
+     "message": "挂勾 button 没有变化「ghost」：:root[data-theme='probe'] [data-part='button'][data-variant='ghost']"
+    },
+    {
+     "rule": "T-21",
+     "level": "error",
+     "message": "只有在 [data-part=\"markdown\"] 里面能选正文的标签、[data-part=\"bubble-user\"] 里面能选 a：a（T-21）：:root[data-theme='probe'] a"
+    },
+    {
+     "rule": "T-21",
+     "level": "error",
+     "message": "只能用后代（空白）与子元素（>）组合，不能用「+」：:root[data-theme='probe'] [data-part='button'] + [data-part='button']"
+    },
+    {
+     "rule": "T-21",
+     "level": "error",
+     "message": "只能用后代（空白）与子元素（>）组合，不能用「~」：:root[data-theme='probe'] [data-part='button'] ~ [data-part='chip']"
+    },
+    {
+     "rule": "T-21",
+     "level": "error",
+     "message": "标签不能跟挂勾写在同一段：:root[data-theme='probe'] [data-part='markdown'] [data-part='button']a"
+    },
+    {
+     "rule": "T-21",
+     "level": "error",
+     "message": "一段选择器只能有一个挂勾：:root[data-theme='probe'] [data-part='button'][data-part='chip']"
+    },
+    {
+     "rule": "T-21",
+     "level": "error",
+     "message": ":not() 里只能写 :hover、:active、:focus-visible、:disabled 与这个挂勾的状态、变化：:not(.x)（T-21）：:root[data-theme='probe'] [data-part='button']:not(.x)"
+    },
+    {
+     "rule": "T-21",
+     "level": "error",
+     "message": ":not() 不能是空的：:not()（T-21）：:root[data-theme='probe'] [data-part='button']:not()"
+    },
+    {
+     "rule": "T-21",
+     "level": "error",
+     "message": "::selection 要放在选择器的最后：:root[data-theme='probe'] [data-part='button']::selection:hover"
+    },
+    {
+     "rule": "T-21",
+     "level": "error",
+     "message": "只有在 [data-part=\"markdown\"] 里面能选正文的标签、[data-part=\"bubble-user\"] 里面能选 a：div（T-21）：:root[data-theme='probe'] [data-part='markdown'] div"
+    },
+    {
+     "rule": "T-21",
+     "level": "error",
+     "message": "不能用这个属性选择器：[title='x']（T-21）：:root[data-theme='probe'] [data-part='button'][title='x']"
+    },
+    {
+     "rule": "T-21",
+     "level": "error",
+     "message": "选择器要选到挂勾（T-21）：:root[data-theme='probe']"
+    },
+    {
+     "rule": "T-21",
+     "level": "error",
+     "message": "选择器要以 :root[data-theme=\"probe\"] 开头，分深浅时再接 [data-scheme=\"light\"] 或 [data-scheme=\"dark\"]（T-20）：:root[data-theme='probe'][data-scheme='sepia'] [data-part='button']"
+    },
+    {
+     "rule": "T-21",
+     "level": "error",
+     "message": "选择器要以 :root[data-theme=\"probe\"] 开头，分深浅时再接 [data-scheme=\"light\"] 或 [data-scheme=\"dark\"]（T-20）：.x [data-part='button']"
+    }
+   ]
+  },
+  {
+   "name": "不合規則的屬性與值",
+   "schemes": [
+    "light",
+    "dark"
+   ],
+   "assets": [
+    "assets/bg.png"
+   ],
+   "css": ":root[data-theme='probe'] [data-part='button'] {\n  display: none;\n  width: 10px;\n  font-size: 20px;\n  padding: 0;\n  filter: blur(2px);\n  color: red !important;\n  opacity: 0.5;\n  opacity: 0.6;\n  opacity: 60%;\n  opacity: var(--x);\n  transform: scale(0.98);\n  transition: width 200ms;\n  transition: background-color 500ms;\n  transition: all 300ms var(--ease), opacity 1s;\n  transition: background-color 200ms ease, transform 200ms;\n  background: url(./assets/bg.png);\n  background: url(./assets/other.png);\n  background-image: url('assets/bg.png'), linear-gradient(red, blue);\n  font-family: 'Space Mono';\n  font-family: 'Space Mono', monospace;\n  backdrop-filter: blur(50px);\n  -webkit-backdrop-filter: blur(16px) saturate(1.6);\n  border: 1px solid expression(1);\n  color: <b>;\n  --brand: #ff0000;\n  --scale: 2;\n  --term-bg: #000;\n  --nothing: red;\n  --brand: 12px;\n  border-left: 4px solid red;\n  border-inline-start-color: red;\n  border-block-width: 2px;\n  border-top-left-radius: 4px;\n}\n:root[data-theme='probe'] [data-part='button']:hover {\n  transform: translateY(-1px);\n  transform: translateY(-5px);\n  transform: scale(1.1);\n  transform: scale(0.95) translate(2px, -2px);\n  transform: rotate(10deg);\n  transform: none;\n}\n:root[data-theme='probe'] [data-part='button']:hover, :root[data-theme='probe'] [data-part='chip'] { transform: scale(0.98); }",
+   "style": ":root[data-theme=\"probe\"] :is(.button):not([data-protected], [data-protected] *) {\n  opacity: 0.6;\n  transition: background-color 200ms ease, transform 200ms;\n  background: url(./assets/bg.png);\n  background-image: url('assets/bg.png'), linear-gradient(red, blue);\n  font-family: 'Space Mono', monospace;\n  -webkit-backdrop-filter: blur(16px) saturate(1.6);\n  --brand: #ff0000;\n  border-left: 4px solid red;\n  border-inline-start-color: red;\n  border-block-width: 2px;\n  border-top-left-radius: 4px;\n}\n:root[data-theme=\"probe\"] :is(.button):hover:not([data-protected], [data-protected] *) {\n  transform: translateY(-1px);\n  transform: scale(0.95) translate(2px, -2px);\n  transform: none;\n}",
+   "problems": [
+    {
+     "rule": "T-23",
+     "level": "error",
+     "message": "不能用这个属性：display"
+    },
+    {
+     "rule": "T-23",
+     "level": "error",
+     "message": "不能用这个属性：width"
+    },
+    {
+     "rule": "T-23",
+     "level": "error",
+     "message": "不能用这个属性：font-size"
+    },
+    {
+     "rule": "T-23",
+     "level": "error",
+     "message": "不能用这个属性：padding"
+    },
+    {
+     "rule": "T-23",
+     "level": "error",
+     "message": "不能用这个属性：filter"
+    },
+    {
+     "rule": "T-23",
+     "level": "error",
+     "message": "不能用 !important：color: red"
+    },
+    {
+     "rule": "T-22",
+     "level": "error",
+     "message": "opacity 不能低于 0.6：opacity: 0.5"
+    },
+    {
+     "rule": "T-22",
+     "level": "error",
+     "message": "opacity 不能低于 0.6：opacity: 60%"
+    },
+    {
+     "rule": "T-22",
+     "level": "error",
+     "message": "opacity 不能低于 0.6：opacity: var(--x)"
+    },
+    {
+     "rule": "T-22",
+     "level": "error",
+     "message": "transform 只能放在 :hover、:active、:focus-visible 里：transform: scale(0.98)"
+    },
+    {
+     "rule": "T-22",
+     "level": "error",
+     "message": "transition 只能是允许的外观属性：transition: width 200ms"
+    },
+    {
+     "rule": "T-22",
+     "level": "error",
+     "message": "transition 的时间不能超过 400ms：transition: background-color 500ms"
+    },
+    {
+     "rule": "T-22",
+     "level": "error",
+     "message": "transition 的时间不能超过 400ms：transition: all 300ms var(--ease), opacity 1s"
+    },
+    {
+     "rule": "T-25",
+     "level": "error",
+     "message": "url() 只能指向 assets 里列出的图档：assets/other.png"
+    },
+    {
+     "rule": "T-22",
+     "level": "error",
+     "message": "字体清单最后要接通用字体（sans-serif、serif 或 monospace）：font-family: 'Space Mono'"
+    },
+    {
+     "rule": "T-22",
+     "level": "error",
+     "message": "blur 不能超过 40px：backdrop-filter: blur(50px)"
+    },
+    {
+     "rule": "T-11",
+     "level": "error",
+     "message": "值里有不允许的字符：border: 1px solid expression(1)"
+    },
+    {
+     "rule": "T-11",
+     "level": "error",
+     "message": "值里有不允许的字符：color: <b>"
+    },
+    {
+     "rule": "T-10",
+     "level": "error",
+     "message": "不能设定这个变量：--scale"
+    },
+    {
+     "rule": "T-10",
+     "level": "error",
+     "message": "终端的配色只能写在 theme.json 的 variants 里：--term-bg"
+    },
+    {
+     "rule": "T-10",
+     "level": "error",
+     "message": "不能设定这个变量：--nothing"
+    },
+    {
+     "rule": "T-11",
+     "level": "error",
+     "message": "--brand：要是一个颜色"
+    },
+    {
+     "rule": "T-22",
+     "level": "error",
+     "message": "transform 只能是 ±4px 以内的 translate 与 0.95–1.05 的 scale：transform: translateY(-5px)"
+    },
+    {
+     "rule": "T-22",
+     "level": "error",
+     "message": "transform 只能是 ±4px 以内的 translate 与 0.95–1.05 的 scale：transform: scale(1.1)"
+    },
+    {
+     "rule": "T-22",
+     "level": "error",
+     "message": "transform 只能是 ±4px 以内的 translate 与 0.95–1.05 的 scale：transform: rotate(10deg)"
+    },
+    {
+     "rule": "T-22",
+     "level": "error",
+     "message": "transform 只能放在 :hover、:active、:focus-visible 里：transform: scale(0.98)"
+    }
+   ]
+  },
+  {
+   "name": "@ 規則",
+   "schemes": [
+    "light",
+    "dark"
+   ],
+   "assets": [
+    "assets/bg.png"
+   ],
+   "css": "@import url(x.css);\n@font-face { font-family: X; }\n@keyframes spin { from { opacity: 1 } to { opacity: 0.6 } }\n@layer base { :root[data-theme='probe'] [data-part='button'] { color: red; } }\n@media (hover: hover) { :root[data-theme='probe'] [data-part='button']:hover { color: red; } }\n@media (hover: hover) and (prefers-reduced-motion: no-preference) { :root[data-theme='probe'] [data-part='button']:hover { transform: translateY(-1px); } }\n@media (min-width: 600px), (max-width: 300px) { :root[data-theme='probe'] [data-part='button'] { color: blue; } }\n@media print { :root[data-theme='probe'] [data-part='button'] { color: red; } }\n@media (orientation: landscape) { :root[data-theme='probe'] [data-part='button'] { color: red; } }\n@media (prefers-color-scheme: dark) { :root[data-theme='probe'] [data-part='button'] { color: red; } }\n@media not all and (pointer: coarse) { :root[data-theme='probe'] [data-part='button'] { color: purple; } }\n@supports (backdrop-filter: blur(1px)) { :root[data-theme='probe'] [data-part='button'] { backdrop-filter: blur(4px); } }\n@supports not (display: grid) { :root[data-theme='probe'] [data-part='button'] { color: red; } }\n@media (hover: hover) { @media (pointer: fine) { :root[data-theme='probe'] [data-part='button'] { color: red; } } }\n:root[data-theme='probe'] [data-part='button'] { :root[data-theme='probe'] [data-part='chip'] { color: red; } }\n:root[data-theme='probe'] [data-part='chip'] { color: green; }",
+   "style": "@media (hover: hover) {\n:root[data-theme=\"probe\"] :is(.button):hover:not([data-protected], [data-protected] *) {\n  color: red;\n}\n}\n@media (hover: hover) and (prefers-reduced-motion: no-preference) {\n:root[data-theme=\"probe\"] :is(.button):hover:not([data-protected], [data-protected] *) {\n  transform: translateY(-1px);\n}\n}\n@media (min-width: 600px), (max-width: 300px) {\n:root[data-theme=\"probe\"] :is(.button):not([data-protected], [data-protected] *) {\n  color: blue;\n}\n}\n@media (prefers-color-scheme: dark) {\n:root[data-theme=\"probe\"] :is(.button):not([data-protected], [data-protected] *) {\n  color: red;\n}\n}\n@media not all and (pointer: coarse) {\n:root[data-theme=\"probe\"] :is(.button):not([data-protected], [data-protected] *) {\n  color: purple;\n}\n}\n@supports (backdrop-filter: blur(1px)) {\n:root[data-theme=\"probe\"] :is(.button):not([data-protected], [data-protected] *) {\n  backdrop-filter: blur(4px);\n}\n}\n@supports not (display: grid) {\n:root[data-theme=\"probe\"] :is(.button):not([data-protected], [data-protected] *) {\n  color: red;\n}\n}\n:root[data-theme=\"probe\"] :is(.option-chip):not([data-protected], [data-protected] *) {\n  color: green;\n}",
+   "problems": [
+    {
+     "rule": "T-24",
+     "level": "error",
+     "message": "不能用 @import"
+    },
+    {
+     "rule": "T-24",
+     "level": "error",
+     "message": "不能用 @font-face"
+    },
+    {
+     "rule": "T-24",
+     "level": "error",
+     "message": "不能用 @keyframes"
+    },
+    {
+     "rule": "T-24",
+     "level": "error",
+     "message": "不能用 @layer"
+    },
+    {
+     "rule": "T-24",
+     "level": "error",
+     "message": "@media 的条件不允许：print"
+    },
+    {
+     "rule": "T-24",
+     "level": "error",
+     "message": "@media 的条件不允许：(orientation: landscape)"
+    },
+    {
+     "rule": "T-24",
+     "level": "warning",
+     "message": "两套都有的主题由这台设备选用哪一套，不一定跟系统一样；分深浅请用 :root[data-theme=\"probe\"][data-scheme=\"…\"]：@media (prefers-color-scheme: dark)"
+    },
+    {
+     "rule": "T-24",
+     "level": "error",
+     "message": "不能用 @media"
+    },
+    {
+     "rule": "T-21",
+     "level": "error",
+     "message": "不能用嵌套的写法：:root[data-theme='probe'] [data-part='button']"
+    }
+   ]
+  },
+  {
+   "name": "只有一套深淺",
+   "schemes": [
+    "light"
+   ],
+   "assets": [
+    "assets/bg.png"
+   ],
+   "css": ":root[data-theme='probe'][data-scheme='dark'] [data-part='button'] { color: red; }\n:root[data-theme='probe'][data-scheme='light'] [data-part='button'] { color: blue; }\n@media (prefers-color-scheme: dark) { :root[data-theme='probe'] [data-part='button'] { color: red; } }",
+   "style": ":root[data-theme=\"probe\"][data-scheme=\"dark\"] :is(.button):not([data-protected], [data-protected] *) {\n  color: red;\n}\n:root[data-theme=\"probe\"][data-scheme=\"light\"] :is(.button):not([data-protected], [data-protected] *) {\n  color: blue;\n}\n@media (prefers-color-scheme: dark) {\n:root[data-theme=\"probe\"] :is(.button):not([data-protected], [data-protected] *) {\n  color: red;\n}\n}",
+   "problems": [
+    {
+     "rule": "T-20",
+     "level": "warning",
+     "message": "这个主题没有 dark 这一套，这条规则用不到：:root[data-theme='probe'][data-scheme='dark'] [data-part='button']"
+    }
+   ]
+  },
+  {
+   "name": "讀不懂的樣式檔",
+   "schemes": [
+    "light",
+    "dark"
+   ],
+   "assets": [
+    "assets/bg.png"
+   ],
+   "css": ":root[data-theme='probe'] [data-part='button'] { color: red;",
+   "style": "",
+   "problems": [
+    {
+     "rule": "T-21",
+     "level": "error",
+     "message": "样式档读不懂：<css input>:1:1: Unclosed block"
+    }
+   ]
+  },
+  {
+   "name": "註解與空白",
+   "schemes": [
+    "light",
+    "dark"
+   ],
+   "assets": [
+    "assets/bg.png"
+   ],
+   "css": "/* 開頭的註解 */\n:root[data-theme='probe']   [data-part=\"button\"]  /* 中間的註解 */ {\n  /* 宣告前的註解 */\n  border-radius : 8px ;\n  color:red\n}\n:root[data-theme='probe'] [data-part='button']:not(\n    :disabled\n  ):hover { background: /* 值裡的註解 */ #fff; }",
+   "style": ":root[data-theme=\"probe\"] :is(.button):not([data-protected], [data-protected] *) {\n  border-radius: 8px;\n  color: red;\n}\n:root[data-theme=\"probe\"] :is(.button):hover:not(:disabled):not([data-protected], [data-protected] *) {\n  background: #fff;\n}",
+   "problems": []
+  }
+ ]
+}

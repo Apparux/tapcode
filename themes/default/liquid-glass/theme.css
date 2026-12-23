@@ -1,0 +1,180 @@
+/*
+ * 液态玻璃：第二層的掛勾樣式，轉自舊版的 web/src/themeGlass.css。只選 data-part、只用外觀屬性
+ * （docs/extensions/themes.md 的 T-20 到 T-25）。能用設計變數的都寫在 theme.json：整頁的漸層底與透明的
+ * 會話區、側欄、面板與選單的毛玻璃、輸入卡與彩虹圈、選取與鍵盤焦點、問候的漸層字；這裡只放變數做不到的。
+ * 深淺兩套在主題頁選（預設深色）：寫死顏色的規則開頭接上 [data-scheme]，深色是透一點白的玻璃、白色的亮邊，
+ * 浅色是白色半透明的玻璃、白色的亮邊加一圈很淡的深色細框；只用變數或兩套都適用的顏色（紫紅到紫的漸層）的規則共用。
+ * 效能：大面積的玻璃不用 backdrop-filter（底是平滑的漸層與柔光，模糊之後看起來幾乎一樣，iPhone 上
+ * 捲動卻要一直重算）；只有暫時浮起來的面板、選單（--panel-backdrop）與膠囊才用真的模糊。
+ */
+
+/* ---------- 玻璃：側欄上緣的亮邊、標籤列、右側欄 ---------- */
+:root[data-theme='liquid-glass'][data-scheme='dark'] [data-part='sidebar'] {
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.16);
+}
+:root[data-theme='liquid-glass'][data-scheme='dark'] [data-part='tabbar'] {
+  background: rgb(255 255 255 / 0.04);
+  box-shadow: inset 0 -1px 0 rgb(255 255 255 / 0.16);
+}
+/* 右側欄跟左側欄共用 --sidebar-bg（玻璃）；這裡照舊版幾乎不透明，只透出一點底下的柔光。 */
+:root[data-theme='liquid-glass'][data-scheme='dark'] [data-part='panel'] {
+  background: rgb(21 22 41 / 0.86);
+}
+/* 選中的分頁、側欄裡作用中的會話：亮一點的玻璃，上緣一道亮邊、一圈細框。 */
+:root[data-theme='liquid-glass'][data-scheme='dark'] [data-part='tab-indicator'],
+:root[data-theme='liquid-glass'][data-scheme='dark']
+  [data-part='sidebar-row'][data-state~='active'] {
+  background: rgb(255 255 255 / 0.11);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.16),
+    0 0 0 1px rgb(255 255 255 / 0.16);
+}
+/* 浅色：白色半透明的玻璃，上緣一道白色亮邊；分隔線是很淡的深墨藍。 */
+:root[data-theme='liquid-glass'][data-scheme='light'] [data-part='sidebar'] {
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.9);
+}
+:root[data-theme='liquid-glass'][data-scheme='light'] [data-part='tabbar'] {
+  background: rgb(255 255 255 / 0.3);
+  box-shadow: inset 0 -1px 0 rgb(26 26 46 / 0.08);
+}
+:root[data-theme='liquid-glass'][data-scheme='light'] [data-part='panel'] {
+  background: rgb(250 249 255 / 0.88);
+}
+/* 選中的分頁、作用中的會話：更白的玻璃，上緣亮邊、一圈很淡的深色細框、一點紫色的影子。 */
+:root[data-theme='liquid-glass'][data-scheme='light'] [data-part='tab-indicator'],
+:root[data-theme='liquid-glass'][data-scheme='light']
+  [data-part='sidebar-row'][data-state~='active'] {
+  background: rgb(255 255 255 / 0.72);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.9),
+    0 0 0 1px rgb(26 26 46 / 0.08),
+    0 2px 8px -2px rgb(76 29 149 / 0.14);
+}
+
+/* ---------- 按鈕：玻璃膠囊；主要按鈕與送出鍵是紫紅到紫的漸層，滑過亮一圈光 ---------- */
+/* 上緣的亮邊是 --button-shadow，滑過的底是 --button-hover-bg。 */
+:root[data-theme='liquid-glass'] [data-part='button'] {
+  border-radius: 20px;
+  transition:
+    background-color 300ms var(--ease),
+    box-shadow 300ms var(--ease),
+    transform 300ms var(--ease);
+}
+/* 紅底的危險按鈕照核心的紅色，不畫成玻璃：不能把危險的動作畫得像安全的。 */
+:root[data-theme='liquid-glass'][data-scheme='dark']
+  [data-part='button']:not([data-variant='primary'], [data-variant='danger-fill']) {
+  border-color: rgb(255 255 255 / 0.16);
+  background: rgb(255 255 255 / 0.07);
+}
+/* 玻璃的底蓋過了核心滑過的樣子，這裡把 --button-hover-bg 接回來（要排在玻璃那條後面）。 */
+:root[data-theme='liquid-glass'][data-scheme='dark']
+  [data-part='button']:not(
+    :disabled,
+    [data-variant='primary'],
+    [data-variant='danger-fill']
+  ):hover {
+  background: var(--button-hover-bg);
+}
+/* 浅色：白色的玻璃、很淡的深色細框；安靜的危險按鈕（紅色虛線框）也照核心，不蓋成玻璃。 */
+:root[data-theme='liquid-glass'][data-scheme='light']
+  [data-part='button']:not(
+    [data-variant='primary'],
+    [data-variant='danger'],
+    [data-variant='danger-fill']
+  ) {
+  border-color: rgb(26 26 46 / 0.12);
+  background: rgb(255 255 255 / 0.55);
+}
+:root[data-theme='liquid-glass'][data-scheme='light']
+  [data-part='button']:not(
+    :disabled,
+    [data-variant='primary'],
+    [data-variant='danger'],
+    [data-variant='danger-fill']
+  ):hover {
+  background: var(--button-hover-bg);
+}
+:root[data-theme='liquid-glass'] [data-part='button'][data-variant='primary'],
+:root[data-theme='liquid-glass'] [data-part='send-button']:not(:disabled) {
+  border-color: transparent;
+  background: linear-gradient(135deg, #c026d3, #7c3aed);
+  color: #ffffff;
+}
+:root[data-theme='liquid-glass'] [data-part='button'][data-variant='primary']:not(:disabled):hover,
+:root[data-theme='liquid-glass'] [data-part='send-button']:not(:disabled):hover {
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.16),
+    0 0 20px rgb(168 85 247 / 0.35);
+}
+:root[data-theme='liquid-glass'] [data-part='button']:not(:disabled):active,
+:root[data-theme='liquid-glass'] [data-part='send-button']:not(:disabled):active {
+  transform: scale(0.98);
+}
+/* 工作中的送出鍵是中斷：照核心是紅色（停下來的意思不變），漸層換成玫紅到紅。 */
+:root[data-theme='liquid-glass'] [data-part='send-button'][data-state~='working']:not(:disabled) {
+  background: linear-gradient(135deg, #e11d48, #b91c1c);
+}
+:root[data-theme='liquid-glass']
+  [data-part='send-button'][data-state~='working']:not(:disabled):hover {
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.16),
+    0 0 20px rgb(225 29 72 / 0.35);
+}
+/* 設定裡打開的開關跟主要按鈕一樣是漸層。 */
+:root[data-theme='liquid-glass'] [data-part='switch'][data-state~='checked'] {
+  background: linear-gradient(135deg, #c026d3, #7c3aed);
+}
+
+/* ---------- 輸入卡：24px 圓角；聚焦時只亮彩虹圈（--composer-ring），不加核心的淡紫外框與光暈 ---------- */
+:root[data-theme='liquid-glass'] [data-part='composer'] {
+  border-radius: 24px;
+}
+:root[data-theme='liquid-glass'] [data-part='composer'][data-state~='focused'] {
+  border-color: var(--composer-border);
+  box-shadow: var(--composer-shadow);
+}
+
+/* ---------- 對話：大圓角；「工作中」膠囊與回到最新是浮著的毛玻璃 ---------- */
+:root[data-theme='liquid-glass'] [data-part='bubble-user'] {
+  border-radius: 20px;
+}
+:root[data-theme='liquid-glass'] [data-part='markdown'] code {
+  border-radius: 6px;
+}
+:root[data-theme='liquid-glass'] [data-part='code-block'] {
+  border-radius: 16px;
+}
+:root[data-theme='liquid-glass'] [data-part='live-capsule'],
+:root[data-theme='liquid-glass'] [data-part='jump-button'] {
+  -webkit-backdrop-filter: blur(16px) saturate(1.6);
+  backdrop-filter: blur(16px) saturate(1.6);
+}
+:root[data-theme='liquid-glass'][data-scheme='dark'] [data-part='live-capsule'],
+:root[data-theme='liquid-glass'][data-scheme='dark'] [data-part='jump-button'] {
+  background: rgb(30 31 58 / 0.8);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.16),
+    0 0 0 1px rgb(255 255 255 / 0.16),
+    0 8px 24px -8px rgb(0 0 0 / 0.6);
+}
+:root[data-theme='liquid-glass'][data-scheme='light'] [data-part='live-capsule'],
+:root[data-theme='liquid-glass'][data-scheme='light'] [data-part='jump-button'] {
+  background: rgb(255 255 255 / 0.72);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.9),
+    0 0 0 1px rgb(26 26 46 / 0.08),
+    0 8px 24px -8px rgb(76 29 149 / 0.28);
+}
+
+/* ---------- 新会话頁：問候的漸層字與字級在 theme.json，這裡加粗 ---------- */
+:root[data-theme='liquid-glass'] [data-part='greeting'] {
+  font-weight: 700;
+}
+
+/* 系統要求減少動態效果：按下時不縮。 */
+@media (prefers-reduced-motion: reduce) {
+  :root[data-theme='liquid-glass'] [data-part='button']:not(:disabled):active,
+  :root[data-theme='liquid-glass'] [data-part='send-button']:not(:disabled):active {
+    transform: scale(1);
+  }
+}

@@ -1,0 +1,4 @@
+/* 「图表与公式」的公式大小：KaTeX 預設的字比正文小一點。 */
+.md-math .katex {
+  font-size: 1.08em;
+}

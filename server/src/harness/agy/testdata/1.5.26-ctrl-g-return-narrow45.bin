@@ -1,0 +1,103 @@
+[?2026$p[?2027$p]7501;?]11;?[>4m[?1049h[?25l[?5W[?2004h[>4;2m[>5u[?u[H[2J[33;1mAccessing workspace:[m
+
+[1m/work/demo[m
+
+Do you trust the contents of this project?
+
+[38;5;69mAntigravity CLI[m requires permission to read,
+edit, and execute files here.
+
+[94m> Yes, I trust this folder[m
+  [90mNo, exit[m
+
+  [94;1m↑/↓[90;22m Navigate · [94;1menter[90;22m Confirm[m
+[5D[2mGemini 3.1 Pro · low[m[>4m[<1u[?1049l[>4;2m[>5u[?u[0 q
+[J
+[6C[38;5;179m▄[38;5;208;48;5;208m▀[38;5;203;48;5;209m▀[49m▄[m
+[5D[38;5;149;48;5;113m▀[38;5;143;48;5;107m▀[38;5;173;48;5;173m▀[38;5;209;48;5;209m▀[38;5;203;48;5;167m▀▀[m
+[7D[38;5;107;48;5;113m▀[38;5;71;48;5;72m▀[38;5;72;48;5;68m▀[38;5;67;49m▀[38;5;103m▀[38;5;98;48;5;68m▀[38;5;97;48;5;62m▀[38;5;132;48;5;97m▀[m
+[9D[38;5;78m▄[48;5;74m▀[38;5;73m▀[m    [38;5;68;48;5;69m▀▀[49m▄[m
+  [38;5;75m▄[38;5;79;48;5;75m▀[38;5;75;49m▀[m      [38;5;69m▀[48;5;69m▀[49m▄[m
+
+  [94;1mAntigravity CLI 1.5.26[m
+  [90mGemini API key[m
+  [90mGemini 3.1 Pro (Low)[m
+  [90m/work/demo[m
+
+[90m─────────────────────────────────────────────[m
+[94m>[m
+[90m─────────────────────────────────────────────[m
+[90m? for shortcuts[m          [2mGemini 3.1 Pro · low[m[2A[2C[?25h[?25ls[?25h[?25lhow command narrow
+
+	[1K [2mG[m[2A[5D[?25h[?25lM[21C[K
+[34;1m> show command narrow45[m
+⣷  [94mGen[90merating...[m[K
+[90m─────────────────────────────────────────────[m
+[94m>[m
+[90m─────────────────────────────────────────────[m
+[90mesc to cancel[m            [2mGemini 3.1 Pro · low[m[2A[2C[?25h[?25l[2A[4C[94me[90mr[m
+
+[6D[?25h[?25l[0 q[16A[90m─────────────────────────────────────────────[m
+[K
+[37;1mRequesting permission for:[m
+[37m   rm -f -- ./never-created && echo[?7l[m
+[K[37m片段-00 片段-01 片段-02 片段-03 片段-04[?7h[40G[?7l[m
+[K[37m片段-05 片段-06 片段-07 片段-08 片段-09[?7h[40G[?7l[m
+[K[37m片段-10 片段-11 片段-12 片段-13 片段-14[?7h[40G[?7l[m
+[K[37m片段-15 片段-16 片段-17 片段-18 片段-19[?7h[40G[?7l[m
+[K[37m片段-20 片段-21 片段-22 片段-...[?7h[33G[m
+[K
+[1mRun this command?[m[K
+[94m> 1. Yes, run command[K[m
+  2. Yes, and always allow in this[K
+conversation for commands that start with
+'rm -f -- ./never-created'
+  3. Yes, and always allow for commands that[K
+start with 'rm -f -- ./never-created'
+(Persist to settings.json)[K
+  4. No, cancel[K
+
+  [94;1m↑/↓[90;22m Navigate · [94;1mtab[90;22m Amend · [94;1mctrl+g[90;22m edit/expa[m
+[90mesc to cancel[m            [2mGemini 3.1 Pro · low[m[>4m[<1u[?1049h[?25l[>4;2m[>5u[?u[H[2J[33;1mExpanded Tool Permission Editor[m
+[90m─────────────────────────────────────────────[m
+
+  [1mFull Command:[m
+[37m    rm -f -- ./never-created && echo[?7l[m
+[K[37m    片段-00 片段-01 片段-02 片段-03 片段-04[?7h[6;44H[?7l[m
+[K[37m    片段-05 片段-06 片段-07 片段-08 片段-09[?7h[7;44H[?7l[m
+[K[37m    片段-10 片段-11 片段-12 片段-13 片段-14[?7h[8;44H[?7l[m
+[K[37m    片段-15 片段-16 片段-17 片段-18 片段-19[?7h[9;44H[m
+[34;3m  (1–5 of 9 lines)[m
+
+[90m─────────────────────────────────────────────[m
+  [1mRequested Permission (Editable):[34;22;3m [↓ 4][m
+  [94m>[m [7mr[mm -f -- ./never-created && echo[?7l
+[K    片段-00 片段-01 片段-02 片段-03[?7h[15;36H[?7l
+[K    片段-04 片段-05 片段-06 片段-07[?7h[16;36H[?7l
+[K    片段-08 片段-09 片段-10 片段-11[?7h[17;36H[?7l
+[K    片段-12 片段-13 片段-14 片段-15[?7h[18;36H[?7l
+[K    片段-16 片段-17 片段-18 片段-19[?7h[19;36H
+
+  [94;1menter[90;22m confirm · [94;1mesc[90;22m back · [94;1mpgup/pgdown[90;22m scro[m
+[90mesc to cancel[m            [2mGemini 3.1 Pro · lo[?7lw[?7h[m[>4m[<1u[?1049l[?25l[>4;2m[>5u[?u[21A[J[90m─────────────────────────────────────────────[m
+
+[37;1mRequesting permission for:[m
+[37m   rm -f -- ./never-created && echo[?7l[m
+[K[37m片段-00 片段-01 片段-02 片段-03 片段-04[?7h[40G[?7l[m
+[K[37m片段-05 片段-06 片段-07 片段-08 片段-09[?7h[40G[?7l[m
+[K[37m片段-10 片段-11 片段-12 片段-13 片段-14[?7h[40G[?7l[m
+[K[37m片段-15 片段-16 片段-17 片段-18 片段-19[?7h[40G[?7l[m
+[K[37m片段-20 片段-21 片段-22 片段-...[?7h[33G[m
+
+[1mRun this command?[m
+[94m> 1. Yes, run command[K[m
+  2. Yes, and always allow in this
+conversation for commands that start with
+'rm -f -- ./never-created'
+  3. Yes, and always allow for commands that
+start with 'rm -f -- ./never-created'
+(Persist to settings.json)
+  4. No, cancel
+
+  [94;1m↑/↓[90;22m Navigate · [94;1mtab[90;22m Amend · [94;1mctrl+g[90;22m edit/expa[m
+[90mesc to cancel[m            [2mGemini 3.1 Pro · low[m

@@ -1,0 +1,1189 @@
+{
+  "schema": 1,
+  "teamId": "team-flow-proto",
+  "revision": 1797477406792032,
+  "lastSeq": 42,
+  "asOf": 1797477446901,
+  "digest": "sha256:24ac9e22a6465bb2c4479cab6c1dbee0bf6e3fbebb6564c8826ed1a82a06beef",
+  "complete": true,
+  "gaps": [
+    {
+      "code": "legacyTasksWithoutRequirement",
+      "count": 1,
+      "nodes": [
+        "task:T12"
+      ]
+    },
+    {
+      "code": "stageNotRecorded",
+      "count": 9,
+      "nodes": [
+        "task:T12",
+        "task:T40",
+        "task:T49",
+        "task:T45",
+        "task:T46",
+        "task:T41",
+        "task:T44",
+        "task:T47",
+        "task:T48"
+      ]
+    }
+  ],
+  "capabilities": {
+    "requirements": true,
+    "batches": true,
+    "executionEvidence": true,
+    "reviewVerdicts": true,
+    "reworkChain": true,
+    "retryAttempts": true,
+    "stages": "derived",
+    "verifyMatch": "integratingWindow",
+    "explicitDependencies": false,
+    "sharedWaits": false,
+    "deliveryRecords": false,
+    "decisions": "locate"
+  },
+  "access": {
+    "scope": "team",
+    "hiddenCount": 0
+  },
+  "summary": {
+    "openRequirements": 4,
+    "executingMembers": 3,
+    "queuedMembers": 1,
+    "userPending": {
+      "items": 1,
+      "targets": 0,
+      "unknownTargets": 1
+    },
+    "failures": 1,
+    "attentionRequirements": 1,
+    "unownedTasks": 1
+  },
+  "members": [
+    {
+      "memberId": "ebfb2866-7128-4452-a5b3-e588c2bc9573",
+      "name": "统筹",
+      "agent": "claude",
+      "role": "leader",
+      "state": "waiting_approval",
+      "liveState": "waiting_approval",
+      "cli": "waiting",
+      "executing": [],
+      "queued": [],
+      "assigned": []
+    },
+    {
+      "memberId": "cd8a5e87-c9f4-4523-b561-662ef1fa879e",
+      "name": "小林",
+      "agent": "codex",
+      "role": "member",
+      "state": "executing",
+      "liveState": "running",
+      "cli": "busy",
+      "executing": [
+        "task:T41"
+      ],
+      "queued": [],
+      "assigned": []
+    },
+    {
+      "memberId": "9534edd5-33ed-4ff1-b714-5609195b82c0",
+      "name": "阿泽",
+      "agent": "claude",
+      "role": "member",
+      "state": "executing",
+      "liveState": "running",
+      "cli": "busy",
+      "executing": [
+        "task:T44"
+      ],
+      "queued": [],
+      "assigned": []
+    },
+    {
+      "memberId": "882fed90-42ea-422f-a84e-9ee9fc77f58b",
+      "name": "小禾",
+      "agent": "agy",
+      "role": "member",
+      "state": "executing",
+      "liveState": "running",
+      "cli": "busy",
+      "executing": [
+        "task:T47"
+      ],
+      "queued": [],
+      "assigned": []
+    },
+    {
+      "memberId": "pending:ning",
+      "name": "阿宁",
+      "agent": "claude",
+      "role": "member",
+      "state": "standby",
+      "liveState": "standby",
+      "cli": "stopped",
+      "executing": [],
+      "queued": [
+        "task:T48"
+      ],
+      "assigned": []
+    },
+    {
+      "memberId": "pending:qiao",
+      "name": "小乔",
+      "agent": "codex",
+      "role": "member",
+      "state": "standby",
+      "liveState": "standby",
+      "cli": "stopped",
+      "executing": [],
+      "queued": [],
+      "assigned": [
+        "task:T12"
+      ]
+    }
+  ],
+  "requirements": [
+    {
+      "id": "R4",
+      "title": "团队面板优化",
+      "status": "open",
+      "attention": "failed",
+      "rank": [
+        1,
+        4,
+        "R4"
+      ],
+      "createdAt": 1797383806707,
+      "updatedAt": 1797477166707,
+      "finishedAt": null,
+      "stages": {
+        "plan": {
+          "state": "notRecorded",
+          "nodes": []
+        },
+        "develop": {
+          "state": "notRecorded",
+          "nodes": []
+        },
+        "review": {
+          "state": "done",
+          "nodes": [
+            "review:rv-49"
+          ],
+          "passed": 1,
+          "rework": 0,
+          "notReviewed": 0
+        },
+        "verify": {
+          "state": "failed",
+          "nodes": [
+            "verify:B6:vj-42"
+          ],
+          "failed": 1
+        },
+        "deliver": {
+          "state": "notStarted",
+          "nodes": []
+        },
+        "other": {
+          "state": "done",
+          "nodes": [
+            "task:T49"
+          ]
+        }
+      },
+      "batches": [
+        {
+          "id": "B6",
+          "title": "面板布局",
+          "status": "integrating",
+          "current": true,
+          "home": true,
+          "startedAt": 1797459406707,
+          "integratingAt": 1797476686707,
+          "endedAt": null,
+          "mergedCommit": null,
+          "verify": {
+            "state": "failed",
+            "match": "integratingWindow",
+            "snapshot": "tree-proto-b6",
+            "passed": 0,
+            "total": 1,
+            "active": 0,
+            "failed": 1,
+            "interrupted": 0,
+            "nodes": [
+              "verify:B6:vj-42"
+            ]
+          }
+        }
+      ],
+      "branches": [
+        {
+          "root": "task:T49",
+          "tip": "task:T49",
+          "path": [
+            "task:T49",
+            "review:rv-49"
+          ],
+          "state": "passed",
+          "round": 1
+        }
+      ],
+      "rework": {
+        "rounds": 1,
+        "reworks": 0,
+        "reworkTasks": 0,
+        "retries": 0,
+        "unknownChains": 0
+      },
+      "counts": {
+        "tasks": 1,
+        "open": 0,
+        "done": 1,
+        "cancelled": 0,
+        "reworks": 0,
+        "reworkTasks": 0
+      },
+      "nodes": [
+        {
+          "id": "task:T49",
+          "kind": "task",
+          "taskId": "t-49",
+          "taskCode": "T49",
+          "title": "面板布局与窄屏适配",
+          "requirementId": "R4",
+          "batchId": "B6",
+          "batchRequirementId": null,
+          "stage": "other",
+          "stageName": null,
+          "stageSource": "notRecorded",
+          "state": "done",
+          "stateReason": null,
+          "status": "done",
+          "waitReason": null,
+          "owner": {
+            "memberId": "pending:qiao",
+            "name": "小乔",
+            "agent": "codex"
+          },
+          "createdAt": 1797459406707,
+          "startedAt": 1797459407707,
+          "endedAt": 1797475606707,
+          "round": 1,
+          "roundAtLeast": null,
+          "reworkOf": null,
+          "reworkOfCode": null,
+          "reworkSource": "none",
+          "retries": 0,
+          "attempts": 0,
+          "review": {
+            "verdict": "pass",
+            "reviewId": "rv-49",
+            "reviewer": "ebfb2866-7128-4452-a5b3-e588c2bc9573",
+            "at": 1797476206707
+          },
+          "evidence": [],
+          "waitIds": [],
+          "lastEventSeq": 18,
+          "lastEventAt": 1797475606707
+        },
+        {
+          "id": "review:rv-49",
+          "kind": "review",
+          "reviewId": "rv-49",
+          "of": "task:T49",
+          "requirementId": "R4",
+          "batchId": "B6",
+          "stage": "review",
+          "stageSource": "derived",
+          "state": "done",
+          "verdict": "pass",
+          "reviewer": "ebfb2866-7128-4452-a5b3-e588c2bc9573",
+          "at": 1797476206707,
+          "counts": {
+            "must": 0,
+            "should": 0,
+            "optional": 0
+          }
+        },
+        {
+          "id": "verify:B6:vj-42",
+          "kind": "verify",
+          "jobId": "vj-42",
+          "name": "Flutter 相关测试",
+          "requirementId": "R4",
+          "batchId": "B6",
+          "stage": "verify",
+          "stageName": "Flutter 相关测试",
+          "stageSource": "derived",
+          "match": "integratingWindow",
+          "state": "failed",
+          "status": "failed",
+          "commit": "a1b2c3d4e5f6",
+          "snapshot": "tree-proto-b6",
+          "failedTests": [
+            "窄屏标题溢出",
+            "列表滚动定位"
+          ],
+          "queuedAt": 1797477046707,
+          "endedAt": 1797477166707
+        }
+      ],
+      "waitIds": [],
+      "lastEventSeq": 18,
+      "lastEventAt": 1797475606707
+    },
+    {
+      "id": "R1",
+      "title": "Windows 端支持",
+      "status": "open",
+      "attention": "running",
+      "rank": [
+        3,
+        1,
+        "R1"
+      ],
+      "createdAt": 1797304606707,
+      "updatedAt": 1797477106707,
+      "finishedAt": null,
+      "stages": {
+        "plan": {
+          "state": "notRecorded",
+          "nodes": []
+        },
+        "develop": {
+          "state": "notRecorded",
+          "nodes": []
+        },
+        "review": {
+          "state": "partial",
+          "nodes": [
+            "review:rv-40"
+          ],
+          "passed": 1,
+          "rework": 0,
+          "notReviewed": 1
+        },
+        "verify": {
+          "state": "notStarted",
+          "nodes": [],
+          "failed": 0
+        },
+        "deliver": {
+          "state": "notStarted",
+          "nodes": []
+        },
+        "other": {
+          "state": "running",
+          "nodes": [
+            "task:T40",
+            "task:T41"
+          ]
+        }
+      },
+      "batches": [
+        {
+          "id": "B7",
+          "title": "Windows 内核与客户端",
+          "status": "running",
+          "current": true,
+          "home": true,
+          "startedAt": 1797448606707,
+          "integratingAt": null,
+          "endedAt": null,
+          "mergedCommit": null,
+          "verify": {
+            "state": "notStarted",
+            "match": "integratingWindow",
+            "snapshot": null,
+            "passed": 0,
+            "total": 0,
+            "active": 0,
+            "failed": 0,
+            "interrupted": 0,
+            "nodes": []
+          }
+        }
+      ],
+      "branches": [
+        {
+          "root": "task:T40",
+          "tip": "task:T40",
+          "path": [
+            "task:T40",
+            "review:rv-40"
+          ],
+          "state": "passed",
+          "round": 1
+        },
+        {
+          "root": "task:T41",
+          "tip": "task:T41",
+          "path": [
+            "task:T41"
+          ],
+          "state": "notReviewed",
+          "round": 1
+        }
+      ],
+      "rework": {
+        "rounds": 1,
+        "reworks": 0,
+        "reworkTasks": 0,
+        "retries": 0,
+        "unknownChains": 0
+      },
+      "counts": {
+        "tasks": 2,
+        "open": 1,
+        "done": 1,
+        "cancelled": 0,
+        "reworks": 0,
+        "reworkTasks": 0
+      },
+      "nodes": [
+        {
+          "id": "task:T40",
+          "kind": "task",
+          "taskId": "t-40",
+          "taskCode": "T40",
+          "title": "客户端界面适配",
+          "requirementId": "R1",
+          "batchId": "B7",
+          "batchRequirementId": null,
+          "stage": "other",
+          "stageName": null,
+          "stageSource": "notRecorded",
+          "state": "done",
+          "stateReason": null,
+          "status": "done",
+          "waitReason": null,
+          "owner": {
+            "memberId": "pending:qiao",
+            "name": "小乔",
+            "agent": "codex"
+          },
+          "createdAt": 1797452206707,
+          "startedAt": 1797452207707,
+          "endedAt": 1797470206707,
+          "round": 1,
+          "roundAtLeast": null,
+          "reworkOf": null,
+          "reworkOfCode": null,
+          "reworkSource": "none",
+          "retries": 0,
+          "attempts": 0,
+          "review": {
+            "verdict": "pass",
+            "reviewId": "rv-40",
+            "reviewer": "ebfb2866-7128-4452-a5b3-e588c2bc9573",
+            "at": 1797471406707
+          },
+          "evidence": [],
+          "waitIds": [],
+          "lastEventSeq": 8,
+          "lastEventAt": 1797470206707
+        },
+        {
+          "id": "task:T41",
+          "kind": "task",
+          "taskId": "t-41",
+          "taskCode": "T41",
+          "title": "内核适配",
+          "requirementId": "R1",
+          "batchId": "B7",
+          "batchRequirementId": null,
+          "stage": "other",
+          "stageName": null,
+          "stageSource": "notRecorded",
+          "state": "running",
+          "stateReason": null,
+          "status": "running",
+          "waitReason": null,
+          "owner": {
+            "memberId": "cd8a5e87-c9f4-4523-b561-662ef1fa879e",
+            "name": "小林",
+            "agent": "codex"
+          },
+          "createdAt": 1797472006707,
+          "startedAt": 1797472066707,
+          "endedAt": null,
+          "round": 1,
+          "roundAtLeast": null,
+          "reworkOf": null,
+          "reworkOfCode": null,
+          "reworkSource": "none",
+          "retries": 0,
+          "attempts": 1,
+          "review": null,
+          "evidence": [
+            {
+              "kind": "attempt",
+              "id": "att-41-1",
+              "attemptKind": "assign",
+              "writtenAt": 1797472066907,
+              "confirmedAt": 1797472068207,
+              "turnOpen": false
+            },
+            {
+              "kind": "cli",
+              "cli": "busy",
+              "turnTask": true
+            }
+          ],
+          "waitIds": [],
+          "lastEventSeq": 29,
+          "lastEventAt": 1797477416808
+        },
+        {
+          "id": "review:rv-40",
+          "kind": "review",
+          "reviewId": "rv-40",
+          "of": "task:T40",
+          "requirementId": "R1",
+          "batchId": "B7",
+          "stage": "review",
+          "stageSource": "derived",
+          "state": "done",
+          "verdict": "pass",
+          "reviewer": "ebfb2866-7128-4452-a5b3-e588c2bc9573",
+          "at": 1797471406707,
+          "counts": {
+            "must": 0,
+            "should": 0,
+            "optional": 1
+          }
+        }
+      ],
+      "waitIds": [],
+      "lastEventSeq": 29,
+      "lastEventAt": 1797477416808
+    },
+    {
+      "id": "R2",
+      "title": "私有版发布",
+      "status": "open",
+      "attention": "running",
+      "rank": [
+        3,
+        2,
+        "R2"
+      ],
+      "createdAt": 1797308206707,
+      "updatedAt": 1797476926707,
+      "finishedAt": null,
+      "stages": {
+        "plan": {
+          "state": "notRecorded",
+          "nodes": []
+        },
+        "develop": {
+          "state": "notRecorded",
+          "nodes": []
+        },
+        "review": {
+          "state": "notRecorded",
+          "nodes": [],
+          "passed": 0,
+          "rework": 0,
+          "notReviewed": 1
+        },
+        "verify": {
+          "state": "notStarted",
+          "nodes": [],
+          "failed": 0
+        },
+        "deliver": {
+          "state": "notStarted",
+          "nodes": []
+        },
+        "other": {
+          "state": "running",
+          "nodes": [
+            "task:T44"
+          ]
+        }
+      },
+      "batches": [
+        {
+          "id": "B8",
+          "title": "私有版打包",
+          "status": "running",
+          "current": true,
+          "home": true,
+          "startedAt": 1797455806707,
+          "integratingAt": null,
+          "endedAt": null,
+          "mergedCommit": null,
+          "verify": {
+            "state": "notStarted",
+            "match": "integratingWindow",
+            "snapshot": null,
+            "passed": 0,
+            "total": 0,
+            "active": 0,
+            "failed": 0,
+            "interrupted": 0,
+            "nodes": []
+          }
+        }
+      ],
+      "branches": [
+        {
+          "root": "task:T44",
+          "tip": "task:T44",
+          "path": [
+            "task:T44"
+          ],
+          "state": "notReviewed",
+          "round": 1
+        }
+      ],
+      "rework": {
+        "rounds": 1,
+        "reworks": 0,
+        "reworkTasks": 0,
+        "retries": 0,
+        "unknownChains": 0
+      },
+      "counts": {
+        "tasks": 1,
+        "open": 1,
+        "done": 0,
+        "cancelled": 0,
+        "reworks": 0,
+        "reworkTasks": 0
+      },
+      "nodes": [
+        {
+          "id": "task:T44",
+          "kind": "task",
+          "taskId": "t-44",
+          "taskCode": "T44",
+          "title": "打包与签名脚本",
+          "requirementId": "R2",
+          "batchId": "B8",
+          "batchRequirementId": null,
+          "stage": "other",
+          "stageName": null,
+          "stageSource": "notRecorded",
+          "state": "running",
+          "stateReason": null,
+          "status": "running",
+          "waitReason": null,
+          "owner": {
+            "memberId": "9534edd5-33ed-4ff1-b714-5609195b82c0",
+            "name": "阿泽",
+            "agent": "claude"
+          },
+          "createdAt": 1797472606707,
+          "startedAt": 1797472666707,
+          "endedAt": null,
+          "round": 1,
+          "roundAtLeast": null,
+          "reworkOf": null,
+          "reworkOfCode": null,
+          "reworkSource": "none",
+          "retries": 0,
+          "attempts": 1,
+          "review": null,
+          "evidence": [
+            {
+              "kind": "attempt",
+              "id": "att-44-1",
+              "attemptKind": "assign",
+              "writtenAt": 1797472666907,
+              "confirmedAt": 1797472667907,
+              "turnOpen": false
+            },
+            {
+              "kind": "cli",
+              "cli": "busy",
+              "turnTask": true
+            }
+          ],
+          "waitIds": [],
+          "lastEventSeq": 35,
+          "lastEventAt": 1797477426812
+        }
+      ],
+      "waitIds": [],
+      "lastEventSeq": 35,
+      "lastEventAt": 1797477426812
+    },
+    {
+      "id": "R3",
+      "title": "会话断线恢复",
+      "status": "open",
+      "attention": "running",
+      "rank": [
+        3,
+        3,
+        "R3"
+      ],
+      "createdAt": 1797391006707,
+      "updatedAt": 1797477226707,
+      "finishedAt": null,
+      "stages": {
+        "plan": {
+          "state": "notRecorded",
+          "nodes": []
+        },
+        "develop": {
+          "state": "notRecorded",
+          "nodes": []
+        },
+        "review": {
+          "state": "pending",
+          "nodes": [
+            "review:rv-46"
+          ],
+          "passed": 0,
+          "rework": 0,
+          "notReviewed": 3
+        },
+        "verify": {
+          "state": "notStarted",
+          "nodes": [],
+          "failed": 0
+        },
+        "deliver": {
+          "state": "notStarted",
+          "nodes": []
+        },
+        "other": {
+          "state": "running",
+          "nodes": [
+            "task:T45",
+            "task:T46",
+            "task:T47",
+            "task:T48"
+          ]
+        }
+      },
+      "batches": [
+        {
+          "id": "B9",
+          "title": "断线恢复",
+          "status": "running",
+          "current": true,
+          "home": true,
+          "startedAt": 1797463006707,
+          "integratingAt": null,
+          "endedAt": null,
+          "mergedCommit": null,
+          "verify": {
+            "state": "notStarted",
+            "match": "integratingWindow",
+            "snapshot": null,
+            "passed": 0,
+            "total": 0,
+            "active": 0,
+            "failed": 0,
+            "interrupted": 0,
+            "nodes": []
+          }
+        }
+      ],
+      "branches": [
+        {
+          "root": "task:T45",
+          "tip": "task:T45",
+          "path": [
+            "task:T45"
+          ],
+          "state": "notReviewed",
+          "round": 1
+        },
+        {
+          "root": "task:T46",
+          "tip": "task:T47",
+          "path": [
+            "task:T46",
+            "review:rv-46",
+            "task:T47"
+          ],
+          "state": "notReviewed",
+          "round": 2
+        },
+        {
+          "root": "task:T48",
+          "tip": "task:T48",
+          "path": [
+            "task:T48"
+          ],
+          "state": "notReviewed",
+          "round": 1
+        }
+      ],
+      "rework": {
+        "rounds": 2,
+        "reworks": 1,
+        "reworkTasks": 1,
+        "retries": 1,
+        "unknownChains": 0
+      },
+      "counts": {
+        "tasks": 4,
+        "open": 2,
+        "done": 2,
+        "cancelled": 0,
+        "reworks": 1,
+        "reworkTasks": 1
+      },
+      "nodes": [
+        {
+          "id": "task:T45",
+          "kind": "task",
+          "taskId": "t-45",
+          "taskCode": "T45",
+          "title": "断线场景复现",
+          "requirementId": "R3",
+          "batchId": "B9",
+          "batchRequirementId": null,
+          "stage": "other",
+          "stageName": null,
+          "stageSource": "notRecorded",
+          "state": "done",
+          "stateReason": null,
+          "status": "done",
+          "waitReason": null,
+          "owner": {
+            "memberId": "882fed90-42ea-422f-a84e-9ee9fc77f58b",
+            "name": "小禾",
+            "agent": "agy"
+          },
+          "createdAt": 1797463006707,
+          "startedAt": 1797463007707,
+          "endedAt": 1797466606707,
+          "round": 1,
+          "roundAtLeast": null,
+          "reworkOf": null,
+          "reworkOfCode": null,
+          "reworkSource": "none",
+          "retries": 0,
+          "attempts": 0,
+          "review": null,
+          "evidence": [],
+          "waitIds": [],
+          "lastEventSeq": 11,
+          "lastEventAt": 1797466606707
+        },
+        {
+          "id": "task:T46",
+          "kind": "task",
+          "taskId": "t-46",
+          "taskCode": "T46",
+          "title": "首轮开发：重连状态同步",
+          "requirementId": "R3",
+          "batchId": "B9",
+          "batchRequirementId": null,
+          "stage": "other",
+          "stageName": null,
+          "stageSource": "notRecorded",
+          "state": "done",
+          "stateReason": null,
+          "status": "done",
+          "waitReason": null,
+          "owner": {
+            "memberId": "882fed90-42ea-422f-a84e-9ee9fc77f58b",
+            "name": "小禾",
+            "agent": "agy"
+          },
+          "createdAt": 1797466606707,
+          "startedAt": 1797467206707,
+          "endedAt": 1797474406707,
+          "round": 1,
+          "roundAtLeast": null,
+          "reworkOf": null,
+          "reworkOfCode": null,
+          "reworkSource": "none",
+          "retries": 1,
+          "attempts": 2,
+          "review": {
+            "verdict": "rework",
+            "reviewId": "rv-46",
+            "reviewer": "ebfb2866-7128-4452-a5b3-e588c2bc9573",
+            "at": 1797474706707
+          },
+          "evidence": [],
+          "waitIds": [],
+          "lastEventSeq": 15,
+          "lastEventAt": 1797474406707
+        },
+        {
+          "id": "task:T47",
+          "kind": "task",
+          "taskId": "t-47",
+          "taskCode": "T47",
+          "title": "第 2 轮修复：乱序事件丢弃",
+          "requirementId": "R3",
+          "batchId": "B9",
+          "batchRequirementId": null,
+          "stage": "other",
+          "stageName": null,
+          "stageSource": "notRecorded",
+          "state": "running",
+          "stateReason": null,
+          "status": "running",
+          "waitReason": null,
+          "owner": {
+            "memberId": "882fed90-42ea-422f-a84e-9ee9fc77f58b",
+            "name": "小禾",
+            "agent": "agy"
+          },
+          "createdAt": 1797475006707,
+          "startedAt": 1797475066707,
+          "endedAt": null,
+          "round": 2,
+          "roundAtLeast": null,
+          "reworkOf": "task:T46",
+          "reworkOfCode": "T46",
+          "reworkSource": "recorded",
+          "retries": 0,
+          "attempts": 1,
+          "review": null,
+          "evidence": [
+            {
+              "kind": "attempt",
+              "id": "att-47-1",
+              "attemptKind": "assign",
+              "writtenAt": 1797475066907,
+              "confirmedAt": 1797475067807,
+              "turnOpen": false
+            },
+            {
+              "kind": "cli",
+              "cli": "busy",
+              "turnTask": true
+            }
+          ],
+          "waitIds": [],
+          "lastEventSeq": 40,
+          "lastEventAt": 1797477436805
+        },
+        {
+          "id": "task:T48",
+          "kind": "task",
+          "taskId": "t-48",
+          "taskCode": "T48",
+          "title": "复审：断线恢复与乱序回归",
+          "requirementId": "R3",
+          "batchId": "B9",
+          "batchRequirementId": null,
+          "stage": "other",
+          "stageName": null,
+          "stageSource": "notRecorded",
+          "state": "queued",
+          "stateReason": "memberQueue",
+          "status": "pending",
+          "waitReason": null,
+          "owner": {
+            "memberId": "pending:ning",
+            "name": "阿宁",
+            "agent": "claude"
+          },
+          "createdAt": 1797476206707,
+          "startedAt": 1797476206707,
+          "endedAt": null,
+          "round": 1,
+          "roundAtLeast": null,
+          "reworkOf": null,
+          "reworkOfCode": null,
+          "reworkSource": "none",
+          "retries": 0,
+          "attempts": 1,
+          "review": null,
+          "evidence": [],
+          "waitIds": [],
+          "lastEventSeq": 17,
+          "lastEventAt": 1797476206707
+        },
+        {
+          "id": "review:rv-46",
+          "kind": "review",
+          "reviewId": "rv-46",
+          "of": "task:T46",
+          "requirementId": "R3",
+          "batchId": "B9",
+          "stage": "review",
+          "stageSource": "derived",
+          "state": "done",
+          "verdict": "rework",
+          "reviewer": "ebfb2866-7128-4452-a5b3-e588c2bc9573",
+          "at": 1797474706707,
+          "counts": {
+            "must": 1,
+            "should": 1,
+            "optional": 0
+          }
+        }
+      ],
+      "waitIds": [],
+      "lastEventSeq": 40,
+      "lastEventAt": 1797477436805
+    }
+  ],
+  "ended": {
+    "count": 1,
+    "limit": 20,
+    "requirements": [
+      {
+        "id": "R5",
+        "title": "主题切换",
+        "status": "cancelled",
+        "attention": "ended",
+        "rank": [
+          7,
+          5,
+          "R5"
+        ],
+        "finishedAt": 1797391006707,
+        "counts": {
+          "tasks": 3,
+          "open": 0,
+          "done": 1,
+          "cancelled": 2,
+          "reworks": 0,
+          "reworkTasks": 0
+        },
+        "merged": []
+      }
+    ]
+  },
+  "unowned": {
+    "count": 1,
+    "nodes": [
+      {
+        "id": "task:T12",
+        "kind": "task",
+        "taskId": "t-12",
+        "taskCode": "T12",
+        "title": "旧任务：清理历史脚本日志",
+        "requirementId": null,
+        "batchId": null,
+        "batchRequirementId": null,
+        "stage": "other",
+        "stageName": null,
+        "stageSource": "notRecorded",
+        "state": "assigned",
+        "stateReason": "notConfirmed",
+        "status": "running",
+        "waitReason": null,
+        "owner": {
+          "memberId": "pending:qiao",
+          "name": "小乔",
+          "agent": "codex"
+        },
+        "createdAt": 1797225406707,
+        "startedAt": 1797225407707,
+        "endedAt": null,
+        "round": 1,
+        "roundAtLeast": null,
+        "reworkOf": null,
+        "reworkOfCode": null,
+        "reworkSource": "none",
+        "retries": 0,
+        "attempts": 1,
+        "review": null,
+        "evidence": [
+          {
+            "kind": "attempt",
+            "id": "att-12-1",
+            "attemptKind": "assign",
+            "writtenAt": 1797225407507,
+            "turnOpen": false
+          }
+        ],
+        "waitIds": [
+          "watchdog:att-12-1:disconnected"
+        ],
+        "lastEventSeq": 24,
+        "lastEventAt": 1797477406798
+      }
+    ]
+  },
+  "dependencies": [],
+  "waits": [
+    {
+      "id": "approval:75d17c79-4203-4f1e-ae95-07258221d3bf",
+      "kind": "question",
+      "watchdogKind": null,
+      "source": {
+        "sessionId": "ebfb2866-7128-4452-a5b3-e588c2bc9573",
+        "role": "leader",
+        "approvalId": "75d17c79-4203-4f1e-ae95-07258221d3bf",
+        "incidentId": null,
+        "nodeId": null,
+        "seq": 42
+      },
+      "reason": "需要支持 Windows 10 吗？",
+      "tool": "AskUserQuestion",
+      "since": 1797477446781,
+      "userPending": true,
+      "options": [
+        {
+          "label": "Windows 10 和 11",
+          "description": "同时支持两个系统版本，安装测试覆盖两者"
+        },
+        {
+          "label": "仅 Windows 11",
+          "description": "仅支持 Windows 11，减少兼容测试范围"
+        }
+      ],
+      "targets": [
+        {
+          "requirementId": null,
+          "nodeId": null,
+          "impact": "unknown"
+        }
+      ],
+      "targetsKnown": false,
+      "related": [],
+      "action": {
+        "kind": "locate",
+        "sessionId": "ebfb2866-7128-4452-a5b3-e588c2bc9573",
+        "seq": 42
+      },
+      "state": "open"
+    },
+    {
+      "id": "watchdog:att-12-1:disconnected",
+      "kind": "watchdog",
+      "watchdogKind": "disconnected",
+      "source": {
+        "sessionId": "pending:qiao",
+        "role": "member",
+        "approvalId": null,
+        "incidentId": "att-12-1:disconnected",
+        "nodeId": "task:T12",
+        "seq": 24
+      },
+      "reason": "任务 T12：连接中断，尚无法确认成员状态",
+      "tool": null,
+      "since": 1797225407507,
+      "userPending": false,
+      "options": [],
+      "targets": [
+        {
+          "requirementId": null,
+          "nodeId": "task:T12",
+          "impact": "direct"
+        }
+      ],
+      "targetsKnown": true,
+      "related": [],
+      "action": {
+        "kind": "locate",
+        "sessionId": "pending:qiao",
+        "seq": 24
+      },
+      "state": "open"
+    }
+  ],
+  "deliveries": []
+}

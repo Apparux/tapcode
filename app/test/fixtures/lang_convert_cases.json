@@ -1,0 +1,153 @@
+{
+  "_说明": "Rust（server/src/lang_convert.rs）与 Dart（app/lib/plugins/lang_convert/）共用的语言转换测试案例。draftCases 由两端使用同一份 zhtw.json 引擎逐字核对；teamCases 覆盖执行内核投递团队提示词时的结构标头、识别字、多围栏与路径/网址/JSON 遮罩。",
+  "draftCases": [
+    {
+      "name": "everyday_basic_terms",
+      "style": "everyday",
+      "input": "这个软件占用的内存太多，重启服务器后网络设置正常了。",
+      "expected": "這個軟體佔用的記憶體太多，重新啟動伺服器後網路設定正常了。"
+    },
+    {
+      "name": "formal_style_tai_and_terms",
+      "style": "formal",
+      "input": "我的这台服务器由后台开发负责维护。",
+      "expected": "我的這臺伺服器由後臺開發負責維護。"
+    },
+    {
+      "name": "everyday_style_vs_formal",
+      "style": "everyday",
+      "input": "我的这台服务器由后台开发负责维护。",
+      "expected": "我的這台伺服器由後台開發負責維護。"
+    },
+    {
+      "name": "personal_dictionary_override",
+      "style": "everyday",
+      "personal": {
+        "服务器": "主機"
+      },
+      "input": "重启服务器后检查网络和内存。",
+      "expected": "重新啟動主機後檢查網路和記憶體。"
+    },
+    {
+      "name": "taiwan_punctuation_quotes_and_fullwidth",
+      "style": "everyday",
+      "input": "把“保存设置”改成‘网络错误’,确认了吗?是的!",
+      "expected": "把「儲存設定」改成『網路錯誤』，確認了嗎？是的！"
+    },
+    {
+      "name": "inline_backticks_preserve_paths_urls_json_and_commands",
+      "style": "everyday",
+      "input": "检查 `app/lib/页面/设置.dart`、`https://example.com/文档/后端?q=测试`、`{\"name\":\"后端测试\"}` 并执行 `team verify 后端测试`。",
+      "expected": "檢查 `app/lib/页面/设置.dart`、`https://example.com/文档/后端?q=测试`、`{\"name\":\"后端测试\"}` 並執行 `team verify 后端测试`。"
+    },
+    {
+      "name": "at_file_ref_and_uploads_path",
+      "style": "everyday",
+      "input": "请参考 @app/lib/页面/设置.dart 和 .tap-code/uploads/截图-标注.png 的说明。",
+      "expected": "請參考 @app/lib/页面/设置.dart 和 .tap-code/uploads/截图-标注.png 的說明。"
+    },
+    {
+      "name": "triple_backtick_code_fence",
+      "style": "everyday",
+      "input": "运行下列脚本：\n```json\n{\"name\":\"后端测试\",\"note\":\"保存设置\"}\n```\n完成后通知我。",
+      "expected": "執行下列腳本：\n```json\n{\"name\":\"后端测试\",\"note\":\"保存设置\"}\n```\n完成後通知我。"
+    },
+    {
+      "name": "slash_command_unchanged",
+      "style": "everyday",
+      "input": "/compact 保留当前软件设置",
+      "expected": "/compact 保留当前软件设置"
+    },
+    {
+      "name": "already_traditional_unchanged_everyday",
+      "style": "everyday",
+      "input": "這個項目很重要，請把權限給我，文件放在桌面。",
+      "expected": "這個項目很重要，請把權限給我，文件放在桌面。"
+    },
+    {
+      "name": "already_traditional_unchanged_formal",
+      "style": "formal",
+      "input": "這個項目很重要，請把權限給我，文件放在桌面。",
+      "expected": "這個項目很重要，請把權限給我，文件放在桌面。"
+    },
+    {
+      "name": "mixed_simplified_and_traditional_clause",
+      "style": "everyday",
+      "input": "這個项目的代码有问题，请检查干擾。",
+      "expected": "這個專案的程式碼有問題，請檢查干擾。"
+    },
+    {
+      "name": "draft_known_limitation_unmasked_path_url_json",
+      "style": "everyday",
+      "input": "【Tap-Code 团队通知】请查看 app/lib/页面/设置.dart 与 https://example.com/文档/后端?q=测试 和 {\"name\":\"后端测试\"}。",
+      "expected": "【Tap-Code 團隊通知】請查看 app/lib/頁面/設定.dart 與 https://example.com/文件/後端？q=測試 和 {\"name\":\"後端測試\"}。"
+    },
+    {
+      "name": "guards_keep_tongguo_for_acceptance_and_review",
+      "style": "everyday",
+      "input": "验收通过时请合并，审查通过时更新记录，评审通过后发布；请仅通过评价命令提交。",
+      "expected": "驗收通過時請合併，審查通過時更新記錄，評審通過後發佈；請僅透過評價命令提交。"
+    }
+  ],
+  "teamCases": [
+    {
+      "name": "team_structural_headers_preserved",
+      "style": "everyday",
+      "memberNames": ["后端主力", "统筹"],
+      "verifyNames": ["后端测试"],
+      "input": "【Tap-Code 团队说明】你是团队「文档组」的统筹，负责拆分需求。\n【Tap-Code 团队规则】\n- 不要发起验证（team verify）：由统筹统一验证。\n【Tap-Code 角色说明已更新】\n负责软件与服务器维护。\n\n以下是用户的消息：\n请开始处理。",
+      "expected": "【Tap-Code 团队说明】你是團隊「文件組」的統籌，負責拆分需求。\n【Tap-Code 团队规则】\n- 不要發起驗證（team verify）：由統籌統一驗證。\n【Tap-Code 角色说明已更新】\n負責軟體與伺服器維護。\n\n以下是用户的消息：\n請開始處理。"
+    },
+    {
+      "name": "team_handoff_and_task_headers_preserved",
+      "style": "everyday",
+      "memberNames": ["前端开发"],
+      "verifyNames": [],
+      "input": "[团队交接包 | 团队：核心组 (t1) | 任期：term1 | 方向：去程 (outbound) | 版本：r1 | 快照 seq=10 | 分段：1/1]\n请接手 [团队任务 T01] 并同步通知「前端开发」。\n\n以下是本次的消息：",
+      "expected": "[团队交接包 | 团队：核心组 (t1) | 任期：term1 | 方向：去程 (outbound) | 版本：r1 | 快照 seq=10 | 分段：1/1]\n請接手 [团队任务 T01] 並同步通知「前端开发」。\n\n以下是本次的消息："
+    },
+    {
+      "name": "team_verify_outcome_and_names_preserved",
+      "style": "everyday",
+      "memberNames": ["后端主力"],
+      "verifyNames": ["后端测试", "Flutter 网页版"],
+      "input": "【Tap-Code 验证结果】后端测试 · 失败 · 用时 3 分钟\n1. [验证结果] Flutter 网页版 · 通过 · 用时 2 分钟\n完成后执行 team verify 后端测试 --rerun。",
+      "expected": "【Tap-Code 验证结果】后端测试 · 失敗 · 用時 3 分鐘\n1. [验证结果] Flutter 网页版 · 通過 · 用時 2 分鐘\n完成後執行 team verify 后端测试 --rerun。"
+    },
+    {
+      "name": "team_commands_and_inline_prose",
+      "style": "everyday",
+      "memberNames": ["后端主力"],
+      "verifyNames": ["后端测试"],
+      "input": "team assign --to 后端主力 --title \"保存设置\"\n验收通过时用 team report --task T01 --status done。\n没有说明时，按角色名称用 team role 写初稿，用户可在页面上修改。",
+      "expected": "team assign --to 后端主力 --title \"保存设置\"\n驗收通過時用 team report --task T01 --status done。\n沒有說明時，按角色名稱用 team role 寫初稿，使用者可在頁面上修改。"
+    },
+    {
+      "name": "team_tilde_and_four_backtick_fences",
+      "style": "everyday",
+      "memberNames": [],
+      "verifyNames": [],
+      "input": "错误日志如下：\n~~~\n断言失败：保存设置\n~~~\n以及嵌套围栏：\n````\n```\n断言失败：网络错误\n```\n````\n请继续排查服务器问题。",
+      "expected": "錯誤日誌如下：\n~~~\n断言失败：保存设置\n~~~\n以及巢狀圍欄：\n````\n```\n断言失败：网络错误\n```\n````\n請繼續排查伺服器問題。"
+    },
+    {
+      "name": "team_paths_urls_json_masked_without_hurting_chinese_slashes",
+      "style": "everyday",
+      "memberNames": [],
+      "verifyNames": ["后端测试"],
+      "input": "请检查 app/lib/页面/设置.dart、https://example.com/文档/后端?q=测试 与 {\"name\":\"后端测试\"}，并区分日常/正式写法与通过/失败状态。",
+      "expected": "請檢查 app/lib/页面/设置.dart、https://example.com/文档/后端?q=测试 與 {\"name\":\"后端测试\"}，並區分日常/正式寫法與通過/失敗狀態。"
+    },
+    {
+      "name": "team_formal_and_personal_still_mask_headers_and_members",
+      "style": "formal",
+      "personal": {
+        "服务器": "主機"
+      },
+      "memberNames": ["后台开发", "服务器组"],
+      "verifyNames": ["后端测试"],
+      "input": "【Tap-Code 团队通知】成员有新的进展：\n1. 「后台开发」与「服务器组」已检查这台服务器的后端测试。",
+      "expected": "【Tap-Code 团队通知】成員有新的進展：\n1. 「后台开发」與「服务器组」已檢查這臺主機的后端测试。"
+    }
+  ]
+}

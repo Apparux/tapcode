@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 10" width="160" height="100" shape-rendering="crispEdges">
+  <!-- 走路的另一步：沒有腳，用壓扁一下代替（頂端窄一格、底下寬一格），跟 codex.svg 輪流換。 -->
+  <rect x="4" y="0" width="8" height="2" fill="#a6a5ff"/>
+  <rect x="1" y="2" width="3" height="2" fill="#90a1ff"/>
+  <rect x="5" y="2" width="10" height="2" fill="#90a1ff"/>
+  <rect x="0" y="4" width="5" height="2" fill="#7a9dff"/>
+  <rect x="6" y="4" width="10" height="2" fill="#7a9dff"/>
+  <rect x="1" y="6" width="3" height="2" fill="#6078ff"/>
+  <rect x="5" y="6" width="2" height="2" fill="#6078ff"/>
+  <rect x="11" y="6" width="4" height="2" fill="#6078ff"/>
+  <rect x="2" y="8" width="12" height="2" fill="#4653ff"/>
+</svg>

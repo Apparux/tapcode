@@ -1,0 +1,106 @@
+// 對話裡步驟清單的幾條規則：這一輪還在不在進行、哪一組命令是最新的、命令組展開了沒有、收著時後面寫什麼。
+// 對應 web/src/Conversation.tsx 的 Conversation（`live`）、Steps（`latest` 怎麼給）與 CommandGroup（`open`、
+// `described`）；網頁端寫在元件裡，沒有 vitest 案例，測試在 test/logic/steps_test.dart。
+import 'transcript.dart';
+
+/// 這一輪還在進行（網頁端 Conversation 的 `live`）：會話在跑，CLI 在工作、先停下來等子代理（[waiting]，CLI 的狀態是
+/// background）或紀錄裡有還沒結果的工具（[open]，CLI 正在執行它），而且不是在等你回應（[pending]）。最後一輪的過程不收起、
+/// 最後一段步驟裡還沒結果的工具轉圈、最新的一組命令展開、工作中的膠囊、不補最後一輪的收尾列，都照它。
+bool chatLive({
+  required bool running,
+  required bool working,
+  required bool open,
+  required bool pending,
+  bool waiting = false,
+}) => running && (working || waiting || open) && !pending;
+
+/// 是不是最新的一組命令（網頁端 CommandGroup 的 `latest`）：[live] 是這段步驟還在進行（這一輪還在進行，見 [chatLive]，
+/// 而且這段步驟是對話的最後一項），這一組又是這段步驟的最後一列（正在跑，或剛跑完、下一步還沒來）。
+bool latestCommands({required bool live, required int index, required int count}) => live && index == count - 1;
+
+/// 命令組展開了沒有：點過的照你點的（[kept]，展開、收起都記著）；沒點過的，最新的一組展開，這一輪往下做了別的、做完了
+/// 就收起。搜尋到裡面的字時（[hit]）照樣展開。
+bool commandsOpen({required bool? kept, required bool latest, bool hit = false}) => (kept ?? latest) || hit;
+
+/// 收著的「运行了 N 条命令」後面寫的（網頁端的 `described`，用「、」接起來）：每一條 CLI 自己寫的說明，照順序，同一句
+/// 只寫一次（Codex 好幾條命令常共用一個思考標題）；沒寫說明的不算。
+List<String> describedCommands(List<ToolStep> steps) => [
+  ...{
+    for (final step in steps)
+      if (step.description case final text? when text.isNotEmpty) text,
+  },
+];
+
+/// 一組工具步驟的高密度統計摘要：用於收起的「工作了 X」與「N 个步骤」列，不用展開即可掌握讀寫改動與執行狀態。
+typedef StepSummary = ({int total, int running, int failed, int added, int removed, String actions});
+
+/// 單一步驟的執行耗時（毫秒）；還在跑或紀錄未帶起訖時間時是 null。
+int? stepDurationMs(ToolStep step) {
+  final start = step.at;
+  final end = step.result?.at;
+  if (start == null || end == null || end <= start) return null;
+  return end - start;
+}
+
+/// 彙整一組工具步驟的動作分佈、編輯增刪行數、進行中與失敗次數。
+StepSummary summarizeSteps(Iterable<ToolStep> steps, {bool live = false}) {
+  var total = 0;
+  var running = 0;
+  var failed = 0;
+  var added = 0;
+  var removed = 0;
+  var reads = 0;
+  var edits = 0;
+  var searches = 0;
+  var runs = 0;
+  var agents = 0;
+  var others = 0;
+  for (final step in steps) {
+    total++;
+    final result = step.result;
+    if (result == null) {
+      if (live) running++;
+    } else if (!result.ok) {
+      failed++;
+    } else if (editTools.contains(step.name)) {
+      added += result.added ?? 0;
+      removed += result.removed ?? 0;
+    }
+    switch (step.name) {
+      case 'Read':
+        reads++;
+      case 'Edit' || 'MultiEdit' || 'Write' || 'NotebookEdit':
+        edits++;
+      case 'Grep' || 'Glob' || 'WebSearch' || 'WebFetch':
+        searches++;
+      case 'Bash' || 'BashOutput':
+        runs++;
+      case 'Agent' || 'Task':
+        agents++;
+      default:
+        others++;
+    }
+  }
+  final parts = <String>[
+    if (edits > 0) '改 $edits',
+    if (runs > 0) '运行 $runs',
+    if (reads > 0) '读 $reads',
+    if (searches > 0) '搜 $searches',
+    if (agents > 0) '子代理 $agents',
+    if (others > 0) '其他 $others',
+  ];
+  return (
+    total: total,
+    running: running,
+    failed: failed,
+    added: added,
+    removed: removed,
+    actions: parts.take(3).join(' · '),
+  );
+}
+
+/// 彙整一段被收起的工作過程（[WorkFold] 覆蓋的所有時間軸項目）裡全部工具步驟。
+StepSummary summarizeFoldItems(Iterable<Item> items) => summarizeSteps([
+  for (final item in items)
+    if (item is StepsItem) ...item.steps.whereType<ToolStep>(),
+]);

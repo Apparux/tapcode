@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 10" width="160" height="100" shape-rendering="crispEdges">
+  <!-- 眨眼：提示符後面的游標 _ 閃一下（那一格補起來），像終端的游標。 -->
+  <rect x="3" y="0" width="10" height="2" fill="#a6a5ff"/>
+  <rect x="1" y="2" width="3" height="2" fill="#90a1ff"/>
+  <rect x="5" y="2" width="10" height="2" fill="#90a1ff"/>
+  <rect x="0" y="4" width="5" height="2" fill="#7a9dff"/>
+  <rect x="6" y="4" width="10" height="2" fill="#7a9dff"/>
+  <rect x="1" y="6" width="3" height="2" fill="#6078ff"/>
+  <rect x="5" y="6" width="10" height="2" fill="#6078ff"/>
+  <rect x="3" y="8" width="10" height="2" fill="#4653ff"/>
+</svg>
