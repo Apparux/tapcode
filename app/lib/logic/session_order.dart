@@ -12,6 +12,19 @@ import 'stable_sort.dart';
 /// 最近一次活動的時間：最後輸出的時間，沒有輸出過時是建立的時間。
 int lastActive(Session session) => session.activity?.lastOutputAt ?? session.createdAt;
 
+/// 項目分組「按活跃排序」用的時間：執行中的會話取最近一段工作的起點（你交給它一件事的時候，見 [CliState.workingSince]）。
+/// 不用 [lastActive]：工作中的 CLI 一直在輸出，多個項目同時執行時最後輸出的時間輪流超前，項目次序會不停跳動。
+/// 空閒時後端改送這一段做了多久（[CliState.workedMs]），由 `since` 往回推即同一個起點，做完時項目也不換位置。
+/// 這次執行還沒做過事、或看不出工作狀態的（例如終端）取建立時間；已結束的不再輸出，照最後輸出的時間。
+int workStartedAt(Session session) {
+  if (!session.running) return lastActive(session);
+  final cli = session.cli;
+  if (cli == null) return session.createdAt;
+  if (cli.state != 'idle') return cli.workingSince ?? session.createdAt;
+  final worked = cli.workedMs;
+  return worked == null ? session.createdAt : cli.since - worked;
+}
+
 bool _isAsciiDigit(int code) => code >= 0x30 && code <= 0x39;
 
 /// 不區分大小寫的自然字串比較：連續數字按數值位數與大小比較（避免大整數溢位），同值時以原字大小寫決勝。
@@ -204,7 +217,7 @@ class NavLayout {
 String serverKey(String server) => 'server:$server';
 
 /// 會話欄的排序與分組模式：
-/// - [active]：預設，項目分組依最近活躍時間排列，項目內的會話按會話名、agent、建立時間穩定排列；
+/// - [active]：預設，項目分組依最近一段工作的起點（[workStartedAt]）由新到舊排列，項目內的會話按會話名、agent、建立時間穩定排列；
 /// - [project]：固定項目順序，項目內的會話按會話名、agent、建立時間穩定排列；
 /// - [timeline]：扁平時間線（不依項目分組），直接按最近活躍排序。
 enum NavSort { active, project, timeline }
@@ -291,8 +304,7 @@ NavLayout navLayout(
     return index == -1 ? servers.length + 1 : index + 1;
   }
 
-  int groupActive(NavGroup group) =>
-      group.sessions.isEmpty ? -1 : group.sessions.fold<int>(-1, (best, s) => math.max(best, lastActive(s)));
+  int groupActive(NavGroup group) => group.sessions.fold<int>(-1, (best, s) => math.max(best, workStartedAt(s)));
 
   return NavLayout(
     pinned: [
