@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 # 未由參數驗證處理的工具錯誤，一律是執行失敗。
 trap 'exit 1' ERR
-REPO=${TAP_CODE_REPO:-tapaixx/tap-code-releases}
+REPO=${TAP_CODE_REPO:-tapaixx/tapcode}
 die() { printf 'tap-code: %s\n' "$*" >&2; exit 1; }
 invalid() { printf 'tap-code: %s\n' "$*" >&2; exit 2; }
 usage() {
@@ -78,7 +78,13 @@ if [[ -n $target_version ]]; then
     channel=preview
   fi
 fi
-if [[ $channel == dev && $REPO == tapaixx/tap-code-releases ]]; then
+is_public_repo() {
+  local lower
+  lower=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+  [[ $lower == tapaixx/tapcode || $lower == tapaixx/tap-code-releases ]]
+}
+
+if [[ $channel == dev ]] && is_public_repo "$REPO"; then
   invalid '安装开发版须通过 TAP_CODE_REPO 指定私有仓库（所有者/仓库）。'
 fi
 case "$(uname -s):$(uname -m)" in
@@ -156,10 +162,10 @@ not_found='未能找到可安装的版本。'
 private_auth_required="无法访问 ${REPO}：私有仓库需要登录。请在终端执行 gh auth login 后重试。"
 private_token_denied="无法访问 ${REPO}：私有仓库访问被拒绝，请检查私有仓库名称与 GitHub 访问令牌权限。"
 
-# 凭据隔离：公开仓（tapaixx/tap-code-releases）的正式版与预览版绝不发送 TAP_CODE_GITHUB_TOKEN。
+# 凭据隔离：公开仓（tapaixx/tapcode 及旧名 tapaixx/tap-code-releases，不区分大小写）的正式版与预览版绝不发送 TAP_CODE_GITHUB_TOKEN。
 auth_cfg=''
 has_token=0
-if [[ $channel == dev || $REPO != tapaixx/tap-code-releases ]]; then
+if [[ $channel == dev ]] || ! is_public_repo "$REPO"; then
   raw_token=${TAP_CODE_GITHUB_TOKEN:-}
   raw_token=${raw_token//$'\r'/}
   raw_token=${raw_token//$'\n'/}
@@ -177,6 +183,10 @@ header_value() {
   awk -v k="$key" '
     {
       sub(/\r$/, "", $0)
+      if ($0 ~ /^[Hh][Tt][Tt][Pp]\//) {
+        found = ""
+        next
+      }
       pos = index($0, ":")
       if (pos > 0) {
         name = tolower(substr($0, 1, pos - 1))
@@ -198,13 +208,50 @@ is_rate_limited_header() {
   [[ $rem == 0 ]]
 }
 
+# 向 GitHub API 發出 GET 並逐跳跟隨轉址（最多 5 跳）：
+# - $1 起始網址、$2 標頭輸出檔、$3 內容輸出檔、$4 是否允許攜帶權杖（1 允許、0 匿名）。
+# - 每次轉址皆覆寫 $2，確保標頭檔與限流判斷只看最後一次回應；權杖僅在目標為 https://api.github.com/ 時附帶，絕不送往其他主機。
+api_get_follow() {
+  local cur_url=$1 hdr_file=$2 body_file=$3 allow_auth=${4:-0}
+  local hop status loc curl_auth_args
+  for hop in 1 2 3 4 5 6; do
+    curl_auth_args=()
+    if (( allow_auth && has_token )) && [[ $cur_url == https://api.github.com/* ]]; then
+      curl_auth_args=(-q -K "$auth_cfg")
+    fi
+    status=0
+    status=$(curl -sS ${curl_auth_args[@]+"${curl_auth_args[@]}"} \
+      -D "$hdr_file" -o "$body_file" -w '%{http_code}' \
+      -H 'Accept: application/vnd.github+json' \
+      -H 'X-GitHub-Api-Version: 2022-11-28' \
+      "$cur_url") || status=0
+    case $status in
+      301|302|303|307|308)
+        (( hop <= 5 )) || break
+        loc=$(header_value "$hdr_file" 'location')
+        [[ -n $loc ]] || break
+        if [[ $loc == /* ]]; then
+          if [[ $cur_url =~ ^(https://[^/]+) ]]; then
+            loc="${BASH_REMATCH[1]}$loc"
+          else
+            break
+          fi
+        fi
+        [[ $loc == https://* ]] || break
+        cur_url=$loc
+        ;;
+      *)
+        break
+        ;;
+    esac
+  done
+  printf '%s\n' "$status"
+}
+
 # 匿名请求返回 401/404 时核对仓库端点，区分「私有仓库需要登录」与「公开仓库缺少该版本」。
 check_anonymous_repo_access() {
   local repo_status=0
-  repo_status=$(curl -sS -D "$work/repo_headers" -o /dev/null -w '%{http_code}' \
-    -H 'Accept: application/vnd.github+json' \
-    -H 'X-GitHub-Api-Version: 2022-11-28' \
-    "https://api.github.com/repos/$REPO") || repo_status=0
+  repo_status=$(api_get_follow "https://api.github.com/repos/$REPO" "$work/repo_headers" /dev/null 0)
   if [[ $repo_status == 403 ]] && is_rate_limited_header "$work/repo_headers"; then
     die "$rate_limited"
   fi
@@ -456,13 +503,9 @@ fetch_releases_page() {
   else
     local ok=0
     for attempt in 1 2 3; do
-      local curl_auth_args=()
-      [[ -z $auth_cfg ]] || curl_auth_args=(-q -K "$auth_cfg")
-      status=0
-      status=$(curl -sS ${curl_auth_args[@]+"${curl_auth_args[@]}"} -D "$work/headers" -o "$out_file" -w '%{http_code}' \
-        -H 'Accept: application/vnd.github+json' \
-        -H 'X-GitHub-Api-Version: 2022-11-28' \
-        "https://api.github.com/repos/$REPO/releases?per_page=100&page=$page") || status=0
+      status=$(api_get_follow \
+        "https://api.github.com/repos/$REPO/releases?per_page=100&page=$page" \
+        "$work/headers" "$out_file" 1)
       if [[ $status == 403 ]] && is_rate_limited_header "$work/headers"; then
         rm -f "$out_file"
         die "$rate_limited"
@@ -511,33 +554,47 @@ query_releases_api() {
 }
 
 resolve_stable_redirect() {
-  local attempt status loc candidate
+  local attempt hop cur_url status loc candidate
   for attempt in 1 2 3; do
-    status=0
-    status=$(curl -sS -I -D "$work/headers" -o /dev/null -w '%{http_code}' \
-      "https://github.com/$REPO/releases/latest") || status=0
-    if [[ $status == 403 ]] && is_rate_limited_header "$work/headers"; then
-      die "$rate_limited"
-    fi
-    if [[ $status == 401 || $status == 404 ]]; then
-      check_anonymous_repo_access
-      die "$no_stable"
-    fi
-    if [[ $status == 301 || $status == 302 || $status == 303 || $status == 307 || $status == 308 ]]; then
-      loc=$(header_value "$work/headers" 'location')
-      if [[ $loc =~ /releases/tag/(core-(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$ ]]; then
-        candidate=${BASH_REMATCH[1]}
-        if [[ $candidate != core-0.0 ]]; then
-          tag=$candidate
-          resolved_version=${candidate#core-}
-          name="tap-code-kernel-${resolved_version}-${platform}.tar.gz"
-          alt_name="tap-code-core-${resolved_version}-${platform}.tar.gz"
-          from_redirect=1
-          return 0
-        fi
+    cur_url="https://github.com/$REPO/releases/latest"
+    for hop in 1 2 3 4 5; do
+      status=0
+      status=$(curl -sS -I -D "$work/headers" -o /dev/null -w '%{http_code}' "$cur_url") || status=0
+      if [[ $status == 403 ]] && is_rate_limited_header "$work/headers"; then
+        die "$rate_limited"
       fi
-      die "$no_stable"
-    fi
+      if [[ $status == 401 || $status == 404 ]]; then
+        check_anonymous_repo_access
+        die "$no_stable"
+      fi
+      if [[ $status == 301 || $status == 302 || $status == 303 || $status == 307 || $status == 308 ]]; then
+        loc=$(header_value "$work/headers" 'location')
+        if [[ $loc == /* ]]; then
+          loc="https://github.com$loc"
+        fi
+        # 每一跳都必須留在 https://github.com/，避免跳往外部主機或明文 HTTP。
+        [[ $loc == https://github.com/* ]] || die "$no_stable"
+        if [[ $loc =~ /releases/tag/(core-(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$ ]]; then
+          candidate=${BASH_REMATCH[1]}
+          if [[ $candidate != core-0.0 ]]; then
+            tag=$candidate
+            resolved_version=${candidate#core-}
+            name="tap-code-kernel-${resolved_version}-${platform}.tar.gz"
+            alt_name="tap-code-core-${resolved_version}-${platform}.tar.gz"
+            from_redirect=1
+            return 0
+          fi
+          die "$no_stable"
+        fi
+        if [[ $loc == */releases/tag/* || $loc == */releases || $loc == */releases/ ]]; then
+          die "$no_stable"
+        fi
+        (( hop < 5 )) || die "$no_stable"
+        cur_url=$loc
+        continue
+      fi
+      break
+    done
   done
   die "$not_found"
 }
@@ -548,11 +605,9 @@ if [[ -n $target_version ]]; then
   name="tap-code-kernel-${target_version}-${platform}.tar.gz"
   alt_name="tap-code-core-${target_version}-${platform}.tar.gz"
   if (( has_token && !use_gh )); then
-    tag_status=0
-    tag_status=$(curl -sS -q -K "$auth_cfg" -D "$work/headers" -o "$work/tag_release.json" -w '%{http_code}' \
-      -H 'Accept: application/vnd.github+json' \
-      -H 'X-GitHub-Api-Version: 2022-11-28' \
-      "https://api.github.com/repos/$REPO/releases/tags/$tag") || tag_status=0
+    tag_status=$(api_get_follow \
+      "https://api.github.com/repos/$REPO/releases/tags/$tag" \
+      "$work/headers" "$work/tag_release.json" 1)
     if [[ $tag_status == 403 ]] && is_rate_limited_header "$work/headers"; then
       die "$rate_limited"
     fi
