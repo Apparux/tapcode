@@ -158,7 +158,7 @@ jobs:
     name: Core (macOS)
     needs: prepare
     if: needs.prepare.outputs.publish_core == 'true'
-    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_MACOS || '"macos-26"') }}
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_MACOS || '"xcode-27"') }}
     timeout-minutes: 120
     env:
       # 标准机器只有 7 GB 内存。
