@@ -13,7 +13,7 @@
 # - 工作流默认只读，只有 publish 与 public_files 可以写入，两者都不运行构建产物。
 # - 构建机器默认使用 GitHub 标准机器；仓库变量 RELEASE_RUNNER_LINUX、RELEASE_RUNNER_MACOS、RELEASE_RUNNER_WINDOWS
 #   可以改用其他机器，值为 JSON 字符串或标签数组，例如 ["self-hosted","linux"]。
-# - 分不到 macOS 机器时，在这次运行的页面选择「Re-run failed jobs」重跑失败的任务，已完成的不会重做。
+# - 分不到机器时由 release-retry.yml 自动重跑失败的任务，最多 3 次；之后在这次运行的页面选择「Re-run failed jobs」。已完成的不会重做。
 # - 不使用缓存：构建内容只来自这个提交与固定版本的工具（scripts/public-release/versions.env）。
 name: Release Core
 

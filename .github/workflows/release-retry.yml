@@ -1,0 +1,45 @@
+# 发布或演练因为分不到机器而失败时，自动重跑失败的任务，最多 3 次。
+# - GitHub 的 macOS 机器排队约 15 分钟仍分不到时，会取消那个任务，整次运行算失败。
+# - 只有「没分到机器」才重跑；有任何任务真正失败、有人取消了运行，或看不出原因，都不重跑。判断在 scripts/public-release/retry.mjs。
+# - 重跑沿用原来那一次运行：已完成的任务不重做，签名仍要经过 release 环境核准，已发布的内容不会重复发布。
+# - 使用默认分支上的脚本，不取用那次运行的代码与产物，也读不到签名密钥。
+# - 重跑的结果会再触发这个工作流；第几次由 GitHub 累计，手动重跑也算在内。
+name: Release Retry
+
+on:
+  workflow_run:
+    workflows: [Release Core, Release Client]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  retry:
+    name: Retry
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_LINUX || '"ubuntu-24.04"') }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      # 没有指定 ref：取出默认分支的最新提交。
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /scripts/public-release/retry.mjs
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+      - name: Re-run the jobs that did not get a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: scripts/public-release/retry.mjs

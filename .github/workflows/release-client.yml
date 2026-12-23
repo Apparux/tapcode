@@ -14,7 +14,7 @@
 # - 构建机器默认使用 GitHub 标准机器；仓库变量 RELEASE_RUNNER_LINUX、RELEASE_RUNNER_MACOS、RELEASE_RUNNER_IOS、RELEASE_RUNNER_WINDOWS
 #   可以改用其他机器，值为 JSON 字符串或标签数组，例如 ["self-hosted","linux"]。签名任务另由 RELEASE_RUNNER_SIGN 指定，
 #   应使用一次性的机器。
-# - 分不到 macOS 机器时，在这次运行的页面选择「Re-run failed jobs」重跑失败的任务，已完成的不会重做。
+# - 分不到机器时由 release-retry.yml 自动重跑失败的任务，最多 3 次；之后在这次运行的页面选择「Re-run failed jobs」。已完成的不会重做。
 # - 不使用缓存：构建内容只来自这个提交与固定版本的工具（scripts/public-release/versions.env）。
 name: Release Client
 
@@ -175,7 +175,7 @@ jobs:
   macos_app:
     name: Client (macOS)
     needs: [prepare, web]
-    if: needs.prepare.outputs.publish_app == 'true'
+    if: needs.prepare.outputs.publish_app == 'true' && needs.web.result == 'success'
     runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_MACOS || '"macos-26"') }}
     timeout-minutes: 90
     steps:
@@ -260,7 +260,7 @@ jobs:
   windows_app:
     name: Client (Windows)
     needs: [prepare, web]
-    if: needs.prepare.outputs.publish_app == 'true'
+    if: needs.prepare.outputs.publish_app == 'true' && needs.web.result == 'success'
     runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_WINDOWS || '"windows-2025"') }}
     timeout-minutes: 90
     steps:
@@ -295,10 +295,17 @@ jobs:
           compression-level: 0
           retention-days: 7
 
-  # 五个平台都成功才执行；文件是否齐全由 review.sh 核对。
+  # 逐个要求成功：分不到机器的任务，结果不一定是 failure 或 cancelled，只排除这两种会漏掉它。文件是否齐全另由 review.sh 核对。
   review:
     name: Review
     needs: [prepare, web, ios_app, macos_app, android_app, windows_app]
+    if: >-
+      needs.prepare.result == 'success' &&
+      needs.web.result == 'success' &&
+      needs.ios_app.result == 'success' &&
+      needs.macos_app.result == 'success' &&
+      needs.android_app.result == 'success' &&
+      needs.windows_app.result == 'success'
     runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_LINUX || '"ubuntu-24.04"') }}
     timeout-minutes: 15
     outputs:
