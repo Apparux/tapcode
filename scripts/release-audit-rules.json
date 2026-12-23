@@ -1,0 +1,374 @@
+{
+  "version": 4,
+  "description": "发版前安装包通用审计规则与白名单例外配置（可随公开源码导出）；每条例外均须注明理由。",
+  "allow_policy": {
+    "description": "定义 RELEASE_AUDIT_ALLOW 允许放行的规则名与禁止放行的错误类规则；凡代表文件未能完成扫描的错误类规则一律禁止放行，传入时以退出码 2 拒绝。",
+    "allowable_rules": [
+      "users_path",
+      "win_users_path",
+      "home_path",
+      "root_path",
+      "runner_work_path",
+      "pub_cache_path",
+      "cargo_registry_path",
+      "tailscale_domain",
+      "tailscale_ip",
+      "email",
+      "extra_deny",
+      "forbidden_dir",
+      "forbidden_filename",
+      "appledouble",
+      "env_file",
+      "forbidden_suffix",
+      "markdown",
+      "symlink_escape"
+    ],
+    "disallowed_error_rules": [
+      { "rule": "precompressed_error", "reason": "预压缩文件解压失败意味着内容未完成扫描，禁止放行" },
+      { "rule": "unreadable", "reason": "文件或目录无法读取意味着内容未完成扫描，禁止放行" },
+      { "rule": "archive_error", "reason": "嵌套压缩包读取或解压失败意味着内容未完成扫描，禁止放行" },
+      { "rule": "png_error", "reason": "PNG 压缩文本块解析失败意味着元数据未完成扫描，禁止放行" }
+    ]
+  },
+  "file_rules": {
+    "forbidden_dir_names": [
+      { "name": "src", "reason": "禁止包含源码目录（src/）" },
+      { "name": "__macosx", "reason": "禁止包含 macOS 归档辅助目录（__MACOSX/）" },
+      { "name": ".git", "reason": "禁止包含 Git 元数据目录（.git/）" },
+      { "name": "test", "reason": "禁止包含测试目录（test/）" },
+      { "name": "tests", "reason": "禁止包含测试目录（tests/）" },
+      { "name": "__tests__", "reason": "禁止包含测试目录（__tests__/）" },
+      { "name": "node_modules", "reason": "禁止包含开发期依赖目录（node_modules/）" }
+    ],
+    "forbidden_exact_filenames": [
+      { "name": "tsconfig.json", "reason": "禁止包含 TypeScript 编译配置（tsconfig.json）" },
+      { "name": "package.json", "reason": "禁止包含开发期包清单（package.json）；插件运行期仅读取 plugin.json" },
+      { "name": "package-lock.json", "reason": "禁止包含开发期依赖锁文件（package-lock.json）" },
+      { "name": "yarn.lock", "reason": "禁止包含开发期依赖锁文件（yarn.lock）" },
+      { "name": "pnpm-lock.yaml", "reason": "禁止包含开发期依赖锁文件（pnpm-lock.yaml）" },
+      { "name": "build.json", "reason": "禁止包含插件构建配置文件（build.json）；仅用于开发期打包脚本" },
+      { "name": ".gitignore", "reason": "禁止包含 Git 忽略规则文件（.gitignore）" },
+      { "name": ".DS_Store", "reason": "禁止包含 macOS Finder 元数据文件（.DS_Store）" },
+      { "name": ".git", "reason": "禁止包含 Git 工作树元数据文件（.git）" },
+      { "name": ".env", "reason": "禁止包含环境变量与凭据文件（.env）" },
+      { "name": "id_rsa", "reason": "禁止包含 SSH 私钥文件（id_rsa）" },
+      { "name": "id_dsa", "reason": "禁止包含 SSH 私钥文件（id_dsa）" },
+      { "name": "id_ecdsa", "reason": "禁止包含 SSH 私钥文件（id_ecdsa）" },
+      { "name": "id_ed25519", "reason": "禁止包含 SSH 私钥文件（id_ed25519）" },
+      { "name": "credentials.json", "reason": "禁止包含凭据文件（credentials.json）" },
+      { "name": ".npmrc", "reason": "禁止包含可能含令牌的 npm 配置文件（.npmrc）" },
+      { "name": ".pypirc", "reason": "禁止包含可能含令牌的 PyPI 配置文件（.pypirc）" },
+      { "name": ".netrc", "reason": "禁止包含凭据配置文件（.netrc）" }
+    ],
+    "forbidden_filename_prefixes": [
+      {
+        "prefix": "._",
+        "rule_id": "appledouble",
+        "reason": "禁止包含 macOS AppleDouble 文件（._*）",
+        "stop_further_checks": true,
+        "allow_names": []
+      },
+      {
+        "prefix": ".env.",
+        "rule_id": "env_file",
+        "reason": "禁止包含具名环境变量文件（.env.*）",
+        "stop_further_checks": false,
+        "allow_names": [
+          { "name": ".env.example", "reason": "不含真实凭据的配置示例模板" },
+          { "name": ".env.sample", "reason": "不含真实凭据的配置示例模板" },
+          { "name": ".env.template", "reason": "不含真实凭据的配置示例模板" }
+        ]
+      }
+    ],
+    "forbidden_filename_suffixes": [
+      { "suffix": "_test.dart", "reason": "禁止包含 Dart 测试文件" },
+      { "suffix": ".test.ts", "reason": "禁止包含 TypeScript 测试文件" },
+      { "suffix": ".test.tsx", "reason": "禁止包含 TypeScript 测试文件" },
+      { "suffix": ".test.js", "reason": "禁止包含 JavaScript 测试文件" },
+      { "suffix": ".test.mjs", "reason": "禁止包含 JavaScript 测试文件" },
+      { "suffix": ".test.cjs", "reason": "禁止包含 JavaScript 测试文件" },
+      { "suffix": ".spec.ts", "reason": "禁止包含 TypeScript 测试文件" },
+      { "suffix": ".spec.tsx", "reason": "禁止包含 TypeScript 测试文件" },
+      { "suffix": ".spec.js", "reason": "禁止包含 JavaScript 测试文件" },
+      { "suffix": ".spec.mjs", "reason": "禁止包含 JavaScript 测试文件" },
+      { "suffix": ".spec.cjs", "reason": "禁止包含 JavaScript 测试文件" },
+      { "suffix": ".ts", "reason": "禁止包含 TypeScript 源码或声明文件（.ts/.d.ts）" },
+      { "suffix": ".tsx", "reason": "禁止包含 TypeScript 源码文件（.tsx）" },
+      { "suffix": ".mts", "reason": "禁止包含 TypeScript 源码文件（.mts）" },
+      { "suffix": ".cts", "reason": "禁止包含 TypeScript 源码文件（.cts）" },
+      { "suffix": ".pem", "reason": "禁止包含私钥或证书文件（.pem）" },
+      { "suffix": ".key", "reason": "禁止包含私钥文件（.key）" },
+      { "suffix": ".p12", "reason": "禁止包含证书与私钥打包文件（.p12）" },
+      { "suffix": ".pfx", "reason": "禁止包含证书与私钥打包文件（.pfx）" },
+      { "suffix": ".jks", "reason": "禁止包含密钥库文件（.jks）" },
+      { "suffix": ".keystore", "reason": "禁止包含密钥库文件（.keystore）" },
+      { "suffix": ".kdbx", "reason": "禁止包含密码库文件（.kdbx）" },
+      { "suffix": ".mobileprovision", "reason": "禁止包含开发者签名描述文件（.mobileprovision）" }
+    ],
+    "markdown_extensions": [".md", ".markdown", ".mdx"],
+    "license_file_globs": [
+      { "glob": "LICENSE", "reason": "开源授权全文，依授权条款须随发布包附带" },
+      { "glob": "LICENSE.*", "reason": "开源授权全文，依授权条款须随发布包附带" },
+      { "glob": "LICENSE-*", "reason": "第三方开源授权全文（如 LICENSE-Apache-2.0.txt、LICENSE-opencc-js.txt）" },
+      { "glob": "THIRD_PARTY_LICENSES.md", "reason": "第三方开源授权汇总文档，依授权条款须随发布包附带" },
+      { "glob": "*-OFL.txt", "reason": "开源字体 SIL OFL 授权声明，须随字体文件附带" },
+      { "glob": "NOTICES", "reason": "Flutter 网页版构建生成的第三方开源声明汇总" },
+      { "glob": "NOTICES.Z", "reason": "Flutter 客户端构建生成的压缩第三方开源声明汇总" },
+      { "glob": "NOTICES.txt", "reason": "第三方开源声明汇总" },
+      { "glob": "NOTICES.md", "reason": "第三方开源声明汇总" },
+      { "glob": "COPYING", "reason": "开源授权全文" },
+      { "glob": "COPYING.*", "reason": "开源授权全文" }
+    ],
+    "markdown_forbidden_reason": "禁止包含非授权白名单的 Markdown 文档",
+    "file_exceptions": [
+      {
+        "path_glob": "META-INF/NOTICE.md",
+        "reason": "Android APK 依赖（Eclipse Jakarta Dependency Injection）随包附带的 Apache-2.0 授权声明，依授权条款须保留；仅放行此精确路径的 Markdown 文件规则，文件内容仍照常扫描"
+      }
+    ]
+  },
+  "content_rules": {
+    "email_skip_extensions": [
+      { "ext": ".ttf", "reason": "字形二进制数据易随机拼出短邮箱字节序列，仅略过邮箱规则，路径与账号等规则照常扫描" },
+      { "ext": ".otf", "reason": "字形二进制数据易随机拼出短邮箱字节序列，仅略过邮箱规则，路径与账号等规则照常扫描" },
+      { "ext": ".woff", "reason": "字体压缩二进制数据，仅略过邮箱规则，路径与账号等规则照常扫描" },
+      { "ext": ".woff2", "reason": "字体压缩二进制数据，仅略过邮箱规则，路径与账号等规则照常扫描" }
+    ],
+    "allowed_public_strings": [
+      {
+        "value": "tapaixx/tapcode",
+        "reason": "公开发布仓库地址，允许出现在安装包、脚本与文档中；对 RELEASE_AUDIT_EXTRA_DENY 扫描时先行遮罩避免误报"
+      },
+      {
+        "value": "tapaixx/tap-code-releases",
+        "reason": "旧公开仓库名称，安装脚本保留用于凭据隔离与公开仓判定兼容"
+      }
+    ],
+    "third_party_email_skip_path_globs": [
+      {
+        "glob": "**/Flutter.framework/**",
+        "reason": "Flutter 官方上游 iOS 引擎二进制，内置 OpenSSL/Skia/HarfBuzz 等第三方开源作者邮箱"
+      },
+      {
+        "glob": "**/FlutterMacOS.framework/**",
+        "reason": "Flutter 官方上游 macOS 引擎二进制，内置 OpenSSL/Skia/HarfBuzz 等第三方开源作者邮箱"
+      },
+      {
+        "glob": "**/canvaskit/**",
+        "reason": "Flutter 官方上游 CanvasKit/Skwasm 渲染引擎文件"
+      },
+      {
+        "glob": "lib/*/libflutter.so",
+        "reason": "Flutter 官方上游 Android 引擎二进制（与已豁免的 Flutter.framework 为同一引擎），内置 OpenSSL/Skia/HarfBuzz 等第三方开源作者邮箱；仅略过邮箱规则，路径与账号等规则照常扫描"
+      },
+      {
+        "glob": "**/flutter_windows.dll",
+        "reason": "Flutter 官方上游 Windows 引擎二进制（与已豁免的 Flutter.framework 为同一引擎），内置 OpenSSL/Skia/HarfBuzz 等第三方开源作者邮箱；仅略过邮箱规则，路径与账号等规则照常扫描"
+      }
+    ],
+    "rules": [
+      {
+        "id": "users_path",
+        "reason": "包含 macOS 用户目录路径",
+        "anchors": ["/Users/", "\\/Users\\/"],
+        "pattern": "(?:/|\\\\/)Users(?:/|\\\\/)[A-Za-z0-9._-]+",
+        "ignore_case": false,
+        "allow_values": []
+      },
+      {
+        "id": "win_users_path",
+        "reason": "包含 Windows 用户目录路径",
+        "anchors": ["\\Users\\", "\\\\Users\\\\", ":/Users/", ":\\/Users\\/", "/c/Users/"],
+        "pattern": "(?:[A-Za-z]:(?:\\\\|\\\\\\\\|/|\\\\/)|\\\\\\\\|/c/)Users(?:\\\\|\\\\\\\\|/|\\\\/)[A-Za-z0-9._-]+",
+        "ignore_case": true,
+        "allow_values": []
+      },
+      {
+        "id": "home_path",
+        "reason": "包含 Linux 用户目录路径",
+        "anchors": ["/home/", "\\/home\\/"],
+        "pattern": "(?:/|\\\\/)home(?:/|\\\\/)[A-Za-z0-9._-]+",
+        "ignore_case": false,
+        "allow_values": [
+          {
+            "value": "/home/alice",
+            "reason": "说明文档与脚本示例常用占位用户名"
+          },
+          {
+            "value": "/home/you",
+            "reason": "客户端设置页与指引使用的占位示例路径"
+          },
+          {
+            "value": "/home/web_user",
+            "reason": "Flutter CanvasKit/Skwasm 所用 Emscripten 运行期内置默认虚拟 HOME 路径"
+          }
+        ]
+      },
+      {
+        "id": "root_path",
+        "reason": "包含构建机 /root/ 目录路径",
+        "anchors": ["/root/", "\\/root\\/", "=/root"],
+        "pattern": "(?:/|\\\\/)root(?:/|\\\\/)(?:[A-Za-z0-9._-]+)?|(?:HOME|USER|DIR|ROOT)=/root(?![A-Za-z0-9._/-])",
+        "ignore_case": false,
+        "allow_values": []
+      },
+      {
+        "id": "runner_work_path",
+        "reason": "包含构建机 runner 工作路径",
+        "anchors": [
+          "actions-runner/_work",
+          "actions-runner\\_work",
+          "actions-runner\\\\_work",
+          "/_work/",
+          "\\_work\\",
+          "\\\\_work\\\\",
+          "/__w/",
+          "\\/__w\\/",
+          "/github/home",
+          "\\/github\\/home",
+          ":\\a\\",
+          ":\\\\a\\\\",
+          ":/a/",
+          ":\\/a\\/",
+          "/d/a/",
+          "/D/a/"
+        ],
+        "pattern": "actions-runner(?:/|\\\\|\\\\\\\\)_work|(?:/|\\\\|\\\\\\\\)[A-Za-z0-9._-]+(?:/|\\\\|\\\\\\\\)_work(?:/|\\\\|\\\\\\\\)[A-Za-z0-9._-]+|(?:/|\\\\/)__w(?:/|\\\\/)[A-Za-z0-9._-]+|(?:/|\\\\/)github(?:/|\\\\/)home(?![A-Za-z0-9._-])|(?:[A-Za-z]:(?:\\\\|\\\\\\\\|/|\\\\/)|/[Dd]/)a(?:\\\\|\\\\\\\\|/|\\\\/)[A-Za-z0-9._-]+",
+        "ignore_case": false,
+        "allow_values": []
+      },
+      {
+        "id": "pub_cache_path",
+        "reason": "包含 Dart/Flutter 本地缓存路径",
+        "anchors": [".pub-cache", "/pub-cache", "\\/pub-cache", "\\pub-cache", "\\\\pub-cache", "\\Pub\\Cache", "\\\\Pub\\\\Cache", "/Pub/Cache"],
+        "pattern": "\\.pub-cache|(?:(?:[A-Za-z]:)?(?:(?:/|\\\\/|\\\\|\\\\\\\\)[A-Za-z0-9._-]+){0,8})(?:/|\\\\/|\\\\|\\\\\\\\)(?:pub-cache|Pub(?:/|\\\\/|\\\\|\\\\\\\\)Cache)(?![A-Za-z0-9._-])",
+        "ignore_case": false,
+        "allow_values": [
+          {
+            "value": "/private/var/tmp/tap-code-build/pub-cache",
+            "reason": "macOS 与 iOS 原生客户端构建经 scripts/release-neutral-build.sh 刻意使用的中性 pub 缓存目录（不含个人信息）"
+          },
+          {
+            "value": "\\/private\\/var\\/tmp\\/tap-code-build\\/pub-cache",
+            "reason": "macOS 与 iOS 原生客户端中性 pub 缓存目录的 JSON 转义斜线形式"
+          },
+          {
+            "value": "/var/tmp/tap-code-build/pub-cache",
+            "reason": "Linux 构建经 scripts/release-neutral-build.sh 刻意使用的中性 pub 缓存目录（不含个人信息）"
+          },
+          {
+            "value": "\\/var\\/tmp\\/tap-code-build\\/pub-cache",
+            "reason": "Linux 中性 pub 缓存目录的 JSON 转义斜线形式"
+          },
+          {
+            "value": "C:\\tap-code-build\\pub-cache",
+            "reason": "Windows 原生客户端构建刻意使用的中性 pub 缓存目录（不含个人信息）"
+          },
+          {
+            "value": "C:\\\\tap-code-build\\\\pub-cache",
+            "reason": "Windows 原生客户端中性 pub 缓存目录的转义反斜线形式"
+          },
+          {
+            "value": "C:/tap-code-build/pub-cache",
+            "reason": "Windows 原生客户端中性 pub 缓存目录的正斜线形式"
+          },
+          {
+            "value": "C:\\/tap-code-build\\/pub-cache",
+            "reason": "Windows 原生客户端中性 pub 缓存目录的 JSON 转义斜线形式"
+          }
+        ]
+      },
+      {
+        "id": "cargo_registry_path",
+        "reason": "包含 Cargo 依赖缓存路径",
+        "anchors": [
+          ".cargo/registry",
+          ".cargo\\registry",
+          ".cargo\\\\registry",
+          ".cargo/git/checkouts",
+          ".cargo\\git\\checkouts",
+          ".cargo\\\\git\\\\checkouts",
+          "/cargo/git/checkouts"
+        ],
+        "pattern": "\\.cargo(?:/|\\\\|\\\\\\\\)registry|(?:\\.cargo|/cargo)(?:/|\\\\|\\\\\\\\)git(?:/|\\\\|\\\\\\\\)checkouts",
+        "ignore_case": false,
+        "allow_values": []
+      },
+      {
+        "id": "tailscale_domain",
+        "reason": "包含 Tailscale 内网域名",
+        "anchors": [".ts.net"],
+        "window_radius": 64,
+        "pattern": "[A-Za-z0-9-]+\\.tail[A-Za-z0-9-]+\\.ts\\.net",
+        "ignore_case": true,
+        "allow_values": []
+      },
+      {
+        "id": "tailscale_ip",
+        "reason": "包含 Tailscale 内网地址",
+        "anchors": ["100."],
+        "pattern": "(?<![0-9.])100\\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.(?:25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})\\.(?:25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})(?![0-9.])",
+        "ignore_case": false,
+        "allow_values": [
+          {
+            "value": "100.64.0.0",
+            "reason": "RFC 6598 共享地址空间网段基址（100.64.0.0/10），用于代理绕过网段规则，非主机地址"
+          },
+          {
+            "value": "100.64.0.1",
+            "reason": "RFC 6598 网段首个示例占位地址，用于客户端连接设置页输入格式提示"
+          }
+        ]
+      }
+    ],
+    "email_rule": {
+      "enabled": true,
+      "reason": "包含电子邮箱地址",
+      "allow_domains": [
+        { "domain": "example.com", "reason": "RFC 2606 保留示例域名" },
+        { "domain": "example.org", "reason": "RFC 2606 保留示例域名" },
+        { "domain": "example.net", "reason": "RFC 2606 保留示例域名" }
+      ],
+      "allow_domain_suffixes": [
+        { "suffix": ".invalid", "reason": "RFC 2606/6761 保留测试顶级域名（如 test@example.invalid）" },
+        { "suffix": ".test", "reason": "RFC 2606/6761 保留测试顶级域名" },
+        { "suffix": ".example", "reason": "RFC 2606/6761 保留示例顶级域名" },
+        { "suffix": ".localhost", "reason": "RFC 2606/6761 保留本地顶级域名" }
+      ],
+      "ignore_domain_patterns": [
+        {
+          "pattern": "^[1-4](?:\\.5)?x\\.(?:png|jpe?g|webp|gif|svg|pdf|tiff?|bmp|heic|avif|ico|icns)$",
+          "reason": "Apple iOS/macOS Retina 倍率资源文件命名（如 AppIcon60x60@2x.png、LaunchImage@3x.png），并非电子邮箱"
+        }
+      ],
+      "allow_emails": [
+        { "email": "appro@openssl.org", "reason": "OpenSSL 上游汇编代码内置的作者标记" },
+        { "email": "info@e-szigno.hu", "reason": "Mozilla/webpki-roots 根证书清单内置 CA 联系邮箱" },
+        { "email": "git@github.com", "reason": "Git SSH 公开地址通用前缀，不含个人邮箱" }
+      ],
+      "binary_personal_domains": [
+        { "domain": "gmail.com", "reason": "常见个人邮箱服务商，二进制命中一律拦截" },
+        { "domain": "googlemail.com", "reason": "常见个人邮箱服务商，二进制命中一律拦截" },
+        { "domain": "qq.com", "reason": "常见个人邮箱服务商，二进制命中一律拦截" },
+        { "domain": "foxmail.com", "reason": "常见个人邮箱服务商，二进制命中一律拦截" },
+        { "domain": "163.com", "reason": "常见个人邮箱服务商，二进制命中一律拦截" },
+        { "domain": "126.com", "reason": "常见个人邮箱服务商，二进制命中一律拦截" },
+        { "domain": "139.com", "reason": "常见个人邮箱服务商，二进制命中一律拦截" },
+        { "domain": "189.cn", "reason": "常见个人邮箱服务商，二进制命中一律拦截" },
+        { "domain": "yeah.net", "reason": "常见个人邮箱服务商，二进制命中一律拦截" },
+        { "domain": "sina.com", "reason": "常见个人邮箱服务商，二进制命中一律拦截" },
+        { "domain": "outlook.com", "reason": "常见个人邮箱服务商，二进制命中一律拦截" },
+        { "domain": "hotmail.com", "reason": "常见个人邮箱服务商，二进制命中一律拦截" },
+        { "domain": "live.com", "reason": "常见个人邮箱服务商，二进制命中一律拦截" },
+        { "domain": "msn.com", "reason": "常见个人邮箱服务商，二进制命中一律拦截" },
+        { "domain": "icloud.com", "reason": "常见个人邮箱服务商，二进制命中一律拦截" },
+        { "domain": "me.com", "reason": "常见个人邮箱服务商，二进制命中一律拦截" },
+        { "domain": "mac.com", "reason": "常见个人邮箱服务商，二进制命中一律拦截" },
+        { "domain": "yahoo.com", "reason": "常见个人邮箱服务商，二进制命中一律拦截" },
+        { "domain": "proton.me", "reason": "常见个人邮箱服务商，二进制命中一律拦截" },
+        { "domain": "protonmail.com", "reason": "常见个人邮箱服务商，二进制命中一律拦截" },
+        { "domain": "users.noreply.github.com", "reason": "GitHub 个人提交 noreply 邮箱，二进制命中一律拦截" }
+      ]
+    }
+  }
+}
