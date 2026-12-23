@@ -5,6 +5,8 @@
 # - 更新日誌來源是提交訊息最後一段的 Release-Note-zh／Release-Note-en trailer（沒寫的提交不列）；
 # - 對外公開模式（TAP_CODE_PUBLIC_NOTES=1）不輸出原始提交標題：有對外摘要（TAP_CODE_RELEASE_SUMMARY）時照用，
 #   沒有時改列上一版之後的 trailer，都沒有時寫雙語預設句。
+# - 提交的根目錄有 release-source.json 時（公開倉庫，同步原始碼時產生），沒填對外摘要就用它的 notes；公開倉庫的提交沒有
+#   trailer。每次同步只記到最近一次公開發佈為止，兩條線分開發版時，由這條線上一版（TAP_CODE_SINCE_COMMIT）之後的各次同步合起來。
 #
 # 環境變數：
 #   TAP_CODE_RELEASE_LINE      core 或 app（必填於新格式；未設時依舊介面推導）
@@ -309,11 +311,56 @@ line_notes_lang() {
   trailer_notes_lang "$want" "${scope[@]}" 2>/dev/null || true
 }
 
+# release-source.json 的 notes（$1 為語言，zh 或 en），一條一行、最多 LIMIT 條，新的同步在前、重複的只列一次。換行與控制
+# 字元換成空白，一條不會變成兩條，也不會被認成標題。一條帶著 lines（core、app）時只列在它寫的那幾條線，沒有時兩條線都列。執行這支腳本的機器有 node 或 python3 其中一種。
+source_notes_lang() {
+  local want=$1 source_rev revs=''
+  if [[ -n ${TAP_CODE_SINCE_COMMIT:-} ]] && git merge-base --is-ancestor "$TAP_CODE_SINCE_COMMIT" "$rev" 2>/dev/null; then
+    revs=$(git log --format=%H "$TAP_CODE_SINCE_COMMIT..$rev" -- release-source.json)
+  fi
+  for source_rev in ${revs:-$rev}; do
+    git cat-file -e "$source_rev:release-source.json" 2>/dev/null || continue
+    git show "$source_rev:release-source.json" | source_notes_of "$want"
+  done | awk -v limit="$LIMIT" '!seen[$0]++ && ++printed <= limit'
+}
+source_notes_of() {
+  if command -v node >/dev/null 2>&1; then
+    WANT=$1 LINE=$LINE node -e '
+      const notes = JSON.parse(require("fs").readFileSync(0, "utf8")).notes ?? [];
+      if (!Array.isArray(notes)) throw new Error("release-source.json: notes must be an array");
+      for (const note of notes) {
+        if (Array.isArray(note?.lines) && !note.lines.includes(process.env.LINE)) continue;
+        const text = typeof note?.[process.env.WANT] === "string" ? note[process.env.WANT] : "";
+        const line = text.replace(/[\u0000-\u001f\u007f\s]+/g, " ").trim();
+        if (line) console.log(`- ${line}`);
+      }'
+  else
+    WANT=$1 LINE=$LINE python3 -I -c '
+import json, os, re, sys
+notes = json.loads(sys.stdin.buffer.read().decode("utf-8")).get("notes") or []
+if not isinstance(notes, list):
+    raise SystemExit("release-source.json: notes must be an array")
+for note in notes:
+    lines = note.get("lines") if isinstance(note, dict) else None
+    if isinstance(lines, list) and os.environ["LINE"] not in lines:
+        continue
+    text = note.get(os.environ["WANT"]) if isinstance(note, dict) else None
+    line = re.sub(r"[\x00-\x1f\x7f\s]+", " ", text).strip() if isinstance(text, str) else ""
+    if line:
+        sys.stdout.buffer.write(("- " + line + "\n").encode("utf-8"))
+'
+  fi
+}
+
 en_notes=''
 zh_notes=''
 if [[ ${TAP_CODE_PUBLIC_NOTES:-0} == 1 ]]; then
   en_notes=$(summary_notes_lang en)
   zh_notes=$(summary_notes_lang zh)
+  if [[ -z $en_notes && -z $zh_notes ]] && git cat-file -e "$rev:release-source.json" 2>/dev/null; then
+    en_notes=$(source_notes_lang en)
+    zh_notes=$(source_notes_lang zh)
+  fi
   if [[ -z $en_notes && -z $zh_notes ]]; then
     en_notes=$(line_notes_lang en)
     zh_notes=$(line_notes_lang zh)

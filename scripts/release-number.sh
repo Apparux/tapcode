@@ -3,11 +3,17 @@
 #
 # 子命令：
 #   scripts/release-number.sh plan <commit> [--ref-type branch|tag] [--ref-name NAME] [--line core|app|both] [--channel preview|dev|stable]
-#   scripts/release-number.sh reserve <core|app> <preview|stable> <commit> [--version VER] [--platforms CSV] [--min-core VER] [--since-commit SHA] [--meta-out PATH]
+#   scripts/release-number.sh plan <commit> --status [text|kv] [--channel preview|dev|stable]
+#     只讀：列出兩條線最新已發佈的版本、有沒有未發佈的改動、建議的下一個標籤（kv 給腳本讀）。
+#   scripts/release-number.sh reserve <core|app> <preview|stable> <commit> [--version VER] [--platforms CSV] [--min-core VER] [--since-commit SHA] [--meta-out PATH] [--pushed-tag]
 #   scripts/release-number.sh find-for-commit <core|app> <commit> [--tag TAG] [--platform PLAT]
 #   scripts/release-number.sh fetch-web <tag|auto> <out_dir> [--channel preview|stable]
 #   scripts/release-number.sh publish <core|app> <tag> [--commit SHA]
 #   scripts/release-number.sh prune <core|app> [--keep N]
+#
+# 版本號已由推送的標籤決定時，以 reserve --version 指定（預覽版與正式版都可以），已存在的標籤不改。
+# 另加 --pushed-tag 時標籤必須已由人推送，不補建；同名的草稿要是同一個提交建立的才沿用。
+# 提交帶著 release-source.json（公開倉庫）時，plan 另核對建置號與後端版本號沒有倒退。
 #
 # 環境：GH_TOKEN、GITHUB_REPOSITORY、TAP_CODE_TARGET_REPO（跨倉優先）、
 #       GITHUB_API_URL、GITHUB_UPLOADS_URL（測試用假伺服器）。
@@ -733,6 +739,113 @@ function commitMatches(metaCommit, fullSha, shortSha) {
 }
 
 // ---------------------------------------------------------------------------
+// 公開倉庫的 release-source.json：同步原始碼時由開發倉庫產生，記著建置號與後端版本號（公開倉庫的提交數不同，不能自己數）。
+// ---------------------------------------------------------------------------
+function hasLocalCommit(rev) {
+  if (typeof rev !== 'string' || !/^[0-9a-f]{7,40}$/.test(rev)) return false;
+  try {
+    execFileSync('git', ['-C', REPO_ROOT, 'cat-file', '-e', `${rev}^{commit}`], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function hasReleaseSource(commitFull) {
+  try {
+    execFileSync('git', ['-C', REPO_ROOT, 'cat-file', '-e', `${commitFull}:release-source.json`], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// 核對這次的數字沒有比已發佈的小；用戶端內容變了時建置號要更大（不然已安裝的用戶端看不到更新）。沒有 release-source.json
+// 時不檢查。最新一版的來源提交不在這裡的歷史裡，表示是改由公開倉庫發佈之前的版本：匯出會讓指紋不同，不能拿來判斷
+// 內容有沒有變，這時只比大小。
+function guardReleaseSource(commitFull, info, releases, publishApp) {
+  if (!hasReleaseSource(commitFull)) return;
+  const metas = (line) => publishedOfLine(releases, line)
+    .map((x) => ({ tag: x.release.tag_name, meta: readReleaseMeta(line, x.release, x.parsed.ver.text) }))
+    .filter((x) => x.meta);
+  const cores = metas('core');
+  const apps = metas('app');
+  const highest = (items, field) => items.reduce((best, x) => {
+    const value = parseNumber(String(x.meta[field] ?? ''));
+    return value !== null && (!best || value > best.value) ? { tag: x.tag, value } : best;
+  }, null);
+  const appBuild = Number(info.app_build);
+  const serverVersion = Number(info.server_version);
+  const topApp = highest(apps, 'build');
+  const topCore = highest(cores, 'serverVersion');
+  if (topApp && appBuild < topApp.value) {
+    fail(`release-source.json: appBuild ${appBuild} is lower than ${topApp.value} already published in ${topApp.tag}; sync the source again`);
+  }
+  if (topCore && serverVersion < topCore.value) {
+    fail(`release-source.json: serverVersion ${serverVersion} is lower than ${topCore.value} already published in ${topCore.tag}; sync the source again`);
+  }
+  if (publishApp && apps[0] && topApp && hasLocalCommit(apps[0].meta.commit)) {
+    const trees = apps[0].meta.trees || {};
+    const changed = APP_PLATFORMS.filter((plat) => trees[plat] !== info[`${plat}_tree`]);
+    if (changed.length > 0 && appBuild <= topApp.value) {
+      fail(
+        `release-source.json: the client changed since ${apps[0].tag} (${changed.join(', ')}) but appBuild is still ${appBuild}; ` +
+          'installed clients would not see the update. Sync the source again',
+      );
+    }
+  }
+}
+
+// 一條線的發佈狀態。內容有沒有改動以內容指紋跟最新已發佈的一版比；發正式版時跟最新的正式版比（同樣的內容可以由預覽版
+// 轉成正式版）。沒有可比的一版、或它的來源提交不在這裡的歷史裡（改由公開倉庫發佈之前的版本），都當成有改動。
+function lineStatus(line, releases, info, channel) {
+  const stable = channel === 'stable';
+  const platforms = line === 'core' ? CORE_PLATFORMS : APP_PLATFORMS;
+  const all = publishedOfLine(releases, line);
+  const target = publishedOfLine(releases, line, { stableOnly: stable })[0];
+  const metaOf = (x) => (x ? readReleaseMeta(line, x.release, x.parsed.ver.text) : null);
+  const meta = metaOf(target);
+  const known = Boolean(meta) && hasLocalCommit(meta.commit);
+  const same = line === 'core'
+    ? meta?.coreTree === info.core_tree
+    : platforms.every((plat) => (meta?.trees?.[plat] || (plat === 'web' ? meta?.webTree : '')) === info[`${plat}_tree`]);
+  const base = all.find((x) => !x.parsed.ver.isPreview)?.parsed.ver.base || '0.0';
+  const [major, minor] = base.split('.').map(Number);
+  // 失敗過的標籤會留著，建議的號碼要避開。
+  const used = [...listLineTags(line), ...all.map((x) => x.release.tag_name)].map((t) => parseTag(t)?.ver).filter(Boolean);
+  const top = (list) => Math.max(0, ...list);
+  const next = stable
+    ? `${major}.${top([minor, ...used.filter((v) => !v.isPreview && v.major === major).map((v) => v.minor)]) + 1}`
+    : `${channel === 'dev' ? 'dev' : 'pre'}-${base}.${top(used.filter((v) => v.isPreview && v.base === base).map((v) => v.pre)) + 1}`;
+  return {
+    newest: all[0]?.release.tag_name || '',
+    newest_commit: metaOf(all[0])?.commit || '',
+    latest: target?.release.tag_name || '',
+    changed: known && same ? 'false' : 'true',
+    missing: target ? platforms.filter((plat) => !hasPlatformAsset(line, target.release, target.parsed.ver.text, plat)).join(',') : '',
+    since: known ? meta.commit : '',
+    base,
+    next: `${line}-${next}`,
+  };
+}
+
+function printStatus(releases, info, channel, format) {
+  const lines = ['core', 'app'].map((line) => [line, lineStatus(line, releases, info, channel)]);
+  if (format === 'kv') {
+    for (const [line, status] of lines) {
+      emit(Object.fromEntries(Object.entries(status).map(([key, value]) => [`${line}_${key}`, value])));
+    }
+    return;
+  }
+  console.log(`| 版本线 | 最新已发布的${channel === 'stable' ? '正式版' : '版本'} | 未发布的改动 | 建议的标签 |\n| --- | --- | --- | --- |`);
+  for (const [line, status] of lines) {
+    const changed = status.changed === 'true' ? '有' : (status.missing ? `没有，但缺少 ${status.missing} 的附件` : '没有');
+    const next = status.changed === 'true' || status.missing ? `\`${status.next}\`` : '无需发布';
+    console.log(`| ${line === 'core' ? '执行内核' : '客户端'} | ${status.latest || '尚未发布'} | ${changed} | ${next} |`);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // plan：決定這次提交要發哪些線、哪些平台、網頁來源與 minCore。
 // ---------------------------------------------------------------------------
 function cmdPlan(pos, opts) {
@@ -759,6 +872,11 @@ function cmdPlan(pos, opts) {
   const pubApp = publishedOfLine(releases, 'app', { stableOnly: requestedChannel === 'stable' });
   const pubAppAll = publishedOfLine(releases, 'app', { stableOnly: false });
   const pubAppStable = publishedOfLine(releases, 'app', { stableOnly: true });
+
+  if (opts.status) {
+    printStatus(releases, info, requestedChannel, opts.status);
+    return;
+  }
 
   // 跨倉發佈使用目標倉自己的正式版基準號（aa.bb），不受來源倉本機 git tag 影響。
   const effectiveCoreBase = CROSS_REPO ? (pubCoreStable[0]?.parsed.ver.base || '0.0') : info.core_base;
@@ -1082,6 +1200,8 @@ function cmdPlan(pos, opts) {
 
   if (publishCore && coreFormat === 'pure') guardPureCore(releases);
 
+  guardReleaseSource(commitFull, info, releases, publishApp);
+
   emit({
     commit_full: commitFull,
     commit: commitShort,
@@ -1134,10 +1254,13 @@ function cmdReserve(pos, opts) {
   const minCore = opts['min-core'] || '';
   const sinceCommit = opts['since-commit'] || '';
   const base = opts.base || (line === 'core' ? info.core_base : info.app_base);
+  const pushedTag = opts['pushed-tag'] === 'true';
+  if (pushedTag && !opts.version) fail('--pushed-tag requires --version');
 
   for (let attempt = 1; attempt <= 5; attempt++) {
     const releases = listReleases(3);
     const lineReleases = allOfLine(releases, line);
+    if (pushedTag && !listLineTags(line).includes(`${line}-${opts.version}`)) fail(`tag ${line}-${opts.version} does not exist on ${REPO}`);
 
     // 計算 serverVersion（沿用相同 serverTree 的數字）。
     let serverVersion = info.server_version;
@@ -1155,7 +1278,7 @@ function cmdReserve(pos, opts) {
     const sameCommit = lineReleases.find((x) => {
       if (channel === 'stable' && x.parsed.ver.isPreview) return false;
       if (channel !== 'stable' && !x.parsed.ver.isPreview) return false;
-      if (channel === 'stable' && opts.version && x.parsed.ver.text !== opts.version) return false;
+      if (opts.version && x.parsed.ver.text !== opts.version) return false;
       const m = readReleaseMeta(line, x.release, x.parsed.ver.text);
       return m && commitMatches(m.commit, commitFull, commitShort);
     });
@@ -1183,14 +1306,18 @@ function cmdReserve(pos, opts) {
 
     let ver = '';
     let tag = '';
-    if (channel === 'stable') {
+    if (channel === 'stable' || opts.version) {
       ver = opts.version || (line === 'core' ? info.core_exact.slice('core-'.length) : info.app_exact.slice('app-'.length));
       const pv = parseVersion(ver);
-      if (!pv || pv.isPreview) fail(`invalid formal version: ${ver}`);
+      if (!pv || pv.isPreview !== (channel !== 'stable')) fail(`invalid ${channel === 'stable' ? 'formal' : 'preview'} version: ${ver}`);
       tag = `${line}-${ver}`;
       // 若同 tag 已有 draft（例如上次建 draft 但尚未寫進 meta），直接沿用。
       const existingDraft = releases.find((r) => r && r.draft && r.tag_name === tag);
       if (existingDraft) {
+        // 到這裡表示描述檔記的不是這個提交，或上次還沒上傳描述檔就中斷；後者看建立草稿時記的提交。
+        if (pushedTag && (readReleaseMeta(line, existingDraft, ver) || existingDraft.target_commitish !== commitFull)) {
+          fail(`the draft release ${tag} was not created from ${commitShort}; delete it first`);
+        }
         const meta = buildInitialMeta(line, channel, ver, commitShort, info, serverVersion, platforms, minCore, sinceCommit);
         uploadMetaAsset(existingDraft.id, existingDraft, line === 'core' ? coreMetaName(ver) : appMetaName(ver), meta);
         if (opts['meta-out']) fs.writeFileSync(opts['meta-out'], JSON.stringify(meta, null, 2) + '\n');
@@ -1277,6 +1404,7 @@ function cmdReserve(pos, opts) {
       prerelease: channel !== 'stable',
       draft: true,
       make_latest: 'false',
+      ...(pushedTag ? { target_commitish: commitFull } : {}),
     });
     if (createRes.status !== 201 || !createRes.json?.id) {
       fail(`cannot create draft release for ${tag} (${createRes.status})`);

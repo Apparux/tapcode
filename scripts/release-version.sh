@@ -11,6 +11,8 @@
 #       scripts/release-version.sh --check-tag <core-aa.bb|app-aa.bb> [提交，預設 HEAD] [基準分支，預設 main]
 #       scripts/release-version.sh --list-files <core|server|web|ios|macos|android|windows|app> [提交，預設 HEAD]
 #       scripts/release-version.sh --filter-files <種類[,種類...]>   （從標準輸入過濾屬於該指紋的路徑，含已刪除路徑）
+# - 那個提交的根目錄有 release-source.json 時（公開倉庫，同步原始碼時產生），用戶端建置號與後端版本號用它記的數字：
+#   公開倉庫的提交歷史跟開發倉庫不同，數提交數會變小。沒有這個檔時照提交數計算。
 set -euo pipefail
 VER_HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 CALLER_PWD=$PWD
@@ -434,7 +436,30 @@ ios_tree=$(tree_hash "$rev" ios)
 macos_tree=$(tree_hash "$rev" macos)
 android_tree=$(tree_hash "$rev" android)
 windows_tree=$(tree_hash "$rev" windows)
-app_build=$(git rev-list --count --first-parent "$rev" -- app)
+
+# release-source.json 的一個數字欄位（$1 是檔案內容、$2 是欄位名稱）。部署腳本的本機建置也會跑到這裡，那些機器不一定有
+# node 或 python3，所以只用 tr 與 sed：更新記錄文字裡的引號在 JSON 裡一定寫成 \"，不會被認成欄位名稱。
+source_number() {
+  printf '%s' "$1" | tr -d '\r\n' |
+    sed -n 's/.*"'"$2"'"[[:space:]]*:[[:space:]]*\([1-9][0-9]*\)[[:space:]]*[,}].*/\1/p'
+}
+source_app_build=''
+source_server_version=''
+if git cat-file -e "$rev:release-source.json" 2>/dev/null; then
+  source_json=$(git show "$rev:release-source.json")
+  if [[ $(source_number "$source_json" version) != 1 ]]; then
+    echo "release-version: unsupported release-source.json (expected version 1)" >&2
+    exit 1
+  fi
+  source_app_build=$(source_number "$source_json" appBuild)
+  source_server_version=$(source_number "$source_json" serverVersion)
+  if [[ -z $source_app_build || -z $source_server_version ]]; then
+    echo "release-version: release-source.json needs positive integers in appBuild and serverVersion" >&2
+    exit 1
+  fi
+fi
+
+app_build=${source_app_build:-$(git rev-list --count --first-parent "$rev" -- app)}
 
 part_version() {
   local id=$1 kind=$2 found
@@ -442,6 +467,8 @@ part_version() {
   found=$(before "${kind}Version")
   if [[ $(before "${kind}Tree") == "$id" && $found =~ ^[0-9]+$ ]]; then
     echo "$found"
+  elif [[ $kind == server && -n $source_server_version ]]; then
+    echo "$source_server_version"
   else
     git rev-list --count --first-parent "$rev" -- "$@"
   fi

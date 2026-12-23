@@ -540,6 +540,14 @@ check_source_ordering() {
     fail "git cannot read this repository (check safe.directory) while verifying $REPO/$remote_path; refusing to overwrite. $hint"
   git cat-file -e "$SOURCE_COMMIT^{commit}" 2>/dev/null ||
     fail "source commit $SOURCE_COMMIT not found locally while verifying $REPO/$remote_path; refusing to overwrite. $hint"
+  # 公開倉庫自己發佈時（來源提交帶著 release-source.json），歷史是完整的、main 也不准改寫：上一次的來源不在這裡，表示那是
+  # 改由公開倉庫發佈之前、從開發倉庫同步的紀錄，之後每次都會記公開倉庫的提交。
+  if ! git cat-file -e "$prev_src^{commit}" 2>/dev/null &&
+    git cat-file -e "$SOURCE_COMMIT:release-source.json" 2>/dev/null &&
+    [[ $(git rev-parse --is-shallow-repository 2>/dev/null) == false ]]; then
+    echo "$REPO/$remote_path was last synced from a commit outside this repository; updating it from ${SOURCE_COMMIT:0:12}"
+    return 1
+  fi
   git cat-file -e "$prev_src^{commit}" 2>/dev/null ||
     fail "previously synced source commit $prev_src not found locally while verifying $REPO/$remote_path; refusing to overwrite. $hint"
 
