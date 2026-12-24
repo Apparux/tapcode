@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 生成 GitHub Release 說明（執行內核 core 與用戶端 app 共用）：
 # - 不輸出安裝命令或「下载哪个」使用說明（使用與安裝說明統一放在公開倉 README.md，即 docs/release-readme.zh-SG.md）；
-# - 僅輸出獨立英文段落「### Changelog」與獨立簡體中文段落「### 更新日志」（各含「## <版本> · <日期>」，供後端與用戶端按版本段與語言解析）；
+# - 僅輸出獨立英文段落「### Changelog」（有中文時摺疊）與獨立簡體中文段落「### 更新日志」（各含「## <版本> · <日期>」，供後端與用戶端按版本段與語言解析）；
 # - 更新日誌來源是提交訊息最後一段的 Release-Note-zh／Release-Note-en trailer（沒寫的提交不列）；
 # - 對外公開模式（TAP_CODE_PUBLIC_NOTES=1）不輸出原始提交標題：有對外摘要（TAP_CODE_RELEASE_SUMMARY）時照用，
 #   沒有時改列上一版之後的 trailer，都沒有時寫雙語預設句。
@@ -389,13 +389,15 @@ else
   fi
 fi
 
-# 英文更新日誌獨立在前，簡體中文更新日誌獨立在後（不再中英交錯混排）。
+# 英文更新日誌獨立在前，簡體中文更新日誌獨立在後（不再中英交錯混排）。兩種都有時英文摺疊起來，GitHub 上先看到中文。
+# 後端與 App 從「### 」標題讀到下一個「### 」：摺疊裡最後放一個看不見的標題，讓結尾的標記不算進英文內容；已安裝的舊版也照這個規則讀。
 if [[ -n $en_notes ]]; then
+  [[ -z $zh_notes ]] || printf '<details>\n<summary>English</summary>\n\n'
   echo "### Changelog"
   echo ""
   printf '## %s · %s\n' "$VERSION" "$(day_en "$date_iso")"
   printf '%s\n' "$en_notes"
-  [[ -z $zh_notes ]] || echo ""
+  [[ -z $zh_notes ]] || printf '\n### <!-- end -->\n\n</details>\n\n'
 fi
 if [[ -n $zh_notes ]]; then
   echo "### 更新日志"
