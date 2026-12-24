@@ -34,6 +34,7 @@
   <a href="#使用指南">使用指南</a> ·
   <a href="#安装流程">安装流程</a> ·
   <a href="#命令参考">命令参考</a> ·
+  <a href="#源代码结构">源代码结构</a> ·
   <a href="https://github.com/tapaixx/tapcode/releases">下载安装包</a>
 </p>
 
@@ -1276,3 +1277,28 @@ Windows 目录位置（当前用户，实例 `tap-code`）：
 非默认实例把路径中的 `tap-code` 换成实例名称。`XDG_DATA_HOME`、`XDG_CONFIG_HOME`、`XDG_STATE_HOME` 设置时，普通用户的路径以它们为准。
 
 macOS 的本机执行内核以 LaunchAgent `com.tap-code.tap-code` 运行，服务定义为 `~/Library/LaunchAgents/com.tap-code.tap-code.plist`；程序、数据、设置与命令的位置与 Linux 普通用户相同（`~/.local/share/tap-code/`、`~/.config/tap-code/`、`~/.local/bin/tap-code`），服务日志在数据目录的 `logs/server.log`。客户端的设置在 `~/Library/Application Support/com.tap-code.client`。
+
+## 源代码结构
+
+Tap Code 的核心是 Rust 执行内核与 Flutter 客户端，两者放在同一个仓库的不同目录中，因此 `Cargo.toml` 与 `pubspec.yaml` 不在根目录。
+
+| 目录 | 内容 | 语言与工具 |
+| --- | --- | --- |
+| [`server/`](server) | 执行内核：接口、实时流、会话守护与数据存储，工程文件为 `server/Cargo.toml` | Rust |
+| [`app/`](app) | 网页、macOS、Windows、iOS 与 Android 客户端，工程文件为 `app/pubspec.yaml` | Dart（Flutter） |
+| [`bridge/`](bridge) | 开发预览页面使用的标注脚本 | TypeScript |
+| [`plugins/`](plugins) | 默认插件与插件接口的类型定义 | TypeScript |
+| [`themes/`](themes) | 默认主题 | JSON、CSS |
+| [`scripts/`](scripts) | 构建、安装、卸载与检查脚本 | Shell、PowerShell、Node.js |
+| [`docs/`](docs) | 构建、部署与功能说明 | Markdown |
+
+根目录的 `package.json` 与 `vitest.config.ts` 仅用于构建和测试标注脚本、默认插件与主题；`.source-sync.json` 与 `ios-source-preview.json` 分别用于源代码同步与 iPhone 订阅来源，由发布流程自动更新。
+
+从源代码构建的步骤见 [构建说明](docs/building.md)。
+
+## 许可与版权
+
+- **项目授权**：Tap Code 自身的源码采用 [Apache License 2.0](LICENSE) 授权。随附的字体、图标与依赖套件保留各自的授权，清单见 [第三方许可清单](THIRD_PARTY_LICENSES.md)。
+- **第三方标识**：界面与说明中使用的 Claude Code、Codex、Antigravity 的名称、标识与像素角色，版权与商标权分别属于 Anthropic、OpenAI 与 Google，仅用于标明对应的 CLI，不在本项目的 Apache License 2.0 授权范围内。Tap Code 与上述厂商没有隶属、合作或背书关系。
+- **参与贡献**：欢迎提交 Issue 与 Pull Request，流程见 [参与贡献](CONTRIBUTING.md)。
+- **安全漏洞**：请通过 [私密漏洞报告](https://github.com/tapaixx/tapcode/security/advisories/new) 提交，不要在公开的 Issue 中披露。
