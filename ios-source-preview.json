@@ -17,6 +17,17 @@
       "category": "developer",
       "versions": [
         {
+          "version": "0.0.4",
+          "buildVersion": "888",
+          "marketingVersion": "pre-0.0.4 (888)",
+          "date": "2026-12-24T01:01:46Z",
+          "localizedDescription": "- 修复多个项目同时工作时，会话栏的项目顺序来回跳动（感谢 rikkely 的贡献）。\n- 分支菜单新增标签管理：可查看标签与远程是否一致，并新建、推送、签出或删除标签。",
+          "downloadURL": "https://github.com/tapaixx/tapcode/releases/download/app-pre-0.0.4/Tap-Code-pre-0.0.4-ios-unsigned.ipa",
+          "size": 41287644,
+          "minOSVersion": "15.0",
+          "sha256": "edfc663f2551b3df698d8d1d97f089d0ea1595fcaa70d54305fc685ba1e5bcd5"
+        },
+        {
           "version": "0.0.3",
           "buildVersion": "884",
           "marketingVersion": "pre-0.0.3 (884)",
