@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "manifest_sha256": "87e0d3de2e48ba2b6dc90577ebc63cacd2138618c41f22e7acda2405e708574e",
+  "manifest_sha256": "16d051508c51d7854358335a3733aafa428ffc1b5466397f45c3183393c0794a",
   "files": {
     ".github/workflows/release-client.yml": "c2b1ca3a66f74782ce51c7d5c05ba02d0abd1307272d7b7fda397aac196dd7b6",
     ".github/workflows/release-core.yml": "9056c1a195ff61f810d6c142e27dcfbd40c12e531688244c0ed23bce799b3d52",
@@ -1774,6 +1774,7 @@
     "app/test/logic/push_notice_test.dart": "61dd6806e7e5b6f7a0414ce81b34d2a0e74a465a098e70a50253a2c49eedeaa4",
     "app/test/logic/rail_test.dart": "99271b20ebb59f0e1c287d84eb9d6fcfca5f6b0b21e1acc1dedeb3e223bca0bd",
     "app/test/logic/react_handoff_test.dart": "281ced1064abb6ddfcb0e02e828014ed81beb51890257f7a70dadd431f657ce3",
+    "app/test/logic/release_notes_fold_test.dart": "c82e47bd8acb9cf95d5d790850a7f4b5510c7ac185a276243f4b37630f7f4e86",
     "app/test/logic/replay_hold_test.dart": "fa827d99e085652ad81d44ee20fa560846c7201a139a7e466b24e58948adabd8",
     "app/test/logic/review_test.dart": "d370ed00bf2641af7db7dc4e3403e5756fb20262064e2459b8d5f4ea1e2b6699",
     "app/test/logic/scroll_reveal_test.dart": "d9b3a89682f3cbd1d8d068dd12a382436d87d1552cab72000d66566b0547f7a0",
@@ -2285,7 +2286,7 @@
     "plugins/default/lang-convert/src/zhtwCss.test.ts": "ed68e549e293538deb658b159406dcdaf63f207e2f3df7b4a171f8b5f4045003",
     "plugins/default/lang-convert/tsconfig.json": "87425023a9b80129179feddb1fa98b2da8e262c43822cb8ba4ea0aaf2c412fda",
     "plugins/tap-plugin.d.ts": "fd65777649dc53d902ce64ed3a43897319913acd0d8d868c9b2d042f50b01f11",
-    "release-source.json": "7706c622b9f2dd608eace0e7b766b3101cc118be1ec543ac816b366f15836223",
+    "release-source.json": "0fe9482f79f05d0f67325f5d51bcbf9682fb357021624b77e174f2a305062b12",
     "scripts/assemble-uninstall.sh": "f5d6b8985dd2d3c54ebcd589e8efdb84b0cb9d053d770e8b580a6fb5fffbfae1",
     "scripts/build-plugins.mjs": "e12dedc32830a83fdc08ca6973c0dba5e4bb580a516f2eb69a1972dd10397faa",
     "scripts/check-macos.sh": "453edbbc491655aba4a8b6d40a0f59743932c6ec8fdafd90f137264def1b033e",
@@ -2376,7 +2377,7 @@
     "scripts/release-committers.sh": "b5129864c0cf2103bb35f941fd053354179e2940cce1076c0e9471b7c0ca4352",
     "scripts/release-extensions.sh": "28345744fbad6c2d71ef2478a3212b8e751bd852d20287a28a326a6a987cf360",
     "scripts/release-neutral-build.sh": "2f51c9c496850e715cab77e6ecdaa3905125a00c6c55fa6ec03da757a7abe14f",
-    "scripts/release-notes.sh": "cba62f1f28c79d181d8d7c15f0bb44dab5a950e3ff99ed7b26146f796fbf50da",
+    "scripts/release-notes.sh": "d1240a8afb498b93efd8c01f3ce381bb48ea7ca4155fbc41a79ef6148541981c",
     "scripts/release-number.sh": "32036f1128c1d8682d4160e9f9de6674f43561c7464b82ce44f1f94f16f266ef",
     "scripts/release-rustflags.sh": "3c9e6f9044a8c22a710ef7c952c5e332411baf1089f22461025037aa777cfaed",
     "scripts/release-version.sh": "a0ac816cd8806fd45222c792baae51b8297919127a46ef38dd4f73999681e1db",
