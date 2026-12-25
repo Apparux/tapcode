@@ -1,0 +1,32 @@
+# Fork 专用：每天把 tapaixx/tapcode 的 main 同步到本 fork 的 main。
+# 上游会改 .github/workflows，GITHUB_TOKEN 无权推这类改动，
+# 因此需在 Settings → Secrets → Actions 配置 SYNC_TOKEN（PAT，需 repo + workflow 权限）。
+name: Sync Upstream
+
+on:
+  schedule:
+    - cron: '0 2 * * *'   # 每天 02:00 UTC（北京时间 10:00）
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'Apparux/tapcode'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Merge upstream into main
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN || github.token }}
+        run: |
+          if [ -z "${{ secrets.SYNC_TOKEN }}" ]; then
+            echo "::warning::SYNC_TOKEN 未配置，使用 GITHUB_TOKEN；上游若改动 workflow 文件将同步失败"
+          fi
+          gh api -X POST "repos/${{ github.repository }}/merge-upstream" -f branch=main \
+            --jq '"merge_type=\(.merge_type) base=\(.base_branch) msg=\(.message)"' \
+            | tee -a "$GITHUB_STEP_SUMMARY"
