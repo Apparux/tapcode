@@ -1,4 +1,4 @@
-# Fork 专用：每天把 tapaixx/tapcode 的 main 同步到本 fork 的 main。
+# Fork 专用：每天把 tapaixx/tapcode 的 main 同步到本 fork 的 main，再把 main 合入 dev。
 # 上游会改 .github/workflows，GITHUB_TOKEN 无权推这类改动，
 # 因此需在 Settings → Secrets → Actions 配置 SYNC_TOKEN（PAT，需 repo + workflow 权限）。
 name: Sync Upstream
@@ -30,3 +30,27 @@ jobs:
           gh api -X POST "repos/${{ github.repository }}/merge-upstream" -f branch=main \
             --jq '"merge_type=\(.merge_type) base=\(.base_branch) msg=\(.message)"' \
             | tee -a "$GITHUB_STEP_SUMMARY"
+
+  merge-into-dev:
+    needs: sync
+    if: github.repository == 'Apparux/tapcode'
+    runs-on: ubuntu-latest
+    env:
+      DEV_BRANCH: dev
+    steps:
+      - name: Merge main into dev
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN || github.token }}
+        run: |
+          code=$(curl -sS -o resp.json -w '%{http_code}' -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/merges" \
+            -d "{\"base\":\"$DEV_BRANCH\",\"head\":\"main\",\"commit_message\":\"Merge main into $DEV_BRANCH (auto sync)\"}")
+          case "$code" in
+            201) echo "merged main -> $DEV_BRANCH: $(jq -r .sha resp.json)" | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            204) echo "$DEV_BRANCH already contains main, nothing to merge" | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            409) echo "::error::main 合入 $DEV_BRANCH 有冲突，请本地执行: git switch $DEV_BRANCH && git merge origin/main 手动解决"; exit 1 ;;
+            404) echo "::warning::分支 $DEV_BRANCH 不存在，跳过"; ;;
+            *)   echo "::error::HTTP $code"; cat resp.json; exit 1 ;;
+          esac
