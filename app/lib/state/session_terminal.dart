@@ -57,11 +57,7 @@ const _syncTimeout = Duration(seconds: 1);
 const _syncLimit = 1024 * 1024;
 
 class SessionTerminal extends ChangeNotifier {
-  SessionTerminal({
-    this._cols = 120,
-    this._rows = 40,
-    this._maxLines = defaultTerminalLines,
-  }) {
+  SessionTerminal({this._cols = 120, this._rows = 40, this._maxLines = defaultTerminalLines}) {
     _start();
   }
 
@@ -89,6 +85,33 @@ class SessionTerminal extends ChangeNotifier {
   var _syncLength = 0;
   Timer? _syncTimer;
   var _parsed = false;
+  var _batchDepth = 0;
+  var _batchDirty = false;
+
+  @override
+  void notifyListeners() {
+    if (_disposed) return;
+    if (_batchDepth > 0) {
+      _batchDirty = true;
+      return;
+    }
+    super.notifyListeners();
+  }
+
+  /// 合併同一批次內的多次寫入、改大小與模式套用通知（如接上時一次傾倒多筆攢著的回放訊框），結束時只觸發一次重繪。
+  void batchWrite(void Function() fn) {
+    _batchDepth++;
+    try {
+      fn();
+    } finally {
+      _batchDepth--;
+      if (_batchDepth == 0) {
+        final dirty = _batchDirty;
+        _batchDirty = false;
+        if (dirty && !_disposed) super.notifyListeners();
+      }
+    }
+  }
 
   Terminal get terminal => _terminal;
   int get cols => _cols;

@@ -96,6 +96,7 @@ import '../theme/theme.dart';
 import '../ui/agent_icon.dart';
 import '../ui/context_menu.dart';
 import '../ui/controls.dart';
+import '../ui/drawer.dart' show TapDrawer;
 import '../ui/float_portal.dart' show RouteBackScope;
 import '../ui/glyph.dart';
 import '../ui/harness_theme.dart';
@@ -340,6 +341,24 @@ class SidebarState extends State<Sidebar> {
 
   /// 上一次回報的定時任務待看數。
   int _reportedInbox = -1;
+
+  /// 手機抽屜完全收合期間快取的子樹與結構版本：略過背景輸出造成的 20Hz 重建，結構變更或展開時立即刷新。
+  Widget? _offscreenCache;
+  List<Object?>? _offscreenToken;
+
+  static List<Object?> _offscreenTokenOf(Workspace workspace) => [
+    workspace.servers.active?.id,
+    workspace.servers.list.length,
+    for (final s in workspace.spaces) ...[s, s.structuralRevision, s.loaded, s.link, s.info, s.bootedAt],
+  ];
+
+  static bool _sameOffscreenToken(List<Object?>? a, List<Object?> b) {
+    if (a == null || a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
 
   static const _teamsSectionFoldKey = 'teams:section';
   static const _localServerFoldKey = 'server:local';
@@ -1091,8 +1110,24 @@ class SidebarState extends State<Sidebar> {
   }
 
   @override
+  void setState(VoidCallback fn) {
+    _offscreenCache = null;
+    _offscreenToken = null;
+    super.setState(fn);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _offscreenCache = null;
+    _offscreenToken = null;
+  }
+
+  @override
   void didUpdateWidget(Sidebar oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _offscreenCache = null;
+    _offscreenToken = null;
     if (oldWidget.browse != widget.browse) {
       oldWidget.browse?.removeListener(_browseChanged);
       widget.browse?.addListener(_browseChanged);
@@ -1328,6 +1363,14 @@ class SidebarState extends State<Sidebar> {
       child: ListenableBuilder(
         listenable: workspace,
         builder: (context, _) {
+          final drawerShown = TapDrawer.shownOf(context) ?? widget.onScreen;
+          final List<Object?>? offscreenToken = drawerShown ? null : _offscreenTokenOf(workspace);
+          if (!drawerShown) {
+            final cached = _offscreenCache;
+            if (cached != null && _sameOffscreenToken(_offscreenToken, offscreenToken!)) {
+              return cached;
+            }
+          }
           _syncLocalPoolShares();
           _rowHold.menu(_menuOpen);
           _projectPathByKey = {for (final p in workspace.projects) '${p.server ?? ''}:${p.id}': p.path};
@@ -1601,139 +1644,172 @@ class SidebarState extends State<Sidebar> {
               ? (machineSpace.remote?.name ?? '中转主机')
               : (isLocalRootSpace(machineSpace) ? '本机' : rootName);
 
-          // 清單的每一項都有 key（會話列自己帶著）：上面多了一段時各項帶著自己的 RenderObject 移動，捲動錨定才跟得對項目。
-          Widget keyed(String id, Widget child) => KeyedSubtree(key: ValueKey('nav:$id'), child: child);
-          final items = [
-            if (widget.restart case final restart?
-                when !_selecting && (activeScope == null || activeScope == rootServerScope))
-              keyed('restart', RestartNote(prompt: restart)),
-            keyed(
-              'heading',
-              _heading(
-                c,
-                waitingCount: totalWaiting,
-                filter: activeFilter,
-                unreadSessions: allUnreadSessions,
-                collapsibleKeys: allCollapsibleKeys,
-              ),
+          // 清單的每一項皆以唯一 key 與延遲建構器收集，交由 SliverChildBuilderDelegate 按視窗建立並以 O(1) 索引追蹤捲動錨定。
+          final rows = <({Key key, WidgetBuilder build})>[];
+          final indexByKey = <Key, int>{};
+          void addRow(String id, WidgetBuilder build) {
+            var key = ValueKey<String>('nav:$id');
+            if (indexByKey.containsKey(key)) {
+              key = ValueKey<String>('nav:$id#${rows.length}');
+            }
+            indexByKey[key] = rows.length;
+            rows.add((key: key, build: (context) => KeyedSubtree(key: key, child: build(context))));
+          }
+
+          if (widget.restart case final restart?
+              when !_selecting && (activeScope == null || activeScope == rootServerScope)) {
+            addRow('restart', (_) => RestartNote(prompt: restart));
+          }
+          addRow(
+            'heading',
+            (_) => _heading(
+              c,
+              waitingCount: totalWaiting,
+              filter: activeFilter,
+              unreadSessions: allUnreadSessions,
+              collapsibleKeys: allCollapsibleKeys,
             ),
-            if (hasVisibleTeams && !_selecting) ...[
-              keyed(
-                'teams-head',
-                _teamsHeader(
+          );
+          if (hasVisibleTeams && !_selecting) {
+            addRow(
+              'teams-head',
+              (_) => _teamsHeader(
+                c,
+                count: totalTeamCount,
+                activeCount:
+                    visibleTeams.fold(0, (sum, t) => sum + t.activeMembers.where((m) => m.isRunning).length) +
+                    visibleFallbackTeams.fold(0, (sum, g) => sum + g.sessions.where((s) => s.running).length),
+                alerts: teamAlertsTotal,
+                folded: teamsSectionFolded,
+                isFiltered: isFiltered,
+              ),
+            );
+            if (!teamsSectionFolded) {
+              for (final team in visibleTeams) {
+                addRow('team:${team.id}', (_) => _teamGroup(c, team, totalTeams: totalTeamCount));
+              }
+              for (final group in visibleFallbackTeams) {
+                addRow('team:${group.teamId}', (_) => _fallbackTeamGroup(c, group, totalTeams: totalTeamCount));
+              }
+            }
+          }
+          if (layout.pinned.isNotEmpty) {
+            if (hasVisibleTeams && !_selecting) addRow('pinned-gap', (_) => SizedBox(height: 6 * _px));
+            addRow('pinned', (_) => _label(c, '置顶', icon: TapIcon.pin));
+            for (final (index, session) in layout.pinned.indexed) {
+              addRow(
+                'row:pinned:${session.id}',
+                (_) => _row(c, session, where: 'pinned', pinSlot: index < 9 ? index + 1 : null),
+              );
+            }
+          }
+          if (_sort == NavSort.timeline) {
+            if (timelineRows.isNotEmpty && (hasVisibleTeams || layout.pinned.isNotEmpty)) {
+              addRow('timeline-gap', (_) => SizedBox(height: 4 * _px));
+            }
+            for (final session in timelineRows) {
+              addRow('row:timeline:${session.id}', (_) => _row(c, session, where: 'timeline', showPlace: true));
+            }
+          } else if (activeScope != null) {
+            // 已篩選至單台伺服器時，省去外層伺服器分組樹殼層，項目直接置於頂層縮排以釋放橫向寬度。
+            for (final group in layout.groups) {
+              addRow('folder:${group.key}', (_) => _folder(c, group, forceOpen: isFiltered));
+            }
+          } else {
+            if (relays.isNotEmpty && localGroups.isNotEmpty) {
+              if ((hasVisibleTeams || layout.pinned.isNotEmpty) && !_selecting) {
+                addRow('local-gap', (_) => SizedBox(height: 6 * _px));
+              }
+              addRow(
+                'local-head',
+                (_) => _localServerHeader(
                   c,
-                  count: totalTeamCount,
-                  activeCount:
-                      visibleTeams.fold(0, (sum, t) => sum + t.activeMembers.where((m) => m.isRunning).length) +
-                      visibleFallbackTeams.fold(0, (sum, g) => sum + g.sessions.where((s) => s.running).length),
-                  alerts: teamAlertsTotal,
-                  folded: teamsSectionFolded,
+                  local: local,
+                  displayName: rootName,
+                  isLocalRoot: isLocalRoot,
+                  host: localHostName,
+                  folded: localFolded,
                   isFiltered: isFiltered,
+                  localSessions: [
+                    for (final s in filteredShown)
+                      if (s.server == null) s,
+                  ],
+                ),
+              );
+            }
+            if (!localFolded) {
+              for (final group in localGroups) {
+                addRow('folder:${group.key}', (_) => _folder(c, group, forceOpen: isFiltered));
+              }
+            }
+            // 根伺服器與已連上／異常的中轉伺服器之間一條細分隔線。
+            if (shownActiveRelays.isNotEmpty && localGroups.isNotEmpty) {
+              addRow(
+                'servers-line',
+                (_) => Container(
+                  height: 1,
+                  margin: EdgeInsets.fromLTRB(8, _fine ? 10 * desktopPx : 10, 8, _fine ? 2 * desktopPx : 2),
+                  color: c.border,
+                ),
+              );
+            }
+            for (final (index, space) in shownActiveRelays.indexed) {
+              addRow(
+                'server:${space.server.id}',
+                (_) => _serverSection(
+                  c,
+                  space,
+                  filteredShown,
+                  layout.groups,
+                  forceOpen: isFiltered,
+                  top: index > 0 && _endsWithNote(shownActiveRelays[index - 1], layout.groups) ? 6 : 4,
+                ),
+              );
+            }
+            if (!isFiltered) {
+              for (final space in disconnectedRelays) {
+                addRow('server-off:${space.server.id}', (_) => _disconnectedRelayRow(c, space));
+              }
+            }
+          }
+          if (scopedLoaded &&
+              !hasVisibleSessions &&
+              (activeScope != null || relays.isEmpty) &&
+              !hasVisibleTeams &&
+              !isFiltered &&
+              (layout.groups.isEmpty || hidden > 0)) {
+            addRow(
+              'empty',
+              (_) => Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 16),
+                child: Text(
+                  hidden > 0
+                      ? '会话均已隐藏。点击${widget.mobile ? '下方' : '上方'}「新会话」新建，或在下方「已隐藏」中查看。'
+                      : '尚无会话。点击${widget.mobile ? '下方' : '上方'}的「新会话」，选择项目和 CLI 即可开始。',
+                  style: TapText.sans(12.0714, height: 20.5, color: c.mutedFg),
                 ),
               ),
-              if (!teamsSectionFolded) ...[
-                for (final team in visibleTeams)
-                  keyed('team:${team.id}', _teamGroup(c, team, totalTeams: totalTeamCount)),
-                for (final group in visibleFallbackTeams)
-                  keyed('team:${group.teamId}', _fallbackTeamGroup(c, group, totalTeams: totalTeamCount)),
-              ],
-            ],
-            if (layout.pinned.isNotEmpty) ...[
-              if (hasVisibleTeams && !_selecting) keyed('pinned-gap', SizedBox(height: 6 * _px)),
-              keyed('pinned', _label(c, '置顶', icon: TapIcon.pin)),
-              for (final (index, session) in layout.pinned.indexed)
-                _row(c, session, where: 'pinned', pinSlot: index < 9 ? index + 1 : null),
-            ],
-            if (_sort == NavSort.timeline) ...[
-              if (timelineRows.isNotEmpty && (hasVisibleTeams || layout.pinned.isNotEmpty))
-                keyed('timeline-gap', SizedBox(height: 4 * _px)),
-              for (final session in timelineRows) _row(c, session, where: 'timeline', showPlace: true),
-            ] else if (activeScope != null) ...[
-              // 已篩選至單台伺服器時，省去外層伺服器分組樹殼層，項目直接置於頂層縮排以釋放橫向寬度。
-              for (final group in layout.groups) keyed('folder:${group.key}', _folder(c, group, forceOpen: isFiltered)),
-            ] else ...[
-              if (relays.isNotEmpty && localGroups.isNotEmpty) ...[
-                if ((hasVisibleTeams || layout.pinned.isNotEmpty) && !_selecting)
-                  keyed('local-gap', SizedBox(height: 6 * _px)),
-                keyed(
-                  'local-head',
-                  _localServerHeader(
-                    c,
-                    local: local,
-                    displayName: rootName,
-                    isLocalRoot: isLocalRoot,
-                    host: localHostName,
-                    folded: localFolded,
-                    isFiltered: isFiltered,
-                    localSessions: [
-                      for (final s in filteredShown)
-                        if (s.server == null) s,
-                    ],
-                  ),
-                ),
-              ],
-              if (!localFolded)
-                for (final group in localGroups) keyed('folder:${group.key}', _folder(c, group, forceOpen: isFiltered)),
-              // 根伺服器與已連上／異常的中轉伺服器之間一條細分隔線。
-              if (shownActiveRelays.isNotEmpty && localGroups.isNotEmpty)
-                keyed(
-                  'servers-line',
-                  Container(
-                    height: 1,
-                    margin: EdgeInsets.fromLTRB(8, _fine ? 10 * desktopPx : 10, 8, _fine ? 2 * desktopPx : 2),
-                    color: c.border,
-                  ),
-                ),
-              for (final (index, space) in shownActiveRelays.indexed)
-                keyed(
-                  'server:${space.server.id}',
-                  _serverSection(
-                    c,
-                    space,
-                    filteredShown,
-                    layout.groups,
-                    forceOpen: isFiltered,
-                    top: index > 0 && _endsWithNote(shownActiveRelays[index - 1], layout.groups) ? 6 : 4,
-                  ),
-                ),
-              if (!isFiltered)
-                for (final space in disconnectedRelays)
-                  keyed('server-off:${space.server.id}', _disconnectedRelayRow(c, space)),
-            ],
-            if (scopedLoaded &&
-                !hasVisibleSessions &&
-                (activeScope != null || relays.isEmpty) &&
-                !hasVisibleTeams &&
-                !isFiltered)
-              if (layout.groups.isEmpty || hidden > 0)
-                keyed(
-                  'empty',
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 16),
-                    child: Text(
-                      hidden > 0
-                          ? '会话均已隐藏。点击${widget.mobile ? '下方' : '上方'}「新会话」新建，或在下方「已隐藏」中查看。'
-                          : '尚无会话。点击${widget.mobile ? '下方' : '上方'}的「新会话」，选择项目和 CLI 即可开始。',
-                      style: TapText.sans(12.0714, height: 20.5, color: c.mutedFg),
-                    ),
-                  ),
-                ),
-            if (scopedLoaded && isFiltered && !hasVisibleSessions && !hasVisibleTeams)
-              keyed(
-                'filter-empty',
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 16),
-                  child: Text(
-                    waitingFilter ? '没有待处理的会话。' : '当前没有运行中的活跃会话。',
-                    style: TapText.sans(12.0714, height: 20.5, color: c.mutedFg),
-                  ),
+            );
+          }
+          if (scopedLoaded && isFiltered && !hasVisibleSessions && !hasVisibleTeams) {
+            addRow(
+              'filter-empty',
+              (_) => Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 16),
+                child: Text(
+                  waitingFilter ? '没有待处理的会话。' : '当前没有运行中的活跃会话。',
+                  style: TapText.sans(12.0714, height: 20.5, color: c.mutedFg),
                 ),
               ),
-            if (loaded && recent.isNotEmpty && !_selecting && !isFiltered) keyed('recent', _recentSection(c, recent)),
-            if (scopedLoaded && hidden > 0 && !_selecting && !isFiltered && widget.onHidden != null)
-              keyed('hidden', _hiddenRow(c, hidden)),
-          ];
-          return RouteBackScope(
+            );
+          }
+          if (loaded && recent.isNotEmpty && !_selecting && !isFiltered) {
+            addRow('recent', (_) => _recentSection(c, recent));
+          }
+          if (scopedLoaded && hidden > 0 && !_selecting && !isFiltered && widget.onHidden != null) {
+            addRow('hidden', (_) => _hiddenRow(c, hidden));
+          }
+          final built = RouteBackScope(
             active: _selecting && widget.onScreen,
             onPop: _finish,
             child: SafeArea(
@@ -1796,14 +1872,20 @@ class SidebarState extends State<Sidebar> {
                                     controller: _scroll,
                                     // 正在看的那一列離得遠、還沒排出來時，這一格把整份清單排出來（見 _revealActive）。
                                     scrollCacheExtent: _revealAll ? const ScrollCacheExtent.pixels(1e6) : null,
-                                    semanticChildCount: items.length,
+                                    semanticChildCount: rows.length,
                                     slivers: [
                                       // 捲過之後上面的段落長出來（「等你回应」多了一列、其他伺服器的清單到了）：看得到的那幾列留在
                                       // 原處（網頁端 `.session-nav` 靠瀏覽器的捲動錨定，見 ui/scroll_anchor.dart）。
                                       SliverScrollAnchor(
                                         sliver: SliverPadding(
                                           padding: const EdgeInsets.fromLTRB(8, 2, 8, 12),
-                                          sliver: SliverList(delegate: SliverChildListDelegate(items)),
+                                          sliver: SliverList(
+                                            delegate: SliverChildBuilderDelegate(
+                                              (context, index) => rows[index].build(context),
+                                              childCount: rows.length,
+                                              findChildIndexCallback: (key) => indexByKey[key],
+                                            ),
+                                          ),
                                         ),
                                       ),
                                     ],
@@ -1909,6 +1991,14 @@ class SidebarState extends State<Sidebar> {
               ),
             ),
           );
+          if (!drawerShown) {
+            _offscreenCache = built;
+            _offscreenToken = offscreenToken;
+          } else {
+            _offscreenCache = null;
+            _offscreenToken = null;
+          }
+          return built;
         },
       ),
     );

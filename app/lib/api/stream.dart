@@ -125,6 +125,7 @@ class SessionStream {
     this.onResize,
     this.onReplay,
     this.onModes,
+    this.onBatch,
     ControlKeys? identity,
     this.tail = _alwaysTail,
     this.tailLimits,
@@ -161,6 +162,9 @@ class SessionStream {
 
   /// `tail` 跳過較早輸出時，後端掃描前段得出的關鍵 DEC 私有模式還原序列（在重設終端後、回放訊框寫入前套用）。
   final void Function(String modes)? onModes;
+
+  /// 批次傾倒接上初期攢著的多筆回放與改大小訊框時包裹外層，供終端合併監聽器通知。
+  final void Function(void Function() fn)? onBatch;
 
   /// 從頭接上時要不要只拿最近一段（手機只看對話時）：連上那一刻才問（要不要看終端，得看那時的畫面）。
   final bool Function() tail;
@@ -248,6 +252,7 @@ class SessionStream {
 
   /// 握著輸入權時為了完整回放自己重新接上：接上時只申請空著的輸入權，期間不把輸入權當成被拿走。
   var _reclaim = false;
+  var _grantedBeforeAttached = false;
   Timer? _reclaimTimer;
   ({bool mine, bool occupied})? _lastControl;
   Timer? _retry;
@@ -305,6 +310,8 @@ class SessionStream {
     _authAfter = after;
     final wanted = after == 0 && !_full && tail();
     final limits = wanted ? (tailLimits?.call() ?? replayTail) : null;
+    final wantAcquire = _reclaim || shouldAcquireControl(_opened, _holding);
+    _grantedBeforeAttached = false;
     if (after == 0) {
       partial = wanted;
       hasOlder = false;
@@ -318,6 +325,7 @@ class SessionStream {
         'after': after,
         if (limits != null) ...{'tail': limits.bytes, 'tailLines': limits.lines},
         if (inflater != null) 'deflate': true,
+        if (wantAcquire) 'acquire': true,
         // 「设备」那一層的名稱：原生版「Tap-Code 应用」，網頁版「Tap-Code 网页应用」（pairing.dart 的 clientLabel）。
         'client': clientLabel,
         'page': page,
@@ -390,12 +398,24 @@ class SessionStream {
         _attempts = 0;
         final status = (message['session'] as Map?)?['status'];
         if (status is String) processStatus = status;
+        final attachedMine =
+            message['mine'] == true || (message['control'] is Map && (message['control'] as Map)['mine'] == true);
+        if (attachedMine) _grantedBeforeAttached = true;
         // 接回：後端還記著自己剛關掉的舊連線握著輸入權，等待它釋放後續接；等太久就照最後收到的狀態處理。後端認得同一頁
         // （登入時帶的 page）時，舊連線握著的輸入權在接上時就交給這一條，接上那一刻的狀態就是你的。
         // 送出申請到拿到之前不算「在別台」：後端先送接上那一刻的狀態（不是你的），處理完申請才送新的。
         if (_reclaim || shouldAcquireControl(_opened, _holding)) {
-          _send({'type': 'acquire'});
-          acquiring = true;
+          if (_grantedBeforeAttached) {
+            acquiring = false;
+            if (_reclaim) {
+              _reclaim = false;
+              _reclaimTimer?.cancel();
+            }
+            if (!mine) _applyControl(true, true);
+          } else {
+            _send({'type': 'acquire'});
+            acquiring = true;
+          }
         }
         if (_reclaim) {
           _reclaimTimer?.cancel();
@@ -411,6 +431,7 @@ class SessionStream {
         // 後端先送大小再送輸入權：還在攢的話是沒送大小，照收到的順序先交出去。
         _flushEarly();
         final nowMine = message['mine'] == true;
+        if (!_connected && nowMine) _grantedBeforeAttached = true;
         final busy = message['occupied'] == true;
         reserved = message['reserved'] == true && busy && !nowMine;
         _lastControl = (mine: nowMine, occupied: busy);
@@ -549,8 +570,17 @@ class SessionStream {
     }
     final modes = _pendingModes;
     _pendingModes = null;
-    if (modes != null) onModes?.call(modes);
-    _early.release((frame) => onOutput?.call(frame.data, frame.live), onResize);
+    void flush() {
+      if (modes != null) onModes?.call(modes);
+      _early.release((frame) => onOutput?.call(frame.data, frame.live), onResize);
+    }
+
+    final batch = onBatch;
+    if (batch != null && (modes != null || _early.holding)) {
+      batch(flush);
+    } else {
+      flush();
+    }
   }
 
   void _applyControl(bool nowMine, bool busy) {
@@ -908,10 +938,7 @@ class ReplayFetch implements FullReplay {
         'type': 'auth',
         'token': _stream.token,
         'after': 0,
-        if (_tailBytes != null) ...{
-          'tail': _tailBytes,
-          if (_tailLines != null) 'tailLines': _tailLines,
-        },
+        if (_tailBytes != null) ...{'tail': _tailBytes, if (_tailLines != null) 'tailLines': _tailLines},
         if (inflater != null) 'deflate': true,
         'client': 'Tap-Code 应用',
       }),

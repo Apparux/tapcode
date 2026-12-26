@@ -9,6 +9,7 @@
 //   12.5/19.375，「关闭提示」[1232,783 26×26]，× [1237.5,788.5 15×15]；下面接著狀態列（電腦的終端會話直接鍵入，沒有輸入卡）。
 // - 底色淺色 #f3f3f5、深色 #1e1e26；字 #41414a、#c3c3c9；× #686871、#a0a0a9。
 // 截圖：手機、電腦，淺色、深色（跟網頁端的 shell-phone-*.png、shell-desktop-*.png 比；電腦的參考圖左邊多一條會話欄）。
+import 'dart:async' show unawaited;
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -17,10 +18,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tap_code/api/api.dart';
 import 'package:tap_code/api/models.dart';
+import 'package:tap_code/api/stream.dart' show chatReplayTail, interactiveReplayTail;
 import 'package:tap_code/pages/session/session_screen.dart';
 import 'package:tap_code/pages/session/terminal_view.dart';
 import 'package:tap_code/state/prefs.dart';
 import 'package:tap_code/state/servers.dart' show Server;
+import 'package:tap_code/state/session_handles.dart' show SessionHandles;
 import 'package:tap_code/state/session_terminal.dart';
 import 'package:tap_code/state/workspace.dart' show ServerSpace;
 import 'package:tap_code/theme/theme.dart';
@@ -288,14 +291,15 @@ void main() {
 
   testWidgets('背景補齊的那一份有缺口：換上時看的是對話就先不提示，切到終端時提示一次，8 秒後收起', (tester) async {
     _size(tester, touch: true);
-    // 會話那一條只拿最近一段（帶 tail，後端不送 gap）；背景補齊那一條從頭要，較早的沒有保留。
+    // 會話那一條只拿 L0 最近一段（帶 chatReplayTail，後端不送 gap）；在對話頁觸發複製終端輸出時於背景從頭補齊 L2 完整回放，較早的沒有保留。
     final (:server, :auths) = await _serve(tester, gap: (auth) => !auth.containsKey('tail'));
     await tester.pumpWidget(_screen(_Space('http://127.0.0.1:${server.port}'), _session('claude'), touch: true));
     final terminal = _terminalOf(tester);
     await _until(tester, () => terminal.text().contains('输出完成'), '串流沒連上');
-    expect(auths.single['tail'], isNotNull);
-    // 停在對話 1.5 秒：在背景補齊、換上（看的是對話，不提示）。
-    await tester.pump(const Duration(milliseconds: 1500));
+    expect(auths.single['tail'], chatReplayTail.bytes);
+    // 停在對話時按需在背景補齊 L2 完整回放、換上（看的是對話，不提示）。
+    unawaited(SessionHandles.copy('s1'));
+    await tester.pump();
     await _until(tester, () => auths.length == 2 && !terminal.shadowing, '背景補齊沒有換上');
     for (var i = 0; i < 5; i++) {
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
@@ -324,15 +328,16 @@ void main() {
 
   testWidgets('看著終端時背景補齊換上、有缺口：馬上提示', (tester) async {
     _size(tester, touch: true);
-    final (:server, :auths) = await _serve(tester, gap: (auth) => !auth.containsKey('tail'));
+    final (:server, :auths) = await _serve(tester, gap: (auth) => auth['tail'] != chatReplayTail.bytes);
     await tester.pumpWidget(_screen(_Space('http://127.0.0.1:${server.port}'), _session('claude'), touch: true));
     final terminal = _terminalOf(tester);
     await _until(tester, () => terminal.text().contains('输出完成'), '串流沒連上');
-    // 切到終端：只拿了一段，馬上在背景補齊（切過去還沒補完時先畫著最近那一段）。
+    // 切到終端：只拿了 L0 一段，馬上在背景補齊 L1 視窗（切過去還沒補完時先畫著最近那一段）。
     await tester.tap(find.bySemanticsLabel('终端'));
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text(_text), findsNothing);
     await _until(tester, () => auths.length == 2 && !terminal.shadowing, '背景補齊沒有換上');
+    expect(auths.last['tail'], interactiveReplayTail.bytes);
     await _until(tester, () => find.text(_text).evaluate().isNotEmpty, '換上之後沒有提示');
     await _finish(tester, server);
   });

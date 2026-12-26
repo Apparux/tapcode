@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import 'package:web/web.dart' as web;
 
+import '../logic/raw_inflate.dart';
 import 'clipboard.dart';
 import 'socket.dart';
 
@@ -69,8 +70,8 @@ const cameraScan = false;
 /// 網頁版交由瀏覽器自身的網路層與代理設定處理。
 http.Client createHttpClient() => http.Client();
 
-/// 會話串流的壓縮：網頁版還沒有（瀏覽器的 DecompressionStream 是非同步的，要另外排順序），登入時不說解得開，後端照原樣送。
-Inflater? createInflater() => null;
+/// 會話與事件串流的同步壓縮解碼器：與執行內核共用單連線 32 KiB 滑動字典（0x5A sync-flush 訊框）。
+Inflater? createInflater() => RawDeflateInflater();
 
 void closeInflater(Inflater inflater) {
   try {

@@ -2338,15 +2338,15 @@ class _Builder {
             ),
           );
 
+    final fullRecognizer = target == null ? null : tap(() => onFile(target.path, target.line, target.endLine));
+
     Widget buildCodeText(String body, {required bool full}) {
       if (body.isEmpty) return const SizedBox.shrink();
       final bodyColored = language.isEmpty ? null : highlight?.call(body, language, colors);
       final bodyCurrent = full ? current : null;
       final bodyHits = full ? hits : const <_Decoration>[];
       final bodyTarget = full ? target : null;
-      final bodyRecognizer = bodyTarget == null
-          ? null
-          : tap(() => onFile(bodyTarget.path, bodyTarget.line, bodyTarget.endLine));
+      final bodyRecognizer = bodyTarget == null ? null : fullRecognizer;
       return _Text(
         TextSpan(
           style: base,
@@ -2395,10 +2395,8 @@ class _Builder {
       );
     }
 
-    final codeWidget = buildCodeText(text, full: true);
-
     // 對話模式啟用程式碼塊頂部工具列（語言、長區塊行數與橫滾/折行/收起展開、快捷複製按鈕）；長到要收合的另有左側精準折行對齊
-    // 的行號槽，短的一眼數得完，不寫行號，字才跟正文對齊。
+    // 的行號槽，短的一眼數得完，不寫行號，字才跟正文對齊。收合中的長區塊延後至實際展開時才對全文做語法上色。
     final Widget box;
     if (codeBlockTools && text.isNotEmpty) {
       final lineStarts = codeBlockLineStarts(text);
@@ -2407,6 +2405,20 @@ class _Builder {
       final previewWidget = isLong
           ? buildCodeText(text.substring(0, lineStarts[_codePreviewLines] - 1), full: false)
           : null;
+      final fullCode = isLong ? null : buildCodeText(text, full: true);
+      final fullCodeCacheKey = (
+        text,
+        language,
+        base,
+        strut,
+        colors.codeFg,
+        colors.selectionBg,
+        colors.brand,
+        highlight,
+        hits.length,
+        current,
+        find?.query,
+      );
       final numberStyle = base.copyWith(
         color: codeColor.withValues(alpha: 0.42),
         fontFeatures: const [ui.FontFeature.tabularFigures()],
@@ -2429,7 +2441,9 @@ class _Builder {
         previewLineStarts: previewLineStarts,
         numberStyle: numberStyle,
         strut: strut,
-        fullCode: codeWidget,
+        fullCode: fullCode,
+        fullCodeBuilder: isLong ? () => buildCodeText(text, full: true) : null,
+        fullCodeCacheKey: fullCodeCacheKey,
         previewCode: previewWidget,
         forceExpand: hits.isNotEmpty,
       );
@@ -2438,7 +2452,7 @@ class _Builder {
         padding: EdgeInsets.symmetric(horizontal: pad, vertical: 10 * px),
         decoration: decoration,
         // 空的程式碼區塊沒有行框，只剩內距與框線。
-        child: codeWidget,
+        child: buildCodeText(text, full: true),
       );
     }
     // 選字整段在程式碼裡時，引用照原樣包在 ``` 裡（見 quote.dart）。
@@ -4462,7 +4476,9 @@ class _CodeBlockCard extends StatefulWidget {
     required this.previewLineStarts,
     required this.numberStyle,
     required this.strut,
-    required this.fullCode,
+    this.fullCode,
+    this.fullCodeBuilder,
+    this.fullCodeCacheKey,
     required this.previewCode,
     required this.forceExpand,
   });
@@ -4483,7 +4499,9 @@ class _CodeBlockCard extends StatefulWidget {
   final List<int>? previewLineStarts;
   final TextStyle numberStyle;
   final StrutStyle strut;
-  final Widget fullCode;
+  final Widget? fullCode;
+  final Widget Function()? fullCodeBuilder;
+  final Object? fullCodeCacheKey;
   final Widget? previewCode;
   final bool forceExpand;
 
@@ -4497,13 +4515,22 @@ class _CodeBlockCardState extends State<_CodeBlockCard> {
   var _horizontal = false;
   var _hover = false;
   Timer? _reset;
+  Widget? _fullCodeCache;
 
   bool get _isLong => widget.previewCode != null && widget.previewLineStarts != null;
+
+  Widget _resolveFullCode() => widget.fullCode ?? (_fullCodeCache ??= widget.fullCodeBuilder!());
 
   @override
   void didUpdateWidget(_CodeBlockCard old) {
     super.didUpdateWidget(old);
     if (widget.forceExpand && !old.forceExpand) _expanded = true;
+    if (widget.fullCode != null ||
+        widget.fullCodeCacheKey != old.fullCodeCacheKey ||
+        widget.rawText != old.rawText ||
+        widget.language != old.language) {
+      _fullCodeCache = null;
+    }
   }
 
   @override
@@ -4530,7 +4557,7 @@ class _CodeBlockCardState extends State<_CodeBlockCard> {
     final isLong = _isLong;
     final collapsed = isLong && !_expanded;
     final remaining = widget.lineStarts.length - _codePreviewLines;
-    final activeCode = collapsed ? widget.previewCode! : widget.fullCode;
+    final activeCode = collapsed ? widget.previewCode! : _resolveFullCode();
     final activeLineStarts = collapsed ? widget.previewLineStarts! : widget.lineStarts;
 
     final gutterChild = _horizontal

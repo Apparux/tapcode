@@ -8,7 +8,17 @@
 // 行號可以點（給了 onLine 時：右側「改动」在那一行寫評論）；below 是畫在某一行下面的東西（評論、正在寫的評論），那一行
 // 的行號換成品牌色、加粗。對話裡展開的編輯步驟也用它（Conversation.tsx 的 StepDetail）：每一行的字經 text 換成對話內搜尋
 // 標示的樣子；行號不能選字（`.diff-num` 的 user-select: none），選字、引用只拿到程式碼。
-import 'package:flutter/rendering.dart' show Selectable, SelectedContent;
+import 'dart:math' as math;
+
+import 'package:flutter/rendering.dart'
+    show
+        BoxHitTestResult,
+        ContainerBoxParentData,
+        ContainerRenderObjectMixin,
+        RenderBox,
+        RenderBoxContainerDefaultsMixin,
+        Selectable,
+        SelectedContent;
 import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:flutter/widgets.dart';
 import 'package:material_ui/material_ui.dart' show SelectionArea;
@@ -112,6 +122,155 @@ class DiffView extends StatelessWidget {
   /// 換掉一行的字（對話內搜尋的標示）：給那一行、字的樣式與原本畫的字；沒給時照原本畫。
   final DiffText? text;
 
+  /// 獨立可捲動面板中超過此條目數時自動切換為按需虛擬化清單，避免大檔案一次建構數千列。
+  static const virtualizeThreshold = 80;
+
+  /// 估算展開後的扁平條目數（供獨立捲動面板決定是否啟用虛擬化）。
+  static int estimateItemCount(
+    List<Hunk> hunks, {
+    bool split = false,
+    bool hasHunkBar = false,
+    bool truncated = false,
+    Map<String, List<Widget>> below = const {},
+  }) {
+    var count = truncated ? 1 : 0;
+    for (final (index, hunk) in hunks.indexed) {
+      if (index > 0) count++;
+      if (hasHunkBar) count++;
+      if (split) {
+        for (final row in splitRows(hunk, index)) {
+          count++;
+          for (final key in {?row.left?.row.key, ?row.right?.row.key}) {
+            count += below[key]?.length ?? 0;
+          }
+        }
+      } else {
+        for (final row in hunkRows(hunk, index)) {
+          count += 1 + (below[row.key]?.length ?? 0);
+        }
+      }
+    }
+    return count;
+  }
+
+  /// 建立延遲實例化的扁平條目列表（供虛擬化捲動容器逐列按需建構）。
+  List<WidgetBuilder> buildItemBuilders(BuildContext context) {
+    final c = TapTheme.colorsOf(context);
+    final k = cssPx(context);
+    final items = <WidgetBuilder>[];
+    for (final (index, hunk) in hunks.indexed) {
+      if (index > 0) items.add((_) => _Dashed(color: c.border, width: 1 * k));
+      if (hunkBar case final barBuilder?) {
+        items.add((_) => SelectionContainer.disabled(child: barBuilder(hunk, index)));
+      }
+      if (split) {
+        for (final row in splitRows(hunk, index)) {
+          items.add(
+            (_) => _DiffSplitRow(
+              dividerWidth: 1 * k,
+              dividerColor: c.border,
+              left: _Side(cell: row.left, sign: '-', onLine: onLine, title: lineTitle, below: below, text: text),
+              right: _Side(cell: row.right, sign: '+', onLine: onLine, title: lineTitle, below: below, text: text),
+            ),
+          );
+          for (final key in {?row.left?.row.key, ?row.right?.row.key}) {
+            if (below[key] case final attached?) {
+              for (final card in attached) {
+                items.add((_) => card);
+              }
+            }
+          }
+        }
+      } else if (wrap) {
+        for (final row in hunkRows(hunk, index)) {
+          items.add(
+            (_) => _Line(
+              row: row,
+              number: row.number,
+              tone: row.sign,
+              onLine: onLine,
+              title: lineTitle,
+              marked: below.containsKey(row.key),
+              text: text,
+              wrap: true,
+            ),
+          );
+          if (below[row.key] case final attached?) {
+            for (final card in attached) {
+              items.add((_) => card);
+            }
+          }
+        }
+      } else {
+        for (final widget in _buildUnifiedHunk(hunk, index)) {
+          items.add((_) => widget);
+        }
+      }
+    }
+    if (truncated) {
+      items.add(
+        (_) => SelectionContainer.disabled(
+          child: Container(
+            color: c.surface,
+            padding: EdgeInsets.symmetric(horizontal: 10 * k, vertical: 4 * k),
+            child: Text('改动较多，只显示前面一部分', style: TapText.sans(10.6786, height: 16, color: c.mutedFg)),
+          ),
+        ),
+      );
+    }
+    return items;
+  }
+
+  /// 獨立可捲動面板專用虛擬化視圖：以 [ListView.builder] 按需建構每一列並維持外框圓角與跨行選字。
+  Widget buildVirtualizedScrollView(
+    BuildContext context, {
+    ScrollController? controller,
+    EdgeInsetsGeometry padding = EdgeInsets.zero,
+    List<Widget> trailing = const [],
+  }) {
+    final c = TapTheme.colorsOf(context);
+    final k = cssPx(context);
+    final builders = buildItemBuilders(context);
+    final diffCount = builders.length;
+    final totalCount = diffCount + trailing.length;
+    final borderSide = BorderSide(color: c.border, width: 1 * k);
+    final radius = Radius.circular(TapSizes.radiusSm * k);
+    return _DiffSelectionHost(
+      child: ListView.builder(
+        controller: controller,
+        padding: padding,
+        itemCount: totalCount,
+        itemBuilder: (context, index) {
+          if (index >= diffCount) {
+            return SelectionContainer.disabled(child: trailing[index - diffCount]);
+          }
+          final isFirst = index == 0;
+          final isLast = index == diffCount - 1;
+          final child = builders[index](context);
+          final borderRadius = BorderRadius.only(
+            topLeft: isFirst ? radius : Radius.zero,
+            topRight: isFirst ? radius : Radius.zero,
+            bottomLeft: isLast ? radius : Radius.zero,
+            bottomRight: isLast ? radius : Radius.zero,
+          );
+          return Container(
+            clipBehavior: isFirst || isLast ? Clip.antiAlias : Clip.none,
+            decoration: BoxDecoration(
+              border: Border(
+                top: isFirst ? borderSide : BorderSide.none,
+                left: borderSide,
+                right: borderSide,
+                bottom: isLast ? borderSide : BorderSide.none,
+              ),
+              borderRadius: isFirst || isLast ? borderRadius : null,
+            ),
+            child: child,
+          );
+        },
+      ),
+    );
+  }
+
   List<Widget> _buildUnifiedHunk(Hunk hunk, int index) {
     final rows = hunkRows(hunk, index);
     if (wrap) {
@@ -199,32 +358,17 @@ class DiffView extends StatelessWidget {
               if (hunkBar?.call(hunk, index) case final bar?) SelectionContainer.disabled(child: bar),
               if (split)
                 for (final row in splitRows(hunk, index)) ...[
-                  IntrinsicHeight(
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Expanded(
-                          child: _Side(
-                            cell: row.left,
-                            sign: '-',
-                            onLine: onLine,
-                            title: lineTitle,
-                            below: below,
-                            text: text,
-                          ),
-                        ),
-                        Container(width: 1 * k, color: c.border),
-                        Expanded(
-                          child: _Side(
-                            cell: row.right,
-                            sign: '+',
-                            onLine: onLine,
-                            title: lineTitle,
-                            below: below,
-                            text: text,
-                          ),
-                        ),
-                      ],
+                  _DiffSplitRow(
+                    dividerWidth: 1 * k,
+                    dividerColor: c.border,
+                    left: _Side(cell: row.left, sign: '-', onLine: onLine, title: lineTitle, below: below, text: text),
+                    right: _Side(
+                      cell: row.right,
+                      sign: '+',
+                      onLine: onLine,
+                      title: lineTitle,
+                      below: below,
+                      text: text,
                     ),
                   ),
                   // 沒變的行兩邊是同一行：只畫一次。
@@ -424,18 +568,232 @@ class _Line extends StatelessWidget {
     }
     return Container(
       color: background,
-      child: IntrinsicHeight(
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            gutter,
-            // 一行照網頁端的行高佔高（16.71，Flutter 排字時取成 17：五行的改動多 1.4）。
-            Expanded(child: codeContent),
-          ],
-        ),
-      ),
+      // 單趟先量右側折行程式碼高度、再一次撐滿左側固定寬度行號槽，取代逐列 IntrinsicHeight 的雙趟高度探測。
+      child: _DiffWrappedLine(gutterWidth: size * 3.4, gutter: gutter, code: codeContent),
     );
   }
+}
+
+class _DiffBoxParentData extends ContainerBoxParentData<RenderBox> {}
+
+/// 單趟排版的折行 Diff 列：先以扣除行號欄後的精確寬度排版右側程式碼，再以該高度直接拉齊左側固定寬度行號槽。
+class _DiffWrappedLine extends MultiChildRenderObjectWidget {
+  _DiffWrappedLine({required this.gutterWidth, required Widget gutter, required Widget code})
+    : super(children: [gutter, code]);
+
+  final double gutterWidth;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderDiffWrappedLine(gutterWidth: gutterWidth);
+
+  @override
+  void updateRenderObject(BuildContext context, RenderObject renderObject) {
+    (renderObject as _RenderDiffWrappedLine).gutterWidth = gutterWidth;
+  }
+}
+
+class _RenderDiffWrappedLine extends RenderBox
+    with
+        ContainerRenderObjectMixin<RenderBox, _DiffBoxParentData>,
+        RenderBoxContainerDefaultsMixin<RenderBox, _DiffBoxParentData> {
+  _RenderDiffWrappedLine({required this._gutterWidth});
+
+  double _gutterWidth;
+  set gutterWidth(double value) {
+    if (_gutterWidth == value) return;
+    _gutterWidth = value;
+    markNeedsLayout();
+  }
+
+  @override
+  void setupParentData(RenderBox child) {
+    if (child.parentData is! _DiffBoxParentData) child.parentData = _DiffBoxParentData();
+  }
+
+  @override
+  double computeMinIntrinsicWidth(double height) {
+    final gutter = firstChild;
+    final code = gutter == null ? null : childAfter(gutter);
+    return _gutterWidth + (code?.getMinIntrinsicWidth(height) ?? 0);
+  }
+
+  @override
+  double computeMaxIntrinsicWidth(double height) {
+    final gutter = firstChild;
+    final code = gutter == null ? null : childAfter(gutter);
+    return _gutterWidth + (code?.getMaxIntrinsicWidth(height) ?? 0);
+  }
+
+  @override
+  double computeMinIntrinsicHeight(double width) {
+    final gutter = firstChild;
+    final code = gutter == null ? null : childAfter(gutter);
+    final cWidth = math.max(0.0, width - _gutterWidth);
+    return math.max(gutter?.getMinIntrinsicHeight(_gutterWidth) ?? 0, code?.getMinIntrinsicHeight(cWidth) ?? 0);
+  }
+
+  @override
+  double computeMaxIntrinsicHeight(double width) {
+    final gutter = firstChild;
+    final code = gutter == null ? null : childAfter(gutter);
+    final cWidth = math.max(0.0, width - _gutterWidth);
+    return math.max(gutter?.getMaxIntrinsicHeight(_gutterWidth) ?? 0, code?.getMaxIntrinsicHeight(cWidth) ?? 0);
+  }
+
+  @override
+  void performLayout() {
+    final gutter = firstChild;
+    final code = gutter == null ? null : childAfter(gutter);
+    if (gutter == null || code == null) {
+      size = constraints.smallest;
+      return;
+    }
+    final gWidth = math.min(_gutterWidth, constraints.maxWidth);
+    final cWidth = math.max(0.0, constraints.maxWidth - gWidth);
+    final rowHeight = math.max(constraints.minHeight, code.getMaxIntrinsicHeight(cWidth));
+    gutter.layout(
+      BoxConstraints(minWidth: 0, maxWidth: double.infinity, minHeight: rowHeight, maxHeight: rowHeight),
+      parentUsesSize: true,
+    );
+    final actualCWidth = math.max(0.0, constraints.maxWidth - gutter.size.width);
+    code.layout(
+      BoxConstraints(minWidth: actualCWidth, maxWidth: actualCWidth, minHeight: rowHeight, maxHeight: rowHeight),
+      parentUsesSize: true,
+    );
+    final finalHeight = math.max(rowHeight, math.max(gutter.size.height, code.size.height));
+    (gutter.parentData! as _DiffBoxParentData).offset = Offset.zero;
+    (code.parentData! as _DiffBoxParentData).offset = Offset(gutter.size.width, 0);
+    size = constraints.constrain(Size(gutter.size.width + code.size.width, finalHeight));
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) => defaultPaint(context, offset);
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) =>
+      defaultHitTestChildren(result, position: position);
+}
+
+/// 單趟排版的左右對照列：平分左右兩欄寬度並對齊較高一側，中線直接以畫布繪製，省去 IntrinsicHeight 的高度探測。
+class _DiffSplitRow extends MultiChildRenderObjectWidget {
+  _DiffSplitRow({required this.dividerWidth, required this.dividerColor, required Widget left, required Widget right})
+    : super(children: [left, right]);
+
+  final double dividerWidth;
+  final Color dividerColor;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderDiffSplitRow(dividerWidth: dividerWidth, dividerColor: dividerColor);
+
+  @override
+  void updateRenderObject(BuildContext context, RenderObject renderObject) {
+    (renderObject as _RenderDiffSplitRow)
+      ..dividerWidth = dividerWidth
+      ..dividerColor = dividerColor;
+  }
+}
+
+class _RenderDiffSplitRow extends RenderBox
+    with
+        ContainerRenderObjectMixin<RenderBox, _DiffBoxParentData>,
+        RenderBoxContainerDefaultsMixin<RenderBox, _DiffBoxParentData> {
+  _RenderDiffSplitRow({required this._dividerWidth, required this._dividerColor});
+
+  double _dividerWidth;
+  set dividerWidth(double value) {
+    if (_dividerWidth == value) return;
+    _dividerWidth = value;
+    markNeedsLayout();
+  }
+
+  Color _dividerColor;
+  set dividerColor(Color value) {
+    if (_dividerColor == value) return;
+    _dividerColor = value;
+    markNeedsPaint();
+  }
+
+  @override
+  void setupParentData(RenderBox child) {
+    if (child.parentData is! _DiffBoxParentData) child.parentData = _DiffBoxParentData();
+  }
+
+  @override
+  double computeMinIntrinsicWidth(double height) {
+    final left = firstChild;
+    final right = left == null ? null : childAfter(left);
+    return (left?.getMinIntrinsicWidth(height) ?? 0) + _dividerWidth + (right?.getMinIntrinsicWidth(height) ?? 0);
+  }
+
+  @override
+  double computeMaxIntrinsicWidth(double height) {
+    final left = firstChild;
+    final right = left == null ? null : childAfter(left);
+    return (left?.getMaxIntrinsicWidth(height) ?? 0) + _dividerWidth + (right?.getMaxIntrinsicWidth(height) ?? 0);
+  }
+
+  @override
+  double computeMinIntrinsicHeight(double width) {
+    final left = firstChild;
+    final right = left == null ? null : childAfter(left);
+    final sideW = math.max(0.0, (width - _dividerWidth) / 2.0);
+    return math.max(left?.getMinIntrinsicHeight(sideW) ?? 0, right?.getMinIntrinsicHeight(sideW) ?? 0);
+  }
+
+  @override
+  double computeMaxIntrinsicHeight(double width) {
+    final left = firstChild;
+    final right = left == null ? null : childAfter(left);
+    final sideW = math.max(0.0, (width - _dividerWidth) / 2.0);
+    return math.max(left?.getMaxIntrinsicHeight(sideW) ?? 0, right?.getMaxIntrinsicHeight(sideW) ?? 0);
+  }
+
+  @override
+  void performLayout() {
+    final left = firstChild;
+    final right = left == null ? null : childAfter(left);
+    if (left == null || right == null) {
+      size = constraints.smallest;
+      return;
+    }
+    final divW = math.min(_dividerWidth, constraints.maxWidth);
+    final free = math.max(0.0, constraints.maxWidth - divW);
+    final leftW = free / 2.0;
+    final rightW = free - leftW;
+    final rowHeight = math.max(
+      constraints.minHeight,
+      math.max(left.getMaxIntrinsicHeight(leftW), right.getMaxIntrinsicHeight(rightW)),
+    );
+    left.layout(BoxConstraints.tightFor(width: leftW, height: rowHeight), parentUsesSize: true);
+    right.layout(BoxConstraints.tightFor(width: rightW, height: rowHeight), parentUsesSize: true);
+    (left.parentData! as _DiffBoxParentData).offset = Offset.zero;
+    (right.parentData! as _DiffBoxParentData).offset = Offset(leftW + divW, 0);
+    size = constraints.constrain(Size(leftW + divW + rightW, rowHeight));
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final left = firstChild;
+    if (left == null) return;
+    final right = childAfter(left);
+    context.paintChild(left, offset);
+    if (_dividerWidth > 0 && size.height > 0) {
+      final divW = math.min(_dividerWidth, size.width);
+      context.canvas.drawRect(
+        Rect.fromLTWH(offset.dx + left.size.width, offset.dy, divW, size.height),
+        Paint()..color = _dividerColor,
+      );
+    }
+    if (right != null) {
+      final rightData = right.parentData! as _DiffBoxParentData;
+      context.paintChild(right, offset + rightData.offset);
+    }
+  }
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) =>
+      defaultHitTestChildren(result, position: position);
 }
 
 /// 並排的一邊：沒有東西時是斜線底的空格。

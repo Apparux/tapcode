@@ -173,7 +173,16 @@ class _MermaidFigureState extends State<MermaidFigure> {
     final touch = UiScale.touchOf(context);
     final px = touch ? 1.0 : desktopPx;
     final tools = BlockFenceScope.toolsOf(context);
-    final unclosed = widget.streaming || BlockFenceScope.unclosedOf(context) || _liveGrowing;
+    final fenceUnclosed = BlockFenceScope.unclosedOf(context);
+    final unclosed = widget.streaming || fenceUnclosed || _liveGrowing;
+    // 圍欄尚未閉合（仍在逐字串流輸出 ```mermaid 區塊）時不對半截語法執行同步解析與排版，待閉合後一次算圖。
+    if (fenceUnclosed) {
+      final retained = _lastScene;
+      if (retained == null) {
+        return _GeneratingCard(source: widget.source, px: px, touch: touch, copied: _copied, onCopy: _copy);
+      }
+      return _buildCard(context, c: c, px: px, touch: touch, tools: tools, scene: retained, updating: true);
+    }
     final result = _sceneOf(widget.source, widget.dark, c);
 
     if (result is core.RenderScene) {

@@ -1431,6 +1431,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
         terminal.reset();
       },
       onModes: terminal.applyModes,
+      onBatch: terminal.batchWrite,
       // L0（對話 32 KB / 120 行）與 L1（終端 256 KB / 1,500 行）按需拉取尾段；升至 L2 後才拉取完整回放。
       tail: () => _terminalTier < 2,
       tailLimits: () => _terminalShown ? interactiveReplayTail : chatReplayTail,

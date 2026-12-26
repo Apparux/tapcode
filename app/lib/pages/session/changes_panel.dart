@@ -234,10 +234,23 @@ class _ChangesPanelState extends State<ChangesPanel> {
   String? _branchError;
   int? _branchRevision;
 
-  /// 打開的檔案的 diff（git 範圍）：哪個檔案、跟哪裡比、讀到的內容或錯誤。
+  /// 打開的檔案的 diff（git 範圍）：哪個檔案、跟哪裡比、讀到的內容或錯誤，以及已解析的結構快取（避免輸入評論時每格重新解析字串）。
   ({String path, bool branch, int revision})? _diffKey;
   ({String text, bool truncated})? _diff;
   String? _diffError;
+  String? _parsedDiffSource;
+  ({List<Hunk> hunks, bool binary})? _parsedDiffCache;
+
+  ({List<Hunk> hunks, bool binary}) _parseDiff(String text) {
+    final cached = _parsedDiffCache;
+    if (cached != null && (identical(_parsedDiffSource, text) || _parsedDiffSource == text)) {
+      return cached;
+    }
+    final parsed = parseUnifiedDiff(text);
+    _parsedDiffSource = text;
+    _parsedDiffCache = parsed;
+    return parsed;
+  }
 
   @override
   void initState() {
@@ -333,6 +346,8 @@ class _ChangesPanelState extends State<ChangesPanel> {
     if (fresh) {
       _diff = null;
       _diffError = null;
+      _parsedDiffSource = null;
+      _parsedDiffCache = null;
     }
     gitGet<Map<String, dynamic>>(
       widget.space,
@@ -622,21 +637,35 @@ class _ChangesPanelState extends State<ChangesPanel> {
         final showRecovery =
             current == null && gitScope && git != null && (_recoveryFailure != null || _recoveryChoice != null);
         final showNotes = _notes.list.isNotEmpty;
+        final scrollPadding = EdgeInsets.fromLTRB(
+          8 * k,
+          0,
+          8 * k,
+          showCommit || showRecovery || showNotes || bottom < 16 ? 16 * k : bottom,
+        );
+        Widget? virtualizedDiff;
+        if (current != null) {
+          virtualizedDiff = _tryVirtualizedDiffBody(
+            current,
+            fromGit,
+            edits,
+            gitScope && current.kind == 'modified' && !stale,
+            split && !narrow,
+            scrollPadding,
+          );
+        }
         body.add(
           Expanded(
-            child: SingleChildScrollView(
-              controller: _scroll,
-              padding: EdgeInsets.fromLTRB(
-                8 * k,
-                0,
-                8 * k,
-                showCommit || showRecovery || showNotes || bottom < 16 ? 16 * k : bottom,
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [content, if (current == null && truncated) const EmptyNote('改动的文件太多，只列出前 400 个。')],
-              ),
-            ),
+            child:
+                virtualizedDiff ??
+                SingleChildScrollView(
+                  controller: _scroll,
+                  padding: scrollPadding,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [content, if (current == null && truncated) const EmptyNote('改动的文件太多，只列出前 400 个。')],
+                  ),
+                ),
           ),
         );
         if (showNotes) {
@@ -746,21 +775,27 @@ class _ChangesPanelState extends State<ChangesPanel> {
     final size = MediaQuery.sizeOf(context);
     final k = cssPx(context);
     final hunks = fromGit
-        ? (_diff == null ? const <Hunk>[] : parseUnifiedDiff(_diff!.text).hunks)
+        ? (_diff == null ? const <Hunk>[] : _parseDiff(_diff!.text).hunks)
         : (edits.where((e) => e.path == current.path).firstOrNull?.hunks ?? const <Hunk>[]);
     final truncated = fromGit
         ? (_diff?.truncated ?? false)
         : (edits.where((e) => e.path == current.path).firstOrNull?.truncated ?? false);
+    final estimated = DiffView.estimateItemCount(hunks, split: true, truncated: truncated);
     showSheet<void>(
       context,
       title: current.path,
       wide: true,
       width: math.min(1180.0, size.width / k - 32),
       height: size.height / k - 48,
-      builder: (context) => SingleChildScrollView(
-        padding: EdgeInsets.all(14 * cssPx(context)),
-        child: hunks.isEmpty ? const EmptyNote('没有文字改动。') : DiffView(hunks: hunks, truncated: truncated, split: true),
-      ),
+      builder: (context) {
+        final pad = EdgeInsets.all(14 * cssPx(context));
+        if (hunks.isEmpty) return Padding(padding: pad, child: const EmptyNote('没有文字改动。'));
+        final view = DiffView(hunks: hunks, truncated: truncated, split: true);
+        if (estimated > DiffView.virtualizeThreshold) {
+          return view.buildVirtualizedScrollView(context, padding: pad);
+        }
+        return SingleChildScrollView(padding: pad, child: view);
+      },
     );
   }
 
@@ -802,15 +837,34 @@ class _ChangesPanelState extends State<ChangesPanel> {
     }
   }
 
-  void _scrollToPendingComment() {
+  void _scrollToPendingComment({int? estimatedRowIndex}) {
     final id = _pendingCommentId;
     if (id == null) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _pendingCommentId != id) return;
       final ctx = _commentKeys[id]?.currentContext;
-      if (ctx == null) return;
-      _pendingCommentId = null;
-      Scrollable.ensureVisible(ctx, alignment: 0.35, duration: const Duration(milliseconds: 220), curve: tapEase);
+      if (ctx != null) {
+        _pendingCommentId = null;
+        Scrollable.ensureVisible(ctx, alignment: 0.35, duration: const Duration(milliseconds: 220), curve: tapEase);
+        return;
+      }
+      if (estimatedRowIndex != null && _scroll.hasClients) {
+        final target = (estimatedRowIndex * 18.0).clamp(0.0, _scroll.position.maxScrollExtent);
+        _scroll.jumpTo(target);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || _pendingCommentId != id) return;
+          final mountedCtx = _commentKeys[id]?.currentContext;
+          if (mountedCtx != null) {
+            _pendingCommentId = null;
+            Scrollable.ensureVisible(
+              mountedCtx,
+              alignment: 0.35,
+              duration: const Duration(milliseconds: 220),
+              curve: tapEase,
+            );
+          }
+        });
+      }
     });
   }
 
@@ -1164,13 +1218,186 @@ class _ChangesPanelState extends State<ChangesPanel> {
     if (_diffError != null) return EmptyNote('读不到 diff：$_diffError');
     final diff = _diff;
     if (diff == null) return const EmptyNote('正在读取 diff…');
-    final parsed = parseUnifiedDiff(diff.text);
+    final parsed = _parseDiff(diff.text);
     if (parsed.binary || current.binary) return const EmptyNote('二进制文件，没有文字 diff。');
     if (parsed.hunks.isEmpty) return const EmptyNote('没有文字改动（可能只改了权限）。');
     return show(parsed.hunks, diff.truncated);
   }
 
-  Widget _diffOf(
+  /// 大型檔案 Diff（超過 [DiffView.virtualizeThreshold] 列）改以虛擬化 [ListView.builder] 呈現；短小 Diff 維持既有單一卡片容器。
+  Widget? _tryVirtualizedDiffBody(
+    _Row current,
+    bool fromGit,
+    List<ChatEdit> edits,
+    bool revertable,
+    bool split,
+    EdgeInsets scrollPadding,
+  ) {
+    if (!_diffWrap) return null;
+    final List<Hunk> hunks;
+    final bool truncated;
+    if (!fromGit) {
+      final edit = edits.where((file) => file.path == current.path).firstOrNull;
+      if (edit == null || edit.hunks.isEmpty) return null;
+      hunks = edit.hunks;
+      truncated = edit.truncated;
+    } else {
+      if (_diffError != null || _diff == null) return null;
+      final parsed = _parseDiff(_diff!.text);
+      if (parsed.binary || current.binary || parsed.hunks.isEmpty) return null;
+      hunks = parsed.hunks;
+      truncated = _diff!.truncated;
+    }
+    final estimated = DiffView.estimateItemCount(hunks, split: split, hasHunkBar: revertable, truncated: truncated);
+    if (estimated <= DiffView.virtualizeThreshold) return null;
+
+    final k = cssPx(context);
+    final c = TapTheme.colorsOf(context);
+    final path = current.path;
+    final rows = [for (final (index, hunk) in hunks.indexed) ...hunkRows(hunk, index)];
+    final byKey = {for (final row in rows) row.key: row};
+    final (:placed, :loose) = anchorComments(rows, [
+      for (final comment in _notes.list)
+        if (comment.path == path) comment,
+    ]);
+    final target = _noting?.path == path ? _noting : null;
+    _NoteTarget at(DiffRow row, [DiffComment? comment]) => (
+      key: row.key,
+      path: path,
+      line: row.number,
+      removed: row.sign == '-',
+      code: row.code,
+      id: comment?.id,
+      note: comment?.note ?? '',
+    );
+    Widget editor(_NoteTarget target, {VoidCallback? reference, bool loose = false}) => NoteEditor(
+      key: ValueKey('editor-${target.key}'),
+      initial: target.note,
+      editing: target.id != null,
+      loose: loose,
+      autofocus: _notingAutofocus,
+      onChanged: (text) => _updateDraft(target, text),
+      onCancel: () {
+        _clearDraft(target.path);
+        setState(() => _noting = null);
+      },
+      onSave: (note) {
+        _clearDraft(target.path);
+        _noting = null;
+        _notes.put((
+          id: target.id,
+          path: target.path,
+          line: target.line,
+          removed: target.removed,
+          code: target.code,
+          note: note,
+          by: null,
+        ));
+        if (mounted) setState(() {});
+      },
+      onReference: reference,
+    );
+    Widget card(DiffComment comment, [DiffRow? row]) => target?.id == comment.id
+        ? editor(target!, loose: row == null)
+        : NoteCard(
+            key: _commentKey(comment.id),
+            comment: comment,
+            where: row == null,
+            loose: row == null,
+            onEdit: () => setState(() {
+              _notingAutofocus = true;
+              _noting = row != null
+                  ? at(row, comment)
+                  : (
+                      key: 'loose:${comment.id}',
+                      path: comment.path,
+                      line: comment.line,
+                      removed: comment.removed,
+                      code: comment.code,
+                      id: comment.id,
+                      note: comment.note,
+                    );
+            }),
+            onDelete: () => _notes.remove(comment.id),
+          );
+    final below = <String, List<Widget>>{
+      for (final MapEntry(:key, :value) in placed.entries)
+        key: [for (final comment in value) card(comment, byKey[key])],
+    };
+    Widget? stray;
+    if (target != null && target.id == null) {
+      final reference = widget.onReference;
+      Widget fresh({bool loose = false}) => editor(
+        target,
+        loose: loose,
+        reference: reference == null
+            ? null
+            : () {
+                reference(lineLabel(path, target.line, target.removed));
+                _clearDraft(path);
+                setState(() => _noting = null);
+                if (widget.sheet || UiScale.mobileOf(context)) {
+                  showToast(
+                    context,
+                    '已引用第 ${target.line} 行',
+                    note: splitPath(path).name,
+                    duration: const Duration(seconds: 2),
+                    success: true,
+                  );
+                }
+              },
+      );
+      final spot =
+          rows
+              .where(
+                (row) => (row.sign == '-') == target.removed && row.number == target.line && row.code == target.code,
+              )
+              .firstOrNull
+              ?.key ??
+          (byKey[target.key]?.code == target.code ? target.key : null);
+      if (spot != null) {
+        (below[spot] ??= []).add(fresh());
+      } else {
+        stray = fresh(loose: true);
+      }
+    }
+    if (_pendingCommentId != null &&
+        _notes.list.any((comment) => comment.id == _pendingCommentId && comment.path == path)) {
+      int? rowIdx;
+      for (final MapEntry(key: rowKey, value: list) in placed.entries) {
+        if (list.any((comment) => comment.id == _pendingCommentId)) {
+          rowIdx = rows.indexWhere((r) => r.key == rowKey);
+          break;
+        }
+      }
+      _scrollToPendingComment(estimatedRowIndex: rowIdx != null && rowIdx >= 0 ? rowIdx : rows.length);
+    }
+    final diffWidget = _diffOf(current, hunks, truncated, revertable, split, below, (row) {
+      setState(() {
+        _notingAutofocus = true;
+        _noting = at(row, placed[row.key]?.firstOrNull);
+      });
+    });
+    final trailing = <Widget>[
+      if (loose.isNotEmpty || stray != null) ...[
+        SizedBox(height: 12 * k),
+        Text(
+          loose.isNotEmpty ? '这几条评论原来的那一行已经变了：' : '要评论的那一行已经变了：',
+          style: TapText.sans(11.1429, height: 16.7143, color: c.mutedFg),
+        ),
+        for (final comment in loose) ...[SizedBox(height: 6 * k), card(comment)],
+        if (stray != null) ...[SizedBox(height: 6 * k), stray],
+      ],
+    ];
+    return diffWidget.buildVirtualizedScrollView(
+      context,
+      controller: _scroll,
+      padding: scrollPadding.copyWith(top: scrollPadding.top + 8 * k),
+      trailing: trailing,
+    );
+  }
+
+  DiffView _diffOf(
     _Row current,
     List<Hunk> hunks,
     bool truncated,

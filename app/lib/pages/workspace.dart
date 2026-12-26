@@ -42,6 +42,7 @@ import '../api/models.dart' show Session;
 import '../cli/index.dart' show clis;
 import '../logic/composer.dart' show pillsOf;
 import '../logic/dispatch.dart' show canUpgradeToTeam;
+import '../logic/format.dart' show SessionState, isSessionBusy, sessionState;
 import '../logic/app_link.dart';
 import '../logic/page_route.dart';
 import '../logic/compat.dart';
@@ -1893,34 +1894,50 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
         // 手機：左右滑頂欄的標題換到相鄰的會話（電腦上沒有）。
         final nav = mobile ? TopbarNav(neighbours: _neighbours, projects: workspace.projects, go: _select) : null;
         // 電腦：中間欄頂端的標籤（開著標籤的會話；新会话頁開著、或第一句話寫了字時最後多一個「新会话」）。看著會話時
-        // 併在它的頂欄那一行，首頁時在首頁上面。
+        // 併在它的頂欄那一行，首頁時在首頁上面。以獨立 ListenableBuilder 訂閱 workspace，讓其他分頁的 20Hz 輸出忙碌點在
+        // 標籤列即時更新，而不必每次重繪整頁 SessionScreen 與 Conversation。
         final tabSessions = mobile ? const <Session>[] : [for (final id in _tabs.ids) ?workspace.session(id)];
         final draftTab = !mobile && (session == null || _drafting);
-        final tabs = tabSessions.isEmpty && !draftTab
+        final hasTabs = tabSessions.isNotEmpty || draftTab;
+        final tabsSignature = (
+          Object.hashAll([for (final s in tabSessions) s.id]),
+          Object.hashAll([for (final p in workspace.projects) Object.hash(p.id, p.name, p.server)]),
+          activeTeam != null ? null : session?.id,
+          draftTab,
+          activeTeam == null && session == null,
+        );
+        Widget buildSessionTabs() {
+          final currentTabSessions = [for (final id in _tabs.ids) ?workspace.session(id)];
+          final currentDraftTab = !mobile && (session == null || _drafting);
+          if (currentTabSessions.isEmpty && !currentDraftTab) return const SizedBox.shrink();
+          return SessionTabs(
+            key: _tabsKey,
+            sessions: currentTabSessions,
+            everyone: workspace.sessions,
+            placeOf: _placeOf,
+            activeId: activeTeam != null ? null : session?.id,
+            onSelect: _select,
+            onClose: _closeTabs,
+            onEnd: _endTabs,
+            onKeepOnly: _keepOnly,
+            onMove: _moveTabs,
+            onNew: () => _openNew(),
+            onLocate: _locateInSidebar,
+            onPin: (target) => unawaited(_togglePinSession(target)),
+            onRename: _renameInSidebar,
+            onCompare: (target, group) {
+              final sp = workspace.spaceOf(target.id);
+              if (sp != null) _openCompare(sp, group);
+            },
+            titleOf: _tabTitle,
+            browse: _browse,
+            draft: currentDraftTab ? (active: activeTeam == null && session == null, onClose: _closeDraft) : null,
+          );
+        }
+
+        final tabs = !hasTabs
             ? null
-            : SessionTabs(
-                key: _tabsKey,
-                sessions: tabSessions,
-                everyone: workspace.sessions,
-                placeOf: _placeOf,
-                activeId: activeTeam != null ? null : session?.id,
-                onSelect: _select,
-                onClose: _closeTabs,
-                onEnd: _endTabs,
-                onKeepOnly: _keepOnly,
-                onMove: _moveTabs,
-                onNew: () => _openNew(),
-                onLocate: _locateInSidebar,
-                onPin: (target) => unawaited(_togglePinSession(target)),
-                onRename: _renameInSidebar,
-                onCompare: (target, group) {
-                  final sp = workspace.spaceOf(target.id);
-                  if (sp != null) _openCompare(sp, group);
-                },
-                titleOf: _tabTitle,
-                browse: _browse,
-                draft: draftTab ? (active: activeTeam == null && session == null, onClose: _closeDraft) : null,
-              );
+            : ListenableBuilder(listenable: workspace, builder: (context, _) => buildSessionTabs());
         // 只有開著標籤的會話（與正在看的）保持連線，最多保留最近看過的 3 個掛載畫面。
         final live = [
           for (final id in _opened)
@@ -2156,83 +2173,102 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
                 children: [
                   for (final id in live)
                     if (workspace.session(id) case final item?)
-                      Offstage(
-                        key: ValueKey(id),
-                        offstage: id != session.id,
-                        // 藏起來的會話不在 Tab 的順序裡（Offstage 不拿掉焦點，按鈕照樣移得到）。
-                        child: ExcludeFocus(
-                          excluding: id != session.id,
-                          child: TickerMode(
-                            enabled: id == session.id,
-                            child: SessionScreen(
-                              session: item,
-                              space: workspace.spaceOf(id)!,
-                              localSpace: local,
-                              now: now,
-                              waiting: waiting,
-                              visible: id == session.id && _foreground,
-                              onScreen: id == session.id && _onScreen,
-                              current: id == session.id,
-                              onMenu: onMenu,
-                              updates: updates,
-                              onMissing: _missing,
-                              prefs: widget.prefs,
-                              onSelect: _select,
-                              nextWaiting: _nextWaiting,
-                              nav: nav,
-                              // 手機上「更多操作」的「新建会话」：同一個專案、同一個 CLI（電腦上在會話欄）。
-                              onNew: mobile ? () => _openNew(projectId: item.projectId, agent: item.agent) : null,
-                              // 會話結束的卡片上的「新会话」：一樣打開首頁、選上這個專案與 CLI。
-                              onNewHere: () => _openNew(projectId: item.projectId, agent: item.agent),
-                              // 重新連接換好了、恢復開好了：換到新的執行。
-                              onReplaced: (next) => _replaced(id, next),
-                              onLaunched: _launched,
-                              restartCount: restartIds.contains(id) ? restartIds.length : 0,
-                              restoringAll: _restarts.busy,
-                              onRestoreAll: local == null ? null : () => _restarts.restoreAll(local, restartIds),
-                              onManage: () => _openManage(id),
-                              onManagePage: (page) => _openManage(id, page),
-                              onUsage: _openUsage,
-                              onCompare: (group) => _openCompare(workspace.spaceOf(id)!, group),
-                              // 標籤列跟著看著的那一個會話（換會話時搬過去，拖動、捲動都接著）；藏起來的會話那一行照樣
-                              // 留著高度（換回來時對話不必重排）。
-                              tabs: tabs == null ? null : (id == session.id ? tabs : const SizedBox.shrink()),
-                              onSettings: (section) =>
-                                  section == SectionId.update ? _openCoreUpdate() : _settings(section: section),
-                              onOpenPoolReplica: (replicaId) =>
-                                  _settings(section: SectionId.sharedFolders, poolReplicaId: replicaId),
-                              onOpenPoolShare: (shareId, shareName) => _settings(
-                                section: SectionId.sharedFolders,
-                                poolShare: (id: shareId, name: shareName, conflict: false),
-                              ),
-                              onNewLocalProjectSession: item.ownerProjectId != null
-                                  ? () => _openNew(projectId: item.ownerProjectId)
-                                  : null,
-                              // 頂欄「⋯」的「标注这个画面…」：截下畫面、標注，放進這個會話的輸入卡。
-                              onAnnotate: () => unawaited(_selfAnnotate(id)),
-                              team: workspace.teamOfSession(id),
-                              onBackToTeam: switch (workspace.teamOfSession(id)) {
-                                final team? when _leadOf(workspace, id) == null => () => _selectTeam(team),
-                                _ => null,
-                              },
-                              // 團隊的統籌會話就是團隊頁（團隊模式）。
-                              teamLead: switch (_leadOf(workspace, id)) {
-                                final team? => TeamLeadSetup(
-                                  teamId: team.id,
-                                  onOpenSession: _select,
-                                  onArchived: () => setState(() => _activeTeam = null),
-                                ),
-                                null => null,
-                              },
-                              onUpgradeToTeam:
-                                  workspace.teamInfoOfSession(id) == null &&
-                                      canUpgradeToTeam(workspace.spaceOf(id)?.sessions ?? const [], item)
-                                  ? () => unawaited(_upgradeSessionToTeam(item))
-                                  : null,
+                      () {
+                        final isCurrent = id == session.id;
+                        final itemSpace = workspace.spaceOf(id)!;
+                        final itemProjectName = itemSpace.projects
+                            .where((p) => p.id == item.projectId)
+                            .firstOrNull
+                            ?.name;
+                        final itemTeam = workspace.teamOfSession(id);
+                        final itemLead = _leadOf(workspace, id);
+                        final canUpgrade =
+                            workspace.teamInfoOfSession(id) == null && canUpgradeToTeam(itemSpace.sessions, item);
+                        final itemRestartCount = restartIds.contains(id) ? restartIds.length : 0;
+                        return _MountedTabSlot(
+                          key: ValueKey(id),
+                          offstage: !isCurrent,
+                          session: item,
+                          visualState: sessionState(item, now),
+                          busy: isSessionBusy(item, now),
+                          space: itemSpace,
+                          localSpace: local,
+                          projectName: itemProjectName,
+                          waiting: waiting,
+                          visible: isCurrent && _foreground,
+                          onScreen: isCurrent && _onScreen,
+                          current: isCurrent,
+                          mobile: mobile,
+                          updates: updates,
+                          prefs: widget.prefs,
+                          restartCount: itemRestartCount,
+                          restoringAll: _restarts.busy,
+                          hasTabs: hasTabs,
+                          tabsSignature: tabsSignature,
+                          team: itemTeam,
+                          hasBackToTeam: itemTeam != null && itemLead == null,
+                          leadTeamId: itemLead?.id,
+                          canUpgrade: canUpgrade,
+                          builder: () => SessionScreen(
+                            session: item,
+                            space: itemSpace,
+                            localSpace: local,
+                            now: now,
+                            waiting: waiting,
+                            visible: isCurrent && _foreground,
+                            onScreen: isCurrent && _onScreen,
+                            current: isCurrent,
+                            onMenu: onMenu,
+                            updates: updates,
+                            onMissing: _missing,
+                            prefs: widget.prefs,
+                            onSelect: _select,
+                            nextWaiting: _nextWaiting,
+                            nav: nav,
+                            // 手機上「更多操作」的「新建会话」：同一個專案、同一個 CLI（電腦上在會話欄）。
+                            onNew: mobile ? () => _openNew(projectId: item.projectId, agent: item.agent) : null,
+                            // 會話結束的卡片上的「新会话」：一樣打開首頁、選上這個專案與 CLI。
+                            onNewHere: () => _openNew(projectId: item.projectId, agent: item.agent),
+                            // 重新連接換好了、恢復開好了：換到新的執行。
+                            onReplaced: (next) => _replaced(id, next),
+                            onLaunched: _launched,
+                            restartCount: itemRestartCount,
+                            restoringAll: _restarts.busy,
+                            onRestoreAll: local == null ? null : () => _restarts.restoreAll(local, restartIds),
+                            onManage: () => _openManage(id),
+                            onManagePage: (page) => _openManage(id, page),
+                            onUsage: _openUsage,
+                            onCompare: (group) => _openCompare(itemSpace, group),
+                            // 標籤列跟著看著的那一個會話（換會話時搬過去，拖動、捲動都接著）；藏起來的會話那一行照樣
+                            // 留著高度（換回來時對話不必重排）。
+                            tabs: !hasTabs ? null : (isCurrent ? tabs : const SizedBox.shrink()),
+                            onSettings: (section) =>
+                                section == SectionId.update ? _openCoreUpdate() : _settings(section: section),
+                            onOpenPoolReplica: (replicaId) =>
+                                _settings(section: SectionId.sharedFolders, poolReplicaId: replicaId),
+                            onOpenPoolShare: (shareId, shareName) => _settings(
+                              section: SectionId.sharedFolders,
+                              poolShare: (id: shareId, name: shareName, conflict: false),
                             ),
+                            onNewLocalProjectSession: item.ownerProjectId != null
+                                ? () => _openNew(projectId: item.ownerProjectId)
+                                : null,
+                            // 頂欄「⋯」的「标注这个画面…」：截下畫面、標注，放進這個會話的輸入卡。
+                            onAnnotate: () => unawaited(_selfAnnotate(id)),
+                            team: itemTeam,
+                            onBackToTeam: itemTeam != null && itemLead == null ? () => _selectTeam(itemTeam) : null,
+                            // 團隊的統籌會話就是團隊頁（團隊模式）。
+                            teamLead: itemLead == null
+                                ? null
+                                : TeamLeadSetup(
+                                    teamId: itemLead.id,
+                                    onOpenSession: _select,
+                                    onArchived: () => setState(() => _activeTeam = null),
+                                  ),
+                            onUpgradeToTeam: canUpgrade ? () => unawaited(_upgradeSessionToTeam(item)) : null,
                           ),
-                        ),
-                      ),
+                        );
+                      }(),
                 ],
               );
         Sidebar sidebar({required bool mobile}) => Sidebar(
@@ -2390,4 +2426,176 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
       },
     );
   }
+}
+
+/// 保持掛載的會話分頁槽位：
+/// - 退居背景（[offstage] 為真）後凍結快取子樹，不再因其他分頁的 20Hz `output` 時間戳每秒重建 20 次；切回眼前時立即刷新。
+/// - 位於前景（[offstage] 為假）時，若僅其他會話或本會話的 `lastOutputAt` 推進，而會話欄位、忙碌態與待處理數均未變化，
+///   亦沿用既有 [SessionScreen] 實例，避免整棵對話樹無謂重排。
+class _MountedTabSlot extends StatefulWidget {
+  const _MountedTabSlot({
+    super.key,
+    required this.offstage,
+    required this.session,
+    required this.visualState,
+    required this.busy,
+    required this.space,
+    required this.localSpace,
+    required this.projectName,
+    required this.waiting,
+    required this.visible,
+    required this.onScreen,
+    required this.current,
+    required this.mobile,
+    required this.updates,
+    required this.prefs,
+    required this.restartCount,
+    required this.restoringAll,
+    required this.hasTabs,
+    required this.tabsSignature,
+    required this.team,
+    required this.hasBackToTeam,
+    required this.leadTeamId,
+    required this.canUpgrade,
+    required this.builder,
+  });
+
+  final bool offstage;
+  final Session session;
+  final SessionState visualState;
+  final bool busy;
+  final ServerSpace space;
+  final ServerSpace? localSpace;
+  final String? projectName;
+  final int waiting;
+  final bool visible;
+  final bool onScreen;
+  final bool current;
+  final bool mobile;
+  final Object? updates;
+  final Prefs prefs;
+  final int restartCount;
+  final bool restoringAll;
+  final bool hasTabs;
+  final Object tabsSignature;
+  final TeamSummary? team;
+  final bool hasBackToTeam;
+  final String? leadTeamId;
+  final bool canUpgrade;
+  final Widget Function() builder;
+
+  @override
+  State<_MountedTabSlot> createState() => _MountedTabSlotState();
+}
+
+class _MountedTabSlotState extends State<_MountedTabSlot> {
+  Widget? _cached;
+
+  @override
+  void didUpdateWidget(_MountedTabSlot old) {
+    super.didUpdateWidget(old);
+    if (widget.offstage && old.offstage) {
+      // 背景分頁僅在會話身分、所屬空間、顯示旗標、標籤佔位或統籌歸屬改變時更新，其餘待切回前景時一次刷新。
+      if (old.session.id != widget.session.id ||
+          !identical(old.space, widget.space) ||
+          !identical(old.localSpace, widget.localSpace) ||
+          old.visible != widget.visible ||
+          old.onScreen != widget.onScreen ||
+          old.current != widget.current ||
+          old.hasTabs != widget.hasTabs ||
+          old.leadTeamId != widget.leadTeamId) {
+        _cached = null;
+      }
+      return;
+    }
+    if (old.offstage != widget.offstage ||
+        !_sameSessionExceptLastOutput(old.session, widget.session) ||
+        old.visualState != widget.visualState ||
+        old.busy != widget.busy ||
+        !identical(old.space, widget.space) ||
+        !identical(old.localSpace, widget.localSpace) ||
+        old.projectName != widget.projectName ||
+        old.waiting != widget.waiting ||
+        old.visible != widget.visible ||
+        old.onScreen != widget.onScreen ||
+        old.current != widget.current ||
+        old.mobile != widget.mobile ||
+        !identical(old.updates, widget.updates) ||
+        !identical(old.prefs, widget.prefs) ||
+        old.restartCount != widget.restartCount ||
+        old.restoringAll != widget.restoringAll ||
+        old.hasTabs != widget.hasTabs ||
+        old.tabsSignature != widget.tabsSignature ||
+        !identical(old.team, widget.team) ||
+        old.hasBackToTeam != widget.hasBackToTeam ||
+        old.leadTeamId != widget.leadTeamId ||
+        old.canUpgrade != widget.canUpgrade) {
+      _cached = null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final screen = _cached ??= widget.builder();
+    return Offstage(
+      offstage: widget.offstage,
+      // 藏起來的會話不在 Tab 的順序裡（Offstage 不拿掉焦點，按鈕照樣移得到）。
+      child: ExcludeFocus(
+        excluding: widget.offstage,
+        child: TickerMode(enabled: !widget.offstage, child: screen),
+      ),
+    );
+  }
+}
+
+bool _sameSessionExceptLastOutput(Session a, Session b) {
+  if (identical(a, b)) return true;
+  return a.id == b.id &&
+      a.projectId == b.projectId &&
+      a.title == b.title &&
+      a.agent == b.agent &&
+      a.executable == b.executable &&
+      identical(a.args, b.args) &&
+      a.createdAt == b.createdAt &&
+      a.status == b.status &&
+      a.exitCode == b.exitCode &&
+      a.interruptedAt == b.interruptedAt &&
+      a.hibernated == b.hibernated &&
+      a.terminalTitle == b.terminalTitle &&
+      a.agentSessionId == b.agentSessionId &&
+      a.replaces == b.replaces &&
+      a.parent == b.parent &&
+      a.name == b.name &&
+      a.topic == b.topic &&
+      identical(a.activity?.attention, b.activity?.attention) &&
+      identical(a.queue, b.queue) &&
+      identical(a.ports, b.ports) &&
+      identical(a.goal, b.goal) &&
+      a.seenAt == b.seenAt &&
+      a.pinnedAt == b.pinnedAt &&
+      a.hiddenAt == b.hiddenAt &&
+      identical(a.cli, b.cli) &&
+      identical(a.worktree, b.worktree) &&
+      a.directory == b.directory &&
+      identical(a.compare, b.compare) &&
+      a.origin == b.origin &&
+      a.reviewOf == b.reviewOf &&
+      a.aside == b.aside &&
+      a.teamId == b.teamId &&
+      a.teamName == b.teamName &&
+      a.memberName == b.memberName &&
+      a.teamRole == b.teamRole &&
+      identical(a.approval, b.approval) &&
+      a.pendingApprovalCount == b.pendingApprovalCount &&
+      identical(a.reconnect, b.reconnect) &&
+      a.contextWindow == b.contextWindow &&
+      a.server == b.server &&
+      a.profile == b.profile &&
+      a.automation == b.automation &&
+      a.restartEnds == b.restartEnds &&
+      a.ownerBackendId == b.ownerBackendId &&
+      a.ownerProjectId == b.ownerProjectId &&
+      a.poolShareId == b.poolShareId &&
+      a.poolReplicaId == b.poolReplicaId &&
+      identical(a.hooks, b.hooks);
 }

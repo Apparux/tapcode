@@ -662,10 +662,7 @@ class TerminalStageState extends State<TerminalStage> {
             left: 16 * px,
             right: 16 * px,
             child: Center(
-              child: _LoadOlderPill(
-                loading: widget.loadingOlder,
-                onTap: widget.onLoadOlder!,
-              ),
+              child: _LoadOlderPill(loading: widget.loadingOlder, onTap: widget.onLoadOlder!),
             ),
           ),
         Positioned(
@@ -2374,9 +2371,20 @@ class _ReaderViewState extends State<_ReaderView> {
   /// 選字區的焦點：點了才拿（選字的快捷鍵），不在 Tab 的順序裡（網頁端對話區不是 Tab 停得到的地方，不然 Tab 多停一次、看不到停在哪）。
   final _selectionFocus = FocusNode(debugLabel: '阅读版选字', skipTraversal: true);
   final _cache = <BufferLine, List<ReaderRun>>{};
+  Map<List<ReaderRun>, _ReaderLine> _identityLineCache = Map.identity();
+  Map<_ReaderLineKey, _ReaderLine> _contentLineCache = {};
+  _ReaderLine? _emptyLineCache;
+  (TextStyle, Color, bool, Color)? _lineStyleKey;
   List<List<ReaderRun>> _lines = const [];
   Timer? _timer;
   Object? _buffer;
+
+  void _clearLineWidgetCaches() {
+    _identityLineCache = Map.identity();
+    _contentLineCache = {};
+    _emptyLineCache = null;
+    _lineStyleKey = null;
+  }
 
   @override
   void initState() {
@@ -2393,11 +2401,13 @@ class _ReaderViewState extends State<_ReaderView> {
       widget.terminal.addListener(_changed);
       _buffer = widget.terminal.terminal.buffer;
       _cache.clear();
+      _clearLineWidgetCaches();
       _render();
       return;
     }
     if (old.clip != widget.clip || old.palette.background != widget.palette.background) {
       _cache.clear();
+      _clearLineWidgetCaches();
       _render();
     }
   }
@@ -2448,9 +2458,11 @@ class _ReaderViewState extends State<_ReaderView> {
     _buffer = currentBuffer;
     if (replaced) {
       _cache.clear();
+      _clearLineWidgetCaches();
       _scroll.markBufferReplaced();
     } else if (_cols != widget.terminal.cols) {
       _cache.clear();
+      _clearLineWidgetCaches();
     }
     _cols = widget.terminal.cols;
     _lines = readerLines(currentBuffer, widget.clip, widget.palette, cache: _cache);
@@ -2464,21 +2476,38 @@ class _ReaderViewState extends State<_ReaderView> {
     final base = face.style(size, height: size * 1.3, color: widget.palette.foreground);
     final selection = TapTheme.colorsOf(context).selectionBg;
     final widen = face.family == TapFaces.inconsolata.family;
-    final lines = Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        for (final line in _lines)
-          if (line.isEmpty)
-            _ReaderLine(
-              spans: const [TextSpan(text: ' ')],
-              boxes: const [],
-              base: base,
-              selection: selection,
-            )
-          else if (_lineOf(line, widen: widen) case (:final spans, :final boxes))
-            _ReaderLine(spans: spans, boxes: boxes, base: base, selection: selection),
-      ],
+    final styleKey = (base, selection, widen, widget.palette.foreground);
+    if (_lineStyleKey != styleKey) {
+      _clearLineWidgetCaches();
+      _lineStyleKey = styleKey;
+    }
+    final emptyLine = _emptyLineCache ??= _ReaderLine(
+      spans: const [TextSpan(text: ' ')],
+      boxes: const [],
+      base: base,
+      selection: selection,
     );
+    final nextIdentity = Map<List<ReaderRun>, _ReaderLine>.identity();
+    final nextContent = <_ReaderLineKey, _ReaderLine>{};
+    final lineWidgets = <Widget>[];
+    for (final line in _lines) {
+      if (line.isEmpty) {
+        lineWidgets.add(emptyLine);
+        continue;
+      }
+      final key = _ReaderLineKey(line);
+      var built = _identityLineCache[line] ?? _contentLineCache[key];
+      if (built == null) {
+        final (:spans, :boxes) = _lineOf(line, widen: widen);
+        built = _ReaderLine(spans: spans, boxes: boxes, base: base, selection: selection);
+      }
+      nextIdentity[line] = built;
+      nextContent[key] = built;
+      lineWidgets.add(built);
+    }
+    _identityLineCache = nextIdentity;
+    _contentLineCache = nextContent;
+    final lines = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: lineWidgets);
     // 每一列直接登記在接換行的那一層，捲動區自己不登記（SelectionContainer.disabled）：捲動區裡再包一層選取時，拖選的位置
     // 算錯（選到往下兩行，偏多少跟閱讀版在畫面上的位置有關；長按選一個詞看不出來，滑鼠拖選就錯了）。
     final view = SelectionContainer.disabled(
@@ -2607,6 +2636,20 @@ class _ReaderViewState extends State<_ReaderView> {
 
 /// 閱讀版一列裡的一段框線或方塊：在這一列的字裡從第幾個字起、是哪幾個字、什麼顏色。
 typedef _BoxRun = ({int start, String chars, Color color});
+
+class _ReaderLineKey {
+  _ReaderLineKey(this.runs) : _hash = Object.hashAll(runs);
+
+  final List<ReaderRun> runs;
+  final int _hash;
+
+  @override
+  int get hashCode => _hash;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) || (other is _ReaderLineKey && _hash == other._hash && listEquals(runs, other.runs));
+}
 
 /// 閱讀版的一列（[Text.rich] 的做法，換成會自己畫框線的 [_ReaderText]）。
 class _ReaderLine extends StatelessWidget {
