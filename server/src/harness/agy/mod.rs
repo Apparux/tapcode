@@ -960,6 +960,9 @@ impl Harness for Antigravity {
         Box::new(parse::Parser::new(cwd))
     }
     fn rounds_line(&self, lines: &mut Lines, offset: u64, raw: &[u8]) {
+        if memchr::memmem::find(raw, b"USER_INPUT").is_none() {
+            return;
+        }
         if serde_json::from_slice::<Value>(raw)
             .ok()
             .is_some_and(|v| parse::prompt(&v).is_some())
@@ -1007,6 +1010,9 @@ impl Harness for Antigravity {
         fallback: u64,
         clock: &mut usage::Clock,
     ) {
+        if memchr::memmem::find(line, b"PLANNER_RESPONSE").is_none() {
+            return;
+        }
         let Ok(value) = serde_json::from_slice::<Value>(line) else {
             return;
         };
@@ -2370,5 +2376,116 @@ pub(crate) mod tests {
             Some("来自独立配置目录的会话标题")
         );
         assert!(harness.find(ID, None).is_some());
+    }
+
+    #[test]
+    fn byte_prefiltered_rounds_and_usage_lines_preserve_exact_semantics() {
+        let dir = tempfile::tempdir().unwrap();
+        let harness = Antigravity::new(dir.path());
+        let logs = dir
+            .path()
+            .join("brain")
+            .join(ID)
+            .join(".system_generated/logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let transcript = logs.join("transcript_full.jsonl");
+
+        let rows = [
+            serde_json::json!({
+                "step_index": 0,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "created_at": "2026-12-11T02:23:06Z",
+                "content": "<USER_REQUEST>\n第一轮提问\n</USER_REQUEST>"
+            }),
+            // 非 USER_EXPLICIT 或不含 <USER_REQUEST> 封套的 USER_INPUT 不計入輪次。
+            serde_json::json!({
+                "step_index": 1,
+                "source": "SYSTEM",
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "created_at": "2026-12-11T02:23:06Z",
+                "content": "<USER_REQUEST>\n系统注入\n</USER_REQUEST>"
+            }),
+            // 工具結果文字中同時出現 USER_INPUT 與 PLANNER_RESPONSE 字樣：預篩通過後仍由 JSON 結構精確排除。
+            serde_json::json!({
+                "step_index": 2,
+                "source": "MODEL",
+                "type": "GENERIC",
+                "status": "DONE",
+                "created_at": "2026-12-11T02:23:07Z",
+                "input_tokens": 999,
+                "output_tokens": 999,
+                "content": "grep matched USER_INPUT and PLANNER_RESPONSE in <USER_REQUEST>\ntext\n</USER_REQUEST>"
+            }),
+            // 未完成（非 DONE）的 PLANNER_RESPONSE 不計入用量。
+            serde_json::json!({
+                "step_index": 3,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "IN_PROGRESS",
+                "created_at": "2026-12-11T02:23:07Z",
+                "model": "gemini-3.1-pro-low",
+                "input_tokens": 500,
+                "output_tokens": 100,
+                "content": "streaming"
+            }),
+            serde_json::json!({
+                "step_index": 4,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "created_at": "2026-12-11T02:23:08Z",
+                "model": "gemini-3.1-pro-low",
+                "input_tokens": 120,
+                "cache_read_tokens": 30,
+                "output_tokens": 45,
+                "content": "第一轮回答"
+            }),
+            serde_json::json!({
+                "step_index": 5,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "created_at": "2026-12-11T02:23:10Z",
+                "content": "<USER_REQUEST>\n第二轮提问\n</USER_REQUEST>"
+            }),
+        ];
+
+        let mut text = String::new();
+        let mut expected_offsets = Vec::new();
+        let mut lines = Lines::default();
+        for (idx, row) in rows.iter().enumerate() {
+            let offset = text.len() as u64;
+            let encoded = serde_json::to_string(row).unwrap();
+            if idx == 0 || idx == 5 {
+                expected_offsets.push(offset);
+            }
+            harness.rounds_line(&mut lines, offset, encoded.as_bytes());
+            text.push_str(&encoded);
+            text.push('\n');
+        }
+        std::fs::write(&transcript, &text).unwrap();
+
+        let _ = crate::rewinds::scan(&transcript, &|l, off, raw| harness.rounds_line(l, off, raw))
+            .unwrap();
+        assert_eq!(
+            crate::rewinds::round_starts(&transcript, u64::MAX, &[]),
+            expected_offsets
+        );
+
+        let harnesses = crate::harness::Harnesses::new(dir.path(), dir.path()).with_agy(dir.path());
+        let shared = usage::Shared::default();
+        let report = usage::session_report(
+            usage::Zone::Fixed(0),
+            &harnesses,
+            &[("agy", ID.to_string())],
+            1_797_000_000_000,
+            &shared,
+        );
+        assert_eq!(report.total.tokens.input, 120);
+        assert_eq!(report.total.tokens.cache_read, 30);
+        assert_eq!(report.total.tokens.output, 45);
     }
 }

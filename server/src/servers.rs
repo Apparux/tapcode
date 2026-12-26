@@ -26,6 +26,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
+    io::Read as _,
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex,
@@ -45,6 +46,8 @@ const NAME_LIMIT: usize = 40;
 const COLLECT_EVERY: Duration = Duration::from_millis(1500);
 /// 清單裡的狀態多久內不必再問一次那台。
 const FRESH_MS: u64 = 5_000;
+/// 解壓縮遠端 JSON 回應的位元組上限，防止異常壓縮內容耗盡本機記憶體。
+const JSON_DECODE_LIMIT: u64 = 16 * 1024 * 1024;
 /// 尚未取得後端識別或反向通道能力的舊條目，按需重讀 `/info` 的最小間隔。
 const INFO_REFRESH_MS: u64 = 10_000;
 /// 背景清單與通知不算開啟會話；最後一個使用中的頁面離開後，最多保留五分鐘。
@@ -66,11 +69,13 @@ struct RelayUse {
 }
 
 /// 頁面的請求帶過去的標頭。憑據換成那台發的；Cookie、Origin 不帶（Origin 驗證過之後改寫在
-/// `devproxy::RELAYED_ORIGIN`，見 `forward`），壓縮由兩頭各自處理。
-const REQUEST_HEADERS: [HeaderName; 8] = [
+/// `devproxy::RELAYED_ORIGIN`，見 `forward`）；轉發 `Accept-Encoding`、`Content-Encoding` 與 `Vary`，
+/// 讓目標端壓縮一次即原樣串流至用戶端，本機壓縮層見已有 `Content-Encoding` 會自動略過不重壓。
+const REQUEST_HEADERS: [HeaderName; 9] = [
     header::CONTENT_TYPE,
     header::CONTENT_LENGTH,
     header::ACCEPT,
+    header::ACCEPT_ENCODING,
     header::ACCEPT_LANGUAGE,
     header::IF_MATCH,
     header::IF_NONE_MATCH,
@@ -78,9 +83,10 @@ const REQUEST_HEADERS: [HeaderName; 8] = [
     header::RANGE,
 ];
 /// 那台的回應帶回來的標頭。不帶 Set-Cookie：不讓那台在本機的網頁來源下存東西。
-const RESPONSE_HEADERS: [HeaderName; 12] = [
+const RESPONSE_HEADERS: [HeaderName; 14] = [
     header::CONTENT_TYPE,
     header::CONTENT_LENGTH,
+    header::CONTENT_ENCODING,
     header::CONTENT_DISPOSITION,
     header::CONTENT_RANGE,
     header::ACCEPT_RANGES,
@@ -88,6 +94,7 @@ const RESPONSE_HEADERS: [HeaderName; 12] = [
     header::EXPIRES,
     header::ETAG,
     header::LAST_MODIFIED,
+    header::VARY,
     header::CONTENT_SECURITY_POLICY,
     header::X_CONTENT_TYPE_OPTIONS,
     header::REFERRER_POLICY,
@@ -189,6 +196,8 @@ pub struct Servers {
     waiting: Mutex<HashMap<String, usize>>,
     /// 上次問每台的會話清單是什麼時候（見 probe）：轉發的請求也會記下狀態，但算不出等你的數量，不算。
     probed: Mutex<HashMap<String, u64>>,
+    /// 正在探測中的伺服器：併發請求共用同一次探測結果，避免對慢速或離線目標重複發起連線。
+    probing: Mutex<HashMap<String, tokio::sync::watch::Receiver<bool>>>,
     /// 按需重讀每台 `/info` 補齊核心池能力的最近時間（毫秒），避免對離線或舊版伺服器密集請求。
     info_probed: Mutex<HashMap<String, u64>>,
     /// 加了、移除了一台：聽通知串流的那一份清單重對一次（見 spawn）。
@@ -239,6 +248,7 @@ impl Default for Servers {
             known: Mutex::default(),
             waiting: Mutex::default(),
             probed: Mutex::default(),
+            probing: Mutex::default(),
             info_probed: Mutex::default(),
             changed: tokio::sync::Notify::new(),
             usage: Mutex::default(),
@@ -606,8 +616,28 @@ fn reason(error: &reqwest::Error) -> String {
     "连接中断".into()
 }
 
+fn decode_json_bytes(bytes: &[u8], content_encoding: Option<&str>) -> Result<Value> {
+    if content_encoding.is_some_and(|encoding| encoding.trim().eq_ignore_ascii_case("gzip")) {
+        let decoder = flate2::read::GzDecoder::new(bytes);
+        let mut limited = decoder.take(JSON_DECODE_LIMIT + 1);
+        let mut decoded = Vec::new();
+        limited.read_to_end(&mut decoded)?;
+        if decoded.len() as u64 > JSON_DECODE_LIMIT {
+            bail!("服务器响应过大");
+        }
+        return Ok(serde_json::from_slice(&decoded)?);
+    }
+    Ok(serde_json::from_slice(bytes)?)
+}
+
 async fn read_json(response: reqwest::Response) -> Result<Value> {
-    Ok(serde_json::from_slice(&response.bytes().await?)?)
+    let encoding = response
+        .headers()
+        .get(header::CONTENT_ENCODING)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let bytes = response.bytes().await?;
+    decode_json_bytes(&bytes, encoding.as_deref())
 }
 
 fn not_found() -> ApiError {
@@ -1012,7 +1042,20 @@ async fn revoke(state: &AppState, url: &str, device: &str, secret: &str) {
         .await;
 }
 
-/// 問那台的會話清單（5 秒；5 秒內問過的照上次的）：憑據還能不能用，順便算出有幾個卡在你身上。
+struct ProbeGuard<'a> {
+    probing: &'a Mutex<HashMap<String, tokio::sync::watch::Receiver<bool>>>,
+    id: String,
+    done: tokio::sync::watch::Sender<bool>,
+}
+
+impl Drop for ProbeGuard<'_> {
+    fn drop(&mut self) {
+        self.probing.lock().unwrap().remove(&self.id);
+        let _ = self.done.send_replace(true);
+    }
+}
+
+/// 問那台的會話清單（5 秒；近期剛問過的照上次的，同一台併發探測共用結果）：憑據還能不能用，順便算出有幾個卡在你身上。
 async fn probe(state: &AppState, server: &Server) -> Health {
     if server.disconnected {
         return Health {
@@ -1027,23 +1070,75 @@ async fn probe(state: &AppState, server: &Server) -> Health {
     if let Some(health) = state.servers.recent(&server.id) {
         return health;
     }
-    state
-        .servers
-        .probed
-        .lock()
-        .unwrap()
-        .insert(server.id.clone(), now());
-    let (kind, error) = match lookup(state, &server.id) {
+    enum ProbeSlot<'a> {
+        Leader(ProbeGuard<'a>),
+        Follower(tokio::sync::watch::Receiver<bool>),
+    }
+    let slot = {
+        let mut probing = state.servers.probing.lock().unwrap();
+        if let Some(rx) = probing.get(&server.id).cloned() {
+            ProbeSlot::Follower(rx)
+        } else {
+            let (tx, rx) = tokio::sync::watch::channel(false);
+            probing.insert(server.id.clone(), rx);
+            ProbeSlot::Leader(ProbeGuard {
+                probing: &state.servers.probing,
+                id: server.id.clone(),
+                done: tx,
+            })
+        }
+    };
+    let _guard = match slot {
+        ProbeSlot::Leader(guard) => guard,
+        ProbeSlot::Follower(mut rx) => {
+            let _ = rx.wait_for(|done| *done).await;
+            if lookup(state, &server.id).is_none_or(|(current, _)| current.disconnected) {
+                return Health {
+                    state: "disconnected",
+                    error: None,
+                };
+            }
+            return state
+                .servers
+                .idle_health(&server.id)
+                .or_else(|| {
+                    state
+                        .servers
+                        .health
+                        .lock()
+                        .unwrap()
+                        .get(&server.id)
+                        .cloned()
+                })
+                .unwrap_or(Health {
+                    state: "unknown",
+                    error: None,
+                });
+        }
+    };
+    let secret = lookup(state, &server.id).map(|(_, secret)| secret);
+    let had_secret = secret.is_some();
+    let (kind, error) = match secret {
         None => ("unauthorized", Some("保存的凭据无法读取".to_string())),
-        Some((_, secret)) => {
+        Some(secret) => {
             let result = state
                 .servers
                 .client
                 .get(format!("{}api/v1/sessions", server.url))
                 .bearer_auth(secret)
+                .header(header::ACCEPT_ENCODING, "gzip")
                 .timeout(Duration::from_secs(5))
                 .send()
                 .await;
+            if had_secret
+                && lookup(state, &server.id).is_none_or(|(current, _)| current.disconnected)
+            {
+                state.servers.waiting.lock().unwrap().remove(&server.id);
+                return Health {
+                    state: "disconnected",
+                    error: None,
+                };
+            }
             match result {
                 Ok(response) if response.status() == StatusCode::UNAUTHORIZED => {
                     ("unauthorized", None)
@@ -1076,6 +1171,12 @@ async fn probe(state: &AppState, server: &Server) -> Health {
         return health;
     }
     state.servers.note(server, kind, error.clone());
+    state
+        .servers
+        .probed
+        .lock()
+        .unwrap()
+        .insert(server.id.clone(), now());
     Health { state: kind, error }
 }
 
@@ -1124,7 +1225,8 @@ pub(crate) async fn refresh_pool_capabilities(state: &AppState) {
     {
         let mut probed = state.servers.info_probed.lock().unwrap();
         for server in servers {
-            if state.servers.is_unauthorized(&server.id)
+            if server.disconnected
+                || state.servers.is_unauthorized(&server.id)
                 || (server.backend_id.is_some() && server.kernel_pool_reverse == Some(true))
             {
                 continue;
@@ -1249,20 +1351,31 @@ pub fn snapshot(state: &AppState) -> Result<Vec<Value>, ApiError> {
     Ok(list)
 }
 
-/// 設定的「服务器」與頁面的會話欄：存著的每台問一次（並行，剛問過的照記下的），加上正在配對的。
+/// 設定的「服务器」與頁面的會話欄：並行執行能力補齊與各台狀態探測（近期剛問過的照記下的，併發探測共用同一筆請求），加上正在配對的。
 async fn list(state: &Arc<AppState>) -> Result<Vec<Value>, ApiError> {
     state.servers.wake_authorized_pool(state);
-    refresh_pool_capabilities(state).await;
+    let initial = stored(state)?;
+    let (_, probed_health) = tokio::join!(
+        refresh_pool_capabilities(state),
+        futures_util::future::join_all(initial.iter().map(|server| probe(state, server)))
+    );
+    let health_by_id: HashMap<&str, &Health> = initial
+        .iter()
+        .zip(&probed_health)
+        .map(|(server, health)| (server.id.as_str(), health))
+        .collect();
     let servers = stored(state)?;
-    let health =
-        futures_util::future::join_all(servers.iter().map(|server| probe(state, server))).await;
     let waiting = state.servers.waiting.lock().unwrap().clone();
     let pending = state.servers.pending.lock().unwrap();
     let mut list: Vec<Value> = servers
         .iter()
-        .zip(&health)
-        .map(|(server, health)| {
-            let mut entry = describe(server, Some(health));
+        .map(|server| {
+            let fallback = state.servers.idle_health(&server.id);
+            let health = health_by_id
+                .get(server.id.as_str())
+                .copied()
+                .or(fallback.as_ref());
+            let mut entry = describe(server, health);
             entry["waiting"] = json!(waiting.get(&server.id).copied().unwrap_or(0));
             if let Some(pending) = pending.get(&server.id) {
                 entry["pairing"] = describe_pairing(pending);
@@ -2787,6 +2900,113 @@ mod tests {
         // 已具備 backendId 與 kernelPoolReverse 時不再重問 /info。
         refresh_pool_capabilities(&state).await;
         assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        serve_task.abort();
+    }
+
+    #[test]
+    fn relay_headers_and_auth_rewrite_preserve_compression_and_acquire_flags() {
+        assert!(REQUEST_HEADERS.contains(&header::ACCEPT_ENCODING));
+        assert!(RESPONSE_HEADERS.contains(&header::CONTENT_ENCODING));
+        assert!(RESPONSE_HEADERS.contains(&header::VARY));
+        assert!(!RESPONSE_HEADERS.contains(&header::SET_COOKIE));
+
+        let mut ws_auth = json!({
+            "type": "auth",
+            "token": "local-tok",
+            "acquire": true,
+            "deflate": true,
+            "page": "tab_1",
+            "ownerKey": "dev_1"
+        });
+        assert!(scope_relay_identity(&mut ws_auth, "local-cred-a"));
+        assert_eq!(ws_auth["acquire"], json!(true));
+        assert_eq!(ws_auth["deflate"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn probe_requests_and_decodes_gzip_sessions_and_deduplicates_concurrent_probes() {
+        use axum::{http::HeaderMap, routing::get, Router};
+        use flate2::{write::GzEncoder, Compression};
+        use std::io::Write as _;
+        use std::sync::atomic::AtomicUsize;
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_route = Arc::clone(&hits);
+        let remote = Router::new().route(
+            "/api/v1/sessions",
+            get(move |headers: HeaderMap| {
+                let hits_route = Arc::clone(&hits_route);
+                async move {
+                    hits_route.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                    let accepts_gzip = headers
+                        .get(header::ACCEPT_ENCODING)
+                        .and_then(|v| v.to_str().ok())
+                        .is_some_and(|v| v.contains("gzip"));
+                    assert!(accepts_gzip, "probe 應帶 Accept-Encoding: gzip");
+                    let payload = serde_json::to_vec(&json!([
+                        {"status": "running", "hiddenAt": null, "parent": null, "cli": {"state": "waiting"}},
+                        {"status": "running", "hiddenAt": null, "parent": null, "cli": {"state": "idle"}}
+                    ]))
+                    .unwrap();
+                    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+                    encoder.write_all(&payload).unwrap();
+                    let compressed = encoder.finish().unwrap();
+                    (
+                        [
+                            (header::CONTENT_TYPE, "application/json"),
+                            (header::CONTENT_ENCODING, "gzip"),
+                        ],
+                        compressed,
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serve_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, remote).await;
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::for_test(dir.path());
+        let srv = Server {
+            id: "srv-gzip".into(),
+            name: "gzip-node".into(),
+            url: format!("http://{addr}/"),
+            host: None,
+            version: Some("0.6.0".into()),
+            backend_id: Some("bid-gzip".into()),
+            device: Some("dev".into()),
+            created_at: 1000,
+            disconnected: false,
+            icon: None,
+            os: Some("linux".into()),
+            arch: Some("x86_64".into()),
+            remote_name: None,
+            remote_icon: None,
+            kernel_pool: Some(true),
+            kernel_pool_reverse: Some(true),
+            relay_admin: None,
+        };
+        state
+            .store
+            .put_server(&srv.id, &serde_json::to_string(&srv).unwrap(), "tok")
+            .unwrap();
+
+        let results = futures_util::future::join_all((0..6).map(|_| list(&state))).await;
+        for res in results {
+            let items = res.unwrap();
+            let entry = items.iter().find(|i| i["id"] == "srv-gzip").unwrap();
+            assert_eq!(entry["state"], "online");
+            assert_eq!(entry["waiting"], 1);
+        }
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "併發 list() 探測同一伺服器時應合併為單次遠端請求"
+        );
 
         serve_task.abort();
     }

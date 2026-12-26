@@ -144,6 +144,23 @@ fn reconcile_statusline_backgrounds(
     harness.reconcile_backgrounds(list, statusline, created_at)
 }
 
+#[derive(Default)]
+struct HeldAck {
+    persisted: AtomicU64,
+    acked: AtomicU64,
+}
+
+/// 連續大塊輸出累積達 64 KiB（低於保管程序 4 MiB 緩衝的 2%）時才送一次 `ACK`；
+/// 小於 4 KiB 的互動輸入與批次尾段立即送出，不需計時器即可在編譯等連續輸出期間大幅減少反向系統呼叫。
+const HELD_ACK_BATCH: u64 = 64 * 1024;
+const HELD_ACK_IMMEDIATE_BELOW: usize = 4096;
+
+fn should_ack_held(last_acked: u64, end: u64, chunk_len: usize, stopping: bool) -> bool {
+    stopping
+        || chunk_len < HELD_ACK_IMMEDIATE_BELOW
+        || end.saturating_sub(last_acked) >= HELD_ACK_BATCH
+}
+
 /// CLI 狀態的細節與判斷時用的快取（見 `Manager::cli_view`）。
 #[derive(Default)]
 pub struct CliExtra {
@@ -475,6 +492,8 @@ pub struct Runtime {
     pub hibernating: AtomicBool,
     /// 保管程序拿著這個 CLI（見 holder.rs）：調大小、後端要關時斷開都經它；本機開的終端沒有。
     pub held: Mutex<Option<Arc<holder::Link>>>,
+    /// 已寫入回放與已向保管程序回報確認的輸出位元組位置（供合併確認與優雅停機前補齊）。
+    held_ack: HeldAck,
     /// 你看過這個會話到哪一刻（後端時鐘，各裝置共用）：之後 CLI 做完一輪就算「有新回复」。
     pub seen: Mutex<Option<u64>>,
     /// CLI 經 PermissionRequest hook 交來、等你在網頁上決定的權限請求（見 approvals.rs）。
@@ -557,6 +576,8 @@ pub struct Manager {
     /// 這個後端看著結束或刪掉的會話與時間：結束滿 `REAP_AFTER` 才收掉它留下的程式（見
     /// `reap_leftovers`）。刪掉的會話資料庫裡沒有了，記在這裡才認得。
     ended: Arc<Mutex<HashMap<String, std::time::Instant>>>,
+    /// 已保存的主會話目錄快照快取（以 `(sessions_catalog_revision, data_version)` 為鍵），省去每次 `list()` 全掃 6 張表與反序列化。
+    stored_catalog_cache: std::sync::RwLock<Option<((u64, i64), Arc<Vec<(String, Value)>>)>>,
 }
 
 /// 要更新對話主題的會話（見 `Manager::topic_targets`）。
@@ -920,6 +941,7 @@ impl Manager {
             stopping: Arc::new(AtomicBool::new(false)),
             holder: None,
             ended: Arc::new(Mutex::new(HashMap::new())),
+            stored_catalog_cache: std::sync::RwLock::new(None),
         }
     }
 
@@ -1610,27 +1632,63 @@ impl Manager {
     /// 已保存的會話清單；仍在記憶體中的會話改用即時狀態。
     /// 附屬終端不在裡面（會話欄、標籤列、搜尋、提醒都看這份），另由 `shells` 依主會話列出。
     pub fn list(&self) -> Result<Vec<Value>> {
-        let stored = self.store.sessions()?;
-        let names = self.store.session_names().unwrap_or_default();
-        let topics = self.store.session_topics().unwrap_or_default();
-        let pins = self.store.session_pins().unwrap_or_default();
-        let hidden = self.store.session_hidden().unwrap_or_default();
-        let mut reviews = self.store.session_reviews().unwrap_or_default();
-        stored
-            .into_iter()
-            .filter(|info| info.parent.is_none())
-            .map(|info| match self.live_runtime(&info.id) {
-                Some(runtime) => Ok(runtime.snapshot()),
-                None => {
-                    let name = names.get(&info.id).cloned();
-                    let topic = topics.get(&info.id).cloned();
-                    let pinned = pins.get(&info.id).copied();
-                    let hidden = hidden.get(&info.id).copied();
-                    let review = reviews.remove(&info.id);
-                    stored_entry(&info, name, topic, pinned, hidden, review)
-                }
+        let key_before = (
+            self.store.sessions_catalog_revision(),
+            self.store.external_data_version(),
+        );
+        let cached = {
+            let guard = self
+                .stored_catalog_cache
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard
+                .as_ref()
+                .filter(|(k, _)| *k == key_before)
+                .map(|(_, entries)| Arc::clone(entries))
+        };
+        let entries = if let Some(cached) = cached {
+            cached
+        } else {
+            let stored = self.store.sessions()?;
+            let names = self.store.session_names().unwrap_or_default();
+            let topics = self.store.session_topics().unwrap_or_default();
+            let pins = self.store.session_pins().unwrap_or_default();
+            let hidden = self.store.session_hidden().unwrap_or_default();
+            let mut reviews = self.store.session_reviews().unwrap_or_default();
+            let mut built = Vec::with_capacity(stored.len());
+            for info in stored.into_iter().filter(|info| info.parent.is_none()) {
+                let id = info.id.clone();
+                let value = stored_entry(
+                    &info,
+                    names.get(&id).cloned(),
+                    topics.get(&id).cloned(),
+                    pins.get(&id).copied(),
+                    hidden.get(&id).copied(),
+                    reviews.remove(&id),
+                )?;
+                built.push((id, value));
+            }
+            let arc = Arc::new(built);
+            let key_after = (
+                self.store.sessions_catalog_revision(),
+                self.store.external_data_version(),
+            );
+            if key_after == key_before {
+                *self
+                    .stored_catalog_cache
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                    Some((key_before, Arc::clone(&arc)));
+            }
+            arc
+        };
+        Ok(entries
+            .iter()
+            .map(|(id, stored_val)| match self.live_runtime(id) {
+                Some(runtime) => runtime.snapshot(),
+                None => stored_val.clone(),
             })
-            .collect()
+            .collect())
     }
 
     /// 清單裡的一筆（跟 `list` 給的一樣）：只讀這一個會話，不必整份清單讀出來再找。
@@ -2199,6 +2257,7 @@ impl Manager {
             [id],
         )? != 0;
         if updated {
+            self.store.bump_sessions_catalog();
             if let Some(info) = info.as_mut().filter(|info| info.status == "interrupted") {
                 info.interrupted_at = None;
             }
@@ -2941,6 +3000,7 @@ impl Manager {
             "UPDATE sessions SET data=json_remove(data,'$.replaces','$.teamId','$.teamName','$.memberName') WHERE id=?1",
             [id],
         )?;
+        self.store.bump_sessions_catalog();
         if let Some(info) = info.as_mut() {
             info.replaces = None;
             info.team_id = None;
@@ -3006,6 +3066,9 @@ impl Manager {
             }
             drop(db);
             drop(info);
+            if updated > 0 {
+                self.store.bump_sessions_catalog();
+            }
             if updated > 0 || mem_changed {
                 changed = true;
                 if let Some(rt) = runtime {
@@ -3935,6 +3998,7 @@ impl Manager {
             ending: AtomicBool::new(false),
             hibernating: AtomicBool::new(false),
             held: Mutex::new(held),
+            held_ack: Default::default(),
             seen: Mutex::new(None),
             approvals: Mutex::new(Vec::new()),
             screen_approval: Mutex::new(Default::default()),
@@ -4189,6 +4253,7 @@ impl Manager {
             ending: AtomicBool::new(false),
             hibernating: AtomicBool::new(false),
             held: Mutex::new(None),
+            held_ack: Default::default(),
             seen: Mutex::new(None),
             approvals: Mutex::new(Vec::new()),
             screen_approval: Mutex::new(Default::default()),
@@ -4647,8 +4712,14 @@ impl Manager {
     pub fn shutdown(&self) {
         self.stopping.store(true, Ordering::Relaxed);
         for session in self.live.lock().unwrap().values() {
-            // 保管程序拿著的：只斷開，CLI 照樣跑，下一個後端接回去。
+            // 保管程序拿著的：斷開前先補送尚未確認的回放位置，讓下一個後端接回時不重複寫入。
             if let Some(link) = session.held.lock().unwrap().as_ref() {
+                let persisted = session.held_ack.persisted.load(Ordering::Acquire);
+                let acked = session.held_ack.acked.load(Ordering::Acquire);
+                if persisted > acked {
+                    link.ack(persisted);
+                    session.held_ack.acked.store(persisted, Ordering::Release);
+                }
                 link.detach();
                 continue;
             }
@@ -5105,45 +5176,71 @@ impl Pump {
             Source::Held {
                 mut reader,
                 mut link,
-            } => loop {
-                match reader.next() {
-                    holder::Incoming::Output { offset, data } => {
-                        feed(&data);
-                        // 寫進回放了：下一個後端從這之後接。
-                        link.ack(offset + data.len() as u64);
-                    }
-                    holder::Incoming::Exit(code) => {
-                        link.done();
-                        break Ended::Exited {
-                            code: Some(code),
-                            local: false,
-                        };
-                    }
-                    holder::Incoming::Closed if self.stopping.load(Ordering::Relaxed) => {
-                        break Ended::Detached;
-                    }
-                    // 斷了，後端卻沒在關：保管程序還在就重新接上（從寫進回放的地方接著讀）。
-                    holder::Incoming::Closed => {
-                        let again = self
-                            .socket
-                            .as_deref()
-                            .and_then(|socket| holder::Link::connect(socket, None).ok());
-                        let Some((next, _, next_reader)) = again else {
+            } => {
+                let mut last_acked = 0u64;
+                loop {
+                    match reader.next() {
+                        holder::Incoming::Output { offset, data } => {
+                            let end = offset + data.len() as u64;
+                            feed(&data);
+                            runtime.held_ack.persisted.store(end, Ordering::Release);
+                            // 寫進回放了：互動與尾段立即確認，連續大塊輸出合併確認。
+                            if should_ack_held(
+                                last_acked,
+                                end,
+                                data.len(),
+                                self.stopping.load(Ordering::Relaxed),
+                            ) {
+                                link.ack(end);
+                                last_acked = end;
+                                runtime.held_ack.acked.store(end, Ordering::Release);
+                            }
+                        }
+                        holder::Incoming::Exit(code) => {
+                            let persisted = runtime.held_ack.persisted.load(Ordering::Acquire);
+                            if persisted > last_acked {
+                                link.ack(persisted);
+                                runtime.held_ack.acked.store(persisted, Ordering::Release);
+                            }
+                            link.done();
                             break Ended::Exited {
-                                code: None,
+                                code: Some(code),
                                 local: false,
                             };
-                        };
-                        *runtime.writer.lock().unwrap() =
-                            Some(Box::new(holder::LinkWriter(Arc::clone(&next))));
-                        *runtime.killer.lock().unwrap() =
-                            Some(Box::new(holder::LinkKiller(Arc::clone(&next))));
-                        *runtime.held.lock().unwrap() = Some(Arc::clone(&next));
-                        link = next;
-                        reader = next_reader;
+                        }
+                        holder::Incoming::Closed if self.stopping.load(Ordering::Relaxed) => {
+                            break Ended::Detached;
+                        }
+                        // 斷了，後端卻沒在關：保管程序還在就重新接上（從實際已寫入回放的位置接著讀）。
+                        holder::Incoming::Closed => {
+                            let persisted = runtime.held_ack.persisted.load(Ordering::Acquire);
+                            let resume_from = (persisted > 0).then_some(persisted);
+                            let again = self
+                                .socket
+                                .as_deref()
+                                .and_then(|socket| holder::Link::connect(socket, resume_from).ok());
+                            let Some((next, _, next_reader)) = again else {
+                                break Ended::Exited {
+                                    code: None,
+                                    local: false,
+                                };
+                            };
+                            if persisted > last_acked {
+                                next.ack(persisted);
+                                last_acked = persisted;
+                                runtime.held_ack.acked.store(persisted, Ordering::Release);
+                            }
+                            *runtime.writer.lock().unwrap() =
+                                Some(Box::new(holder::LinkWriter(Arc::clone(&next))));
+                            *runtime.killer.lock().unwrap() =
+                                Some(Box::new(holder::LinkKiller(Arc::clone(&next))));
+                            *runtime.held.lock().unwrap() = Some(Arc::clone(&next));
+                            link = next;
+                            reader = next_reader;
+                        }
                     }
                 }
-            },
+            }
         };
         let Ended::Exited { code, local } = ended else {
             return;
@@ -5575,6 +5672,17 @@ impl Runtime {
 
     /// 同 `attend`，另記下經哪台中轉、原本是哪一台裝置（見 `Relayed`）。
     pub fn attend_from(&self, attendee: Attendee, relayed: Option<Relayed>) -> bool {
+        self.attend_from_with_acquire(attendee, relayed, false)
+    }
+
+    /// 接上會話並在同一臨界區內依 `acquire` 嘗試申請空出的輸入權（與後續送 `{"type":"acquire"}` 規則完全一致：
+    /// 不覆寫在線持有者、不取代他台離線保留權、被明確踢出的原控制端亦不自動取回）。
+    pub fn attend_from_with_acquire(
+        &self,
+        attendee: Attendee,
+        relayed: Option<Relayed>,
+        acquire: bool,
+    ) -> bool {
         // 先鎖輸入權再鎖清單（別處不會反過來同時拿著兩個）：交接的這一刻別的連線拿不到、也看不到一半的狀態。
         let mut controller = self.controller.lock().unwrap();
         let mut attendees = self.attendees.lock().unwrap();
@@ -5597,13 +5705,22 @@ impl Runtime {
             attendees.relayed.insert(attendee.id.clone(), relayed);
         }
         let owner = attendee.owner();
-        let moved = controller
+        let reclaimed = controller
             .as_ref()
             .is_some_and(|holder| stale.contains(holder))
             || (controller.is_none() && owner.is_some() && attendees.last_owner == owner);
+        let acquired = !reclaimed
+            && acquire
+            && !(owner.is_some() && owner == attendees.dismissed)
+            && controller.is_none()
+            && (attendees.last_owner.is_none() || attendees.last_owner == owner);
+        let moved = reclaimed || acquired;
         if moved {
             *controller = Some(attendee.id.clone());
             attendees.last_owner = owner;
+            if acquired {
+                attendees.dismissed = None;
+            }
         }
         attendees.connected.push(attendee);
         drop(attendees);
@@ -5618,6 +5735,15 @@ impl Runtime {
             Event::Devices
         });
         moved
+    }
+
+    pub(crate) fn has_attendee(&self, id: &str) -> bool {
+        self.attendees
+            .lock()
+            .unwrap()
+            .connected
+            .iter()
+            .any(|item| item.id == id)
     }
 
     /// 請求空位不改變離線裝置的保留權，只有明確接管才取代它。
@@ -8852,6 +8978,7 @@ mod tests {
             ending: AtomicBool::new(false),
             hibernating: AtomicBool::new(false),
             held: Mutex::new(None),
+            held_ack: Default::default(),
             seen: Mutex::new(None),
             approvals: Mutex::new(Vec::new()),
             screen_approval: Mutex::new(Default::default()),
@@ -12769,6 +12896,7 @@ mod tests {
             ending: AtomicBool::new(false),
             hibernating: AtomicBool::new(false),
             held: Mutex::new(None),
+            held_ack: Default::default(),
             seen: Mutex::new(None),
             approvals: Mutex::new(Vec::new()),
             screen_approval: Mutex::new(Default::default()),
@@ -13182,6 +13310,7 @@ mod tests {
             ending: AtomicBool::new(false),
             hibernating: AtomicBool::new(false),
             held: Mutex::new(None),
+            held_ack: Default::default(),
             seen: Mutex::new(None),
             approvals: Mutex::new(Vec::new()),
             screen_approval: Mutex::new(Default::default()),
@@ -14875,6 +15004,76 @@ mod tests {
         }
         assert_eq!(runtime.snapshot()["hibernated"], json!(true));
     }
+
+    #[test]
+    fn list_caches_stored_entries_overlays_live_runtimes_and_invalidates_on_mutations() {
+        let fixture = fixture();
+        let first = session(&fixture, "claude", Some(BOUND));
+        let killer = Killer::default();
+        let live = running(&fixture, &killer);
+        let live_id = live.info.lock().unwrap().id.clone();
+
+        // 首次 list() 建立已結束會話快取，同時即時疊加記憶體中運行會話快照。
+        let initial = fixture.manager.list().unwrap();
+        assert_eq!(initial.len(), 2);
+        let ptr_before = Arc::as_ptr(
+            &fixture
+                .manager
+                .stored_catalog_cache
+                .read()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .1,
+        );
+        let second_call = fixture.manager.list().unwrap();
+        let ptr_after = Arc::as_ptr(
+            &fixture
+                .manager
+                .stored_catalog_cache
+                .read()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .1,
+        );
+        assert_eq!(
+            ptr_before, ptr_after,
+            "目錄表未變動時應直接命中同一份快取切片"
+        );
+        assert_eq!(initial, second_call);
+
+        // 執行中會話的即時狀態更新無需重建儲存目錄快取即可反映在 list() 結果中。
+        *live.name.lock().unwrap() = Some("实时运行标题".into());
+        assert_eq!(listed(&fixture, &live_id)["name"], "实时运行标题");
+        assert_eq!(
+            Arc::as_ptr(
+                &fixture
+                    .manager
+                    .stored_catalog_cache
+                    .read()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .1
+            ),
+            ptr_before
+        );
+
+        // 修改自訂名稱、主題、置頂或隱藏皆立即使目錄快取失效並回傳最新值。
+        fixture
+            .store
+            .set_session_name(&first.id, Some("已重命名"))
+            .unwrap();
+        assert_eq!(listed(&fixture, &first.id)["name"], "已重命名");
+        fixture
+            .store
+            .set_session_topic(&first.id, Some("性能优化讨论"))
+            .unwrap();
+        assert_eq!(listed(&fixture, &first.id)["topic"], "性能优化讨论");
+        fixture.store.set_session_pin(&first.id, Some(777)).unwrap();
+        assert_eq!(listed(&fixture, &first.id)["pinnedAt"], 777);
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -15204,5 +15403,21 @@ mod agent_tests {
             None,
             directory.path()
         ));
+    }
+
+    #[test]
+    fn held_ack_coalesces_bulk_chunks_and_acks_interactive_tails_immediately() {
+        // 小於 4 KiB 的互動輸出或批次尾段立即送出 ACK，零計時器延遲。
+        assert!(should_ack_held(0, 12, 12, false));
+        assert!(should_ack_held(16_384, 16_384 + 4095, 4095, false));
+
+        // 連續 4 KiB／16 KiB 大塊輸出在未滿 64 KiB 前合併，滿 64 KiB 送一次。
+        assert!(!should_ack_held(0, 4096, 4096, false));
+        assert!(!should_ack_held(0, 16_384, 16_384, false));
+        assert!(!should_ack_held(0, 65_535, 16_384, false));
+        assert!(should_ack_held(0, 65_536, 16_384, false));
+
+        // 正在停機時不論塊大小立即確認。
+        assert!(should_ack_held(0, 4096, 4096, true));
     }
 }

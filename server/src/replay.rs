@@ -3,7 +3,7 @@ use std::{
     collections::VecDeque,
     fmt::Write as _,
     fs::{self, File, OpenOptions},
-    io::{BufReader, Read, Write},
+    io::{self, BufReader, IoSlice, Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -282,6 +282,49 @@ fn segment_paths(root: &Path) -> Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
+/// 單一訊框寫入分段檔：小塊連同 12 位元組標頭合併為單次 `write` 系統呼叫，
+/// 大塊以 `IoSlice` 向量寫入（Unix 單次 `writev`，免除額外複製與常駐緩衝）。
+fn write_record(writer: &mut impl Write, sequence: u64, data: &[u8]) -> io::Result<()> {
+    let mut header = [0u8; 12];
+    header[..8].copy_from_slice(&sequence.to_be_bytes());
+    header[8..].copy_from_slice(&(data.len() as u32).to_be_bytes());
+    if data.len() <= 4096 - 12 {
+        let mut combined = [0u8; 4096];
+        let total = 12 + data.len();
+        combined[..12].copy_from_slice(&header);
+        combined[12..total].copy_from_slice(data);
+        return writer.write_all(&combined[..total]);
+    }
+    let mut head = &header[..];
+    let mut body = data;
+    while !head.is_empty() || !body.is_empty() {
+        let written = match if head.is_empty() {
+            writer.write(body)
+        } else {
+            let slices = [IoSlice::new(head), IoSlice::new(body)];
+            writer.write_vectored(&slices)
+        } {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "failed to write whole replay frame",
+                ))
+            }
+            Ok(written) => written,
+            Err(ref error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        if written < head.len() {
+            head = &head[written..];
+        } else {
+            let rest = written - head.len();
+            head = &[];
+            body = &body[rest..];
+        }
+    }
+    Ok(())
+}
+
 /// 讀一個分段檔的框（序號要接在 `after` 之後、一框比一框大）與檔案大小；格式不對就整個失敗，原檔留著。
 fn read_segment(path: &Path, limit: u64, after: u64) -> Result<(Vec<Frame>, u64)> {
     let file = File::open(path)?;
@@ -550,9 +593,7 @@ impl Journal {
             self.segments.push_back((path, 0));
         }
         let file = self.file.as_mut().unwrap();
-        file.write_all(&self.latest.to_be_bytes())?;
-        file.write_all(&(data.len() as u32).to_be_bytes())?;
-        file.write_all(data)?;
+        write_record(file, self.latest, data)?;
         file.flush()?;
         self.segments.back_mut().unwrap().1 += size;
         self.disk += size;
@@ -1113,5 +1154,91 @@ mod tests {
             journal.tail(20, 1).modes,
             "\x1b[?1049h\x1b[?1h\x1b[?1002h\x1b[?1006h\x1b[?2004h"
         );
+    }
+
+    #[test]
+    fn write_record_coalesces_small_and_vectored_large_frames_across_short_writes() {
+        struct CountingWriter {
+            bytes: Vec<u8>,
+            calls: usize,
+            max_step: Option<usize>,
+            interrupt_next: bool,
+        }
+
+        impl Write for CountingWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.calls += 1;
+                if self.interrupt_next {
+                    self.interrupt_next = false;
+                    return Err(io::Error::new(io::ErrorKind::Interrupted, "interrupted"));
+                }
+                let take = self.max_step.map_or(buf.len(), |step| buf.len().min(step));
+                self.bytes.extend_from_slice(&buf[..take]);
+                Ok(take)
+            }
+
+            fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
+                self.calls += 1;
+                if self.interrupt_next {
+                    self.interrupt_next = false;
+                    return Err(io::Error::new(io::ErrorKind::Interrupted, "interrupted"));
+                }
+                let limit = self.max_step.unwrap_or(usize::MAX);
+                let mut left = limit;
+                let mut total = 0;
+                for slice in bufs {
+                    let take = slice.len().min(left);
+                    self.bytes.extend_from_slice(&slice[..take]);
+                    total += take;
+                    left -= take;
+                    if left == 0 {
+                        break;
+                    }
+                }
+                Ok(total)
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut single = CountingWriter {
+            bytes: Vec::new(),
+            calls: 0,
+            max_step: None,
+            interrupt_next: false,
+        };
+        write_record(&mut single, 1, &[b'x'; 128]).unwrap();
+        assert_eq!(single.calls, 1);
+        write_record(&mut single, 2, &[b'y'; 4084]).unwrap();
+        assert_eq!(single.calls, 2);
+        write_record(&mut single, 3, &[b'z'; 16 * 1024]).unwrap();
+        assert_eq!(single.calls, 3);
+
+        // 短寫與 EINTR 中斷時仍完整寫出大訊框，磁碟分段讀回完全一致。
+        let mut partial = CountingWriter {
+            bytes: Vec::new(),
+            calls: 0,
+            max_step: Some(7),
+            interrupt_next: true,
+        };
+        let large = vec![0xA5u8; 64 * 1024];
+        write_record(&mut partial, 9, &large).unwrap();
+        assert_eq!(partial.bytes.len(), 12 + large.len());
+        assert_eq!(&partial.bytes[..8], &9u64.to_be_bytes());
+        assert_eq!(&partial.bytes[8..12], &(large.len() as u32).to_be_bytes());
+        assert_eq!(&partial.bytes[12..], large.as_slice());
+
+        let root = tempfile::tempdir().unwrap();
+        let mut journal = Journal::open(root.path(), 256 * 1024, 512 * 1024).unwrap();
+        for size in [0usize, 1, 4084, 4085, 16384, 65536] {
+            let payload = vec![(size % 251) as u8; size];
+            journal.append(&payload).unwrap();
+        }
+        let expected = seen(journal.after(0));
+        drop(journal);
+        let closed = Journal::closed(root.path(), 256 * 1024, 512 * 1024).unwrap();
+        assert_eq!(seen(closed.after(0)), expected);
     }
 }

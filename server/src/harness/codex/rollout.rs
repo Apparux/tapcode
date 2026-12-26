@@ -3068,49 +3068,221 @@ fn positionals(args: &[String]) -> impl Iterator<Item = &str> {
     })
 }
 
+const OPEN_ROLLOUT_CACHE_LIMIT: usize = 512;
+const KNOWN_ROLLOUT_META_LIMIT: usize = 64;
+
+#[derive(Clone)]
+struct CachedRollout {
+    raw_home: PathBuf,
+    roots: Vec<PathBuf>,
+    child_pid: u32,
+    path: PathBuf,
+    id: String,
+    /// 已確認過第一行是否為使用者自身執行緒（非子代理或審查），避免同程序並存多份 rollout 時重複開檔。
+    known_own: HashMap<PathBuf, bool>,
+}
+
+fn open_rollout_cache() -> &'static Mutex<HashMap<u32, CachedRollout>> {
+    static CACHE: OnceLock<Mutex<HashMap<u32, CachedRollout>>> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+#[cfg(test)]
+fn rollout_tree_scans(pid: u32) -> u64 {
+    open_rollout_tree_scans_map()
+        .lock()
+        .unwrap()
+        .get(&pid)
+        .copied()
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+fn open_rollout_tree_scans_map() -> &'static Mutex<HashMap<u32, u64>> {
+    static MAP: OnceLock<Mutex<HashMap<u32, u64>>> = OnceLock::new();
+    MAP.get_or_init(Default::default)
+}
+
+fn is_rollout_under(path: &Path, roots: &[PathBuf]) -> bool {
+    roots.iter().any(|root| path.starts_with(root))
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(rollout_id)
+            .is_some()
+}
+
+fn writable_rollouts_of(process: u32, roots: &[PathBuf]) -> Vec<(String, PathBuf)> {
+    let mut found: Vec<(String, PathBuf)> = Vec::new();
+    for (target, writing) in
+        crate::system::open_files(process, |path| is_rollout_under(path, roots))
+    {
+        if !writing {
+            continue;
+        }
+        let Some(id) = target
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(rollout_id)
+        else {
+            continue;
+        };
+        if !found.iter().any(|(_, path)| *path == target) {
+            found.push((id, target));
+        }
+    }
+    found
+}
+
 /// 找出執行中程序樹（npm 的 `codex` 啟動器是 node 腳本，真正的 CLI 是它的子程序）以寫入模式
 /// 開著的 rollout，傳回對話 ID 與路徑。同時開著多個時（子代理各有一份），優先使用者自己的
 /// 執行緒，其次是最近寫入的檔案。CLI 自己的紀錄以附加模式寫入，瀏覽舊對話時的唯讀開啟不算。
 /// 開著哪些檔案照 system.rs 問（讀不到的系統找不到，對話照紀錄的其他線索對應）。
+///
+/// 命中快取時只檢查先前持有紀錄檔的子程序是否存活並讀取該單一 PID 的開啟檔案，省去每秒全機程序樹掃描、
+/// 目錄 `canonicalize` 與重複讀取 rollout 首行；子程序切換新紀錄（如 `/new`）時自動更新，子程序結束或無開啟紀錄時退回完整程序樹探索。
 pub fn open_rollout(pid: u32, codex_home: &Path) -> Option<(String, PathBuf)> {
+    let cached = open_rollout_cache()
+        .lock()
+        .unwrap()
+        .get(&pid)
+        .filter(|entry| entry.raw_home == codex_home)
+        .cloned();
+    if let Some(mut cached) = cached {
+        let alive = (cached.child_pid == pid || crate::system::name(pid).is_some())
+            && crate::system::name(cached.child_pid).is_some();
+        if alive {
+            let candidates = writable_rollouts_of(cached.child_pid, &cached.roots);
+            if !candidates.is_empty() {
+                if candidates.len() == 1 && candidates[0].1 == cached.path {
+                    return Some((cached.id, cached.path));
+                }
+                let mut learned = false;
+                for (_, path) in &candidates {
+                    if !cached.known_own.contains_key(path) {
+                        let own = session_meta(path).is_none_or(|meta| !side_thread(&meta));
+                        if cached.known_own.len() >= KNOWN_ROLLOUT_META_LIMIT {
+                            cached.known_own.clear();
+                        }
+                        cached.known_own.insert(path.clone(), own);
+                        learned = true;
+                    }
+                }
+                let own_count = candidates
+                    .iter()
+                    .filter(|(_, path)| cached.known_own.get(path).copied().unwrap_or(true))
+                    .count();
+                if own_count == 1 {
+                    if let Some((id, path)) = candidates
+                        .iter()
+                        .find(|(_, path)| cached.known_own.get(path).copied().unwrap_or(true))
+                    {
+                        let changed = *path != cached.path || *id != cached.id;
+                        if changed || learned {
+                            cached.id = id.clone();
+                            cached.path = path.clone();
+                            let mut guard = open_rollout_cache().lock().unwrap();
+                            if guard.len() >= OPEN_ROLLOUT_CACHE_LIMIT && !guard.contains_key(&pid)
+                            {
+                                guard.clear();
+                            }
+                            guard.insert(pid, cached);
+                        }
+                        return Some((id.clone(), path.clone()));
+                    }
+                }
+                if let Some((best_id, best_path)) =
+                    candidates.into_iter().max_by_key(|(_, path)| {
+                        let own = cached.known_own.get(path).copied().unwrap_or(true);
+                        (
+                            own,
+                            fs::metadata(path)
+                                .and_then(|metadata| metadata.modified())
+                                .ok(),
+                        )
+                    })
+                {
+                    let changed = best_path != cached.path || best_id != cached.id;
+                    if changed || learned {
+                        cached.id = best_id.clone();
+                        cached.path = best_path.clone();
+                        let mut guard = open_rollout_cache().lock().unwrap();
+                        if guard.len() >= OPEN_ROLLOUT_CACHE_LIMIT && !guard.contains_key(&pid) {
+                            guard.clear();
+                        }
+                        guard.insert(pid, cached);
+                    }
+                    return Some((best_id, best_path));
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    {
+        *open_rollout_tree_scans_map()
+            .lock()
+            .unwrap()
+            .entry(pid)
+            .or_insert(0) += 1;
+    }
     let mut roots = vec![codex_home.to_path_buf()];
     if let Ok(real) = fs::canonicalize(codex_home) {
         if real != codex_home {
             roots.push(real);
         }
     }
-    let rollout = |path: &Path| {
-        roots.iter().any(|root| path.starts_with(root))
-            && path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .and_then(rollout_id)
-                .is_some()
-    };
-    let mut found: Vec<(String, PathBuf)> = Vec::new();
+    let mut found: Vec<(u32, String, PathBuf)> = Vec::new();
     for process in crate::system::process_tree(pid) {
-        for (target, writing) in crate::system::open_files(process, rollout) {
-            let Some(id) = target
-                .file_name()
-                .and_then(|name| name.to_str())
-                .and_then(rollout_id)
-            else {
-                continue;
-            };
-            if writing && !found.iter().any(|(_, path)| *path == target) {
-                found.push((id, target));
+        for (id, target) in writable_rollouts_of(process, &roots) {
+            if !found.iter().any(|(_, _, path)| *path == target) {
+                found.push((process, id, target));
             }
         }
     }
-    found.into_iter().max_by_key(|(_, path)| {
+    let mut known_own = HashMap::new();
+    for (_, _, path) in &found {
         let own = session_meta(path).is_none_or(|meta| !side_thread(&meta));
+        if known_own.len() < KNOWN_ROLLOUT_META_LIMIT {
+            known_own.insert(path.clone(), own);
+        }
+    }
+    let winner = found.into_iter().max_by_key(|(_, _, path)| {
+        let own = known_own
+            .get(path)
+            .copied()
+            .unwrap_or_else(|| session_meta(path).is_none_or(|meta| !side_thread(&meta)));
         (
             own,
             fs::metadata(path)
                 .and_then(|metadata| metadata.modified())
                 .ok(),
         )
-    })
+    });
+    let mut guard = open_rollout_cache().lock().unwrap();
+    match winner {
+        Some((child_pid, id, path)) => {
+            if guard.len() >= OPEN_ROLLOUT_CACHE_LIMIT && !guard.contains_key(&pid) {
+                guard.clear();
+            }
+            guard.insert(
+                pid,
+                CachedRollout {
+                    raw_home: codex_home.to_path_buf(),
+                    roots,
+                    child_pid,
+                    path: path.clone(),
+                    id: id.clone(),
+                    known_own,
+                },
+            );
+            Some((id, path))
+        }
+        None => {
+            guard.remove(&pid);
+            None
+        }
+    }
 }
 
 /// Windows 的會話綁定：讀不到別的程序開著哪些檔案（不列舉別的程序的 handle），改由 Codex 的 SessionStart hook 交來
@@ -4986,6 +5158,152 @@ mod tests {
             Some((ID.to_string(), fs::canonicalize(&own).unwrap()))
         );
         assert_eq!(open_rollout(u32::MAX, home.path()), None);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn open_rollout_cache_hits_single_pid_handles_rotation_and_falls_back_on_dead_child() {
+        use std::time::{Duration, Instant, UNIX_EPOCH};
+
+        struct ChildGuard(Vec<std::process::Child>);
+        impl Drop for ChildGuard {
+            fn drop(&mut self) {
+                for child in &mut self.0 {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+        }
+
+        const NEXT: &str = "0199e3a3-1111-7222-8333-444455556666";
+        const FALLBACK: &str = "0199e3a4-7777-7888-9999-aaaabbbbcccc";
+
+        let home = tempfile::tempdir().unwrap();
+        let day = home.path().join("sessions/2026/10/15");
+        fs::create_dir_all(&day).unwrap();
+        let first = day.join(format!("rollout-2026-10-15T07-15-26-{ID}.jsonl"));
+        let rotated = day.join(format!("rollout-2026-10-15T07-20-00-{NEXT}.jsonl"));
+        let side = day.join(format!("rollout-2026-10-15T07-21-00-{OTHER}.jsonl"));
+        let replacement = day.join(format!("rollout-2026-10-15T07-25-00-{FALLBACK}.jsonl"));
+        let flag = home.path().join("rotate.flag");
+
+        for (path, id, is_side, secs) in [
+            (&first, ID, false, 1_700_000_100),
+            (&rotated, NEXT, false, 1_700_000_200),
+            (&side, OTHER, true, 1_700_000_300),
+            (&replacement, FALLBACK, false, 1_700_000_400),
+        ] {
+            let payload = if is_side {
+                json!({"id": id, "cwd": "/work/app", "source": {"subagent": {"other": "x"}}, "thread_source": "subagent"})
+            } else {
+                json!({"id": id, "cwd": "/work/app", "source": "cli"})
+            };
+            fs::write(path, format!("{}\n", line("session_meta", payload))).unwrap();
+            File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_secs(secs))
+                .unwrap();
+        }
+
+        // 外層 wrapper 程序（模擬啟動器）啟動內層子程序持有 rollout，收到旗標檔後切換至新 rollout 與子代理 rollout。
+        let wrapper = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(
+                "sh -c 'exec 3>>\"$1\"; while [ ! -f \"$4\" ]; do sleep 0.02; done; exec 3>&- 4>>\"$2\" 5>>\"$3\"; sleep 30' sh \"$1\" \"$2\" \"$3\" \"$4\" &
+                 child=$!
+                 wait \"$child\" 2>/dev/null || true
+                 exec 6>>\"$5\"
+                 sleep 30",
+            )
+            .arg("sh")
+            .arg(&first)
+            .arg(&rotated)
+            .arg(&side)
+            .arg(&flag)
+            .arg(&replacement)
+            .spawn()
+            .unwrap();
+        let root_pid = wrapper.id();
+        let mut guard = ChildGuard(vec![wrapper]);
+
+        let wait_for = |expected_id: &str| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                if let Some((id, path)) = open_rollout(root_pid, home.path()) {
+                    if id == expected_id {
+                        return (id, path);
+                    }
+                }
+                assert!(Instant::now() < deadline, "等待 rollout {expected_id} 逾時");
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        };
+
+        let (_, first_real) = wait_for(ID);
+        assert_eq!(first_real, fs::canonicalize(&first).unwrap());
+        let child_pid = open_rollout_cache()
+            .lock()
+            .unwrap()
+            .get(&root_pid)
+            .unwrap()
+            .child_pid;
+        assert_ne!(child_pid, root_pid, "快取應記錄實際持有描述元的子程序 PID");
+
+        // 1. 快取命中：連續查詢不再掃描全機程序樹。
+        let scans_before = rollout_tree_scans(root_pid);
+        for _ in 0..5 {
+            assert_eq!(
+                open_rollout(root_pid, home.path()),
+                Some((ID.to_string(), first_real.clone()))
+            );
+        }
+        assert_eq!(
+            rollout_tree_scans(root_pid),
+            scans_before,
+            "快取命中時不得觸發 process_tree 掃描"
+        );
+
+        // 2. 同一子程序切換至新 rollout（並同時開著較晚修改的子代理 rollout）：快取路徑直接檢出新主對話且不掃程序樹。
+        fs::write(&flag, "1").unwrap();
+        File::options()
+            .write(true)
+            .open(&rotated)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_200))
+            .unwrap();
+        File::options()
+            .write(true)
+            .open(&side)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_300))
+            .unwrap();
+        let (_, rotated_real) = wait_for(NEXT);
+        assert_eq!(rotated_real, fs::canonicalize(&rotated).unwrap());
+        assert_eq!(
+            rollout_tree_scans(root_pid),
+            scans_before,
+            "同一子程序切換 rollout 時應走單一 PID 快取路徑"
+        );
+
+        // 3. 子程序結束後退回完整程序樹探索，改綁定外層程序新開啟的 rollout；整個樹結束後移除快取。
+        unsafe {
+            libc::kill(child_pid as libc::pid_t, libc::SIGKILL);
+        }
+        let (_, replacement_real) = wait_for(FALLBACK);
+        assert_eq!(replacement_real, fs::canonicalize(&replacement).unwrap());
+        assert!(
+            rollout_tree_scans(root_pid) > scans_before,
+            "舊子程序結束後應退回完整程序樹探索"
+        );
+
+        for proc in &mut guard.0 {
+            let _ = proc.kill();
+            let _ = proc.wait();
+        }
+        assert_eq!(open_rollout(root_pid, home.path()), None);
+        assert!(!open_rollout_cache().lock().unwrap().contains_key(&root_pid));
     }
 
     #[test]
