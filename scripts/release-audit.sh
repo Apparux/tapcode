@@ -544,11 +544,21 @@ def compile_rules(rules_path, extra_rules_path=""):
 
     allow_overrides = parse_allow_env(allowable_rule_ids, disallowed_error_rules)
 
-    public_mask_rxs = [
-        (re.compile(re.escape(s), re.IGNORECASE), b" " * len(s))
-        for s in allowed_public_strings
-        if s
+    # 依長度由長到短排序公開倉允許字串，並加上尾端邊界：
+    # - 文字檔禁止後接英數字、底線或連字號（避免將帶後綴的另一個倉庫名誤遮罩掉前半段）。
+    # - 二進位檔（含 Rust .rodata 無分隔字串拼接）禁止後接「連字號／底線＋英數字」，既保留無分隔拼接遮罩，也不漏掉帶後綴的倉庫名。
+    sorted_public = sorted([s for s in allowed_public_strings if s], key=len, reverse=True)
+    public_mask_text_rxs = [
+        (re.compile(re.escape(s) + rb"(?![A-Za-z0-9_-])", re.IGNORECASE), b" " * len(s))
+        for s in sorted_public
     ]
+    public_mask_bin_rxs = [
+        (re.compile(re.escape(s) + rb"(?![-_][A-Za-z0-9])", re.IGNORECASE), b" " * len(s))
+        for s in sorted_public
+    ]
+    public_mask_anchors_lower = tuple(dict.fromkeys(s.lower() for s in sorted_public))
+    if public_mask_anchors_lower:
+        need_lower_chunk = True
 
     return {
         "forbidden_dirs": forbidden_dirs,
@@ -560,7 +570,9 @@ def compile_rules(rules_path, extra_rules_path=""):
         "md_reason": md_reason,
         "file_exceptions": file_exceptions,
         "email_skip_exts": email_skip_exts,
-        "public_mask_rxs": public_mask_rxs,
+        "public_mask_text_rxs": public_mask_text_rxs,
+        "public_mask_bin_rxs": public_mask_bin_rxs,
+        "public_mask_anchors_lower": public_mask_anchors_lower,
         "third_party_email_globs": third_party_email_globs,
         "content_rules": compiled_content_rules,
         "need_lower_chunk": need_lower_chunk,
@@ -768,19 +780,29 @@ def scan_chunk(data, is_bin, skip_email, rules, hits_by_rule, bin_email_hints):
     if not data:
         return
     data_lower = data.lower() if rules["need_lower_chunk"] else None
+    masked = data
+    masked_lower = data_lower
+    pub_anchors = rules["public_mask_anchors_lower"]
+    if pub_anchors and any(a in data_lower for a in pub_anchors):
+        mask_rxs = rules["public_mask_bin_rxs"] if is_bin else rules["public_mask_text_rxs"]
+        for prx, repl in mask_rxs:
+            if prx.search(masked):
+                masked = prx.sub(repl, masked)
+        if masked is not data:
+            masked_lower = masked.lower()
 
-    # 1. 一般內容規則（先以 anchors 做零回溯 C memmem 預篩）
+    # 1. 一般內容規則（先遮罩合法公開倉字串，再以 anchors 做零回溯 C memmem 預篩）
     for cr in rules["content_rules"]:
         anchors = cr["anchors"]
         if anchors:
-            hay = data_lower if cr["ignore_case"] else data
+            hay = masked_lower if cr["ignore_case"] else masked
             if not any(a in hay for a in anchors):
                 continue
         rx = cr["bin_rx"] if is_bin else cr["rx"]
         if is_bin:
             seen_spans = set()
-            for ms, me, _raw in iter_rule_matches(data, data_lower, cr, rx):
-                lo, hi, s = extract_printable_string(data, ms, me)
+            for ms, me, _raw in iter_rule_matches(masked, masked_lower, cr, rx):
+                lo, hi, s = extract_printable_string(masked, ms, me)
                 if len(s) < 4:
                     continue
                 span_key = (lo, hi)
@@ -796,7 +818,7 @@ def scan_chunk(data, is_bin, skip_email, rules, hits_by_rule, bin_email_hints):
                         continue
                     hits_by_rule.setdefault(cr["id"], (cr["reason"], set()))[1].add(val)
         else:
-            for _ms, _me, raw in iter_rule_matches(data, data_lower, cr, rx):
+            for _ms, _me, raw in iter_rule_matches(masked, masked_lower, cr, rx):
                 val = raw.decode("utf-8", "replace")
                 if cr["ignore_case"]:
                     if val.lower() in cr["allow_values_lower"]:
@@ -847,14 +869,10 @@ def scan_chunk(data, is_bin, skip_email, rules, hits_by_rule, bin_email_hints):
                                     hits_by_rule.setdefault("email", (rules["email_reason"], set()))[1].add(email_str)
             pos = data.find(b"@", pos + 1)
 
-    # 3. 追加禁止字樣（來自 RELEASE_AUDIT_EXTRA_DENY，先遮罩合法公開倉字串）
+    # 3. 追加禁止字樣（來自 RELEASE_AUDIT_EXTRA_DENY，使用上方已遮罩合法公開倉字串的 masked）
     if rules["extra_deny_rules"]:
-        active_extra = [er for er in rules["extra_deny_rules"] if er["anchor_lower"] in data_lower]
+        active_extra = [er for er in rules["extra_deny_rules"] if er["anchor_lower"] in masked_lower]
         if active_extra:
-            masked = data
-            for prx, repl in rules["public_mask_rxs"]:
-                if prx.search(masked):
-                    masked = prx.sub(repl, masked)
             for er in active_extra:
                 erx = er["bin_rx"] if is_bin else er["rx"]
                 if is_bin:

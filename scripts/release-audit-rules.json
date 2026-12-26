@@ -142,6 +142,10 @@
       {
         "value": "tapaixx/tap-code-releases",
         "reason": "旧公开仓库名称，安装脚本保留用于凭据隔离与公开仓判定兼容"
+      },
+      {
+        "value": "tapaixx/Tap-Code",
+        "reason": "公开仓库改名后的名称，允许出现在程序、安装脚本与文档中；扫描时先行遮罩避免误报"
       }
     ],
     "third_party_email_skip_path_globs": [

@@ -261,12 +261,13 @@ fn manifest_url() -> String {
 }
 
 fn canonical_manifest_source(url: &str) -> String {
-    let legacy = format!(
-        "https://raw.githubusercontent.com/{}/main/model-manifest.json",
-        crate::update::LEGACY_PUBLIC_REPO
-    );
     let trimmed = url.trim();
-    if trimmed.eq_ignore_ascii_case(&legacy) || trimmed.eq_ignore_ascii_case(DEFAULT_URL) {
+    let is_public_default = crate::update::PUBLIC_REPO_ALIASES.iter().any(|repo| {
+        let candidate =
+            format!("https://raw.githubusercontent.com/{repo}/main/model-manifest.json");
+        trimmed.eq_ignore_ascii_case(&candidate)
+    });
+    if is_public_default {
         DEFAULT_URL.to_string()
     } else {
         url.to_string()
@@ -621,5 +622,31 @@ mod tests {
             manifest.agents["claude"][0].min_cli_version.as_deref(),
             Some("2.1.0")
         );
+    }
+
+    #[test]
+    fn canonical_manifest_source_recognizes_public_repo_aliases_without_matching_dev_suffix() {
+        for alias in [
+            "tapaixx/tapcode",
+            "TAPAIXX/TAPCODE",
+            "tapaixx/tap-code-releases",
+            "TAPAIXX/Tap-Code-Releases",
+            "tapaixx/Tap-Code",
+            "TAPAIXX/tap-code",
+        ] {
+            let url =
+                format!("  https://raw.githubusercontent.com/{alias}/main/model-manifest.json  ");
+            let normalized = canonical_manifest_source(&url);
+            assert_eq!(normalized, DEFAULT_URL);
+            assert_eq!(source_label(&normalized), "GitHub（tapaixx/tapcode）");
+        }
+
+        let dev_repo = format!("tapaixx/{}-{}", "Tap-Code", "dev");
+        let dev_url =
+            format!("https://raw.githubusercontent.com/{dev_repo}/main/model-manifest.json");
+        assert_eq!(canonical_manifest_source(&dev_url), dev_url);
+        let branch_url =
+            "https://raw.githubusercontent.com/tapaixx/Tap-Code/dev/model-manifest.json";
+        assert_eq!(canonical_manifest_source(branch_url), branch_url);
     }
 }

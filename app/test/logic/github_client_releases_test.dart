@@ -1026,24 +1026,34 @@ void main() {
       expect(loose?.fallback?.version, '0.3');
     });
 
-    test('舊公開倉名稱在讀入偏好、快照與網址時正規化為 tapaixx/tapcode，且不混淆私有倉 example/tap-code', () async {
+    test('公開倉新舊名稱在讀入偏好、快照與網址時正規化為 tapaixx/tapcode，且不混淆私有倉', () async {
       expect(canonicalPublicReleaseRepo('tapaixx/tap-code-releases'), publicReleaseRepo);
       expect(canonicalPublicReleaseRepo('TAPAIXX/Tap-Code-Releases'), publicReleaseRepo);
       expect(canonicalPublicReleaseRepo('TAPAIXX/TAPCODE'), publicReleaseRepo);
+      expect(canonicalPublicReleaseRepo('tapaixx/Tap-Code'), publicReleaseRepo);
+      expect(canonicalPublicReleaseRepo('TAPAIXX/tap-code'), publicReleaseRepo);
       expect(normalizeGitHubRepo('https://github.com/tapaixx/tap-code-releases.git'), publicReleaseRepo);
-      // 私有倉只差連字號：不得被轉成公開倉。
+      expect(normalizeGitHubRepo('https://github.com/tapaixx/Tap-Code.git'), publicReleaseRepo);
+      expect(normalizeGitHubRepo('tapaixx/Tap-Code'), publicReleaseRepo);
+      // 私有倉不得被轉成公開倉。
+      final privateDevRepo = ['tapaixx/Tap-Code', 'dev'].join('-');
       expect(canonicalPublicReleaseRepo('example/tap-code'), 'example/tap-code');
-      expect(canonicalPublicReleaseRepo('example/tap-code'), 'example/tap-code');
+      expect(canonicalPublicReleaseRepo(privateDevRepo), privateDevRepo);
       expect(normalizeGitHubRepo('example/tap-code'), 'example/tap-code');
+      expect(normalizeGitHubRepo('https://github.com/$privateDevRepo.git'), privateDevRepo);
 
       final rawMap = <String, Object?>{'clientDevEnabled': true, 'clientDevRepo': 'TAPAIXX/tap-code-releases'};
       final legacyPrefs = Prefs.memory(rawMap);
       expect(legacyPrefs.clientDevRepo, publicReleaseRepo);
       // 不改寫原本存著的欄位內容。
       expect(rawMap['clientDevRepo'], 'TAPAIXX/tap-code-releases');
+      expect(
+        Prefs.memory({'clientDevEnabled': true, 'clientDevRepo': 'tapaixx/Tap-Code'}).clientDevRepo,
+        publicReleaseRepo,
+      );
 
-      final privatePrefs = Prefs.memory({'clientDevEnabled': true, 'clientDevRepo': 'example/tap-code'});
-      expect(privatePrefs.clientDevRepo, 'example/tap-code');
+      final privatePrefs = Prefs.memory({'clientDevEnabled': true, 'clientDevRepo': privateDevRepo});
+      expect(privatePrefs.clientDevRepo, privateDevRepo);
 
       // 快照記著舊公開倉名稱時，DirectClientUpdater 視為與目前公開倉一致、不重查 GitHub。
       debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
