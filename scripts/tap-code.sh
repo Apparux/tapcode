@@ -1216,16 +1216,27 @@ restore_web() {
 # 一份發佈版本：從 $2（check_bundle 看過的資料夾）做出 releases/<時間>-<版本>，換過去。$1 是 full（用這份的
 # 後端）或 web（沿用正在用的後端，只換前端、插件、主題與這支腳本）。
 publish() {
-  local kind=$1 from=$2 id stage version backend key value web_from shown_web
+  local kind=$1 from=$2 id stage version backend key value web_from shown_web is_mac=0 persisted_stamp=''
   version=$(release_field "$from" version)
+  if [[ $SERVICE == launchd || ( $MODE == test && ${TAP_CODE_TEST_SERVICE:-} == launchd ) ]]; then
+    is_mac=1
+  fi
   web_from=''
-  if [[ $SERVICE == launchd ]]; then
+  if ((is_mac)); then
     # Mac：網頁版、標注腳本與預設的插件、主題跟著發佈版本（只有舊版一體包與過渡格式的包帶著）；正在提供的比較新時
     # 沿用它（keeps_web）。
     web_from=$from
     if keeps_web "$from"; then
       web_from=$CURRENT
       echo "保留正在提供的网页客户端 $(release_field "$CURRENT" webVersion)（比更新包带的 $(release_field "$from" webVersion) 新）"
+    fi
+    # 桌面用戶端掛上後會將較新的預設插件與主題保存到資料目錄 web-defaults/<stamp>/（見 server/src/app_site.rs）。
+    if [[ -f $DATA/web-defaults/current ]]; then
+      persisted_stamp=$(LC_ALL=C tr -d ' \t\r\n' <"$DATA/web-defaults/current" 2>/dev/null || true)
+      case $persisted_stamp in
+        '' | .* | *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-]*) persisted_stamp='' ;;
+      esac
+      (( ${#persisted_stamp} <= 160 )) || persisted_stamp=''
     fi
   else
     # Linux：網頁版只放在 web-client/（後端先找那裡），發佈版本不另帶一份，release.json 也不記網頁版的幾項：網頁版
@@ -1282,6 +1293,12 @@ publish() {
       link_copy "$CURRENT/$part/default" "$stage/$part/default"
     elif [[ -d $from/$part/default ]]; then
       tar -C "$from/$part" --exclude=node_modules -cf - default | tar -C "$stage/$part" -xf -
+    elif ((is_mac)) && [[ -d $CURRENT/$part/default ]] &&
+      ! { [[ -n $persisted_stamp && -d $DATA/web-defaults/$persisted_stamp/$part/default ]]; }; then
+      # 純執行內核包不含預設插件與主題：若資料目錄尚未保存桌面用戶端提供的一份（web-defaults/），
+      # 從正在使用的發佈版本沿用（含連續更新與回退後再更新），避免只用手機更新時預設插件與主題消失；
+      # 已有保存的那一份時不沿用，避免舊版本覆蓋較新的預設資源。
+      link_copy "$CURRENT/$part/default" "$stage/$part/default"
     fi
     ln -s "$DATA/$part" "$stage/$part/custom"
   done

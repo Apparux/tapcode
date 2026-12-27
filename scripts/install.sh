@@ -782,19 +782,19 @@ if [[ $platform == linux-x64 && ! -f $root/app-web/index.html ]]; then
   if (( use_gh )); then
     if ! GH_PROMPT_DISABLED=1 gh release download "$web_tag" --repo "$REPO" --dir "$work" \
       --pattern "$web_name" --pattern "$web_name.sha256"; then
-      die 'GitHub CLI 未能下载网页客户端安装包。'
+      die 'GitHub CLI 未能下载网页客户端安装包，尚未更改本机；请检查网络后重新运行安装。'
     fi
   elif (( has_token )) && [[ -n $web_asset_url && -n $web_sha_url ]]; then
     curl -q -K "$auth_cfg" -fL --retry 3 --progress-bar \
       -H 'Accept: application/octet-stream' -H 'X-GitHub-Api-Version: 2022-11-28' \
-      -o "$work/$web_name" "$web_asset_url" || die '未能下载网页客户端安装包。'
+      -o "$work/$web_name" "$web_asset_url" || die '未能下载网页客户端安装包，尚未更改本机；请检查网络后重新运行安装。'
     curl -q -K "$auth_cfg" -fsSL --retry 3 \
       -H 'Accept: application/octet-stream' -H 'X-GitHub-Api-Version: 2022-11-28' \
-      -o "$work/$web_name.sha256" "$web_sha_url" || die '未能下载网页客户端校验文件。'
+      -o "$work/$web_name.sha256" "$web_sha_url" || die '未能下载网页客户端校验文件，尚未更改本机；请检查网络后重新运行安装。'
   else
     web_dl_url="https://github.com/$REPO/releases/download/$web_tag"
-    curl -fL --retry 3 --progress-bar -o "$work/$web_name" "$web_dl_url/$web_name" || die '未能下载网页客户端安装包。'
-    curl -fsSL --retry 3 -o "$work/$web_name.sha256" "$web_dl_url/$web_name.sha256" || die '未能下载网页客户端校验文件。'
+    curl -fL --retry 3 --progress-bar -o "$work/$web_name" "$web_dl_url/$web_name" || die '未能下载网页客户端安装包，尚未更改本机；请检查网络后重新运行安装。'
+    curl -fsSL --retry 3 -o "$work/$web_name.sha256" "$web_dl_url/$web_name.sha256" || die '未能下载网页客户端校验文件，尚未更改本机；请检查网络后重新运行安装。'
   fi
   web_expected=$(awk 'NR == 1 { print tolower($1) }' "$work/$web_name.sha256")
   [[ $web_expected =~ ^[0-9a-f]{64}$ ]] || die '网页客户端校验文件格式有误。'

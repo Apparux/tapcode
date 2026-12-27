@@ -19,15 +19,13 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-# 執行內核發佈包的格式（唯一的開關，見 docs/deployment.md 的「过渡版本」）：
-# - transition：純執行內核之外再帶一份網頁版、預設插件與主題，沿用舊的附件檔名（tap-code-core-…）。既有安裝的舊更新器
-#   （後端的 check_bundle）、舊部署腳本、舊 install.sh／install.ps1 都要求更新包帶著這些，帶上了才升得上來；新的部署腳本
-#   套用時把它們搬進 web-client/。
-# - pure：純執行內核（只有 tap-code、tap-code-server、git-remote-tap-pool 與 release.json），附件改名 tap-code-kernel-…：
+# 執行內核發佈包的格式（唯一的開關，見 docs/deployment.md 的「更新」）：
+# - pure（預設）：純執行內核（只有 tap-code、tap-code-server、git-remote-tap-pool 與 release.json），附件名為 tap-code-kernel-…；
 #   舊程式只認舊檔名，會略過純執行內核的版本、停在最近的過渡版本，升上去之後再由新程式更新到最新版。
-# 每個倉庫的各平台都發過一個過渡版本之後就能改成 pure（release-number.sh 在還沒有過渡版本時拒絕發佈純執行內核）。
+# - transition：純執行內核之外再帶一份網頁版、預設插件與主題，沿用舊的附件檔名（tap-code-core-…），供舊更新器與舊安裝腳本
+#   平滑過渡；各倉庫各平台都已有過渡版本後切換為 pure，release-number.sh 仍會檢查並永久保留各平台最新的過渡版本。
 # TAP_CODE_CORE_FORMAT 與 --core-format 只給測試與單次覆寫用。
-CORE_FORMAT_DEFAULT=transition
+CORE_FORMAT_DEFAULT=pure
 
 usage() {
   echo "usage: scripts/package-release.sh [--web | --core-format transition|pure | --web-dir DIR] OUT_DIR | --print-core-format" >&2

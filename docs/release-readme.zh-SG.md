@@ -462,13 +462,13 @@ if ($LASTEXITCODE -eq 0) {
 
 #### 1. 执行内核（`Tap Code Core`，标签 `core-pre-<版本>`／`core-<版本>`）
 
-执行内核安装包，用于运行 AI CLI、保管终端会话并提供接口与 WebSocket 服务。文件名以 `tap-code-kernel-` 开头的是纯执行内核（不含网页前端静态资源）；以 `tap-code-core-` 开头的是过渡版本，另附一份网页客户端，较早的版本先自动升级到过渡版本，再更新到最新版本：
+执行内核安装包仅包含执行内核与部署脚本（文件名以 `tap-code-kernel-` 开头，不含网页客户端、默认插件或默认主题），用于运行 AI CLI、保管终端会话并提供接口与 WebSocket 服务；Linux 新安装时由 `install.sh` 自动另行下载同频道网页客户端包。`core-pre-0.0.2` 及之后的版本可直接一次更新到纯执行内核包；首个公开预览版 `core-pre-0.0.1` 会先自动升级到过渡版本（`tap-code-core-`），再更新一次即可到最新版本：
 
 | 执行机器 | 发布包文件名 | 安装方式 |
 |---|---|---|
-| Linux x64 | `tap-code-kernel-<版本>-linux-x64.tar.gz` 或 `tap-code-core-<版本>-linux-x64.tar.gz` | `curl -fsSL https://raw.githubusercontent.com/tapaixx/tapcode/main/install.sh \| bash -s -- --preview`（root 系统级部署须加 `--system`） |
-| macOS（Apple 芯片） | `tap-code-kernel-<版本>-macos-arm64.tar.gz` 或 `tap-code-core-<版本>-macos-arm64.tar.gz` | 在 Mac 客户端「本机执行内核」中一键安装，或运行上方 `install.sh` 命令 |
-| Windows x64 | `tap-code-kernel-<版本>-windows-x64.zip` 或 `tap-code-core-<版本>-windows-x64.zip` | PowerShell（当前用户，无需管理员权限）：`$env:TAP_CODE_CHANNEL='preview'; irm https://raw.githubusercontent.com/tapaixx/tapcode/main/install.ps1 \| iex`，或在 Windows 客户端「本机执行内核」中安装 |
+| Linux x64 | `tap-code-kernel-<版本>-linux-x64.tar.gz` | `curl -fsSL https://raw.githubusercontent.com/tapaixx/tapcode/main/install.sh \| bash -s -- --preview`（同时自动下载并安装网页客户端；root 系统级部署须加 `--system`） |
+| macOS（Apple 芯片） | `tap-code-kernel-<版本>-macos-arm64.tar.gz` | 在 Mac 客户端「本机执行内核」中一键安装，或运行上方 `install.sh` 命令 |
+| Windows x64 | `tap-code-kernel-<版本>-windows-x64.zip` | PowerShell（当前用户，无需管理员权限）：`$env:TAP_CODE_CHANNEL='preview'; irm https://raw.githubusercontent.com/tapaixx/tapcode/main/install.ps1 \| iex`，或在 Windows 客户端「本机执行内核」中安装 |
 
 #### 2. 客户端（`Tap Code`，标签 `app-pre-<版本>`／`app-<版本>`）
 
@@ -561,6 +561,7 @@ curl -fsSL https://raw.githubusercontent.com/tapaixx/tapcode/main/install.sh | b
    - 安装包结构有误：「安装包结构有误，尚未更改本机。」
    - 平台不受支持：「目前没有适用于此平台的安装包。」
    - 找不到网页客户端包：「未能找到可安装的网页客户端版本。」；都与该执行内核不兼容时：「未能找到与此执行内核兼容的网页客户端版本（不兼容：…）。」
+   - 网页客户端下载失败：「未能下载网页客户端安装包，尚未更改本机；请检查网络后重新运行安装。」或「未能下载网页客户端校验文件，尚未更改本机；请检查网络后重新运行安装。」（使用 GitHub CLI 时为「GitHub CLI 未能下载网页客户端安装包，尚未更改本机；请检查网络后重新运行安装。」）
 3. 以当前用户的 systemd 用户服务（`tap-code.service`）安装并启动执行内核，监听 `127.0.0.1:3001`，通过健康检查才算完成。健康检查只认本实例的程序：同一地址由其他程序（例如另一个实例）回应时不算通过。以下情况返回 1，不显示首次访问凭据：
    - 端口被占用：「监听地址 127.0.0.1:3001 已被其他程序占用，tap-code 未能启动。请重新运行安装并用 --listen 指定其他地址，或停止占用该端口的程序。」重新运行安装时给出的 `--listen`、`--origin` 会写入设置，显示「此实例尚未成功启动，已应用新的 --listen 或 --origin。」后再启动。
    - 其他原因：「执行内核未通过健康检查。请检查 tap-code logs，修复后执行 tap-code start 或重新运行安装。」
