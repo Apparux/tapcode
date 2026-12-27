@@ -147,8 +147,8 @@ class ChangesPanel extends StatefulWidget {
 }
 
 /// 檔案清單從上次捲到的地方開始，diff 從頂端開始。大型改動有自己的捲動區，讀到內容時才換上去，那時照這裡決定起點。
-class _PanelScroll extends ScrollController {
-  _PanelScroll(this._start);
+class _PanelScroll extends DiffScrollController {
+  _PanelScroll(super.list, this._start);
 
   final double Function() _start;
 
@@ -159,7 +159,7 @@ class _PanelScroll extends ScrollController {
 class _ChangesPanelState extends State<ChangesPanel> {
   late final _runner = GitRunner(widget.space, widget.session, widget.git);
   late var _reviewed = _loadReviewed(widget.prefs, widget.session);
-  late final _scroll = _PanelScroll(() => widget.open == null ? recallScroll(widget.session, 'changes') : 0);
+  late final _scroll = _PanelScroll(_diffList, () => widget.open == null ? recallScroll(widget.session, 'changes') : 0);
   late final _notes = DiffNotes.of(widget.prefs, widget.session);
 
   /// 正在寫的評論（以會話＋路徑暫存於記憶體，切分頁回來不遺失）。
@@ -177,6 +177,9 @@ class _ChangesPanelState extends State<ChangesPanel> {
   /// 這一次畫的檔案內容已經讀完（包括讀不到）：評論卡片該在的都在了。
   var _diffReady = false;
   final _diffList = DiffListController();
+
+  /// 上一次畫的是哪個檔案、哪一種排法。
+  ({String path, bool wrap, bool split, bool lazy})? _diffLayout;
   final _commentKeys = <String, GlobalKey>{};
 
   GlobalKey _commentKey(String id) => _commentKeys.putIfAbsent(id, GlobalKey.new);
@@ -225,6 +228,17 @@ class _ChangesPanelState extends State<ChangesPanel> {
   }
 
   void _clearDraft(String path) => _noteDrafts.remove(_draftKey(path));
+
+  /// 打開評論的編輯框。剛選過程式碼時焦點還在選取區，編輯框的自動聚焦不會搶走別處的焦點：先放開，才能直接打字。
+  void _openNote(_NoteTarget target) {
+    final focus = FocusManager.instance.primaryFocus;
+    final typing = focus?.context?.findAncestorWidgetOfExactType<EditableText>() != null;
+    if (focus != null && focus is! FocusScopeNode && !typing) focus.unfocus();
+    setState(() {
+      _notingAutofocus = true;
+      _noting = target;
+    });
+  }
 
   void _updateDraft(_NoteTarget target, String text) {
     final updated = (
@@ -664,8 +678,10 @@ class _ChangesPanelState extends State<ChangesPanel> {
           showCommit || showRecovery || showNotes || bottom < 16 ? 16 * k : bottom,
         );
         Widget? virtualizedDiff;
-        if (current != null) {
-          virtualizedDiff = _tryVirtualizedDiffBody(
+        if (current == null) {
+          _diffLayout = null;
+        } else {
+          final (:large, :list) = _largeDiffBody(
             current,
             fromGit,
             edits,
@@ -673,6 +689,14 @@ class _ChangesPanelState extends State<ChangesPanel> {
             split && !narrow,
             scrollPadding,
           );
+          virtualizedDiff = list;
+          // 大型改動換了排法：兩種排法的高度差很多，停在原來看的那一行（這時上一次的畫面還在）。
+          final layout = (path: current.path, wrap: _diffWrap, split: split && !narrow, lazy: list != null);
+          final old = _diffLayout;
+          if (large && old != null && old.path == layout.path && old != layout && _jump == null) {
+            _diffList.hold(_scroll, layout.path);
+          }
+          _diffLayout = layout;
         }
         body.add(
           Expanded(
@@ -1124,8 +1148,9 @@ class _ChangesPanelState extends State<ChangesPanel> {
     return show(parsed.hunks, diff.truncated);
   }
 
-  /// 大型檔案 Diff（超過 [DiffView.virtualizeThreshold] 列）改以虛擬化清單呈現；短小 Diff 維持既有單一卡片容器。
-  Widget? _tryVirtualizedDiffBody(
+  /// 大型檔案 Diff（上下排列時超過 [DiffView.virtualizeThreshold] 列）改以虛擬化清單呈現；短小 Diff 維持既有單一卡片容器。
+  /// list 是 null 時（橫向捲動、左右對照後不到那麼多列）大型的也整份建出來。
+  ({bool large, Widget? list}) _largeDiffBody(
     _Row current,
     bool fromGit,
     List<ChatEdit> edits,
@@ -1133,31 +1158,37 @@ class _ChangesPanelState extends State<ChangesPanel> {
     bool split,
     EdgeInsets scrollPadding,
   ) {
-    if (!_diffWrap) return null;
+    const small = (large: false, list: null);
     final List<Hunk> hunks;
     final bool truncated;
     if (!fromGit) {
       final edit = edits.where((file) => file.path == current.path).firstOrNull;
-      if (edit == null || edit.hunks.isEmpty) return null;
+      if (edit == null || edit.hunks.isEmpty) return small;
       hunks = edit.hunks;
       truncated = edit.truncated;
     } else {
-      if (_diffError != null || _diff == null) return null;
+      if (_diffError != null || _diff == null) return small;
       final parsed = _parseDiff(_diff!.text);
-      if (parsed.binary || current.binary || parsed.hunks.isEmpty) return null;
+      if (parsed.binary || current.binary || parsed.hunks.isEmpty) return small;
       hunks = parsed.hunks;
       truncated = _diff!.truncated;
     }
-    final estimated = DiffView.estimateItemCount(hunks, split: split, hasHunkBar: revertable, truncated: truncated);
-    if (estimated <= DiffView.virtualizeThreshold) return null;
+    bool over({required bool split}) =>
+        DiffView.estimateItemCount(hunks, split: split, hasHunkBar: revertable, truncated: truncated) >
+        DiffView.virtualizeThreshold;
+    if (!over(split: false)) return small;
+    if (!_diffWrap || split && !over(split: true)) return (large: true, list: null);
     final (:view, :after) = _annotated(current, hunks, truncated, revertable, split);
-    return view.buildVirtualizedScrollView(
-      context,
-      controller: _scroll,
-      padding: scrollPadding.copyWith(top: scrollPadding.top + 8 * cssPx(context)),
-      trailing: after,
-      list: _diffList,
-      document: current.path,
+    return (
+      large: true,
+      list: view.buildVirtualizedScrollView(
+        context,
+        controller: _scroll,
+        padding: scrollPadding.copyWith(top: scrollPadding.top + 8 * cssPx(context)),
+        trailing: after,
+        list: _diffList,
+        document: current.path,
+      ),
     );
   }
 
@@ -1237,9 +1268,8 @@ class _ChangesPanelState extends State<ChangesPanel> {
                 comment: comment,
                 where: row == null,
                 loose: row == null,
-                onEdit: () => setState(() {
-                  _notingAutofocus = true;
-                  _noting = row != null
+                onEdit: () => _openNote(
+                  row != null
                       ? at(row, comment)
                       : (
                           key: 'loose:${comment.id}',
@@ -1249,8 +1279,8 @@ class _ChangesPanelState extends State<ChangesPanel> {
                           code: comment.code,
                           id: comment.id,
                           note: comment.note,
-                        );
-                }),
+                        ),
+                ),
                 onDelete: () => _notes.remove(comment.id),
               ),
       );
@@ -1300,10 +1330,7 @@ class _ChangesPanelState extends State<ChangesPanel> {
     }
     return (
       view: _diffOf(current, hunks, truncated, revertable, split, below, (row) {
-        setState(() {
-          _notingAutofocus = true;
-          _noting = at(row, placed[row.key]?.firstOrNull);
-        });
+        _openNote(at(row, placed[row.key]?.firstOrNull));
       }),
       after: [
         if (loose.isNotEmpty || stray != null) ...[

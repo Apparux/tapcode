@@ -14,10 +14,12 @@ import 'dart:typed_data' show Float64List;
 import 'package:flutter/rendering.dart'
     show
         BoxHitTestResult,
+        BoxParentData,
         ContainerBoxParentData,
         ContainerRenderObjectMixin,
         RenderBox,
         RenderBoxContainerDefaultsMixin,
+        RenderSliverMultiBoxAdaptor,
         Selectable,
         SelectedContent;
 import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
@@ -184,6 +186,7 @@ class DiffView extends StatelessWidget {
                 left: _Side(cell: row.left, sign: '-', onLine: onLine, title: lineTitle, below: below, text: text),
                 right: _Side(cell: row.right, sign: '+', onLine: onLine, title: lineTitle, below: below, text: text),
               ),
+              rows: [?left?.key, ?right?.key],
               texts: [if (left != null) _shownCode(left), if (right != null) _shownCode(right)],
             ),
           );
@@ -206,6 +209,7 @@ class DiffView extends StatelessWidget {
               marked: below.containsKey(row.key),
               text: text,
             ),
+            rows: [row.key],
             texts: [_shownCode(row)],
           ),
         );
@@ -243,6 +247,8 @@ class DiffView extends StatelessWidget {
     final items = _items(context);
     return _DiffSelectionArea(
       child: _DiffList(
+        // 兩種排法的列不同，換了就重新建一份，從原來看的那一行開始排。
+        key: ValueKey(split),
         items: [
           ...items,
           for (final (at, widget) in trailing.indexed)
@@ -388,7 +394,7 @@ abstract interface class DiffAttachment implements Widget {
 
 /// 虛擬清單的一個條目。
 class _DiffItem {
-  const _DiffItem(this.id, this.build, {this.texts = const []});
+  const _DiffItem(this.id, this.build, {this.rows = const [], this.texts = const []});
 
   _DiffItem.card(Widget card, String id)
     : this(card.key ?? id, (_) => card, texts: card is DiffAttachment ? card.copyTexts : const []);
@@ -396,6 +402,9 @@ class _DiffItem {
   /// 前面多了或少了評論時，照它認回同一個條目。
   final Object id;
   final WidgetBuilder build;
+
+  /// 裡面是哪幾行程式碼（[DiffRow.key]）。
+  final List<String> rows;
 
   /// 裡面選得到的每一段字。
   final List<String> texts;
@@ -473,18 +482,155 @@ class _DiffExtents implements SeekExtents {
   }
 }
 
-/// 從外面把虛擬清單裡的某個條目排出來（點托盤裡的評論時用）。
+/// 畫面最上面看得到的那一行程式碼（[DiffRow.key]），它的頂端離捲動區頂端多遠。
+typedef _DiffPlace = ({String row, double top});
+
+/// 從外面操作 diff 的捲動：把虛擬清單裡的某個條目排出來（點托盤裡的評論），換一種排法時停在原來看的那一行。
 class DiffListController {
   _DiffListState? _list;
+
+  /// 正在換排法：這一格排出來時要放回原處的那一行。
+  _DiffPlace? _held;
+
+  /// 上一次換完排法時放回的那一行、[Object] 是哪一份改動、換完捲到哪裡。
+  ({Object document, _DiffPlace place, double pixels})? _settled;
+
+  /// 剛建出來的虛擬清單從哪裡開始捲。
+  var _start = 0.0;
+
+  /// 換排法（折行、左右對照）之前呼叫，這時上一次的畫面還在：記下最上面看得到的那一行。兩種排法的高度不同，沿用捲動的距離會
+  /// 差很多。要在新的排法排版的同一格呼叫；[scroll] 用 [DiffScrollController]，畫出來之前就放回原處。
+  void hold(ScrollController scroll, Object document) {
+    if (scroll.positions.length != 1) return;
+    final position = scroll.position;
+    final last = _settled;
+    // 換完之後沒有捲動過：沿用同一行，換回來就是原來的位置，不會越換越偏。
+    final place = last != null && last.document == document && (last.pixels - position.pixels).abs() < 0.5
+        ? last.place
+        : _topRow(position);
+    if (place == null) return;
+    _held = place;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _held = null;
+      _start = 0;
+      _settled = scroll.positions.length == 1
+          ? (document: document, place: place, pixels: scroll.position.pixels)
+          : null;
+    });
+  }
+
+  /// 照建出來的順序走過每一行程式碼，[visit] 傳回 false 時停下。
+  static void _eachLine(ScrollPosition position, bool Function(Element line, _Line widget) visit) {
+    var on = true;
+    void walk(Element element) {
+      if (!on) return;
+      if (element.widget case final _Line line) {
+        on = visit(element, line);
+      } else {
+        element.visitChildren(walk);
+      }
+    }
+
+    (position.context.notificationContext! as Element).visitChildren(walk);
+  }
+
+  /// [line] 的頂端在捲動內容的哪裡。排版途中也會問，那時還不能照轉換矩陣量（橫向捲動的拉伸效果要用到自己的尺寸），只加總
+  /// 每一層的位移。
+  static double _offsetOf(ScrollPosition position, Element line) {
+    final area = position.context.notificationContext!.findRenderObject();
+    var offset = 0.0;
+    for (var node = line.renderObject; node != null && node != area; node = node.parent) {
+      final parent = node.parent;
+      if (node.parentData case final BoxParentData data) {
+        offset += data.offset.dy;
+      } else if (parent is RenderSliverMultiBoxAdaptor) {
+        return offset + parent.constraints.precedingScrollExtent + parent.childScrollOffset(node)!;
+      }
+    }
+    return offset;
+  }
+
+  static _DiffPlace? _topRow(ScrollPosition position) {
+    _DiffPlace? found;
+    _eachLine(position, (line, widget) {
+      final top = _offsetOf(position, line) - position.pixels;
+      // 只露出不到半行字的算看不到：那一行換完可能變高，會把真正在看的往下推。
+      final half = _codeLine * cssPx(line) / 2;
+      if (top + (line.renderObject! as RenderBox).size.height < half) return true;
+      // 折成好幾行的一行只剩後面幾行看得到時，換完把整行露出來；只切掉不到半行的照原樣。
+      found = (row: widget.row.key, top: top > -half ? top : 0);
+      return false;
+    });
+    return found;
+  }
+
+  /// 要放回原處的那一行排在 [position] 的哪裡；沒有在換排法、那一行沒有建出來時是 null。
+  double? _settle(ScrollPosition position) {
+    final held = _held;
+    if (held == null) return null;
+    double? pixels;
+    _eachLine(position, (line, widget) {
+      if (widget.row.key != held.row) return true;
+      pixels = _offsetOf(position, line) - held.top;
+      return false;
+    });
+    return pixels;
+  }
 
   /// 把 key 或識別是 [id] 的條目排到畫面裡，下一格就建得出來。它已經建出來、沒有這個條目、或整份都建出來的小型改動時不必排，
   /// 傳回 false。
   bool reveal(Object id) => _list?._reveal(id) ?? false;
 }
 
+/// 看 diff 的捲動區用的：配合 [DiffListController.hold]，換排法時在畫出來之前就把原來看的那一行放回原處。
+class DiffScrollController extends ScrollController {
+  DiffScrollController(this._list, {super.initialScrollOffset});
+
+  final DiffListController _list;
+
+  @override
+  ScrollPosition createScrollPosition(ScrollPhysics physics, ScrollContext context, ScrollPosition? oldPosition) =>
+      _DiffScrollPosition(
+        _list,
+        physics: physics,
+        context: context,
+        initialPixels: _list._start > 0 ? _list._start : initialScrollOffset,
+        keepScrollOffset: keepScrollOffset,
+        oldPosition: oldPosition,
+        debugLabel: debugLabel,
+      );
+}
+
+class _DiffScrollPosition extends ScrollPositionWithSingleContext {
+  _DiffScrollPosition(
+    this._list, {
+    required super.physics,
+    required super.context,
+    super.initialPixels,
+    super.keepScrollOffset,
+    super.oldPosition,
+    super.debugLabel,
+  });
+
+  final DiffListController _list;
+
+  /// 內容剛排完、還沒畫出來。傳回 false 時清單照新的位置再排一次；整份都建出來的不必再排，直接照新的位置畫。
+  @override
+  bool applyContentDimensions(double minScrollExtent, double maxScrollExtent) {
+    final to = _list._settle(this)?.clamp(minScrollExtent, maxScrollExtent);
+    if (to == null || (to - pixels).abs() < 0.5) {
+      return super.applyContentDimensions(minScrollExtent, maxScrollExtent);
+    }
+    correctPixels(to);
+    super.applyContentDimensions(minScrollExtent, maxScrollExtent);
+    return false;
+  }
+}
+
 /// 逐列按需建構的清單：前 [framed] 個條目畫在同一個外框裡，後面的接在外框下面。
 class _DiffList extends StatefulWidget {
   const _DiffList({
+    super.key,
     required this.items,
     required this.framed,
     required this.padding,
@@ -509,11 +655,27 @@ class _DiffListState extends State<_DiffList> {
   late final _extents = _DiffExtents(widget.items);
   final _seek = SeekListController();
 
+  /// 剛建出來、要從 [DiffListController._held] 那一行開始排。
+  late var _opening = widget.list?._held;
+
   @override
   void initState() {
     super.initState();
     widget.list?._list = this;
   }
+
+  /// 換排法時從原來看的那一行開始排：前面的幾千行不必建出來。真正的位置排完版再照那一行校準。
+  void _open() {
+    final held = _opening;
+    _opening = null;
+    if (held == null) return;
+    final index = widget.items.indexWhere((item) => item.rows.contains(held.row));
+    if (index <= 0) return;
+    _seek.first = index;
+    widget.list!._start = _topPadding + _extents.before(index) - held.top;
+  }
+
+  double get _topPadding => widget.padding.resolve(Directionality.of(context)).top;
 
   @override
   void didUpdateWidget(_DiffList old) {
@@ -536,8 +698,7 @@ class _DiffListState extends State<_DiffList> {
     final index = widget.items.indexWhere((item) => item.id == id);
     final controller = widget.controller;
     if (index < 0 || controller == null || !controller.hasClients || !_seek.seek(index)) return false;
-    final top = widget.padding.resolve(Directionality.of(context)).top + _extents.before(index);
-    controller.jumpTo(math.min(top, controller.position.maxScrollExtent));
+    controller.jumpTo(math.min(_topPadding + _extents.before(index), controller.position.maxScrollExtent));
     return true;
   }
 
@@ -579,6 +740,7 @@ class _DiffListState extends State<_DiffList> {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, box) {
       _extents.update(widget.items, box.maxWidth);
+      _open();
       return LazySelectionArea(
         delegate: _selection,
         child: CustomScrollView(
@@ -689,6 +851,10 @@ class _DiffLineJoinDelegate extends StaticSelectionContainerDelegate {
 /// 換掉 diff 裡一行的字：那一行、字的樣式、原本畫的字。
 typedef DiffText = Widget Function(BuildContext context, DiffRow row, TextStyle style, Widget plain);
 
+/// 程式碼的字級與每一行多高（CSS 像素）。
+const _codeSize = 11.1429;
+const _codeLine = _codeSize * 1.5;
+
 /// 一行（或並排的一邊）：行號欄（3.4em：12×縮放的字是 37.9）與內容。[tone] 是 '+'、'-' 或 ' '。
 class _Line extends StatelessWidget {
   const _Line({
@@ -734,8 +900,8 @@ class _Line extends StatelessWidget {
       '-' => c.hlDel,
       _ => c.mutedFg,
     };
-    const size = 11.1429;
-    const line = size * 1.5;
+    const size = _codeSize;
+    const line = _codeLine;
     final num = Container(
       width: size * 3.4,
       color: numberBackground,

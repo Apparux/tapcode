@@ -36,6 +36,16 @@ class _Diff {
   factory _Diff.added(int n, {List<int> heads = const [0], String name = 'value'}) =>
       _Diff([for (var i = 1; i <= n; i++) '+${_code(i, name)}'], heads: heads);
 
+  /// [n] 行裡刪除、新增與沒變的輪流出現：左右對照時刪除與新增配成一列，每 10 行少 2 列，兩種排法的高度一定不同。
+  factory _Diff.mixed(int n) => _Diff([
+    for (var i = 1; i <= n; i++)
+      switch (i % 10) {
+        1 || 2 || 3 || 4 || 5 => '-const value$i = $i;',
+        6 || 7 => '+const value$i = $i;',
+        _ => ' const value$i = $i;',
+      },
+  ]);
+
   final List<String> rows;
   final List<int> heads;
 
@@ -96,13 +106,13 @@ Future<_Panel> _open(
   required bool touch,
   String? open = _path,
   double width = 460,
-  bool split = false,
+  bool? split,
   void Function(_Panel panel)? before,
 }) async {
   tester.view.physicalSize = touch ? const Size(402, 874) : const Size(1280, 860);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  final prefs = split ? (Prefs.memory()..diffSplit = true) : null;
+  final prefs = split == null ? null : (Prefs.memory()..diffSplit = split);
   final panel = _Panel('large${_sessions++}', prefs)..open = open;
   before?.call(panel);
   final status = {
@@ -166,7 +176,51 @@ Future<_Panel> _open(
     ),
   );
   await _loaded(tester);
+  // 折不折行記在整個程式裡，前一項測試沒有切回來時先切回來。
+  await _wrap(tester, true);
   return panel;
+}
+
+/// 切換自動折行與橫向捲動，只排一格就停：畫出來的第一格就要是對的，不能先閃到別處。
+Future<void> _wrap(WidgetTester tester, bool on) async {
+  final button = find.bySemanticsLabel(on ? '切换为自动折行' : '切换为横向滚动');
+  if (button.evaluate().isEmpty) return;
+  await tester.tap(button);
+  await tester.pump();
+}
+
+/// 切換左右對照與上下排列，只排一格就停。
+Future<void> _split(WidgetTester tester) async {
+  await tester.tap(find.bySemanticsLabel('左右对照'));
+  await tester.pump();
+}
+
+Rect _view(WidgetTester tester) => tester.getRect(find.byWidget(_scrollable(tester)));
+
+/// 半行程式碼多高：露出不到半行的不算看得到。
+const _half = 11.1429 * 1.5 / 2;
+
+/// 畫面最上面看得到的那一行程式碼，以及它的頂端離捲動區頂端多遠（被切掉一部分時是負的）。跟捲動距離同一個單位：電腦版整個
+/// 畫面另外放大過。
+({String code, double top}) _topRow(WidgetTester tester, _Diff diff) {
+  final codes = {for (var i = 1; i <= diff.rows.length; i++) diff.code(i)}..remove('');
+  final view = _view(tester);
+  final scale = view.height / _scroll(tester).viewportDimension;
+  final rows = [
+    for (final element in find.byType(RichText).evaluate())
+      if (element.renderObject case final RenderParagraph paragraph)
+        if (paragraph.text.toPlainText() case final text when codes.contains(text))
+          if (paragraph.localToGlobal(Offset.zero) & paragraph.size case final rect
+              when rect.bottom > view.top + _half * scale)
+            (code: text, top: (rect.top - view.top) / scale),
+  ]..sort((a, b) => a.top.compareTo(b.top));
+  return rows.first;
+}
+
+/// [code] 那一行的頂端離捲動區頂端多遠，單位同 [_topRow]。
+double _topOf(WidgetTester tester, String code) {
+  final view = _view(tester);
+  return (tester.getTopLeft(find.text(code)).dy - view.top) * _scroll(tester).viewportDimension / view.height;
 }
 
 /// 等 diff 讀到（假的接口也經過非同步的 JSON），畫面停下來。
@@ -304,9 +358,7 @@ Future<void> _pick(WidgetTester tester, String text, {bool settle = true}) async
 /// 看得到寫著 [text] 的評論（整張卡片在捲動區裡）。
 void _expectSeen(WidgetTester tester, Finder card) {
   expect(card, findsOneWidget);
-  final view = tester.getRect(
-    find.byWidgetPredicate((widget) => widget is Scrollable && widget.controller == _scrollable(tester).controller),
-  );
+  final view = _view(tester);
   final rect = tester.getRect(card);
   expect(rect.top, greaterThanOrEqualTo(view.top - 0.5));
   expect(rect.bottom, lessThanOrEqualTo(view.bottom + 0.5));
@@ -918,6 +970,188 @@ void main() {
       await _close(tester);
     });
   });
+
+  group('換一種排法，畫面最上面那一行留在原處', () {
+    /// 換過之後最上面還是 [before] 那一行，位置也一樣；折成好幾行的一行只剩後面幾行看得到時，整行露出來。
+    void same(WidgetTester tester, _Diff diff, ({String code, double top}) before) {
+      final now = _topRow(tester, diff);
+      expect(now.code, before.code);
+      expect(now.top, moreOrLessEquals(before.top > -_half ? before.top : 0, epsilon: 1));
+    }
+
+    for (final touch in [true, false]) {
+      testWidgets('切換折行，再切回來（${touch ? '手机' : '电脑'}）', (tester) async {
+        final diff = _Diff.added(400);
+        await _open(tester, {_path: diff}, touch: touch);
+        for (final to in [700.0, 5000.0]) {
+          await _scrollTo(tester, to);
+          final before = _topRow(tester, diff);
+          await _wrap(tester, false);
+          same(tester, diff, before);
+          await _frames(tester, 5);
+          same(tester, diff, before);
+          await _wrap(tester, true);
+          same(tester, diff, before);
+          await _frames(tester, 5);
+          same(tester, diff, before);
+          // 沒有捲動過：來回一趟是原來的位置，不會越切越偏。
+          await _wrap(tester, false);
+          await _wrap(tester, true);
+          same(tester, diff, before);
+          // 上面那些行的高度是估的：一路捲回最前面，中間不跳行；估得比實際高時最後一步會先到頂。
+          var top = _topRow(tester, diff);
+          while (_scroll(tester).pixels > 0) {
+            final step = math.min(300.0, _scroll(tester).pixels);
+            _scroll(tester).jumpTo(_scroll(tester).pixels - step);
+            await tester.pump();
+            final moved = _topOf(tester, top.code) - top.top;
+            expect(moved, _scroll(tester).pixels > 0 ? moreOrLessEquals(step, epsilon: 1) : lessThan(step + 1));
+            top = _topRow(tester, diff);
+          }
+          expect(top.code, diff.code(1));
+        }
+        await _close(tester);
+      });
+    }
+
+    testWidgets('切換後自己捲動，再切回來照新的位置；之後的重建不移動畫面', (tester) async {
+      final diff = _Diff.added(400);
+      final panel = await _open(tester, {_path: diff}, touch: false);
+      await _scrollTo(tester, 4000);
+      await _wrap(tester, false);
+      await _scrollTo(tester, _scroll(tester).pixels + 900);
+      final before = _topRow(tester, diff);
+      await _wrap(tester, true);
+      same(tester, diff, before);
+      await _scrollTo(tester, _scroll(tester).pixels - 700);
+      final pixels = _scroll(tester).pixels;
+      panel.rebuild();
+      await _frames(tester, 3);
+      expect(_scroll(tester).pixels, pixels);
+      await _close(tester);
+    });
+
+    testWidgets('捲到最前面、最後面時切換', (tester) async {
+      final diff = _Diff.added(400);
+      await _open(tester, {_path: diff}, touch: false);
+      await _wrap(tester, false);
+      expect(_scroll(tester).pixels, 0);
+      await _wrap(tester, true);
+      expect(_scroll(tester).pixels, 0);
+      await _toEnd(tester);
+      final before = _topRow(tester, diff);
+      await _wrap(tester, false);
+      await _frames(tester, 5);
+      // 橫向捲動時一行只有一行高，最後一個畫面放得下更多行：那一行還在畫面裡，最後一行也看得到。
+      final view = _view(tester);
+      for (final code in [before.code, diff.code(400)]) {
+        expect(tester.getRect(find.text(code)).top, inInclusiveRange(view.top, view.bottom));
+      }
+      await _wrap(tester, true);
+      await _frames(tester, 5);
+      same(tester, diff, before);
+      expect(tester.getRect(find.text(diff.code(400))).bottom, lessThanOrEqualTo(view.bottom));
+      await _close(tester);
+    });
+
+    testWidgets('上方有評論卡片、正在寫評論', (tester) async {
+      final diff = _Diff.added(400);
+      await _open(
+        tester,
+        {_path: diff},
+        touch: false,
+        before: (panel) => panel
+          ..note(3, diff, '前面的評論\n第二行\n第三行')
+          ..note(120, diff, '畫面附近的評論'),
+      );
+      await _write(tester, 8, '寫到一半的評論');
+      await _blur(tester);
+      await _scrollTo(tester, 4200);
+      final before = _topRow(tester, diff);
+      await _wrap(tester, false);
+      same(tester, diff, before);
+      await _wrap(tester, true);
+      same(tester, diff, before);
+      await _scrollTo(tester, 0);
+      expect(_draft(tester), '寫到一半的評論');
+      await _close(tester);
+    });
+
+    for (final wrap in [true, false]) {
+      testWidgets('左右對照與上下排列之間切換（${wrap ? '自动折行' : '横向滚动'}）', (tester) async {
+        final diff = _Diff.mixed(400);
+        await _open(tester, {_path: diff}, touch: false, width: 800, split: false);
+        await _wrap(tester, wrap);
+        await _scrollTo(tester, 3000);
+        final before = _topRow(tester, diff);
+        await _split(tester);
+        // 左右對照的一列兩邊各有一行：那一行在最上面那一列裡。
+        expect(tester.getRect(find.text(before.code).first).top - _view(tester).top, moreOrLessEquals(0, epsilon: 18));
+        await _frames(tester, 5);
+        expect(tester.getRect(find.text(before.code).first).top - _view(tester).top, moreOrLessEquals(0, epsilon: 18));
+        await _split(tester);
+        same(tester, diff, before);
+        await _wrap(tester, true);
+        await _close(tester);
+      });
+    }
+
+    testWidgets('小型改動照舊沿用捲動的距離', (tester) async {
+      final diff = _Diff.added(60);
+      await _open(tester, {_path: diff}, touch: false);
+      await _scrollTo(tester, 200);
+      await _wrap(tester, false);
+      expect(_scroll(tester).pixels, 200);
+      await _wrap(tester, true);
+      expect(_scroll(tester).pixels, 200);
+      await _close(tester);
+    });
+
+    testWidgets('5,000 行：切回自動折行時不必排出前面的幾千行', (tester) async {
+      final diff = _Diff.added(5000);
+      await _open(tester, {_path: diff}, touch: false);
+      await _wrap(tester, false);
+      _scroll(tester).jumpTo(60005);
+      await _frames(tester, 2);
+      final before = _topRow(tester, diff);
+      var built = 0;
+      debugOnRebuildDirtyWidget = (element, _) {
+        if (element.widget is Text) built++;
+      };
+      await _wrap(tester, true);
+      debugOnRebuildDirtyWidget = null;
+      same(tester, diff, before);
+      expect(built, lessThan(1000));
+      expect(_mounted(), lessThan(100));
+      await _close(tester);
+    });
+  });
+
+  for (final n in [60, 400]) {
+    for (final touch in [true, false]) {
+      testWidgets('剛選過程式碼再點行號，評論框直接拿到焦點（$n 行，${touch ? '手机' : '电脑'}）', (tester) async {
+        final diff = _Diff.added(n);
+        await _open(tester, {_path: diff}, touch: touch);
+        if (touch) {
+          final finger = await tester.startGesture(_at(tester, diff.code(5), 8));
+          await tester.pump(kLongPressTimeout + const Duration(milliseconds: 100));
+          await finger.up();
+          await _frames(tester, 3);
+        } else {
+          await _drag(tester, _at(tester, diff.code(5), 6), _at(tester, diff.code(8), 5));
+        }
+        expect(await _copy(tester), isNotEmpty);
+        // 手機的選取工具列浮在選取範圍上方，點下面的行。
+        await tester.tap(find.bySemanticsLabel('评论这一行 12').first);
+        await _frames(tester, 3);
+        expect(tester.widget<EditableText>(_field).focusNode.hasFocus, isTrue);
+        tester.testTextInput.enterText('接著就能打字');
+        await tester.pump();
+        expect(_draft(tester), '接著就能打字');
+        await _close(tester);
+      });
+    }
+  }
 
   testWidgets('5,000 行：建出來的列數只跟畫面高度有關，全選、捲動與跳轉之後也一樣', (tester) async {
     final diff = _Diff.added(5000);
