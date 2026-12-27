@@ -147,20 +147,10 @@ fn reconcile_statusline_backgrounds(
 #[derive(Default)]
 struct HeldAck {
     persisted: AtomicU64,
-    acked: AtomicU64,
-    pending: AtomicBool,
 }
 
-/// 連續大塊輸出累積達 64 KiB（低於保管程序 4 MiB 緩衝的 2%）時才送一次 `ACK`；
-/// 小於 4 KiB 的互動輸入與批次尾段立即送出，未滿批次的尾段由延遲確認收尾。
-const HELD_ACK_BATCH: u64 = 64 * 1024;
-const HELD_ACK_IMMEDIATE_BELOW: usize = 4096;
-
-fn should_ack_held(last_acked: u64, end: u64, chunk_len: usize, stopping: bool) -> bool {
-    stopping
-        || chunk_len < HELD_ACK_IMMEDIATE_BELOW
-        || end.saturating_sub(last_acked) >= HELD_ACK_BATCH
-}
+/// 後端關閉時等待所有受保管會話送出最後 `ACK` 的總時間上限，避免異常保管程序拖住停機。
+const SHUTDOWN_ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// CLI 狀態的細節與判斷時用的快取（見 `Manager::cli_view`）。
 #[derive(Default)]
@@ -2177,12 +2167,18 @@ impl Manager {
         self.store.session(id).context("会话不存在")?;
         let at = hidden.then(now);
         self.store.set_session_hidden(id, at)?;
-        if let Some(runtime) = self.live.lock().unwrap().get(id) {
+        if let Some(runtime) = self.live_runtime(id) {
             *runtime.hidden.lock().unwrap() = at;
-            // 與刪除相同：送出結束訊號就好，進程已經不在時也不算失敗。
+            // 與刪除相同：先放開清單與會話鎖再送出結束訊號，進程已經不在時也不算失敗。
             if hidden {
                 runtime.ending.store(true, Ordering::Relaxed);
-                if let Some(killer) = runtime.killer.lock().unwrap().as_mut() {
+                let killer = runtime
+                    .killer
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map(|k| k.clone_killer());
+                if let Some(mut killer) = killer {
                     let _ = killer.kill();
                 }
             }
@@ -2698,7 +2694,13 @@ impl Manager {
         if let Some(runtime) = &runtime {
             runtime.ending.store(true, Ordering::Relaxed);
             runtime.reconnect.lock().unwrap().exited();
-            if let Some(killer) = runtime.killer.lock().unwrap().as_mut() {
+            let killer = runtime
+                .killer
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|k| k.clone_killer());
+            if let Some(mut killer) = killer {
                 let _ = killer.kill();
             }
             let _ = runtime.events.send(Event::Status);
@@ -4035,7 +4037,6 @@ impl Manager {
         // 接著之前的對話時紀錄已經在了：馬上找主題，不等下一輪背景更新。
         crate::topics::kick();
         let pump = Pump {
-            timer: tokio::runtime::Handle::try_current().ok(),
             runtime: Arc::clone(&runtime),
             store: Arc::clone(&self.store),
             changed: Arc::clone(&self.changed),
@@ -4706,8 +4707,13 @@ impl Manager {
             let _ = self.touched.send(id.to_string());
         }
         self.changed.notify_waiters();
-        let mut killer = session.killer.lock().unwrap();
-        if let Some(killer) = killer.as_mut() {
+        let killer = session
+            .killer
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|k| k.clone_killer());
+        if let Some(mut killer) = killer {
             killer.kill()?;
         }
         Ok(())
@@ -4717,21 +4723,40 @@ impl Manager {
     /// 下次啟動時 `Store::recover_except` 標成這次重啟停掉的，頁面提示一鍵恢復。
     pub fn shutdown(&self) {
         self.stopping.store(true, Ordering::Relaxed);
-        for session in self.live.lock().unwrap().values() {
-            // 保管程序拿著的：斷開前先補送尚未確認的回放位置，讓下一個後端接回時不重複寫入。
-            if let Some(link) = session.held.lock().unwrap().as_ref() {
+        let sessions = self.live_runtimes();
+        let mut held_links = Vec::new();
+        let mut local_killers = Vec::new();
+        for session in &sessions {
+            // 先取出連線參考並釋放 `live` 與 `held` 鎖，絕不持鎖對保管程序做 I/O。
+            let held = session.held.lock().unwrap().clone();
+            if let Some(link) = held {
                 let persisted = session.held_ack.persisted.load(Ordering::Acquire);
-                let acked = session.held_ack.acked.load(Ordering::Acquire);
-                if persisted > acked {
+                if persisted > 0 {
                     link.ack(persisted);
-                    session.held_ack.acked.store(persisted, Ordering::Release);
                 }
-                link.detach();
+                held_links.push(link);
                 continue;
             }
-            if let Some(killer) = session.killer.lock().unwrap().as_mut() {
-                let _ = killer.kill();
+            if let Some(killer) = session
+                .killer
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|k| k.clone_killer())
+            {
+                local_killers.push(killer);
             }
+        }
+        let deadline = std::time::Instant::now() + SHUTDOWN_ACK_TIMEOUT;
+        for link in &held_links {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if !remaining.is_zero() {
+                let _ = link.flush_ack(remaining);
+            }
+            link.detach();
+        }
+        for mut killer in local_killers {
+            let _ = killer.kill();
         }
     }
 }
@@ -5004,7 +5029,6 @@ fn launched_hooks(meta: &Value, agent: &str) -> Vec<String> {
 
 /// 讀取的執行緒：輸出寫進回放、推給頁面、看 CLI 送出的訊號；程序結束了記下結束碼。
 struct Pump {
-    timer: Option<tokio::runtime::Handle>,
     runtime: Arc<Runtime>,
     store: Arc<Store>,
     changed: Arc<Notify>,
@@ -5024,35 +5048,6 @@ enum Ended {
 }
 
 impl Pump {
-    // 每個會話最多排一個延遲確認，避免最後一段剛好是大塊時一直等下一筆。
-    // 恢復依據仍是回放，不依賴計時器能在後端結束前執行。
-    fn defer_ack(&self) {
-        let Some(timer) = &self.timer else { return };
-        if self.runtime.held_ack.pending.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let weak = Arc::downgrade(&self.runtime);
-        timer.spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-            let Some(runtime) = weak.upgrade() else {
-                return;
-            };
-            let ack = &runtime.held_ack;
-            ack.pending.store(false, Ordering::Release);
-            let end = ack.persisted.load(Ordering::Acquire);
-            if end > ack.acked.load(Ordering::Acquire) {
-                tokio::task::spawn_blocking(move || {
-                    if let Some(link) = runtime.held.lock().unwrap().as_ref() {
-                        if runtime.held_ack.acked.load(Ordering::Acquire) < end {
-                            link.ack(end);
-                            runtime.held_ack.acked.fetch_max(end, Ordering::Release);
-                        }
-                    }
-                });
-            }
-        });
-    }
-
     fn run(self, source: Source) {
         let mut scanner = Scanner::new();
         let mut signals = Vec::new();
@@ -5223,14 +5218,10 @@ impl Pump {
                 mut reader,
                 mut link,
             } => {
-                let mut last_acked = runtime.journal.lock().unwrap().held_end().unwrap_or(0);
-                if last_acked != 0 {
-                    link.ack(last_acked);
-                    runtime
-                        .held_ack
-                        .persisted
-                        .store(last_acked, Ordering::Release);
-                    runtime.held_ack.acked.store(last_acked, Ordering::Release);
+                let initial = runtime.journal.lock().unwrap().held_end().unwrap_or(0);
+                if initial != 0 {
+                    runtime.held_ack.persisted.store(initial, Ordering::Release);
+                    link.ack(initial);
                 }
                 loop {
                     match reader.next() {
@@ -5246,26 +5237,14 @@ impl Pump {
                             if !saved {
                                 continue;
                             }
+                            // 先寫進回放才通知這條連線的獨立 ACK 執行緒送出最新位置；讀取執行緒絕不等待寫出。
                             runtime.held_ack.persisted.store(end, Ordering::Release);
-                            // 寫進回放了：互動與尾段立即確認，連續大塊輸出合併確認。
-                            if should_ack_held(
-                                last_acked,
-                                end,
-                                data.len(),
-                                self.stopping.load(Ordering::Relaxed),
-                            ) {
-                                link.ack(end);
-                                last_acked = end;
-                                runtime.held_ack.acked.store(end, Ordering::Release);
-                            } else {
-                                self.defer_ack();
-                            }
+                            link.ack(end);
                         }
                         holder::Incoming::Exit(code) => {
                             let persisted = runtime.held_ack.persisted.load(Ordering::Acquire);
-                            if persisted > last_acked {
+                            if persisted > 0 {
                                 link.ack(persisted);
-                                runtime.held_ack.acked.store(persisted, Ordering::Release);
                             }
                             link.done();
                             break Ended::Exited {
@@ -5290,16 +5269,15 @@ impl Pump {
                                     local: false,
                                 };
                             };
-                            if persisted > last_acked {
+                            if persisted > 0 {
                                 next.ack(persisted);
-                                last_acked = persisted;
-                                runtime.held_ack.acked.store(persisted, Ordering::Release);
                             }
                             *runtime.writer.lock().unwrap() =
                                 Some(Box::new(holder::LinkWriter(Arc::clone(&next))));
                             *runtime.killer.lock().unwrap() =
                                 Some(Box::new(holder::LinkKiller(Arc::clone(&next))));
-                            *runtime.held.lock().unwrap() = Some(Arc::clone(&next));
+                            let previous = runtime.held.lock().unwrap().replace(Arc::clone(&next));
+                            drop(previous);
                             link = next;
                             reader = next_reader;
                         }
@@ -8126,7 +8104,8 @@ impl Runtime {
         if !(10..=500).contains(&cols) || !(2..=300).contains(&rows) {
             bail!("终端尺寸超出范围");
         }
-        if let Some(link) = self.held.lock().unwrap().as_ref() {
+        let held = self.held.lock().unwrap().clone();
+        if let Some(link) = held {
             link.resize(cols, rows)?;
         } else {
             self.master
@@ -15669,18 +15648,78 @@ mod agent_tests {
     }
 
     #[test]
-    fn held_ack_coalesces_bulk_chunks_and_acks_interactive_tails_immediately() {
-        // 小於 4 KiB 的互動輸出或批次尾段立即送出 ACK，零計時器延遲。
-        assert!(should_ack_held(0, 12, 12, false));
-        assert!(should_ack_held(16_384, 16_384 + 4095, 4095, false));
+    fn held_ack_worker_sends_interactive_chunk_immediately_and_coalesces_pty_bursts() {
+        let directory = tempfile::tempdir().unwrap();
+        let socket = holder::socket_path(directory.path(), "88888888-8888-4888-8888-888888888888");
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let listener = crate::system::ipc::Listener::bind_private(&socket).unwrap();
 
-        // 連續 4 KiB／16 KiB 大塊輸出在未滿 64 KiB 前合併，滿 64 KiB 送一次。
-        assert!(!should_ack_held(0, 4096, 4096, false));
-        assert!(!should_ack_held(0, 16_384, 16_384, false));
-        assert!(!should_ack_held(0, 65_535, 16_384, false));
-        assert!(should_ack_held(0, 65_536, 16_384, false));
+        let server = std::thread::spawn(move || -> Vec<u64> {
+            let mut stream = listener.incoming().next().unwrap().unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+                .unwrap();
+            let mut hdr = [0u8; 5];
+            stream.read_exact(&mut hdr).unwrap();
+            let len = u32::from_be_bytes(hdr[1..].try_into().unwrap()) as usize;
+            let mut hello = vec![0u8; len];
+            stream.read_exact(&mut hello).unwrap();
 
-        // 正在停機時不論塊大小立即確認。
-        assert!(should_ack_held(0, 4096, 4096, true));
+            let welcome = serde_json::to_vec(&serde_json::json!({
+                "version": holder::VERSION,
+                "pid": std::process::id(),
+                "start": 0,
+                "end": 0,
+                "from": 0,
+                "exit": null,
+                "cols": 80,
+                "rows": 24,
+                "meta": {},
+            }))
+            .unwrap();
+            stream.write_all(&[101]).unwrap();
+            stream
+                .write_all(&(welcome.len() as u32).to_be_bytes())
+                .unwrap();
+            stream.write_all(&welcome).unwrap();
+
+            let mut acks = Vec::new();
+            loop {
+                if stream.read_exact(&mut hdr).is_err() {
+                    break;
+                }
+                let plen = u32::from_be_bytes(hdr[1..].try_into().unwrap()) as usize;
+                let mut payload = vec![0u8; plen];
+                stream.read_exact(&mut payload).unwrap();
+                match hdr[0] {
+                    5 => acks.push(u64::from_be_bytes(payload.try_into().unwrap())),
+                    6 => break,
+                    _ => {}
+                }
+            }
+            acks
+        });
+
+        let (link, _, _reader) = holder::Link::connect(&socket, Some(0)).unwrap();
+        // 閒置後的第一筆小塊互動輸出立即送出 ACK，零計時器延遲。
+        let t0 = std::time::Instant::now();
+        link.ack(12);
+        assert!(link.flush_ack(std::time::Duration::from_millis(200)));
+        assert!(t0.elapsed() < std::time::Duration::from_millis(100));
+
+        // 連續 4095 位元組（Linux PTY 單次最大讀取量）應合併成 64 KiB 批次並只送最新位置，不會每塊各送一筆。
+        let mut end = 12u64;
+        for _ in 0..80 {
+            end += 4095;
+            link.ack(end);
+        }
+        link.done();
+        let acks = server.join().unwrap();
+        assert_eq!(acks.first().copied(), Some(12));
+        assert_eq!(acks.last().copied(), Some(end));
+        assert!(
+            acks.len() <= 10,
+            "80 筆 4095 位元組應合併成少量最新 ACK，實際：{acks:?}"
+        );
     }
 }
