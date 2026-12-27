@@ -187,6 +187,52 @@ struct Health {
     error: Option<String>,
 }
 
+const DEFAULT_PROBE_TIMEOUT_MS: u64 = 5_000;
+/// 背景通知短時間內連續到達時的合併等待視窗；主動查詢會立即喚醒，不增加頁面延遲。
+const NOTICE_PROBE_COALESCE: Duration = Duration::from_millis(40);
+
+#[derive(Clone)]
+struct ProbeSnapshot {
+    completed_gen: u64,
+    health: Health,
+}
+
+struct ProbeEntry {
+    /// 最新要求的探測世代；在途期間收到通知或憑據變更時推進到 `active_gen + 1`。
+    requested_gen: u64,
+    /// 目前正在發送網路請求的世代；`0` 表示尚未發出（例如在通知合併視窗內）或無工作在跑。
+    active_gen: u64,
+    /// 最新已完成並發布結果的世代。
+    completed_gen: u64,
+    worker_running: bool,
+    coalesce_notice: bool,
+    urgent: Arc<tokio::sync::Notify>,
+    tx: tokio::sync::watch::Sender<ProbeSnapshot>,
+    rx: tokio::sync::watch::Receiver<ProbeSnapshot>,
+}
+
+impl ProbeEntry {
+    fn new() -> Self {
+        let (tx, rx) = tokio::sync::watch::channel(ProbeSnapshot {
+            completed_gen: 0,
+            health: Health {
+                state: "unknown",
+                error: None,
+            },
+        });
+        Self {
+            requested_gen: 0,
+            active_gen: 0,
+            completed_gen: 0,
+            worker_running: false,
+            coalesce_notice: false,
+            urgent: Arc::new(tokio::sync::Notify::new()),
+            tx,
+            rx,
+        }
+    }
+}
+
 pub struct Servers {
     pending: Mutex<HashMap<String, Pending>>,
     health: Mutex<HashMap<String, Health>>,
@@ -196,8 +242,9 @@ pub struct Servers {
     waiting: Mutex<HashMap<String, usize>>,
     /// 上次問每台的會話清單是什麼時候（見 probe）：轉發的請求也會記下狀態，但算不出等你的數量，不算。
     probed: Mutex<HashMap<String, u64>>,
-    /// 正在探測中的伺服器：併發請求共用同一次探測結果，避免對慢速或離線目標重複發起連線。
-    probing: Mutex<HashMap<String, tokio::sync::watch::Receiver<bool>>>,
+    /// 每台的背景探測協調狀態：獨立工作執行探測（不受單一呼叫端斷線影響），並以世代號銜接在途期間收到的新通知。
+    probing: Mutex<HashMap<String, ProbeEntry>>,
+    probe_timeout_ms: AtomicU64,
     /// 按需重讀每台 `/info` 補齊核心池能力的最近時間（毫秒），避免對離線或舊版伺服器密集請求。
     info_probed: Mutex<HashMap<String, u64>>,
     /// 加了、移除了一台：聽通知串流的那一份清單重對一次（見 spawn）。
@@ -249,6 +296,7 @@ impl Default for Servers {
             waiting: Mutex::default(),
             probed: Mutex::default(),
             probing: Mutex::default(),
+            probe_timeout_ms: AtomicU64::new(DEFAULT_PROBE_TIMEOUT_MS),
             info_probed: Mutex::default(),
             changed: tokio::sync::Notify::new(),
             usage: Mutex::default(),
@@ -320,10 +368,56 @@ impl Servers {
         let was_idle = self.is_idle(id);
         self.resume(id, Instant::now());
         if was_idle {
-            self.probed.lock().unwrap().remove(id);
+            self.invalidate_probe(id);
             self.changed.notify_one();
             self.connection_changes.send_replace(());
             self.bump();
+        }
+    }
+
+    fn probe_timeout(&self) -> Duration {
+        Duration::from_millis(self.probe_timeout_ms.load(Ordering::Relaxed).max(1))
+    }
+
+    /// 作廢上次探測時間戳；若目前已有請求在途，推進目標世代讓後續查詢不沿用舊憑據或舊狀態的在途結果。
+    fn invalidate_probe(&self, id: &str) {
+        self.probed.lock().unwrap().remove(id);
+        let mut probing = self.probing.lock().unwrap();
+        if let Some(entry) = probing.get_mut(id) {
+            if entry.worker_running
+                && entry.active_gen > 0
+                && entry.requested_gen <= entry.active_gen
+            {
+                entry.requested_gen = entry.active_gen + 1;
+            }
+        }
+    }
+
+    /// 遠端推送通知表示會話狀態有變：作廢近期快取並排入背景探測；若已有探測在途則排定在途完成後補問一次，
+    /// 短時間內連續到達的多筆通知合併為同一次補問。
+    fn schedule_notice_probe(&self, state: &Arc<AppState>, id: &str) {
+        self.probed.lock().unwrap().remove(id);
+        let spawn_worker = {
+            let mut probing = self.probing.lock().unwrap();
+            let entry = probing
+                .entry(id.to_string())
+                .or_insert_with(ProbeEntry::new);
+            if entry.worker_running {
+                if entry.active_gen > 0 && entry.requested_gen <= entry.active_gen {
+                    entry.requested_gen = entry.active_gen + 1;
+                    entry.coalesce_notice = true;
+                }
+                false
+            } else {
+                entry.requested_gen += 1;
+                entry.active_gen = 0;
+                entry.coalesce_notice = true;
+                entry.worker_running = true;
+                true
+            }
+        };
+        if spawn_worker {
+            tokio::spawn(run_probe_worker(Arc::clone(state), id.to_string()));
         }
     }
 
@@ -946,6 +1040,7 @@ async fn save_connected(
     let (store, key, secret) = (Arc::clone(&state.store), id.to_string(), token.to_string());
     tokio::task::spawn_blocking(move || store.put_server(&key, &data, &secret)).await??;
     state.servers.resume(id, Instant::now());
+    state.servers.invalidate_probe(id);
     state.servers.info_probed.lock().unwrap().remove(id);
     state.servers.forget();
     state.servers.changed.notify_one();
@@ -1042,21 +1137,238 @@ async fn revoke(state: &AppState, url: &str, device: &str, secret: &str) {
         .await;
 }
 
-struct ProbeGuard<'a> {
-    probing: &'a Mutex<HashMap<String, tokio::sync::watch::Receiver<bool>>>,
+struct ProbeWorkerGuard {
+    state: Arc<AppState>,
     id: String,
-    done: tokio::sync::watch::Sender<bool>,
+    armed: bool,
 }
 
-impl Drop for ProbeGuard<'_> {
+impl Drop for ProbeWorkerGuard {
     fn drop(&mut self) {
-        self.probing.lock().unwrap().remove(&self.id);
-        let _ = self.done.send_replace(true);
+        if !self.armed {
+            return;
+        }
+        let Ok(mut probing) = self.state.servers.probing.lock() else {
+            return;
+        };
+        if let Some(entry) = probing.get_mut(&self.id) {
+            entry.worker_running = false;
+            entry.active_gen = 0;
+            entry.coalesce_notice = false;
+            let gen = entry.requested_gen.max(entry.completed_gen);
+            entry.completed_gen = gen;
+            let _ = entry.tx.send_replace(ProbeSnapshot {
+                completed_gen: gen,
+                health: Health {
+                    state: "offline",
+                    error: Some("探测已中断".into()),
+                },
+            });
+        }
     }
 }
 
-/// 問那台的會話清單（5 秒；近期剛問過的照上次的，同一台併發探測共用結果）：憑據還能不能用，順便算出有幾個卡在你身上。
-async fn probe(state: &AppState, server: &Server) -> Health {
+async fn execute_single_probe(state: &AppState, id: &str, timeout: Duration) -> (Health, bool) {
+    let Some(server) = stored(state)
+        .ok()
+        .and_then(|list| list.into_iter().find(|s| s.id == id))
+    else {
+        state.servers.waiting.lock().unwrap().remove(id);
+        return (
+            Health {
+                state: "disconnected",
+                error: None,
+            },
+            false,
+        );
+    };
+    if server.disconnected {
+        state.servers.waiting.lock().unwrap().remove(id);
+        return (
+            Health {
+                state: "disconnected",
+                error: None,
+            },
+            false,
+        );
+    }
+    if let Some(health) = state.servers.idle_health(id) {
+        state.servers.waiting.lock().unwrap().remove(id);
+        return (health, false);
+    }
+    let secret = lookup(state, id).map(|(_, secret)| secret);
+    let had_secret = secret.is_some();
+    let (kind, error, decoded_waiting) = match secret {
+        None => ("unauthorized", Some("保存的凭据无法读取".to_string()), None),
+        Some(secret) => {
+            let url = format!("{}api/v1/sessions", server.url);
+            let client = state.servers.client.clone();
+            let outcome = tokio::time::timeout(timeout, async move {
+                let response = client
+                    .get(url)
+                    .bearer_auth(secret)
+                    .header(header::ACCEPT_ENCODING, "gzip")
+                    .timeout(timeout)
+                    .send()
+                    .await?;
+                let status = response.status();
+                if status == StatusCode::UNAUTHORIZED || !status.is_success() {
+                    return Ok::<_, reqwest::Error>((status, None));
+                }
+                let encoding = response
+                    .headers()
+                    .get(header::CONTENT_ENCODING)
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_string);
+                let bytes = response.bytes().await?;
+                Ok((status, Some((encoding, bytes))))
+            })
+            .await;
+
+            match outcome {
+                Err(_) => ("offline", Some("连接超时".to_string()), None),
+                Ok(Err(error)) => ("offline", Some(reason(&error)), None),
+                Ok(Ok((status, _))) if status == StatusCode::UNAUTHORIZED => {
+                    ("unauthorized", None, None)
+                }
+                Ok(Ok((status, Some((encoding, bytes))))) if status.is_success() => {
+                    let count = decode_json_bytes(&bytes, encoding.as_deref())
+                        .ok()
+                        .map(|sessions| count_waiting(&sessions));
+                    ("online", None, count)
+                }
+                Ok(Ok((status, _))) => (
+                    "offline",
+                    Some(format!("服务器返回 {}", status.as_u16())),
+                    None,
+                ),
+            }
+        }
+    };
+
+    if had_secret && lookup(state, id).is_none_or(|(current, _)| current.disconnected) {
+        state.servers.waiting.lock().unwrap().remove(id);
+        return (
+            Health {
+                state: "disconnected",
+                error: None,
+            },
+            false,
+        );
+    }
+    if let Some(health) = state.servers.idle_health(id) {
+        state.servers.waiting.lock().unwrap().remove(id);
+        return (health, false);
+    }
+    if let Some(count) = decoded_waiting {
+        let prev = state
+            .servers
+            .waiting
+            .lock()
+            .unwrap()
+            .insert(id.to_string(), count);
+        if prev != Some(count) {
+            state.servers.bump();
+        }
+    }
+    state.servers.note(&server, kind, error.clone());
+    (Health { state: kind, error }, true)
+}
+
+async fn run_probe_worker(state: Arc<AppState>, id: String) {
+    let mut guard = ProbeWorkerGuard {
+        state: Arc::clone(&state),
+        id: id.clone(),
+        armed: true,
+    };
+    loop {
+        let coalesce = {
+            let mut probing = state.servers.probing.lock().unwrap();
+            let Some(entry) = probing.get_mut(&id) else {
+                guard.armed = false;
+                return;
+            };
+            if entry.completed_gen >= entry.requested_gen {
+                entry.worker_running = false;
+                entry.active_gen = 0;
+                entry.coalesce_notice = false;
+                guard.armed = false;
+                return;
+            }
+            if entry.coalesce_notice {
+                entry.active_gen = 0;
+                Some(Arc::clone(&entry.urgent))
+            } else {
+                None
+            }
+        };
+
+        if let Some(urgent) = coalesce {
+            tokio::select! {
+                _ = tokio::time::sleep(NOTICE_PROBE_COALESCE) => {}
+                _ = urgent.notified() => {}
+            }
+        }
+
+        let run_gen = {
+            let mut probing = state.servers.probing.lock().unwrap();
+            let Some(entry) = probing.get_mut(&id) else {
+                guard.armed = false;
+                return;
+            };
+            if entry.completed_gen >= entry.requested_gen {
+                entry.worker_running = false;
+                entry.active_gen = 0;
+                entry.coalesce_notice = false;
+                guard.armed = false;
+                return;
+            }
+            entry.coalesce_notice = false;
+            entry.active_gen = entry.requested_gen;
+            entry.active_gen
+        };
+
+        let timeout = state.servers.probe_timeout();
+        let (health, cacheable) = execute_single_probe(&state, &id, timeout).await;
+
+        let mark_fresh = {
+            let mut probing = state.servers.probing.lock().unwrap();
+            if let Some(entry) = probing.get_mut(&id) {
+                let latest = entry.requested_gen == run_gen;
+                entry.completed_gen = run_gen;
+                entry.active_gen = 0;
+                let _ = entry.tx.send_replace(ProbeSnapshot {
+                    completed_gen: run_gen,
+                    health,
+                });
+                if entry.completed_gen >= entry.requested_gen {
+                    entry.worker_running = false;
+                    entry.coalesce_notice = false;
+                    guard.armed = false;
+                }
+                cacheable && latest
+            } else {
+                guard.armed = false;
+                false
+            }
+        };
+
+        if mark_fresh {
+            state
+                .servers
+                .probed
+                .lock()
+                .unwrap()
+                .insert(id.clone(), now());
+        }
+        if !guard.armed {
+            return;
+        }
+    }
+}
+
+/// 問那台的會話清單（5 秒上限；近期剛問過的照上次的，同一台併發探測共用獨立背景工作）：憑據還能不能用，順便算出有幾個卡在你身上。
+async fn probe(state: &Arc<AppState>, server: &Server) -> Health {
     if server.disconnected {
         return Health {
             state: "disconnected",
@@ -1067,117 +1379,64 @@ async fn probe(state: &AppState, server: &Server) -> Health {
     if let Some(health) = state.servers.idle_health(&server.id) {
         return health;
     }
-    if let Some(health) = state.servers.recent(&server.id) {
-        return health;
-    }
-    enum ProbeSlot<'a> {
-        Leader(ProbeGuard<'a>),
-        Follower(tokio::sync::watch::Receiver<bool>),
-    }
-    let slot = {
+    let recent = state.servers.recent(&server.id);
+    let (target_gen, mut rx, spawn_worker, urgent_to_wake) = {
         let mut probing = state.servers.probing.lock().unwrap();
-        if let Some(rx) = probing.get(&server.id).cloned() {
-            ProbeSlot::Follower(rx)
+        let entry = probing
+            .entry(server.id.clone())
+            .or_insert_with(ProbeEntry::new);
+        if !entry.worker_running && entry.completed_gen == entry.requested_gen {
+            if let Some(health) = recent {
+                return health;
+            }
+        }
+        let was_coalescing = entry.worker_running && entry.coalesce_notice;
+        entry.coalesce_notice = false;
+        let (target_gen, spawn_worker) = if entry.worker_running {
+            (entry.requested_gen, false)
         } else {
-            let (tx, rx) = tokio::sync::watch::channel(false);
-            probing.insert(server.id.clone(), rx);
-            ProbeSlot::Leader(ProbeGuard {
-                probing: &state.servers.probing,
-                id: server.id.clone(),
-                done: tx,
-            })
-        }
+            entry.requested_gen += 1;
+            entry.active_gen = 0;
+            entry.worker_running = true;
+            (entry.requested_gen, true)
+        };
+        let urgent = was_coalescing.then(|| Arc::clone(&entry.urgent));
+        (target_gen, entry.rx.clone(), spawn_worker, urgent)
     };
-    let _guard = match slot {
-        ProbeSlot::Leader(guard) => guard,
-        ProbeSlot::Follower(mut rx) => {
-            let _ = rx.wait_for(|done| *done).await;
-            if lookup(state, &server.id).is_none_or(|(current, _)| current.disconnected) {
-                return Health {
-                    state: "disconnected",
-                    error: None,
-                };
-            }
-            return state
-                .servers
-                .idle_health(&server.id)
-                .or_else(|| {
-                    state
-                        .servers
-                        .health
-                        .lock()
-                        .unwrap()
-                        .get(&server.id)
-                        .cloned()
-                })
-                .unwrap_or(Health {
-                    state: "unknown",
-                    error: None,
-                });
-        }
-    };
-    let secret = lookup(state, &server.id).map(|(_, secret)| secret);
-    let had_secret = secret.is_some();
-    let (kind, error) = match secret {
-        None => ("unauthorized", Some("保存的凭据无法读取".to_string())),
-        Some(secret) => {
-            let result = state
-                .servers
-                .client
-                .get(format!("{}api/v1/sessions", server.url))
-                .bearer_auth(secret)
-                .header(header::ACCEPT_ENCODING, "gzip")
-                .timeout(Duration::from_secs(5))
-                .send()
-                .await;
-            if had_secret
-                && lookup(state, &server.id).is_none_or(|(current, _)| current.disconnected)
-            {
-                state.servers.waiting.lock().unwrap().remove(&server.id);
-                return Health {
-                    state: "disconnected",
-                    error: None,
-                };
-            }
-            match result {
-                Ok(response) if response.status() == StatusCode::UNAUTHORIZED => {
-                    ("unauthorized", None)
-                }
-                Ok(response) if response.status().is_success() => {
-                    if let Ok(sessions) = read_json(response).await {
-                        let count = count_waiting(&sessions);
-                        let prev = state
-                            .servers
-                            .waiting
-                            .lock()
-                            .unwrap()
-                            .insert(server.id.clone(), count);
-                        if prev != Some(count) {
-                            state.servers.bump();
-                        }
-                    }
-                    ("online", None)
-                }
-                Ok(response) => (
-                    "offline",
-                    Some(format!("服务器返回 {}", response.status().as_u16())),
-                ),
-                Err(error) => ("offline", Some(reason(&error))),
-            }
-        }
-    };
-    if let Some(health) = state.servers.idle_health(&server.id) {
-        state.servers.waiting.lock().unwrap().remove(&server.id);
-        return health;
+    if let Some(urgent) = urgent_to_wake {
+        urgent.notify_one();
     }
-    state.servers.note(server, kind, error.clone());
+    if spawn_worker {
+        tokio::spawn(run_probe_worker(Arc::clone(state), server.id.clone()));
+    }
+    if let Ok(snapshot) = rx
+        .wait_for(|snapshot| snapshot.completed_gen >= target_gen)
+        .await
+    {
+        return snapshot.health.clone();
+    }
+    if lookup(state, &server.id).is_none_or(|(current, _)| current.disconnected) {
+        return Health {
+            state: "disconnected",
+            error: None,
+        };
+    }
     state
         .servers
-        .probed
-        .lock()
-        .unwrap()
-        .insert(server.id.clone(), now());
-    Health { state: kind, error }
+        .idle_health(&server.id)
+        .or_else(|| {
+            state
+                .servers
+                .health
+                .lock()
+                .unwrap()
+                .get(&server.id)
+                .cloned()
+        })
+        .unwrap_or(Health {
+            state: "offline",
+            error: Some("探测已中断".into()),
+        })
 }
 
 fn describe(server: &Server, health: Option<&Health>) -> Value {
@@ -1577,7 +1836,7 @@ pub async fn connection(
     // 重新問一次狀態、重新聽（或停掉）通知串流。
     state.servers.health.lock().unwrap().remove(&id);
     state.servers.waiting.lock().unwrap().remove(&id);
-    state.servers.probed.lock().unwrap().remove(&id);
+    state.servers.invalidate_probe(&id);
     state.servers.info_probed.lock().unwrap().remove(&id);
     state.servers.changed.notify_one();
     state.servers.connection_changes.send_replace(());
@@ -1639,6 +1898,7 @@ pub async fn remove(
     state.servers.health.lock().unwrap().remove(&id);
     state.servers.waiting.lock().unwrap().remove(&id);
     state.servers.probed.lock().unwrap().remove(&id);
+    state.servers.probing.lock().unwrap().remove(&id);
     state.servers.info_probed.lock().unwrap().remove(&id);
     state.servers.usage.lock().unwrap().remove(&id);
     state.servers.changed.notify_one();
@@ -1751,11 +2011,7 @@ async fn listen(state: Arc<AppState>, id: String) {
                                 lookup(&state, &id).map_or(server.clone(), |(server, _)| server);
                             relay_notice(&state, &server, &notice);
                             // 那台的會話變了：馬上重問它有幾個在等你（設定的清單、App 圖示上的數字）。
-                            state.servers.probed.lock().unwrap().remove(&server.id);
-                            let (state, server) = (Arc::clone(&state), server.clone());
-                            tokio::spawn(async move {
-                                probe(&state, &server).await;
-                            });
+                            state.servers.schedule_notice_probe(&state, &server.id);
                         }
                     }
                 }
@@ -1792,7 +2048,7 @@ pub fn spawn(state: Arc<AppState>) {
             let expired = state.servers.expire_idle(at);
             for id in &expired {
                 state.servers.waiting.lock().unwrap().remove(id);
-                state.servers.probed.lock().unwrap().remove(id);
+                state.servers.invalidate_probe(id);
                 if let Some(server) = servers.iter().find(|server| server.id == *id) {
                     crate::log_info!(
                         "服务器「{}」连续5分钟未打开会话，已自动断开连接",
@@ -3009,5 +3265,429 @@ mod tests {
         );
 
         serve_task.abort();
+    }
+
+    #[tokio::test]
+    async fn probe_follower_gets_fresh_result_when_initial_caller_cancels() {
+        use axum::{routing::get, Router};
+        use std::sync::atomic::AtomicUsize;
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_route = Arc::clone(&hits);
+        let started = Arc::new(tokio::sync::Notify::new());
+        let started_route = Arc::clone(&started);
+        let remote = Router::new().route(
+            "/api/v1/sessions",
+            get(move || {
+                let hits_route = Arc::clone(&hits_route);
+                let started_route = Arc::clone(&started_route);
+                async move {
+                    hits_route.fetch_add(1, Ordering::SeqCst);
+                    started_route.notify_waiters();
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                    Json(json!([
+                        {"status": "running", "hiddenAt": null, "parent": null, "cli": {"state": "waiting"}},
+                        {"status": "running", "hiddenAt": null, "parent": null, "cli": {"state": "waiting"}}
+                    ]))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serve_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, remote).await;
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::for_test(dir.path());
+        let srv = Server {
+            id: "srv-cancel".into(),
+            name: "cancel-node".into(),
+            url: format!("http://{addr}/"),
+            host: None,
+            version: Some("0.6.0".into()),
+            backend_id: Some("bid-cancel".into()),
+            device: Some("dev".into()),
+            created_at: 1000,
+            disconnected: false,
+            icon: None,
+            os: Some("linux".into()),
+            arch: Some("x86_64".into()),
+            remote_name: None,
+            remote_icon: None,
+            kernel_pool: Some(true),
+            kernel_pool_reverse: Some(true),
+            relay_admin: None,
+        };
+        state
+            .store
+            .put_server(&srv.id, &serde_json::to_string(&srv).unwrap(), "tok")
+            .unwrap();
+        // 先放入過期的舊狀態（offline / waiting=0），驗證帶頭請求中斷時跟隨者不會拿到舊值或 unknown。
+        state.servers.health.lock().unwrap().insert(
+            srv.id.clone(),
+            Health {
+                state: "offline",
+                error: Some("旧错误".into()),
+            },
+        );
+        state
+            .servers
+            .waiting
+            .lock()
+            .unwrap()
+            .insert(srv.id.clone(), 0);
+        state
+            .servers
+            .probed
+            .lock()
+            .unwrap()
+            .insert(srv.id.clone(), 0);
+
+        let notified = started.notified();
+        let state_leader = Arc::clone(&state);
+        let leader = tokio::spawn(async move { list(&state_leader).await });
+        notified.await;
+
+        let state_follower = Arc::clone(&state);
+        let follower = tokio::spawn(async move { list(&state_follower).await });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        // 模擬第一個請求的用戶端中途斷線。
+        leader.abort();
+        let _ = leader.await;
+
+        let items = follower.await.unwrap().unwrap();
+        let entry = items.iter().find(|i| i["id"] == "srv-cancel").unwrap();
+        assert_eq!(
+            entry["state"], "online",
+            "帶頭探測中斷後，跟隨請求仍須取得實際探測結果而非舊狀態或 unknown"
+        );
+        assert_eq!(entry["waiting"], 2);
+
+        serve_task.abort();
+    }
+
+    #[tokio::test]
+    async fn listen_reprobes_after_inflight_probe_when_notice_arrives_and_coalesces_bursts() {
+        use axum::{body::Body, response::Response, routing::get, Router};
+        use std::sync::atomic::AtomicUsize;
+
+        let session_hits = Arc::new(AtomicUsize::new(0));
+        let remote_waiting = Arc::new(AtomicUsize::new(0));
+        let probe1_started = Arc::new(tokio::sync::Notify::new());
+        let allow_probe1_finish = Arc::new(tokio::sync::Notify::new());
+        let sse_connected = Arc::new(tokio::sync::Notify::new());
+        let (sse_tx, sse_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let sse_rx = Arc::new(tokio::sync::Mutex::new(Some(sse_rx)));
+
+        let hits_r = Arc::clone(&session_hits);
+        let waiting_r = Arc::clone(&remote_waiting);
+        let p1_started_r = Arc::clone(&probe1_started);
+        let p1_finish_r = Arc::clone(&allow_probe1_finish);
+        let sse_conn_r = Arc::clone(&sse_connected);
+        let sse_rx_r = Arc::clone(&sse_rx);
+
+        let remote = Router::new()
+            .route(
+                "/api/v1/info",
+                get(|| async {
+                    Json(json!({
+                        "version": "0.6.0",
+                        "backendId": "bid-notice",
+                        "kernelPool": true,
+                        "kernelPoolReverse": true
+                    }))
+                }),
+            )
+            .route(
+                "/api/v1/sessions",
+                get(move || {
+                    let hits_r = Arc::clone(&hits_r);
+                    let waiting_r = Arc::clone(&waiting_r);
+                    let p1_started_r = Arc::clone(&p1_started_r);
+                    let p1_finish_r = Arc::clone(&p1_finish_r);
+                    async move {
+                        let call_no = hits_r.fetch_add(1, Ordering::SeqCst) + 1;
+                        // 遠端在收到請求當下先讀取目前的會話狀態；第一筆請求傳回在途期間的舊值 0。
+                        let snapshot_waiting = waiting_r.load(Ordering::SeqCst);
+                        if call_no == 1 {
+                            let finish_waiter = p1_finish_r.notified();
+                            p1_started_r.notify_waiters();
+                            finish_waiter.await;
+                        }
+                        let entries: Vec<Value> = (0..snapshot_waiting)
+                            .map(|_| {
+                                json!({
+                                    "status": "running",
+                                    "hiddenAt": null,
+                                    "parent": null,
+                                    "cli": {"state": "waiting"}
+                                })
+                            })
+                            .collect();
+                        Json(Value::Array(entries))
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/push/stream",
+                get(move || {
+                    let sse_conn_r = Arc::clone(&sse_conn_r);
+                    let sse_rx_r = Arc::clone(&sse_rx_r);
+                    async move {
+                        let rx = sse_rx_r.lock().await.take().expect("single SSE listener");
+                        sse_conn_r.notify_waiters();
+                        let body = Body::from_stream(futures_util::stream::unfold(
+                            rx,
+                            |mut rx| async move {
+                                rx.recv()
+                                    .await
+                                    .map(|chunk| (Ok::<_, std::convert::Infallible>(chunk), rx))
+                            },
+                        ));
+                        Response::builder()
+                            .header(header::CONTENT_TYPE, "text/event-stream")
+                            .body(body)
+                            .unwrap()
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serve_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, remote).await;
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::for_test(dir.path());
+        let srv = Server {
+            id: "srv-notice".into(),
+            name: "notice-node".into(),
+            url: format!("http://{addr}/"),
+            host: None,
+            version: Some("0.6.0".into()),
+            backend_id: Some("bid-notice".into()),
+            device: Some("dev".into()),
+            created_at: 1000,
+            disconnected: false,
+            icon: None,
+            os: Some("linux".into()),
+            arch: Some("x86_64".into()),
+            remote_name: None,
+            remote_icon: None,
+            kernel_pool: Some(true),
+            kernel_pool_reverse: Some(true),
+            relay_admin: None,
+        };
+        state
+            .store
+            .put_server(&srv.id, &serde_json::to_string(&srv).unwrap(), "tok")
+            .unwrap();
+
+        let sse_ready = sse_connected.notified();
+        let listen_state = Arc::clone(&state);
+        let listen_id = srv.id.clone();
+        let listen_task = tokio::spawn(async move {
+            listen(listen_state, listen_id).await;
+        });
+        sse_ready.await;
+
+        // 啟動第一筆探測並停在途（此時遠端 waiting=0）。
+        let p1_ready = probe1_started.notified();
+        let list_state = Arc::clone(&state);
+        let inflight_list = tokio::spawn(async move { list(&list_state).await });
+        p1_ready.await;
+
+        // 探測在途期間，遠端變為 3 個待處理會話並推送通知。
+        remote_waiting.store(3, Ordering::SeqCst);
+        sse_tx
+            .send("data: {\"kind\":\"waiting\",\"sessionId\":\"s1\",\"title\":\"t\"}\n\n".into())
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(40)).await;
+
+        // 放行在途的舊探測。
+        allow_probe1_finish.notify_waiters();
+        let _ = inflight_list.await.unwrap().unwrap();
+
+        // 等待補探測收斂：待處理數必須更新為 3，不可停在在途探測的舊值 0。
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+        while state.servers.waiting_total() != 3 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert_eq!(
+            state.servers.waiting_total(),
+            3,
+            "探測在途期間收到通知後，完成後須補探測一次以更新 waiting 數"
+        );
+
+        // 連續 20 筆通知爆發：應合併為少量請求，不可每筆通知各發一次 HTTP 請求。
+        let hits_before_burst = session_hits.load(Ordering::SeqCst);
+        for n in 1..=20 {
+            remote_waiting.store(3 + n, Ordering::SeqCst);
+            sse_tx
+                .send(format!(
+                    "data: {{\"kind\":\"waiting\",\"sessionId\":\"s{n}\",\"title\":\"t\"}}\n\n"
+                ))
+                .unwrap();
+        }
+        let burst_deadline = tokio::time::Instant::now() + Duration::from_millis(600);
+        while state.servers.waiting_total() != 23 && tokio::time::Instant::now() < burst_deadline {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let burst_requests = session_hits.load(Ordering::SeqCst) - hits_before_burst;
+        assert_eq!(state.servers.waiting_total(), 23);
+        assert!(
+            burst_requests <= 4,
+            "連續 20 筆通知應合併為少量探測請求，實際發出 {burst_requests} 次"
+        );
+
+        listen_task.abort();
+        serve_task.abort();
+    }
+
+    #[tokio::test]
+    async fn probe_enforces_hard_timeout_when_headers_or_body_stall_and_never_returns_unknown_on_cancel(
+    ) {
+        use tokio::io::AsyncWriteExt as _;
+
+        // 1. 尚無任何歷史健康狀態（health 為空）時，帶頭請求斷線，跟隨者仍須取得真實探測結果而非 unknown。
+        let started = Arc::new(tokio::sync::Notify::new());
+        let started_r = Arc::clone(&started);
+        let remote = axum::Router::new().route(
+            "/api/v1/sessions",
+            axum::routing::get(move || {
+                let started_r = Arc::clone(&started_r);
+                async move {
+                    started_r.notify_waiters();
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    Json(json!([
+                        {"status": "running", "hiddenAt": null, "parent": null, "cli": {"state": "waiting"}}
+                    ]))
+                }
+            }),
+        );
+        let ok_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ok_addr = ok_listener.local_addr().unwrap();
+        let ok_serve = tokio::spawn(async move {
+            let _ = axum::serve(ok_listener, remote).await;
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::for_test(dir.path());
+        state.servers.probe_timeout_ms.store(150, Ordering::Relaxed);
+
+        let mk_server = |id: &str, url: String| Server {
+            id: id.into(),
+            name: id.into(),
+            url,
+            host: None,
+            version: Some("0.6.0".into()),
+            backend_id: Some(format!("bid-{id}")),
+            device: Some("dev".into()),
+            created_at: 1000,
+            disconnected: false,
+            icon: None,
+            os: Some("linux".into()),
+            arch: Some("x86_64".into()),
+            remote_name: None,
+            remote_icon: None,
+            kernel_pool: Some(true),
+            kernel_pool_reverse: Some(true),
+            relay_admin: None,
+        };
+
+        let cold_srv = mk_server("srv-cold-cancel", format!("http://{ok_addr}/"));
+        state
+            .store
+            .put_server(
+                &cold_srv.id,
+                &serde_json::to_string(&cold_srv).unwrap(),
+                "tok",
+            )
+            .unwrap();
+        let notified = started.notified();
+        let s1 = Arc::clone(&state);
+        let c1 = cold_srv.clone();
+        let leader = tokio::spawn(async move { probe(&s1, &c1).await });
+        notified.await;
+        let s2 = Arc::clone(&state);
+        let c2 = cold_srv.clone();
+        let follower = tokio::spawn(async move { probe(&s2, &c2).await });
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        leader.abort();
+        let _ = leader.await;
+        let follower_health = follower.await.unwrap();
+        assert_eq!(follower_health.state, "online");
+        assert_eq!(
+            state.servers.waiting.lock().unwrap().get(&cold_srv.id),
+            Some(&1)
+        );
+        ok_serve.abort();
+
+        // 2. 接受連線後完全不回應標頭：必須在時限內以 offline 超時返回，不會一直等待。
+        let silent_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let silent_addr = silent_listener.local_addr().unwrap();
+        let silent_task = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = silent_listener.accept().await {
+                held.push(socket);
+            }
+        });
+        let silent_srv = mk_server("srv-silent", format!("http://{silent_addr}/"));
+        state
+            .store
+            .put_server(
+                &silent_srv.id,
+                &serde_json::to_string(&silent_srv).unwrap(),
+                "tok",
+            )
+            .unwrap();
+        state.servers.forget();
+        let h_silent = tokio::time::timeout(Duration::from_secs(2), probe(&state, &silent_srv))
+            .await
+            .expect("標頭卡住的探測必須受時間上限保護");
+        assert_eq!(h_silent.state, "offline");
+        assert_eq!(h_silent.error.as_deref(), Some("连接超时"));
+        silent_task.abort();
+
+        // 3. 立即回傳 200 OK 標頭但回應內容持續滴水未結束：同樣受總時間上限保護，不得卡死或誤判 online。
+        let drip_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let drip_addr = drip_listener.local_addr().unwrap();
+        let drip_task = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = drip_listener.accept().await {
+                tokio::spawn(async move {
+                    let _ = socket
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n",
+                        )
+                        .await;
+                    loop {
+                        tokio::time::sleep(Duration::from_millis(30)).await;
+                        if socket.write_all(b"1\r\n \r\n").await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        let drip_srv = mk_server("srv-drip", format!("http://{drip_addr}/"));
+        state
+            .store
+            .put_server(
+                &drip_srv.id,
+                &serde_json::to_string(&drip_srv).unwrap(),
+                "tok",
+            )
+            .unwrap();
+        state.servers.forget();
+        let h_drip = tokio::time::timeout(Duration::from_secs(2), probe(&state, &drip_srv))
+            .await
+            .expect("回應內容持續未完成的探測必須受時間上限保護");
+        assert_eq!(h_drip.state, "offline");
+        assert_eq!(h_drip.error.as_deref(), Some("连接超时"));
+        drip_task.abort();
     }
 }

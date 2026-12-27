@@ -2546,7 +2546,7 @@ pub fn turn_activity(path: &Path) -> TurnActivity {
             return activity.clone();
         }
     }
-    let activity = (|| -> Option<TurnActivity> {
+    let Some(activity) = (|| -> Option<TurnActivity> {
         file.seek(SeekFrom::Start(len.saturating_sub(TAIL))).ok()?;
         let mut tail = Vec::new();
         Read::by_ref(&mut file)
@@ -2681,8 +2681,9 @@ pub fn turn_activity(path: &Path) -> TurnActivity {
             reconnecting,
             reconnecting_at,
         })
-    })()
-    .unwrap_or_default();
+    })() else {
+        return TurnActivity::default();
+    };
     let mut seen = seen.lock().unwrap();
     if seen.len() > 64 {
         seen.clear();
@@ -2760,13 +2761,18 @@ pub fn locate(codex_home: &Path, id: &str) -> Option<PathBuf> {
     Some(found)
 }
 
-/// rollout 第一行的 session_meta（payload）；第一行不是 session_meta 或超過 1 MiB 時為 `None`。
+const FIRST_LINE_LIMIT: u64 = 1024 * 1024;
+
+/// rollout 第一行的 session_meta（payload）；首行尚未寫完、不是 session_meta 或超過 1 MiB 時為 `None`。
 pub(crate) fn session_meta(path: &Path) -> Option<Value> {
     let file = File::open(path).ok()?;
     let mut line = Vec::new();
-    BufReader::new(file.take(1024 * 1024))
+    BufReader::new(file.take(FIRST_LINE_LIMIT + 1))
         .read_until(b'\n', &mut line)
         .ok()?;
+    if !line.ends_with(b"\n") {
+        return None;
+    }
     let value = serde_json::from_slice::<Value>(&line).ok()?;
     (value["type"].as_str() == Some("session_meta")).then(|| value["payload"].clone())
 }
@@ -3070,6 +3076,7 @@ fn positionals(args: &[String]) -> impl Iterator<Item = &str> {
 
 const OPEN_ROLLOUT_CACHE_LIMIT: usize = 512;
 const KNOWN_ROLLOUT_META_LIMIT: usize = 64;
+const UNREADABLE_HEAD_CACHE_LIMIT: usize = 256;
 
 #[derive(Clone)]
 struct CachedRollout {
@@ -3078,13 +3085,202 @@ struct CachedRollout {
     child_pid: u32,
     path: PathBuf,
     id: String,
-    /// 已確認過第一行是否為使用者自身執行緒（非子代理或審查），避免同程序並存多份 rollout 時重複開檔。
+    /// 已讀到完整首行並確認是否為使用者自身執行緒（非子代理或審查），避免同程序並存多份 rollout 時重複開檔。
     known_own: HashMap<PathBuf, bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FirstLineOutcome {
+    /// 已讀到完整首行（含 `\n`）：`true` 為主對話，`false` 為子代理或自動審查。
+    Complete { own: bool },
+    /// 首行尚未寫完、空檔或已損壞：本次不寫入確定快取，亦不據此切換對話。
+    Unreadable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UnreadableHead {
+    /// 首行尚未出現 `\n` 且未達 1 MiB：檔案長度與 inode 未變時不重讀位元組，長大後再重新判斷。
+    Incomplete {
+        observed_len: u64,
+        file_id: Option<(u64, u64)>,
+    },
+    /// 首行已確定損壞（已出現 `\n` 但非有效紀錄，或前 1 MiB 內無 `\n`）：
+    /// 後續往檔尾附加內容不會改變首行，僅在檔案被截短至 `< checked_len` 或換成新 inode 時才重讀。
+    Corrupt {
+        checked_len: u64,
+        file_id: Option<(u64, u64)>,
+    },
 }
 
 fn open_rollout_cache() -> &'static Mutex<HashMap<u32, CachedRollout>> {
     static CACHE: OnceLock<Mutex<HashMap<u32, CachedRollout>>> = OnceLock::new();
     CACHE.get_or_init(Default::default)
+}
+
+fn unreadable_rollout_heads() -> &'static Mutex<HashMap<PathBuf, UnreadableHead>> {
+    static HEADS: OnceLock<Mutex<HashMap<PathBuf, UnreadableHead>>> = OnceLock::new();
+    HEADS.get_or_init(Default::default)
+}
+
+fn rollout_file_id(meta: &fs::Metadata) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        None
+    }
+}
+
+fn remember_unreadable_head(path: &Path, head: UnreadableHead) {
+    let mut guard = unreadable_rollout_heads().lock().unwrap();
+    if guard.len() >= UNREADABLE_HEAD_CACHE_LIMIT && !guard.contains_key(path) {
+        guard.clear();
+    }
+    guard.insert(path.to_path_buf(), head);
+}
+
+#[cfg(test)]
+fn first_line_bytes_read_map() -> &'static Mutex<HashMap<PathBuf, u64>> {
+    static BYTES: OnceLock<Mutex<HashMap<PathBuf, u64>>> = OnceLock::new();
+    BYTES.get_or_init(Default::default)
+}
+
+#[cfg(test)]
+fn first_line_bytes_read(path: &Path) -> u64 {
+    first_line_bytes_read_map()
+        .lock()
+        .unwrap()
+        .get(path)
+        .copied()
+        .unwrap_or(0)
+}
+
+fn inspect_first_line(path: &Path) -> FirstLineOutcome {
+    let Ok(meta) = fs::metadata(path) else {
+        return FirstLineOutcome::Unreadable;
+    };
+    let len = meta.len();
+    let file_id = rollout_file_id(&meta);
+    if let Some(prev) = unreadable_rollout_heads()
+        .lock()
+        .unwrap()
+        .get(path)
+        .copied()
+    {
+        match prev {
+            UnreadableHead::Incomplete {
+                observed_len,
+                file_id: prev_id,
+            } if len == observed_len && file_id == prev_id => {
+                return FirstLineOutcome::Unreadable;
+            }
+            UnreadableHead::Corrupt {
+                checked_len,
+                file_id: prev_id,
+            } if len >= checked_len && file_id == prev_id => {
+                return FirstLineOutcome::Unreadable;
+            }
+            _ => {}
+        }
+    }
+    if len == 0 {
+        remember_unreadable_head(
+            path,
+            UnreadableHead::Incomplete {
+                observed_len: 0,
+                file_id,
+            },
+        );
+        return FirstLineOutcome::Unreadable;
+    }
+    let Ok(file) = File::open(path) else {
+        return FirstLineOutcome::Unreadable;
+    };
+    let mut line = Vec::new();
+    if BufReader::with_capacity(8 * 1024, file.take(FIRST_LINE_LIMIT + 1))
+        .read_until(b'\n', &mut line)
+        .is_err()
+    {
+        return FirstLineOutcome::Unreadable;
+    }
+    #[cfg(test)]
+    {
+        *first_line_bytes_read_map()
+            .lock()
+            .unwrap()
+            .entry(path.to_path_buf())
+            .or_insert(0) += line.len() as u64;
+    }
+    if !line.ends_with(b"\n") {
+        let head = if (line.len() as u64) > FIRST_LINE_LIMIT {
+            UnreadableHead::Corrupt {
+                checked_len: FIRST_LINE_LIMIT,
+                file_id,
+            }
+        } else {
+            UnreadableHead::Incomplete {
+                observed_len: line.len() as u64,
+                file_id,
+            }
+        };
+        remember_unreadable_head(path, head);
+        return FirstLineOutcome::Unreadable;
+    }
+    let Ok(value) = serde_json::from_slice::<Value>(&line) else {
+        remember_unreadable_head(
+            path,
+            UnreadableHead::Corrupt {
+                checked_len: line.len() as u64,
+                file_id,
+            },
+        );
+        return FirstLineOutcome::Unreadable;
+    };
+    let own = match value["type"].as_str() {
+        Some("session_meta") => !side_thread(&value["payload"]),
+        // 相容無 session_meta 檔首但首行已是完整有效紀錄的合成測試檔案。
+        Some(_) => true,
+        None => {
+            remember_unreadable_head(
+                path,
+                UnreadableHead::Corrupt {
+                    checked_len: line.len() as u64,
+                    file_id,
+                },
+            );
+            return FirstLineOutcome::Unreadable;
+        }
+    };
+    unreadable_rollout_heads().lock().unwrap().remove(path);
+    FirstLineOutcome::Complete { own }
+}
+
+fn resolve_known_own(path: &Path, known_own: &mut HashMap<PathBuf, bool>) -> (Option<bool>, bool) {
+    if let Some(&own) = known_own.get(path) {
+        return (Some(own), false);
+    }
+    match inspect_first_line(path) {
+        FirstLineOutcome::Complete { own } => {
+            if known_own.len() >= KNOWN_ROLLOUT_META_LIMIT {
+                known_own.clear();
+            }
+            known_own.insert(path.to_path_buf(), own);
+            (Some(own), true)
+        }
+        FirstLineOutcome::Unreadable => (None, false),
+    }
+}
+
+fn store_open_rollout_cache(pid: u32, cached: CachedRollout) {
+    let mut guard = open_rollout_cache().lock().unwrap();
+    if guard.len() >= OPEN_ROLLOUT_CACHE_LIMIT && !guard.contains_key(&pid) {
+        guard.clear();
+    }
+    guard.insert(pid, cached);
 }
 
 #[cfg(test)]
@@ -3158,47 +3354,34 @@ pub fn open_rollout(pid: u32, codex_home: &Path) -> Option<(String, PathBuf)> {
                     return Some((cached.id, cached.path));
                 }
                 let mut learned = false;
-                for (_, path) in &candidates {
-                    if !cached.known_own.contains_key(path) {
-                        let own = session_meta(path).is_none_or(|meta| !side_thread(&meta));
-                        if cached.known_own.len() >= KNOWN_ROLLOUT_META_LIMIT {
-                            cached.known_own.clear();
-                        }
-                        cached.known_own.insert(path.clone(), own);
+                let mut own_candidates: Vec<(String, PathBuf)> = Vec::new();
+                for (id, path) in candidates {
+                    let (own, newly_learned) = resolve_known_own(&path, &mut cached.known_own);
+                    if newly_learned {
                         learned = true;
                     }
-                }
-                let own_count = candidates
-                    .iter()
-                    .filter(|(_, path)| cached.known_own.get(path).copied().unwrap_or(true))
-                    .count();
-                if own_count == 1 {
-                    if let Some((id, path)) = candidates
-                        .iter()
-                        .find(|(_, path)| cached.known_own.get(path).copied().unwrap_or(true))
-                    {
-                        let changed = *path != cached.path || *id != cached.id;
-                        if changed || learned {
-                            cached.id = id.clone();
-                            cached.path = path.clone();
-                            let mut guard = open_rollout_cache().lock().unwrap();
-                            if guard.len() >= OPEN_ROLLOUT_CACHE_LIMIT && !guard.contains_key(&pid)
-                            {
-                                guard.clear();
-                            }
-                            guard.insert(pid, cached);
-                        }
-                        return Some((id.clone(), path.clone()));
+                    if own == Some(true) {
+                        own_candidates.push((id, path));
                     }
                 }
+                if own_candidates.len() == 1 {
+                    let (id, path) = own_candidates.pop().unwrap();
+                    let changed = path != cached.path || id != cached.id;
+                    if changed || learned {
+                        cached.id = id.clone();
+                        cached.path = path.clone();
+                        store_open_rollout_cache(pid, cached);
+                    }
+                    return Some((id, path));
+                }
+                let prev_path = cached.path.clone();
                 if let Some((best_id, best_path)) =
-                    candidates.into_iter().max_by_key(|(_, path)| {
-                        let own = cached.known_own.get(path).copied().unwrap_or(true);
+                    own_candidates.into_iter().max_by_key(|(_, path)| {
                         (
-                            own,
                             fs::metadata(path)
                                 .and_then(|metadata| metadata.modified())
                                 .ok(),
+                            *path == prev_path,
                         )
                     })
                 {
@@ -3206,14 +3389,15 @@ pub fn open_rollout(pid: u32, codex_home: &Path) -> Option<(String, PathBuf)> {
                     if changed || learned {
                         cached.id = best_id.clone();
                         cached.path = best_path.clone();
-                        let mut guard = open_rollout_cache().lock().unwrap();
-                        if guard.len() >= OPEN_ROLLOUT_CACHE_LIMIT && !guard.contains_key(&pid) {
-                            guard.clear();
-                        }
-                        guard.insert(pid, cached);
+                        store_open_rollout_cache(pid, cached);
                     }
                     return Some((best_id, best_path));
                 }
+                // 目前開啟的檔案皆為子代理或首行尚未可讀：保留既有快取資訊，本次保守不切換，待下一輪重判。
+                if learned {
+                    store_open_rollout_cache(pid, cached);
+                }
+                return None;
             }
         }
     }
@@ -3241,31 +3425,25 @@ pub fn open_rollout(pid: u32, codex_home: &Path) -> Option<(String, PathBuf)> {
         }
     }
     let mut known_own = HashMap::new();
-    for (_, _, path) in &found {
-        let own = session_meta(path).is_none_or(|meta| !side_thread(&meta));
-        if known_own.len() < KNOWN_ROLLOUT_META_LIMIT {
-            known_own.insert(path.clone(), own);
+    let mut own_found: Vec<(u32, String, PathBuf)> = Vec::new();
+    for (process, id, path) in found {
+        let (own, _) = resolve_known_own(&path, &mut known_own);
+        if own == Some(true) {
+            own_found.push((process, id, path));
         }
     }
-    let winner = found.into_iter().max_by_key(|(_, _, path)| {
-        let own = known_own
-            .get(path)
-            .copied()
-            .unwrap_or_else(|| session_meta(path).is_none_or(|meta| !side_thread(&meta)));
-        (
-            own,
+    let winner = if own_found.len() == 1 {
+        own_found.pop()
+    } else {
+        own_found.into_iter().max_by_key(|(_, _, path)| {
             fs::metadata(path)
                 .and_then(|metadata| metadata.modified())
-                .ok(),
-        )
-    });
-    let mut guard = open_rollout_cache().lock().unwrap();
+                .ok()
+        })
+    };
     match winner {
         Some((child_pid, id, path)) => {
-            if guard.len() >= OPEN_ROLLOUT_CACHE_LIMIT && !guard.contains_key(&pid) {
-                guard.clear();
-            }
-            guard.insert(
+            store_open_rollout_cache(
                 pid,
                 CachedRollout {
                     raw_home: codex_home.to_path_buf(),
@@ -3279,7 +3457,7 @@ pub fn open_rollout(pid: u32, codex_home: &Path) -> Option<(String, PathBuf)> {
             Some((id, path))
         }
         None => {
-            guard.remove(&pid);
+            open_rollout_cache().lock().unwrap().remove(&pid);
             None
         }
     }
@@ -5304,6 +5482,371 @@ mod tests {
         }
         assert_eq!(open_rollout(root_pid, home.path()), None);
         assert!(!open_rollout_cache().lock().unwrap().contains_key(&root_pid));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn open_rollout_waits_for_complete_first_line_before_caching_or_switching() {
+        use std::io::Write as _;
+        use std::time::{Duration, Instant, UNIX_EPOCH};
+
+        struct ChildGuard(std::process::Child);
+        impl Drop for ChildGuard {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        const COLD_OWN: &str = "0199e3a5-0000-7111-8222-333344445555";
+        const COLD_SIDE: &str = "0199e3a6-0000-7111-8222-666677778888";
+
+        let home = tempfile::tempdir().unwrap();
+        let day = home.path().join("sessions/2026/10/15");
+        fs::create_dir_all(&day).unwrap();
+        let own = day.join(format!("rollout-2026-10-15T07-15-26-{ID}.jsonl"));
+        let side = day.join(format!("rollout-2026-10-15T07-21-00-{OTHER}.jsonl"));
+        let side_flag = home.path().join("open-side.flag");
+        let side_ready = home.path().join("side-opened.flag");
+
+        fs::write(
+            &own,
+            format!(
+                "{}\n",
+                line(
+                    "session_meta",
+                    json!({"id": ID, "cwd": "/work/app", "source": "cli"})
+                )
+            ),
+        )
+        .unwrap();
+        File::options()
+            .write(true)
+            .open(&own)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_100))
+            .unwrap();
+
+        // 子代理紀錄剛建立時首行只寫到一半（尚無換行），且修改時間晚於主對話。
+        let full_side_line = format!(
+            "{}\n",
+            line(
+                "session_meta",
+                json!({
+                    "id": OTHER,
+                    "cwd": "/work/app",
+                    "source": {"subagent": {"other": "x"}},
+                    "thread_source": "subagent"
+                })
+            )
+        );
+        let split_at = full_side_line.len() / 2;
+        fs::write(&side, &full_side_line.as_bytes()[..split_at]).unwrap();
+        File::options()
+            .write(true)
+            .open(&side)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_300))
+            .unwrap();
+
+        // 1. 快取路徑：先綁定主對話，之後同程序開啟首行尚未寫完的子代理紀錄。
+        let child = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(
+                "exec 3>>\"$1\"; while [ ! -f \"$3\" ]; do sleep 0.01; done; exec 4>>\"$2\"; : > \"$4\"; sleep 30",
+            )
+            .arg("sh")
+            .arg(&own)
+            .arg(&side)
+            .arg(&side_flag)
+            .arg(&side_ready)
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let _guard = ChildGuard(child);
+
+        let own_real = fs::canonicalize(&own).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if open_rollout(pid, home.path()) == Some((ID.to_string(), own_real.clone())) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "等待主對話綁定逾時");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        fs::write(&side_flag, "1").unwrap();
+        while !side_ready.exists() {
+            assert!(Instant::now() < deadline, "等待子代理開啟描述元逾時");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        File::options()
+            .write(true)
+            .open(&side)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_300))
+            .unwrap();
+
+        // 首行未完成時不得切換到子代理紀錄，亦不得寫入確定快取。
+        assert_eq!(
+            open_rollout(pid, home.path()),
+            Some((ID.to_string(), own_real.clone())),
+            "子代理首行尚未寫完時不得誤切離開目前的主對話"
+        );
+
+        // 補完子代理首行後，下一次查詢應辨識出子代理並維持在主對話。
+        {
+            let mut f = File::options().append(true).open(&side).unwrap();
+            f.write_all(&full_side_line.as_bytes()[split_at..]).unwrap();
+            f.flush().unwrap();
+            f.set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_400))
+                .unwrap();
+        }
+        assert_eq!(
+            open_rollout(pid, home.path()),
+            Some((ID.to_string(), own_real)),
+            "子代理首行寫完後仍須維持在主對話，不得因先前未讀完而誤當成主對話快取"
+        );
+
+        // 2. 冷啟動路徑：首次掃描時主對話與半行子代理同時開著，也不得選中子代理。
+        let cold_own = day.join(format!("rollout-2026-10-15T08-00-00-{COLD_OWN}.jsonl"));
+        let cold_side = day.join(format!("rollout-2026-10-15T08-01-00-{COLD_SIDE}.jsonl"));
+        fs::write(
+            &cold_own,
+            format!(
+                "{}\n",
+                line(
+                    "session_meta",
+                    json!({"id": COLD_OWN, "cwd": "/work/app", "source": "cli"})
+                )
+            ),
+        )
+        .unwrap();
+        File::options()
+            .write(true)
+            .open(&cold_own)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1_700_001_100))
+            .unwrap();
+        let cold_side_full = format!(
+            "{}\n",
+            line(
+                "session_meta",
+                json!({
+                    "id": COLD_SIDE,
+                    "cwd": "/work/app",
+                    "source": {"subagent": "review"},
+                    "thread_source": "guardian_review"
+                })
+            )
+        );
+        fs::write(&cold_side, &cold_side_full.as_bytes()[..40]).unwrap();
+        File::options()
+            .write(true)
+            .open(&cold_side)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1_700_001_300))
+            .unwrap();
+        let cold_ready = home.path().join("cold-ready.flag");
+        let cold_child = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("exec 3>>\"$1\" 4>>\"$2\"; : > \"$3\"; sleep 30")
+            .arg("sh")
+            .arg(&cold_own)
+            .arg(&cold_side)
+            .arg(&cold_ready)
+            .spawn()
+            .unwrap();
+        let cold_pid = cold_child.id();
+        let _cold_guard = ChildGuard(cold_child);
+        while !cold_ready.exists() {
+            assert!(Instant::now() < deadline, "等待冷啟動程序開啟描述元逾時");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        File::options()
+            .write(true)
+            .open(&cold_side)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1_700_001_300))
+            .unwrap();
+
+        let cold_own_real = fs::canonicalize(&cold_own).unwrap();
+        assert_eq!(
+            open_rollout(cold_pid, home.path()),
+            Some((COLD_OWN.to_string(), cold_own_real.clone())),
+            "首次探索程序樹時遇到首行未完成的較新檔案，應保守留在已確認的主對話"
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn open_rollout_caps_rereads_on_empty_or_corrupt_files_and_resumes_rotation_once_complete() {
+        use std::io::Write as _;
+        use std::time::{Duration, Instant, UNIX_EPOCH};
+
+        struct ChildGuard(std::process::Child);
+        impl Drop for ChildGuard {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        const EMPTY_ID: &str = "0199e3a7-0000-7111-8222-111111111111";
+        const STALLED_ID: &str = "0199e3a8-0000-7111-8222-222222222222";
+        const CORRUPT_ID: &str = "0199e3a9-0000-7111-8222-333333333333";
+        const OVERSIZE_ID: &str = "0199e3aa-0000-7111-8222-444444444444";
+        const ROTATED_ID: &str = "0199e3ab-0000-7111-8222-555555555555";
+
+        let home = tempfile::tempdir().unwrap();
+        let day = home.path().join("sessions/2026/10/15");
+        fs::create_dir_all(&day).unwrap();
+        let own = day.join(format!("rollout-2026-10-15T07-15-26-{ID}.jsonl"));
+        let empty = day.join(format!("rollout-2026-10-15T07-16-00-{EMPTY_ID}.jsonl"));
+        let stalled = day.join(format!("rollout-2026-10-15T07-17-00-{STALLED_ID}.jsonl"));
+        let corrupt = day.join(format!("rollout-2026-10-15T07-18-00-{CORRUPT_ID}.jsonl"));
+        let oversize = day.join(format!("rollout-2026-10-15T07-19-00-{OVERSIZE_ID}.jsonl"));
+        let rotated = day.join(format!("rollout-2026-10-15T07-25-00-{ROTATED_ID}.jsonl"));
+        let rotate_flag = home.path().join("rotate.flag");
+        let rotated_ready = home.path().join("rotated-ready.flag");
+        let ready = home.path().join("ready.flag");
+
+        fs::write(
+            &own,
+            format!(
+                "{}\n",
+                line(
+                    "session_meta",
+                    json!({"id": ID, "cwd": "/work/app", "source": "cli"})
+                )
+            ),
+        )
+        .unwrap();
+        fs::write(&empty, b"").unwrap();
+        fs::write(&stalled, vec![b' '; 512 * 1024]).unwrap();
+        fs::write(&corrupt, b"{not-valid-json\n").unwrap();
+        fs::write(&oversize, vec![b'x'; 1200 * 1024]).unwrap();
+
+        let rotated_full = format!(
+            "{}\n",
+            line(
+                "session_meta",
+                json!({"id": ROTATED_ID, "cwd": "/work/app", "source": "cli"})
+            )
+        );
+        fs::write(&rotated, &rotated_full.as_bytes()[..32]).unwrap();
+
+        for (p, secs) in [
+            (&own, 1_700_000_100),
+            (&empty, 1_700_000_200),
+            (&stalled, 1_700_000_300),
+            (&corrupt, 1_700_000_400),
+            (&oversize, 1_700_000_500),
+            (&rotated, 1_700_000_600),
+        ] {
+            File::options()
+                .write(true)
+                .open(p)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_secs(secs))
+                .unwrap();
+        }
+
+        let child = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(
+                "exec 3>>\"$1\" 4>>\"$2\" 5>>\"$3\" 6>>\"$4\" 7>>\"$5\"; : > \"$8\"; \
+                 while [ ! -f \"$6\" ]; do sleep 0.01; done; \
+                 exec 3>&- 8>>\"$7\"; : > \"$9\"; sleep 30",
+            )
+            .arg("sh")
+            .arg(&own)
+            .arg(&empty)
+            .arg(&stalled)
+            .arg(&corrupt)
+            .arg(&oversize)
+            .arg(&rotate_flag)
+            .arg(&rotated)
+            .arg(&ready)
+            .arg(&rotated_ready)
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let _guard = ChildGuard(child);
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ready.exists() {
+            assert!(Instant::now() < deadline, "等待測試子程序就緒逾時");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let own_real = fs::canonicalize(&own).unwrap();
+        let empty_real = fs::canonicalize(&empty).unwrap();
+        let stalled_real = fs::canonicalize(&stalled).unwrap();
+        let corrupt_real = fs::canonicalize(&corrupt).unwrap();
+        let oversize_real = fs::canonicalize(&oversize).unwrap();
+        let rotated_real = fs::canonicalize(&rotated).unwrap();
+
+        // 首次查詢：忽略空檔、半行停滯檔、損壞首行與 >1 MiB 無換行檔，維持在主對話。
+        assert_eq!(
+            open_rollout(pid, home.path()),
+            Some((ID.to_string(), own_real.clone()))
+        );
+        let stalled_read_once = first_line_bytes_read(&stalled_real);
+        let corrupt_read_once = first_line_bytes_read(&corrupt_real);
+        let oversize_read_once = first_line_bytes_read(&oversize_real);
+        assert_eq!(first_line_bytes_read(&empty_real), 0, "空檔不應讀取內容");
+
+        // 損壞首行的檔案即使後續不斷往檔尾附加大量內容，首行已確定損壞，不得每次重讀。
+        {
+            let mut f = File::options().append(true).open(&corrupt).unwrap();
+            f.write_all(&vec![b'a'; 512 * 1024]).unwrap();
+            f.write_all(b"\n").unwrap();
+            f.flush().unwrap();
+        }
+        for _ in 0..10 {
+            assert_eq!(
+                open_rollout(pid, home.path()),
+                Some((ID.to_string(), own_real.clone()))
+            );
+        }
+        assert_eq!(first_line_bytes_read(&empty_real), 0);
+        assert_eq!(
+            first_line_bytes_read(&stalled_real),
+            stalled_read_once,
+            "長度未變的未完成首行不得重複讀取大量內容"
+        );
+        assert_eq!(
+            first_line_bytes_read(&corrupt_real),
+            corrupt_read_once,
+            "首行已損壞的檔案後續附加內容時不得重複讀取首行"
+        );
+        assert_eq!(
+            first_line_bytes_read(&oversize_real),
+            oversize_read_once,
+            "首行超過 1 MiB 無換行的損壞檔案不得每次重讀 1 MiB"
+        );
+
+        // 模擬 /new 關閉舊主對話、開啟首行尚未寫完的新主對話：完成前保守回傳 None，寫完後立即切換至新主對話。
+        fs::write(&rotate_flag, "1").unwrap();
+        while !rotated_ready.exists() {
+            assert!(Instant::now() < deadline, "等待切換描述元逾時");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            open_rollout(pid, home.path()),
+            None,
+            "唯一新主對話首行尚未寫完時應保守不綁定，待下一輪重判"
+        );
+        {
+            let mut f = File::options().append(true).open(&rotated).unwrap();
+            f.write_all(&rotated_full.as_bytes()[32..]).unwrap();
+            f.flush().unwrap();
+        }
+        assert_eq!(
+            open_rollout(pid, home.path()),
+            Some((ROTATED_ID.to_string(), rotated_real))
+        );
     }
 
     #[test]
