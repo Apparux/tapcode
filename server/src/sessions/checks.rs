@@ -1297,6 +1297,7 @@ impl Manager {
     pub fn parser_reset(&self, id: &str) -> Result<usize> {
         let harness = self.parser_harness(id)?;
         harness.forget();
+        crate::transcript::clear_shared_cache();
         let paths: Vec<PathBuf> = harness
             .files()
             .into_iter()
@@ -1320,6 +1321,7 @@ impl Manager {
     /// 模型價格換了（同步、恢復成內置的）：已解析的事件帶著照舊價算的費用，清除各外掛自身的快取、
     /// 清除次數加一（頁面隨之重新讀取事件）。回退掃描的存檔不含費用，保留。用量快取由 http.rs 清除。
     pub fn prices_changed(&self) -> Result<()> {
+        crate::transcript::clear_shared_cache();
         for harness in self.native.harnesses.all() {
             harness.forget();
             self.bump_epoch(harness.id())?;

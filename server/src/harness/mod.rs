@@ -358,7 +358,9 @@ pub trait Harness: Send + Sync {
     }
 
     /// 清除外掛自身保存的解析結果（圖片所在行、子代理統計等），之後依紀錄重新讀取（「清除解析缓存」）。
-    fn forget(&self) {}
+    fn forget(&self) {
+        crate::transcript::clear_shared_cache();
+    }
 
     // ───── 紀錄在哪 ─────
 

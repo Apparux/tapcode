@@ -62,6 +62,68 @@ struct Round {
     paused: bool,
 }
 
+/// 保守位元組預篩：略過不可能影響 `Parser::observe` 或 `Parser::dispatch` 的純內部紀錄行
+///（例如大型 `api-request-blob`、`file-history-snapshot` 等），避免無謂配置 `serde_json::Value` DOM。
+fn may_handle_claude_line(raw: &[u8]) -> bool {
+    let trimmed = raw.trim_ascii_start();
+    if let Some(rest) = trimmed.strip_prefix(br#"{"type":""#) {
+        if let Some(end) = memchr::memchr(b'"', rest) {
+            let kind = &rest[..end];
+            if !kind.contains(&b'\\') {
+                if matches!(
+                    kind,
+                    b"user"
+                        | b"assistant"
+                        | b"system"
+                        | b"api-request"
+                        | b"attachment"
+                        | b"ai-title"
+                        | b"summary"
+                        | b"cost-state"
+                        | b"permission-mode"
+                ) {
+                    return true;
+                }
+                if matches!(
+                    kind,
+                    b"api-request-blob"
+                        | b"api-request-route"
+                        | b"api-request-shape"
+                        | b"atis-latch"
+                        | b"isolation-latch"
+                        | b"mode"
+                        | b"last-prompt"
+                        | b"queue-operation"
+                        | b"file-history-delta"
+                        | b"file-history-snapshot"
+                        | b"relocated"
+                        | b"worktree-state"
+                        | b"tools-used"
+                        | b"call-started"
+                ) {
+                    return memchr::memmem::find(raw, br#""permissionMode""#).is_some()
+                        || memchr::memmem::find(raw, br#""effort""#).is_some();
+                }
+            }
+        }
+    }
+    [
+        br#""user""#.as_slice(),
+        br#""assistant""#.as_slice(),
+        br#""system""#.as_slice(),
+        br#""api-request""#.as_slice(),
+        br#""attachment""#.as_slice(),
+        br#""ai-title""#.as_slice(),
+        br#""summary""#.as_slice(),
+        br#""cost-state""#.as_slice(),
+        br#""permission-mode""#.as_slice(),
+        br#""permissionMode""#.as_slice(),
+        br#""effort""#.as_slice(),
+    ]
+    .iter()
+    .any(|needle| memchr::memmem::find(raw, needle).is_some())
+}
+
 impl Parser {
     /// `cwd` 是行內沒有工作目錄時，用來縮短檔案路徑的預設目錄。
     pub fn new(cwd: Option<String>) -> Self {
@@ -91,7 +153,7 @@ impl Parser {
     }
 
     pub fn line(&mut self, raw: &[u8], out: &mut Vec<Event>) {
-        if raw.len() > LINE_LIMIT {
+        if raw.len() > LINE_LIMIT || !may_handle_claude_line(raw) {
             return;
         }
         if let Ok(value) = serde_json::from_slice::<Value>(raw) {
@@ -5818,5 +5880,42 @@ mod tests {
             found[0].output.as_deref(),
             Some(Path::new("/tmp/bg_keep.out"))
         );
+    }
+
+    #[test]
+    fn line_byte_prefilter_skips_internal_blobs_and_matches_full_value_parsing() {
+        let skipped = [
+            r#"{"type":"api-request-blob","sessionId":"s1","hash":"h1","message":{"role":"user","content":"summary of system"}}"#,
+            r#"{"type":"file-history-snapshot","messageId":"m1","snapshot":{"trackedFileBackups":{"/work/app/lib.rs":"assistant text"}}}"#,
+            r#"{"type":"queue-operation","operation":"enqueue","content":"user prompt"}"#,
+            r#"{"type":"call-started","name":"Edit","input":{"file_path":"/work/app/a.rs"}}"#,
+            r#"{"type":"unknown-internal-record","seq":1}"#,
+        ];
+        for raw in skipped {
+            assert!(!may_handle_claude_line(raw.as_bytes()), "{raw}");
+        }
+        // 含 permissionMode 或 effort 的紀錄行必須保留解析以同步狀態。
+        assert!(may_handle_claude_line(
+            br#"{"type":"unknown-internal-record","permissionMode":"plan"}"#
+        ));
+        assert!(may_handle_claude_line(
+            br#"{"type":"unknown-internal-record","effort":"max"}"#
+        ));
+
+        let mut via_line = Parser::new(Some("/workspace/demo".into()));
+        let mut out_line = Vec::new();
+        let mut via_value = Parser::new(Some("/workspace/demo".into()));
+        let mut out_value = Vec::new();
+
+        for raw in include_str!("testdata/2.1.354.jsonl")
+            .lines()
+            .chain(skipped.into_iter())
+        {
+            via_line.line(raw.as_bytes(), &mut out_line);
+            if let Ok(val) = serde_json::from_slice::<Value>(raw.as_bytes()) {
+                via_value.value(&val, &mut out_value);
+            }
+        }
+        assert_eq!(out_line, out_value);
     }
 }

@@ -283,8 +283,85 @@ impl Parser {
         if raw.len() > LINE_LIMIT {
             return;
         }
+        if self.try_skip_unhandled_line(raw) {
+            return;
+        }
         if let Ok(value) = serde_json::from_slice::<Value>(raw) {
             self.value(&value, out);
+        }
+    }
+
+    /// 保守略過 `Parser::value` 不讀取 `payload` 的紀錄行（如大型 `world_state`、`token_usage_record`），
+    /// 不配置完整 `serde_json::Value` DOM，同時保留 `ordinal < self.start` 檢查與 `self.last_at` 時間更新。
+    fn try_skip_unhandled_line(&mut self, raw: &[u8]) -> bool {
+        #[derive(serde::Deserialize)]
+        struct SkippedCodexLine<'a> {
+            #[serde(borrow, rename = "type")]
+            kind: Option<std::borrow::Cow<'a, str>>,
+            #[serde(borrow)]
+            timestamp: Option<std::borrow::Cow<'a, str>>,
+            ordinal: Option<serde_json::Number>,
+        }
+
+        let head = &raw[..raw.len().min(160)];
+        let known_skipped_head = [
+            br#""type":"world_state""#.as_slice(),
+            br#""type":"token_usage_record""#.as_slice(),
+            br#""type":"inter_agent_communication_metadata""#.as_slice(),
+        ]
+        .iter()
+        .any(|needle| memchr::memmem::find(head, needle).is_some());
+
+        if !known_skipped_head {
+            let has_handled_type = [
+                br#""session_meta""#.as_slice(),
+                br#""turn_context""#.as_slice(),
+                br#""response_item""#.as_slice(),
+                br#""event_msg""#.as_slice(),
+                br#""compacted""#.as_slice(),
+            ]
+            .iter()
+            .any(|needle| memchr::memmem::find(raw, needle).is_some());
+            if has_handled_type {
+                return false;
+            }
+            if memchr::memmem::find(raw, br#""timestamp""#).is_none() {
+                return true;
+            }
+        }
+
+        match serde_json::from_slice::<SkippedCodexLine>(raw) {
+            Ok(meta) => {
+                if matches!(
+                    meta.kind.as_deref(),
+                    Some(
+                        "session_meta"
+                            | "turn_context"
+                            | "response_item"
+                            | "event_msg"
+                            | "compacted"
+                    )
+                ) {
+                    return false;
+                }
+                if self.start > 0
+                    && meta
+                        .ordinal
+                        .as_ref()
+                        .and_then(serde_json::Number::as_u64)
+                        .is_some_and(|ordinal| ordinal < self.start)
+                {
+                    return true;
+                }
+                self.images = 0;
+                let at = meta.timestamp.as_deref().and_then(parse_timestamp);
+                self.last_at = at.or(self.last_at);
+                if self.status != self.sent {
+                    return false;
+                }
+                true
+            }
+            Err(err) => !err.is_data(),
         }
     }
 
@@ -6621,5 +6698,76 @@ mod recorded_subagent_tests {
             .as_str()
             .is_some_and(|detail| detail.contains("probe-second-task")));
         assert!(cards.iter().any(|card| card["id"] == "call_spawn_agent_1"));
+    }
+
+    #[test]
+    fn line_prefilter_skips_unhandled_dom_and_preserves_exact_thinking_ms() {
+        // world_state 與 token_usage_record 內含 "event_msg"／"response_item" 字樣時仍走零 DOM 快速路徑，
+        // 且精確保留 timestamp 對下一筆思考耗時（ms）與子代理 ordinal 門檻的影響。
+        let synthetic = [
+            serde_json::json!({
+                "timestamp": "2026-10-30T04:35:00.000Z",
+                "ordinal": 1,
+                "type": "session_meta",
+                "payload": { "cwd": "/work/app", "cli_version": "0.170.0" }
+            })
+            .to_string(),
+            serde_json::json!({
+                "timestamp": "2026-10-30T04:35:01.000Z",
+                "ordinal": 2,
+                "type": "event_msg",
+                "payload": { "type": "user_message", "message": "检查配置" }
+            })
+            .to_string(),
+            serde_json::json!({
+                "timestamp": "2026-10-30T04:35:02.250Z",
+                "ordinal": 3,
+                "type": "world_state",
+                "payload": {
+                    "full": true,
+                    "notes": "mentions \"event_msg\" and \"response_item\" inside large state"
+                }
+            })
+            .to_string(),
+            serde_json::json!({
+                "timestamp": "2026-10-30T04:35:05.750Z",
+                "ordinal": 4,
+                "type": "event_msg",
+                "payload": { "type": "agent_reasoning", "text": "**Checking files**" }
+            })
+            .to_string(),
+            serde_json::json!({
+                "timestamp": "2026-10-30T04:35:06.100Z",
+                "ordinal": 5,
+                "type": "token_usage_record",
+                "payload": { "usage": { "input_tokens": 100, "output_tokens": 10 } }
+            })
+            .to_string(),
+            serde_json::json!({
+                "timestamp": "2026-10-30T04:35:07.600Z",
+                "ordinal": 6,
+                "type": "event_msg",
+                "payload": { "type": "agent_reasoning", "text": "**Summarizing**" }
+            })
+            .to_string(),
+        ];
+
+        for start in [0u64, 4] {
+            let mut fast = Parser::subagent(Some("/work/app".into()), start);
+            let mut fast_out = Vec::new();
+            let mut full = Parser::subagent(Some("/work/app".into()), start);
+            let mut full_out = Vec::new();
+            for raw in synthetic
+                .iter()
+                .map(String::as_str)
+                .chain(include_str!("testdata/0.166.0-parent.jsonl").lines())
+            {
+                fast.line(raw.as_bytes(), &mut fast_out);
+                if let Ok(val) = serde_json::from_slice::<Value>(raw.as_bytes()) {
+                    full.value(&val, &mut full_out);
+                }
+            }
+            assert_eq!(fast_out, full_out, "start={start}");
+        }
     }
 }

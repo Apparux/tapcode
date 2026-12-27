@@ -415,6 +415,7 @@ impl Harness for Antigravity {
     }
 
     fn forget(&self) {
+        crate::transcript::clear_shared_cache();
         self.images.clear();
         self.backgrounds.clear();
         self.subagents.clear();

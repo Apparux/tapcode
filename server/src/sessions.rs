@@ -4436,44 +4436,15 @@ impl Manager {
             let mut page = transcript::shared_read(&path, window, &variant, || {
                 harness.read(&path, window, &limits, project.as_deref())
             })?;
-            let keys = crate::message_origin::page_event_keys(&page);
-            if !keys.is_empty() {
-                let mut confirmed = crate::message_origin::load_confirmed_for_keys(
-                    &self.store,
-                    &agent_session_id,
-                    &keys,
-                );
-                let missing: Vec<String> = keys
-                    .iter()
-                    .filter(|key| !confirmed.contains_key(*key))
-                    .cloned()
-                    .collect();
-                if !missing.is_empty() {
-                    if observed_to.get().is_none_or(|seen| page.size > seen)
-                        && crate::message_origin::session_has_pending(&self.store, id, now())
-                    {
-                        observed_to.set(Some(page.size));
-                        if let Err(error) = crate::message_origin::observe(
-                            &self.store,
-                            id,
-                            &agent_session_id,
-                            &path,
-                            now(),
-                            || harness.parser(project.clone()),
-                        ) {
-                            crate::log_warn!("无法核对消息来源记录：{error:#}");
-                        }
-                    }
-                    // 兩個裝置同時觀看或背景輪詢搶先確認並清掉快取時，本次呼叫的 observe 可能未執行或回 false；
-                    // 只要頁內仍有未命中的鍵，一律走唯一索引補查一次，確保首次推送即帶 origin。
-                    confirmed.extend(crate::message_origin::load_confirmed_for_keys(
-                        &self.store,
-                        &agent_session_id,
-                        &missing,
-                    ));
-                }
-                crate::message_origin::attach(&confirmed, &mut page);
-            }
+            crate::message_origin::attach_page_origins(
+                &self.store,
+                id,
+                &agent_session_id,
+                &path,
+                &observed_to,
+                &mut page,
+                || harness.parser(project.clone()),
+            );
             Ok(page)
         };
         let written_at = std::fs::metadata(&path)

@@ -64,6 +64,7 @@ pub struct Store(
     pub(crate) Mutex<Option<std::collections::HashSet<String>>>,
     CredCache,
     AtomicU64,
+    pub(crate) crate::message_origin::OriginCache,
 );
 
 const MEMORY_GUARD_KEY: &str = "memory_guard.v1";
@@ -1285,6 +1286,7 @@ impl Store {
             Mutex::new(None),
             CredCache::default(),
             AtomicU64::new(0),
+            crate::message_origin::OriginCache::default(),
         );
         if let Err(error) = crate::teams::migrate_session_teams(&store) {
             crate::log_warn!("回填会话所属团队字段失败：{error:#}");
@@ -3085,7 +3087,7 @@ impl Store {
             transaction.execute("DELETE FROM session_reviews WHERE id=?1", [id])?;
             // 先清除該會話尚未綁定對話的來源記錄；已綁定對話的記錄統一在下方依每個對話只查一次是否仍有其他會話使用，
             // 避免對每一列來源執行相關子查詢掃描整張 sessions 表。
-            transaction.execute(
+            let mut deleted_origins = transaction.execute(
                 "DELETE FROM session_message_origins
                   WHERE session_id=?1 AND conversation_id IS NULL",
                 [id],
@@ -3098,13 +3100,16 @@ impl Store {
                     |row| row.get(0),
                 )?;
                 if !still_used {
-                    transaction.execute(
+                    deleted_origins += transaction.execute(
                         "DELETE FROM session_message_origins WHERE conversation_id IS NOT NULL AND conversation_id=?1",
                         [&conv],
                     )?;
                 }
             }
             transaction.commit()?;
+            if deleted_origins > 0 {
+                crate::message_origin::bump_revision(self);
+            }
             self.bump_sessions_catalog();
         }
         // 放開資料庫鎖後再以 `store.6 -> store.0` 順序同步清理待配對快取，避免死鎖。
