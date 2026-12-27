@@ -100,6 +100,42 @@ void main() {
       expect(newPageKey(random), '00010f10ffab00000000000000000000');
     });
   });
+
+  group('hasOtherConnectedDevice', () {
+    test('只有本裝置（含同裝置多分頁）時為 false；有不同 device 或未知 self 時為 true', () {
+      expect(hasOtherConnectedDevice(const [], 'att_1'), isFalse);
+      expect(hasOtherConnectedDevice(const [(id: 'att_1', device: 'cred_a')], 'att_1'), isFalse);
+      expect(
+        hasOtherConnectedDevice(const [(id: 'att_1', device: 'cred_a'), (id: 'att_2', device: 'cred_a')], 'att_1'),
+        isFalse,
+      );
+      expect(
+        hasOtherConnectedDevice(const [
+          (id: 'att_1', device: 'cred_a:relay_1'),
+          (id: 'att_2', device: 'cred_a:relay_2'),
+        ], 'att_1'),
+        isTrue,
+      );
+      expect(hasOtherConnectedDevice(const [(id: 'att_other', device: 'cred_b')], null), isTrue);
+    });
+  });
+
+  group('isHttpInputControlDenied 與 sanitizeControlDenialMessage', () {
+    test('精確識別 409 輸入權拒絕，不誤判其他業務 409', () {
+      expect(isHttpInputControlDenied(409, 'control_required', '当前设备尚未取得输入权，请先切换到这台'), isTrue);
+      expect(isHttpInputControlDenied(409, 'input_control_required', '控制权保留在另一台设备，请先切换到这台'), isTrue);
+      expect(isHttpInputControlDenied(409, null, '输入权属于其他设备，请先切换到这台'), isTrue);
+      expect(isHttpInputControlDenied(409, 'stale_attempt', '任务状态已变化，请刷新后重试'), isFalse);
+      expect(isHttpInputControlDenied(409, null, '统筹休假中，请先恢复或移交'), isFalse);
+      expect(isHttpInputControlDenied(500, 'control_required', '服务器错误'), isFalse);
+    });
+
+    test('已確認只有本裝置時改寫「另一台设备／其他设备」為尚未取得輸入權；有他台或未知時保留原訊息', () {
+      expect(sanitizeControlDenialMessage('控制权保留在另一台设备，请先切换到这台', knownSingleDevice: true), '当前设备尚未取得输入权，请先切换到这台');
+      expect(sanitizeControlDenialMessage('输入权属于其他设备，请先切换到这台', knownSingleDevice: true), '当前设备尚未取得输入权，请先切换到这台');
+      expect(sanitizeControlDenialMessage('输入权属于其他设备，请先切换到这台', knownSingleDevice: false), '输入权属于其他设备，请先切换到这台');
+    });
+  });
 }
 
 /// 依序給出這幾個位元組的亂數（測試用）。

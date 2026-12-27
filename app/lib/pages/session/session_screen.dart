@@ -49,7 +49,8 @@ import '../../logic/aside.dart' show quoteBlock, withQuote;
 import '../../logic/away.dart';
 import '../../logic/context_detail.dart';
 import '../../logic/cpa_quota.dart' show cpaPoolLimits;
-import '../../logic/control_reclaim.dart' show arrivedFromOther, controlAway;
+import '../../logic/control_reclaim.dart'
+    show arrivedFromOther, controlAway, isHttpInputControlDenied, sanitizeControlDenialMessage, streamProbeTimeout;
 import '../../logic/dev_preview.dart'
     show previewDockRange, previewDockWidth, previewDockable, previewWidthInitial, previewWidthOf;
 import '../../logic/format.dart' hide clock;
@@ -611,6 +612,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
 
   /// 事件連線最近一次觀測到的狀態（同步頂欄與斷線提示，消除假在線）。
   late Link _spaceLink = widget.space.link;
+  late Link _wakeObservedLink;
 
   /// 地鐵離線暫存待發草稿：斷線時暫存於記憶體，恢復在線且取得輸入權後自動提交。
   String? _offlineStash;
@@ -1505,6 +1507,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     _syncMemberTyped(reset: true);
     // 對話搜尋的簡繁不分：這台的語言轉換插件啟用著才接上它的對照表（關鍵字有中文時才載入）。
     if (hasTranscript(widget.session.agent)) unawaited(foldWithLangConvert(widget.space.api));
+    _stream.presence(widget.visible);
     _notePending();
     _projectAvailability = _currentProjectAvailability();
     _spaceSnapshot = SessionSpaceSnapshot.capture(widget.session, widget.space, widget.localSpace);
@@ -1525,6 +1528,8 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     space.machine.addListener(_rebuild);
     space.memoryGuardIncidents.addListener(_onMemoryGuardIncidentsChanged);
     space.addListener(_spaceInfoChanged);
+    _wakeObservedLink = space.link;
+    space.addListener(_onEventsLinkWake);
     space.usageToday.addListener(_rebuild);
     space.quota.addListener(_rebuild);
     if (localSpace != null && !identical(localSpace, space)) {
@@ -1536,6 +1541,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     space.machine.removeListener(_rebuild);
     space.memoryGuardIncidents.removeListener(_onMemoryGuardIncidentsChanged);
     space.removeListener(_spaceInfoChanged);
+    space.removeListener(_onEventsLinkWake);
     space.usageToday.removeListener(_rebuild);
     space.quota.removeListener(_rebuild);
     if (localSpace != null && !identical(localSpace, space)) {
@@ -1557,7 +1563,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // 鎖屏喚醒或回到前景時立即喚醒會話串流與事件連線，避免長睡眠後停在假在線或慢重連。
     if (state == AppLifecycleState.resumed) {
-      _stream.wake();
+      if (widget.onScreen ?? widget.visible) _stream.wake();
       widget.space.events?.wake();
       // 回到前景：看著的會話重讀共享副本（來源可能有新版本），沒看著的等切過去再讀。
       if (widget.visible) _syncPoolWatch(force: true);
@@ -1567,9 +1573,21 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     _watch();
   }
 
+  /// 工作區事件連線從斷線或重連恢復為在線時，對當前畫面上看得到的會話立即確認一次串流存活，
+  /// 避免事件連線已恢復而會話串流仍停在無聲中斷的舊連線。
+  void _onEventsLinkWake() {
+    final next = widget.space.link;
+    final prev = _wakeObservedLink;
+    _wakeObservedLink = next;
+    if (prev != Link.online && next == Link.online && _onScreen) {
+      _stream.wake();
+    }
+  }
+
   /// 畫面顯示在螢幕上（含視窗失焦 `inactive`，如從 Finder 拖檔或並排視窗）時維持 git 推送、本機資源與今日花費訂閱，
   /// 避免視窗失焦時底部分支與改動數消失閃爍；切到別的會話或視窗隱藏時停止訂閱。
   void _watch() {
+    _stream.setForeground(_onScreen);
     if (_onScreen && _git == null) {
       _git = GitFeed(widget.space, widget.session.id)..addListener(_gitChanged);
       _statusGitRunner.feed = _git;
@@ -3081,7 +3099,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
   }
 
   void _presence() {
-    if (_online) _stream.presence(widget.visible);
+    _stream.presence(widget.visible);
   }
 
   /// 看到了 CLI 這一次的狀態：告訴後端（各裝置共用「有新回复」）。
@@ -4179,9 +4197,22 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
         enter && trackPending && trimmed.isNotEmpty && !trimmed.startsWith('/') && hasTranscript(widget.session.agent);
     // _send 直接寫進終端（不進執行內核佇列），立即標記為「已发送」。
     final pendingId = shouldTrack ? _steers.addSent(text, _feed?.timeline.items ?? const []) : null;
+    final wasMine = _stream.mine;
     _submittingStream = true;
     try {
-      final origin = await _stream.submit(text, enter: enter);
+      String? origin;
+      try {
+        origin = await _stream.submit(text, enter: enter);
+      } on InputError catch (firstError) {
+        // 後端明確回覆 not_controller（尚未寫入任何位元組至 PTY），而本機原本認為握有輸入權：先重連取回輸入權並自動重送一次。
+        if (wasMine && firstError.isNotController) {
+          final reclaimed = await _stream.reclaimAfterDenial();
+          if (!reclaimed || !mounted) rethrow;
+          origin = await _stream.submit(text, enter: enter);
+        } else {
+          rethrow;
+        }
+      }
       if (origin != null) {
         if (pendingId != null && mounted) _steers.bindOrigin(pendingId, origin);
         onOrigin?.call(origin);
@@ -4194,7 +4225,8 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
       return true;
     } on InputError catch (error) {
       if (pendingId != null && mounted) _steers.remove(pendingId);
-      _notice(error.message);
+      final shown = error.isNotController ? _formatControlDenial(error.message) : error.message;
+      _notice(shown);
       return false;
     } finally {
       _submittingStream = false;
@@ -4248,13 +4280,31 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     // 送出前排隊清單裡同文字的項目，加上這一頁已知的排隊項目（推送可能還沒到）：結果未知時，出現不在其中的同文字項目
     // 才是這次排進去的。
     final before = {...queuedIdsWithText(widget.session.queue, text), ..._knownQueueIds};
+    final wasMine = _stream.mine;
     try {
-      final raw = await api.post<Object?>('/sessions/${Uri.encodeComponent(id)}/queue', {'text': text});
+      Object? raw;
+      try {
+        raw = await api.post<Object?>('/sessions/${Uri.encodeComponent(id)}/queue', {'text': text});
+      } on ApiError catch (firstError) {
+        if (wasMine && isHttpInputControlDenied(firstError.status, firstError.code, firstError.message)) {
+          // 409 代表尚未排入佇列，取回輸入權後自動重送一次不會重複。
+          final reclaimed = await _stream.reclaimAfterDenial();
+          if (!reclaimed || !mounted) rethrow;
+          raw = await api.post<Object?>('/sessions/${Uri.encodeComponent(id)}/queue', {'text': text});
+        } else {
+          rethrow;
+        }
+      }
       // 後端回排進去的項目：記下它的 ID，下一則同文字的請求結果未知時不把它當成新排進去的。
       if (raw case {'id': final String queued}) _knownQueueIds.add(queued);
       _rememberSent(text);
       return true;
     } on ApiError catch (error) {
+      if (isHttpInputControlDenied(error.status, error.code, error.message)) {
+        _onHttpControlDenied(error);
+        _notice(_formatControlDenial(error.message));
+        return false;
+      }
       if (error.status != 0 || !error.transient) {
         _notice(error.toString());
         return false;
@@ -5057,13 +5107,14 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
   /// [focus]：切過來之後聚焦輸入卡（按了「切换到这台」要接著打字）；「查看明细」替這台取得輸入權時不聚焦，手機上不彈出
   /// 鍵盤。
   void _switchHere({bool focus = true}) {
-    // 別台正握著才算從別台切過來（輸入權空著時切換不亮）。
-    _fromOther = _stream.occupied && !_stream.mine;
+    // 別台正握著才算從別台切過來（輸入權空著或確認場上只有本裝置時切換不亮）。
+    _fromOther = _stream.occupied && !_stream.knownSingleDevice && !_stream.mine;
     setState(() => _switching = true);
     if (focus) _focus.requestFocus();
-    _stream.takeover();
+    _stream.takeoverWithReconnect();
     _switchTimer?.cancel();
-    _switchTimer = Timer(const Duration(seconds: 4), () {
+    // 涵蓋舊連線 1.8 秒無回應後自動重連並再接管一次的完整時間。
+    _switchTimer = Timer(const Duration(seconds: 6), () {
       if (!mounted) return;
       final failed = _switching && _away;
       setState(() => _switching = false);
@@ -5888,6 +5939,9 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
       text,
       page: _stream.page,
       ownerKey: _stream.ownerKey,
+      wasMine: _stream.mine,
+      onReclaimControl: _stream.reclaimAfterDenial,
+      formatControlDeniedMessage: _formatControlDenial,
       onControlDenied: _onTeamControlDenied,
     );
     if (!sent && pendingId != null && mounted) {
@@ -5901,11 +5955,18 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     return sent;
   }
 
-  /// 送給統籌時後端回報輸入權不在這台（例如剛被另一台接管、串流通知尚未到達）：立即切換為交接狀態，保留草稿。
+  String _formatControlDenial(String raw) =>
+      sanitizeControlDenialMessage(raw, knownSingleDevice: _stream.knownSingleDevice);
+
+  void _onHttpControlDenied(ApiError error) => _onTeamControlDenied(error);
+
+  /// 送給統籌或佇列時後端回報輸入權不在這台：同步本機交接狀態並保留草稿；已確認場上只有這一台裝置時不顯示「另一台设备」，
+  /// 並在串流已斷線或久未收到訊框時發起探測以同步最新輸入權與裝置清單。
   void _onTeamControlDenied(ApiError error) {
     if (!mounted) return;
-    final reserved = error.message.contains('保留');
-    final unclaimed = error.message.contains('尚未取得');
+    final singleDevice = _stream.knownSingleDevice;
+    final reserved = !singleDevice && error.message.contains('保留');
+    final unclaimed = singleDevice || error.message.contains('尚未取得');
     setState(() {
       _switching = false;
       _stream
@@ -5914,6 +5975,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
         ..reserved = reserved
         ..occupied = !unclaimed;
     });
+    _stream.probeIfStale(streamProbeTimeout);
   }
 
   set _inspectorShown(bool open) {
@@ -8313,14 +8375,21 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
             // 「另一台设备正在输入」：疊在寵物上面、對著輸入卡的正中間（見 handoff.dart 的 HandoffLayer；網頁端 .handoff 的
             // z-index 是 6，確認的卡片比輸入卡高時蓋過寵物）。
             if (inputAway && !hideComposer)
-              HandoffLayer(
-                link: _handoffLink,
-                occupied: _stream.occupied,
-                reserved: _stream.reserved,
-                holderName: _stream.devices.where((item) => item.controlling).firstOrNull?.name,
-                onSwitch: _switchHere,
-                onMentionMember: team != null && team.nonLeaderMembers.isNotEmpty ? team.pickMemberMenu : null,
-              ),
+              () {
+                final otherHolder = _stream.devices
+                    .where((item) => item.controlling && item.id != _stream.selfId)
+                    .firstOrNull;
+                final showOtherOccupied = _stream.occupied && (otherHolder != null || !_stream.knownSingleDevice);
+                final showOtherReserved = _stream.reserved && !_stream.knownSingleDevice;
+                return HandoffLayer(
+                  link: _handoffLink,
+                  occupied: showOtherOccupied,
+                  reserved: showOtherReserved,
+                  holderName: otherHolder?.name,
+                  onSwitch: _switchHere,
+                  onMentionMember: team != null && team.nonLeaderMembers.isNotEmpty ? team.pickMemberMenu : null,
+                );
+              }(),
             // 從右緣拉出右側欄、還沒放手：那一頁先畫在這裡跟著手指走。
             Positioned.fill(
               child: ValueListenableBuilder<double?>(

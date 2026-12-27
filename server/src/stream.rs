@@ -124,25 +124,23 @@ fn input_worker(
                         None => json!({ "type": "input_ack", "id": id }),
                     },
                     Err(error) => {
-                        let (code, message) = match error.to_string().as_str() {
+                        let text = error.to_string();
+                        let (code, message): (&str, String) = match text.as_str() {
                             "not_controller" => (
                                 "not_controller",
-                                "无法输入：请确认进程仍在运行且当前设备拥有控制权",
+                                "当前设备未持有输入权，请先切换到这台".into(),
                             ),
                             "统筹交接期间不能输入" => {
-                                ("leader_handover", "统筹交接期间不能输入")
+                                ("leader_handover", "统筹交接期间不能输入".into())
                             }
                             "multiline_unsupported" => (
                                 "multiline_unsupported",
-                                "此 CLI 尚未启用多行粘贴，请切换到直接键入完成输入",
+                                "此 CLI 尚未启用多行粘贴，请切换到直接键入完成输入".into(),
                             ),
                             crate::sessions::STARTUP_PROMPT => {
-                                ("startup_prompt", crate::sessions::STARTUP_PROMPT)
+                                ("startup_prompt", crate::sessions::STARTUP_PROMPT.into())
                             }
-                            _ => (
-                                "input_failed",
-                                "无法输入：请确认进程仍在运行且当前设备拥有控制权",
-                            ),
+                            _ => ("input_failed", format!("无法输入：{text}")),
                         };
                         json!({ "type": "error", "code": code, "message": message, "id": id })
                     }

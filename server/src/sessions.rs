@@ -5845,6 +5845,22 @@ impl Runtime {
         )
     }
 
+    fn reserved_matches_owner(
+        owner: &ControlOwner,
+        credential_id: &str,
+        page: Option<&String>,
+        owner_key: Option<&String>,
+    ) -> bool {
+        match owner {
+            ControlOwner::Device(credential, key) => {
+                credential == credential_id && owner_key == Some(key)
+            }
+            ControlOwner::Page(credential, held) => {
+                credential == credential_id && owner_key.is_none() && page == Some(held)
+            }
+        }
+    }
+
     fn check_team_leader_input_locked(
         controller: &Option<String>,
         attendees: &Attendance,
@@ -5873,8 +5889,18 @@ impl Runtime {
             };
         }
 
-        if attendees.last_owner.is_some() {
-            return Err(LeaderControlDenial::Reserved);
+        if let Some(owner) = attendees.last_owner.as_ref() {
+            // 輸入權保留給離線裝置時，若送出請求的正是同一台裝置的同一個安裝（串流尚未接回），直接放行。
+            return if Self::reserved_matches_owner(
+                owner,
+                auth.credential_id,
+                page.as_ref(),
+                owner_key.as_ref(),
+            ) {
+                Ok(())
+            } else {
+                Err(LeaderControlDenial::Reserved)
+            };
         }
 
         if auth.freshly_woken || !has_identity {
@@ -5933,7 +5959,7 @@ impl Runtime {
         if let Some(auth) = auth {
             let attendees = self.attendees.lock().unwrap();
             Self::check_team_leader_input_locked(&controller, &attendees, auth)?;
-            if controller.is_none() {
+            if controller.is_none() && attendees.last_owner.is_none() {
                 return Err(LeaderControlDenial::Unclaimed);
             }
         }
@@ -6150,30 +6176,27 @@ impl Runtime {
             || auth.owner_key.and_then(crate::stream::page_key).is_some();
         let relay_device = auth.relay_device.and_then(crate::stream::page_key);
         if identified {
+            if let Some(holder_id) = controller.as_deref() {
+                let holder_relay = attendees
+                    .relayed
+                    .get(holder_id)
+                    .map(|relayed| relayed.device.as_str());
+                if holder_relay != relay_device.as_deref() {
+                    return Err(LeaderControlDenial::Occupied);
+                }
+            } else if attendees.last_owner.is_some()
+                && attendees.reserved_relay.as_deref() != relay_device.as_deref()
+            {
+                return Err(LeaderControlDenial::Reserved);
+            }
             let leader_auth = LeaderInputAuth {
                 credential_id: auth.credential_id,
                 page: auth.page,
                 owner_key: auth.owner_key,
                 freshly_woken: false,
             };
-            let page = auth.page.and_then(crate::stream::page_key);
-            let owner_key = auth.owner_key.and_then(crate::stream::page_key);
-            // 保留給離線的就是這一台（同一個安裝或同一頁）：它的串流還沒接回來，照樣可以排。
-            let reserved_for_this =
-                attendees
-                    .last_owner
-                    .as_ref()
-                    .is_some_and(|owner| match owner {
-                        ControlOwner::Device(credential, key) => {
-                            credential == auth.credential_id && owner_key.as_ref() == Some(key)
-                        }
-                        ControlOwner::Page(credential, held) => {
-                            credential == auth.credential_id && page.as_ref() == Some(held)
-                        }
-                    });
             return match Self::check_team_leader_input_locked(controller, attendees, leader_auth) {
                 Err(LeaderControlDenial::Unclaimed) => Ok(()),
-                Err(LeaderControlDenial::Reserved) if reserved_for_this => Ok(()),
                 other => other,
             };
         }
@@ -8030,8 +8053,14 @@ impl Runtime {
         self.inputs.fetch_add(1, Ordering::AcqRel);
         let mut writer = self.writer.lock().unwrap();
         let writer = writer.as_mut().context("会话进程已结束")?;
-        writer.write_all(data)?;
-        writer.flush()?;
+        writer.write_all(data).map_err(|error| {
+            crate::log_warn!("无法写入会话终端：{error}");
+            anyhow::Error::new(error).context("无法写入会话终端")
+        })?;
+        writer.flush().map_err(|error| {
+            crate::log_warn!("无法写入会话终端：{error}");
+            anyhow::Error::new(error).context("无法写入会话终端")
+        })?;
         if data.iter().any(|byte| matches!(byte, b'\r' | b'\n')) {
             self.entered.store(now(), Ordering::Relaxed);
         }
@@ -12211,6 +12240,133 @@ mod tests {
     }
 
     #[test]
+    fn team_leader_input_allows_offline_reserved_same_installation_and_rejects_others() {
+        let fixture = fixture();
+        let runtime = writable(&fixture, &Captured::default());
+        *runtime.controller.lock().unwrap() = None;
+
+        let mk = |id: &str, device: &str, page: Option<&str>, owner: Option<&str>| Attendee {
+            id: id.into(),
+            device: device.into(),
+            name: id.into(),
+            agent: None,
+            client: None,
+            active: true,
+            since: 0,
+            page: page.map(str::to_owned),
+            owner_key: owner.map(str::to_owned),
+        };
+        let auth = |cred: &'static str,
+                    page: Option<&'static str>,
+                    owner: Option<&'static str>,
+                    freshly_woken: bool| LeaderInputAuth {
+            credential_id: cred,
+            page,
+            owner_key: owner,
+            freshly_woken,
+        };
+
+        // 1. 直連裝置 A（cred-a + own-a）取得輸入權後串流離線，輸入權保留給該安裝。
+        assert!(runtime.attend_from_with_acquire(
+            mk("att-a1", "cred-a", Some("tab-1"), Some("own-a")),
+            None,
+            true,
+        ));
+        runtime.leave("att-a1");
+
+        // 同一台裝置、同一個安裝（含用戶端更新或重開新分頁換了 page）：放行。
+        assert_eq!(
+            runtime.verify_team_leader_input(auth("cred-a", Some("tab-1"), Some("own-a"), false)),
+            Ok(())
+        );
+        assert_eq!(
+            runtime.verify_team_leader_input(auth("cred-a", Some("tab-new"), Some("own-a"), false)),
+            Ok(())
+        );
+        // 同一把憑據但不同安裝或未帶 owner_key：拒絕。
+        assert_eq!(
+            runtime.verify_team_leader_input(auth("cred-a", Some("tab-1"), Some("own-b"), false)),
+            Err(LeaderControlDenial::Reserved)
+        );
+        assert_eq!(
+            runtime.verify_team_leader_input(auth("cred-a", Some("tab-1"), None, false)),
+            Err(LeaderControlDenial::Reserved)
+        );
+        assert_eq!(
+            runtime.verify_team_leader_input(auth("cred-a", None, None, false)),
+            Err(LeaderControlDenial::Reserved)
+        );
+        // 不同憑據（即使偽造相同 owner_key）：拒絕。
+        assert_eq!(
+            runtime.verify_team_leader_input(auth("cred-b", Some("tab-1"), Some("own-a"), false)),
+            Err(LeaderControlDenial::Reserved)
+        );
+
+        // 2. 經同一台中轉（relay-cred）的兩台裝置：中轉已將各自本機憑據雜湊進 page 與 ownerKey。
+        runtime.attend_from(
+            mk(
+                "att-relay-1",
+                "relay-cred",
+                Some("scoped-page-dev1"),
+                Some("scoped-owner-dev1"),
+            ),
+            Some(Relayed {
+                device: "relay-dev-1".into(),
+                name: Some("手机".into()),
+                via: "中转".into(),
+            }),
+        );
+        runtime.claim_control("att-relay-1", true);
+        runtime.leave("att-relay-1");
+
+        // 經中轉的原控制裝置（同一安裝）放行；經同一中轉的另一台裝置或未帶識別的請求皆拒絕。
+        assert_eq!(
+            runtime.verify_team_leader_input(auth(
+                "relay-cred",
+                Some("scoped-page-dev1"),
+                Some("scoped-owner-dev1"),
+                false,
+            )),
+            Ok(())
+        );
+        assert_eq!(
+            runtime.verify_team_leader_input(auth(
+                "relay-cred",
+                Some("scoped-page-dev2"),
+                Some("scoped-owner-dev2"),
+                false,
+            )),
+            Err(LeaderControlDenial::Reserved)
+        );
+        assert_eq!(
+            runtime.verify_team_leader_input(auth("relay-cred", None, None, false)),
+            Err(LeaderControlDenial::Reserved)
+        );
+
+        // 3. 僅帶 page（無 owner_key）的舊用戶端保留時：僅同憑據且同 page（且無 owner_key）放行。
+        runtime.attend(mk("att-legacy", "cred-legacy", Some("page-only-1"), None));
+        runtime.claim_control("att-legacy", true);
+        runtime.leave("att-legacy");
+        assert_eq!(
+            runtime.verify_team_leader_input(auth("cred-legacy", Some("page-only-1"), None, false)),
+            Ok(())
+        );
+        assert_eq!(
+            runtime.verify_team_leader_input(auth("cred-legacy", Some("page-only-2"), None, false)),
+            Err(LeaderControlDenial::Reserved)
+        );
+        assert_eq!(
+            runtime.verify_team_leader_input(auth(
+                "cred-legacy",
+                Some("page-only-1"),
+                Some("own-new"),
+                false,
+            )),
+            Err(LeaderControlDenial::Reserved)
+        );
+    }
+
+    #[test]
     fn enqueue_team_parts_rejects_sender_if_another_device_takes_over_after_precheck() {
         let fixture = fixture();
         let runtime = writable(&fixture, &Captured::default());
@@ -12787,6 +12943,45 @@ mod tests {
         assert!(failure.reason.starts_with("写入终端失败"));
         assert!(failure.message().contains("可能已经写进一部分"));
         assert_eq!(runtime.sending.load(Ordering::Relaxed), 0);
+    }
+
+    struct FailingWriteAll;
+
+    impl Write for FailingWriteAll {
+        fn write(&mut self, _data: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::from_raw_os_error(32))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct FailingFlush;
+
+    impl Write for FailingFlush {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::from_raw_os_error(32))
+        }
+    }
+
+    #[test]
+    fn write_os_error_reports_chinese_context_without_exposing_raw_os_error() {
+        let fixture = fixture();
+        let runtime = writable(&fixture, &Captured::default());
+        *runtime.controller.lock().unwrap() = Some("att-1".into());
+
+        *runtime.writer.lock().unwrap() = Some(Box::new(FailingWriteAll));
+        let write_err = runtime.input("att-1", b"abc").unwrap_err().to_string();
+        assert_eq!(write_err, "无法写入会话终端");
+        assert!(!write_err.contains("os error"), "{write_err}");
+
+        *runtime.writer.lock().unwrap() = Some(Box::new(FailingFlush));
+        let flush_err = runtime.input("att-1", b"abc").unwrap_err().to_string();
+        assert_eq!(flush_err, "无法写入会话终端");
+        assert!(!flush_err.contains("os error"), "{flush_err}");
     }
 
     #[test]
