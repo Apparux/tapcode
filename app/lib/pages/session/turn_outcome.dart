@@ -28,10 +28,10 @@ String outcomeTests(RoundOutcome outcome) {
 }
 
 /// 輪末那一行與「下一个待处理」的小字：說明灰，數字等寬。
-TextStyle codaText(BuildContext context, {Color? color}) {
+TextStyle codaText(BuildContext context, {Color? color, double size = 12.5}) {
   final k = cssPx(context);
   return TapText.sans(
-    12.5 * k,
+    size * k,
     height: 20 * k,
     color: color ?? TapTheme.colorsOf(context).mutedFg,
   ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]);
@@ -47,6 +47,7 @@ class CodaLink extends StatefulWidget {
     this.color,
     this.on = false,
     this.tip = '',
+    this.horizontalPadding,
   });
 
   /// 讀屏讀的整句。
@@ -57,6 +58,7 @@ class CodaLink extends StatefulWidget {
   /// 平常的字色；沒給時是次要文字的顏色。滑過、或它的小框開著（[on]）時是正文色。
   final Color? color;
   final bool on;
+  final double? horizontalPadding;
   final Widget Function(BuildContext context, Color color) builder;
 
   @override
@@ -98,7 +100,7 @@ class _CodaLinkState extends State<CodaLink> {
                 height: (touch ? 32 : 24) * k,
                 // 手機一整行 42 高都點得到（淡灰底仍是 32）：往外擴的命中範圍會被外層擋住，所以真的佔這麼高。
                 margin: EdgeInsets.symmetric(vertical: touch ? 5 : 0),
-                padding: EdgeInsets.symmetric(horizontal: 6 * k),
+                padding: EdgeInsets.symmetric(horizontal: (widget.horizontalPadding ?? 6) * k),
                 decoration: lit ? BoxDecoration(color: c.muted, borderRadius: BorderRadius.circular(radius)) : null,
                 // 只有字那麼寬：Container 的 alignment 會撐滿一整行，每一段就各佔一行了。
                 child: Align(widthFactor: 1, child: widget.builder(context, color)),
