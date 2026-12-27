@@ -125,6 +125,7 @@ class TranscriptFeed extends ChangeNotifier
     if (cached != null) {
       _hydrate(cached);
     }
+    TranscriptSnapshotCache.shared.noteFeedOpened(space, session);
     space.listen(_message);
     space.onReady(_refollow);
     _fetchLatest();
@@ -539,7 +540,9 @@ class TranscriptFeed extends ChangeNotifier
   }
 
   void close() {
+    if (_closed) return;
     _closed = true;
+    TranscriptSnapshotCache.shared.noteFeedClosed(space, session);
     space.unlisten(_message);
     space.offReady(_refollow);
     if (_following) space.send({'type': 'unfollow', 'id': session});

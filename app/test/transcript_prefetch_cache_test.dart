@@ -10,7 +10,8 @@ import 'package:material_ui/material_ui.dart' show MaterialApp, ThemeData;
 import 'package:tap_code/api/api.dart';
 import 'package:tap_code/api/events.dart' show Link;
 import 'package:tap_code/api/models.dart';
-import 'package:tap_code/logic/transcript.dart' show AssistantItem, TranscriptEvent, UserEvent, UserItem, logEvents;
+import 'package:tap_code/logic/transcript.dart'
+    show AssistantEvent, AssistantItem, TranscriptEvent, UserEvent, UserItem, logEvents;
 import 'package:tap_code/pages/session_tabs.dart';
 import 'package:tap_code/pages/sidebar.dart';
 import 'package:tap_code/state/servers.dart';
@@ -426,4 +427,500 @@ void main() {
     await mouse.moveTo(Offset.zero);
     await tester.pump();
   });
+
+  testWidgets('手機觸控 Sidebar：上下滑動清單、左右滑開列與長按皆零請求；點擊未開會話僅 1 次請求；已打開會話零預取', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    addTearDown(() => tester.pumpWidget(const SizedBox()));
+
+    final api = _GatedTranscriptApi();
+    final sessions = [for (var i = 0; i < 30; i++) _makeSession('s$i', '会话编号$i号')];
+    for (final s in sessions) {
+      api.pages['/sessions/${s.id}/transcript'] = _transcriptPage(events: _roundJson(1, 'q-${s.id}', 'a-${s.id}'));
+    }
+    final space = _TestSpace(api)
+      ..loaded = true
+      ..projectsLoaded = true
+      ..link = Link.online
+      ..projects = const [Project(id: 'p1', name: 'tap-code', path: '/srv/tap-code')]
+      ..sessions = sessions;
+    final workspace = _TestWorkspace(space);
+    addTearDown(workspace.dispose);
+
+    // 模擬 s0（當前）、s1、s2 已打開並持有持續更新的 TranscriptFeed。
+    final openFeed1 = TranscriptFeed(space, 's1');
+    final openFeed2 = TranscriptFeed(space, 's2');
+    addTearDown(openFeed1.dispose);
+    addTearDown(openFeed2.dispose);
+    await tester.pump();
+    api.asked.clear();
+
+    final openedOnSelect = <TranscriptFeed>[];
+    addTearDown(() {
+      for (final f in openedOnSelect) {
+        f.dispose();
+      }
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData(fontFamily: testSans),
+        builder: (context, inner) => UiScale(
+          touch: true,
+          child: TapThemeScope(brightness: Brightness.light, child: inner!),
+        ),
+        home: Sidebar(
+          workspace: workspace,
+          activeId: 's0',
+          openIds: const {'s0', 's1', 's2'},
+          mobile: true,
+          onSelect: (selected) {
+            if (!const {'s0', 's1', 's2'}.contains(selected.id)) {
+              openedOnSelect.add(TranscriptFeed(space, selected.id));
+            }
+          },
+          onClose: () {},
+          onNew: (_) {},
+          onMissing: (_) {},
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 500));
+
+    List<String> transcriptRequests() => api.asked.where((p) => p.endsWith('/transcript')).toList();
+
+    // 1. 觸控上下滑動會話清單 5 次：沒有打開任何會話，必須零次對話下載。
+    for (var i = 0; i < 5; i++) {
+      final finger = await tester.startGesture(Offset(180, 560.0 - i * 40), kind: PointerDeviceKind.touch);
+      for (var k = 0; k < 6; k++) {
+        await finger.moveBy(Offset(0, i.isEven ? -24 : 24));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await finger.up();
+      await tester.pump(const Duration(milliseconds: 200));
+    }
+    expect(transcriptRequests(), isEmpty, reason: '觸控上下滑動清單不應預取任何對話');
+
+    // 2. 觸控左右滑開一列（SwipeItem 露出列動作）：零次對話下載。
+    final targetRow = find.text('会话编号4号').first;
+    final swipeCenter = tester.getCenter(targetRow);
+    final horiz = await tester.startGesture(swipeCenter, kind: PointerDeviceKind.touch);
+    for (var k = 0; k < 6; k++) {
+      await horiz.moveBy(const Offset(22, 0));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await horiz.up();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(transcriptRequests(), isEmpty, reason: '觸控左右滑開列動作不應預取對話');
+
+    // 3. 觸控長按一列打開選單（>500ms）：零次對話下載。
+    final holdRow = find.text('会话编号5号').first;
+    final holdGesture = await tester.startGesture(tester.getCenter(holdRow), kind: PointerDeviceKind.touch);
+    await tester.pump(const Duration(milliseconds: 560));
+    await holdGesture.up();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(transcriptRequests(), isEmpty, reason: '觸控長按打開選單不應預取對話');
+    // 點空白處收起長按選單。
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pump(const Duration(milliseconds: 250));
+
+    // 4. 點擊已經打開、內容持續更新的會話（s1）：不必重新預取，零請求。
+    await tester.tap(find.text('会话编号1号').first, kind: PointerDeviceKind.touch);
+    await tester.pump();
+    expect(transcriptRequests(), isEmpty, reason: '已打開且持續更新的會話不應重抓');
+
+    // 5. 觸控點擊未打開的會話（s6）：預取與打開會話共用在途請求，總計僅 1 次請求。
+    await tester.tap(find.text('会话编号6号').first, kind: PointerDeviceKind.touch);
+    await tester.pump();
+    await tester.pump();
+    expect(transcriptRequests(), ['/sessions/s6/transcript']);
+  });
+
+  testWidgets('SessionTabs：觸控橫向捲動零預取、觸控點擊預取 1 次、已打開持續更新的會話零預取且滑鼠維持現狀', (tester) async {
+    tester.view.physicalSize = const Size(520, 400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    addTearDown(() => tester.pumpWidget(const SizedBox()));
+
+    final api = _GatedTranscriptApi();
+    final sessions = [for (var i = 0; i < 8; i++) _makeSession('t$i', '页签会话标题第$i项')];
+    for (final s in sessions) {
+      api.pages['/sessions/${s.id}/transcript'] = _transcriptPage(events: _roundJson(1, 'q-${s.id}', 'a-${s.id}'));
+    }
+    final space = _TestSpace(api)
+      ..loaded = true
+      ..projectsLoaded = true
+      ..link = Link.online
+      ..sessions = sessions;
+
+    // t0（當前）與 t1 已掛載並持有持續更新的 TranscriptFeed；t2..t7 為僅保留頁籤但未掛載的會話。
+    final liveT0 = TranscriptFeed(space, 't0');
+    final liveT1 = TranscriptFeed(space, 't1');
+    addTearDown(liveT0.dispose);
+    addTearDown(liveT1.dispose);
+    await tester.pump();
+    api.asked.clear();
+
+    final selected = <String>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData(fontFamily: testSans),
+        builder: (context, inner) => UiScale(
+          touch: true,
+          child: TapThemeScope(brightness: Brightness.light, child: inner!),
+        ),
+        home: Align(
+          alignment: Alignment.topLeft,
+          child: SizedBox(
+            width: 480,
+            child: SessionTabs(
+              sessions: sessions,
+              everyone: sessions,
+              placeOf: (_) => 'tap-code',
+              activeId: 't0',
+              liveIds: const {'t0', 't1'},
+              onSelect: selected.add,
+              onClose: (_) {},
+              onEnd: (_) async {},
+              onKeepOnly: (_, _) {},
+              onMove: (_, _) {},
+              onNew: () {},
+              onPrefetch: (s) => unawaited(TranscriptSnapshotCache.shared.prefetch(space, s.id, agent: s.agent)),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    List<String> transcriptRequests() => api.asked.where((p) => p.endsWith('/transcript')).toList();
+
+    // 1. 觸控在頁籤列橫向滑動捲動：零預取，也不誤觸切換頁籤。
+    final tab2Center = tester.getCenter(find.text('页签会话标题第2项'));
+    final drag = await tester.startGesture(tab2Center, kind: PointerDeviceKind.touch);
+    for (var k = 0; k < 5; k++) {
+      await drag.moveBy(const Offset(-28, 0));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await drag.up();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(transcriptRequests(), isEmpty, reason: '觸控橫向捲動頁籤列不應預取');
+    expect(selected, isEmpty, reason: '觸控橫向捲動頁籤列不應誤觸切換');
+
+    // 2. 滑鼠與觸控點選已掛載持續更新的 t1（以及快取層直接對已開啟 TranscriptFeed 呼叫 prefetch）：皆不應重複預取。
+    await TranscriptSnapshotCache.shared.prefetch(space, 't1', agent: 'claude');
+    expect(transcriptRequests(), isEmpty);
+    final t1Finder = find.text('页签会话标题第1项');
+    if (t1Finder.evaluate().isNotEmpty) {
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(location: Offset.zero);
+      await mouse.moveTo(tester.getCenter(t1Finder));
+      await tester.pump(const Duration(milliseconds: 90));
+      await mouse.down(tester.getCenter(t1Finder));
+      await mouse.up();
+      await tester.pump();
+      expect(transcriptRequests(), isEmpty, reason: '已掛載持續更新的頁籤會話不應預取');
+    }
+
+    // 3. 觸控點擊未掛載的頁籤：確定是點擊時才預取 1 次。
+    final targetTab = find.text('页签会话标题第3项');
+    await tester.tap(targetTab, kind: PointerDeviceKind.touch);
+    await tester.pump();
+    expect(transcriptRequests(), ['/sessions/t3/transcript']);
+    expect(selected.last, 't3');
+  });
+
+  test('超過 1000 則的長對話更新時移除舊快照：重新打開不先顯示舊內容與舊工作中狀態', () async {
+    final api = _GatedTranscriptApi();
+    Map<String, dynamic> rangePage(int from, int to, {required String cli}) => <String, dynamic>{
+      'available': true,
+      'agentSessionId': 'conv-long',
+      'parser': 1,
+      'start': from,
+      'cursor': to * 100,
+      'size': to * 100,
+      'more': false,
+      'cliStatus': cli,
+      'events': [
+        for (var i = from; i < to; i++) {'kind': 'assistant', 'uuid': 'a$i', 'at': i * 1000, 'text': '第 $i 則'},
+      ],
+    };
+
+    final listeners = <void Function(Map<String, dynamic>)>[];
+    final pushSpace = _ListeningTestSpace(api, listeners);
+    api.pages['/sessions/s-long/transcript'] = rangePage(0, 990, cli: 'busy');
+
+    final first = TranscriptFeed(pushSpace, 's-long');
+    await pumpEventQueue();
+    expect(logEvents(first.events), hasLength(990));
+    expect(first.cliStatus, 'busy');
+
+    // 持續收到即時推送跨過 1000 則（至 1100 則）並轉為 idle。
+    for (var i = 990; i < 1100; i += 10) {
+      final page = rangePage(i, i + 10, cli: i >= 1090 ? 'idle' : 'busy')..['start'] = i * 100;
+      for (final on in List.of(listeners)) {
+        on({'type': 'transcript', 'id': 's-long', 'page': page});
+      }
+    }
+    expect(logEvents(first.events), hasLength(1100));
+    expect(first.cliStatus, 'idle');
+    first.dispose();
+
+    // 重新打開：超過單筆快取上限時舊的 1000 則 busy 快照必須已被移除，不可在載入完成前閃現舊內容與工作中狀態。
+    final reopenGate = Completer<void>();
+    api.gates['/sessions/s-long/transcript'] = reopenGate;
+    api.pages['/sessions/s-long/transcript'] = rangePage(0, 1100, cli: 'idle');
+
+    final again = TranscriptFeed(pushSpace, 's-long');
+    addTearDown(again.dispose);
+    expect(again.loaded, isFalse, reason: '超過快取上限後舊快照應已移除，不應水合過期的 1000 則快照');
+    expect(logEvents(again.events), isEmpty);
+    expect(again.cliStatus, isNot('busy'));
+
+    reopenGate.complete();
+    await pumpEventQueue();
+    expect(again.loaded, isTrue);
+    expect(logEvents(again.events), hasLength(1100));
+    expect(again.cliStatus, 'idle');
+  });
+
+  test('較晚回來的舊預取不覆蓋同對話較新快照（依 parser 與 cursor 判斷），換對話或解析版本升級時正確更新或清除', () async {
+    var now = DateTime.fromMillisecondsSinceEpoch(testNow, isUtc: true);
+    await withClock(Clock(() => now), () async {
+      final api = _GatedTranscriptApi();
+      final listeners = <void Function(Map<String, dynamic>)>[];
+      final space = _ListeningTestSpace(api, listeners);
+
+      // 1. 先讓快取存有一筆超過 12s TTL 的快照（cursor: 2000），觸發一筆慢速背景預取（將回傳 cursor: 2100, busy）。
+      api.pages['/sessions/s-race/transcript'] = _transcriptPage(
+        agentSessionId: 'conv-1',
+        start: 1000,
+        cursor: 2000,
+        events: _roundJson(1, 'q1', 'a1'),
+      )..['cliStatus'] = 'busy';
+      await TranscriptSnapshotCache.shared.prefetch(space, 's-race', agent: 'claude');
+      expect(TranscriptSnapshotCache.shared.get(space, 's-race')?.cursor, 2000);
+
+      now = now.add(const Duration(seconds: 15));
+      final slowPrefetchGate = Completer<void>();
+      api.gates['/sessions/s-race/transcript'] = slowPrefetchGate;
+      api.pages['/sessions/s-race/transcript'] = _transcriptPage(
+        agentSessionId: 'conv-1',
+        start: 1000,
+        cursor: 2100,
+        events: _roundJson(1, 'q1', 'a1-old-prefetch'),
+      )..['cliStatus'] = 'busy';
+      final slowPrefetch = TranscriptSnapshotCache.shared.prefetch(space, 's-race', agent: 'claude');
+
+      // 慢速預取尚未回來時，快取已由較新的頁面更新至 cursor: 2800, idle。
+      TranscriptSnapshotCache.shared.put(
+        space,
+        's-race',
+        TranscriptSnapshot(
+          agentSessionId: 'conv-1',
+          parser: 1,
+          start: 1000,
+          cursor: 2800,
+          more: true,
+          roundsBefore: 4,
+          defaults: null,
+          cliStatus: 'idle',
+          cliStatusAt: null,
+          statusLine: null,
+          events: [
+            UserEvent(uuid: 'u1', text: 'q1'),
+            AssistantEvent(uuid: 'a2', text: '最新回覆 2800'),
+          ],
+        ),
+      );
+
+      // 慢速預取終於返回（cursor: 2100 < 2800）：不可蓋掉 cursor: 2800 的新快照，也不可留下舊的 unconsumedPrefetchJson。
+      api.gates.remove('/sessions/s-race/transcript');
+      api.pages['/sessions/s-race/transcript'] = _transcriptPage(
+        agentSessionId: 'conv-1',
+        start: 1000,
+        cursor: 2800,
+        events: [
+          {'kind': 'user', 'uuid': 'u1', 'at': 1000, 'text': 'q1'},
+          {'kind': 'assistant', 'uuid': 'a2', 'at': 1500, 'text': '最新回覆 2800'},
+        ],
+      )..['cliStatus'] = 'idle';
+      slowPrefetchGate.complete();
+      await slowPrefetch;
+
+      final afterLateCursor = TranscriptSnapshotCache.shared.get(space, 's-race')!;
+      expect(afterLateCursor.cursor, 2800);
+      expect(afterLateCursor.cliStatus, 'idle');
+      expect((afterLateCursor.events.last as AssistantEvent).text, '最新回覆 2800');
+
+      // 2. 解析版本（parser）升級（1 -> 2）時：即使 cursor 相同甚至較小，也應以新版 parser 取代；而舊版 parser (1 < 2) 的晚到預取不得反蓋。
+      now = now.add(const Duration(seconds: 15));
+      final oldParserGate = Completer<void>();
+      api.gates['/sessions/s-race/transcript'] = oldParserGate;
+      api.pages['/sessions/s-race/transcript'] = _transcriptPage(
+        agentSessionId: 'conv-1',
+        start: 1000,
+        cursor: 2900,
+        events: _roundJson(1, 'q1', '來自舊 parser v1'),
+      )..['parser'] = 1;
+      final oldParserPrefetch = TranscriptSnapshotCache.shared.prefetch(space, 's-race', agent: 'claude');
+
+      TranscriptSnapshotCache.shared.put(
+        space,
+        's-race',
+        TranscriptSnapshot(
+          agentSessionId: 'conv-1',
+          parser: 2,
+          start: 1000,
+          cursor: 2800,
+          more: true,
+          roundsBefore: 4,
+          defaults: null,
+          cliStatus: 'idle',
+          cliStatusAt: null,
+          statusLine: null,
+          events: [AssistantEvent(uuid: 'a-v2', text: '新版 parser v2 結果')],
+        ),
+      );
+
+      api.gates.remove('/sessions/s-race/transcript');
+      oldParserGate.complete();
+      await oldParserPrefetch;
+
+      final afterOldParser = TranscriptSnapshotCache.shared.get(space, 's-race')!;
+      expect(afterOldParser.parser, 2);
+      expect((afterOldParser.events.single as AssistantEvent).text, '新版 parser v2 結果');
+
+      // 3. 換了對話（agentSessionId: conv-1 -> conv-2）：新對話 cursor 較小（300 < 2800）仍必須正常覆蓋舊對話。
+      TranscriptSnapshotCache.shared.put(
+        space,
+        's-race',
+        TranscriptSnapshot(
+          agentSessionId: 'conv-2',
+          parser: 2,
+          start: 0,
+          cursor: 300,
+          more: false,
+          roundsBefore: 0,
+          defaults: null,
+          cliStatus: 'idle',
+          cliStatusAt: null,
+          statusLine: null,
+          events: [AssistantEvent(uuid: 'a-new-conv', text: '新對話內容')],
+        ),
+      );
+      final switched = TranscriptSnapshotCache.shared.get(space, 's-race')!;
+      expect(switched.agentSessionId, 'conv-2');
+      expect(switched.cursor, 300);
+
+      // 4. 解析版本改變且新頁面超過單筆 1000 則上限時，也必須清除舊 parser 快照。
+      TranscriptSnapshotCache.shared.put(
+        space,
+        's-race',
+        TranscriptSnapshot(
+          agentSessionId: 'conv-2',
+          parser: 3,
+          start: 0,
+          cursor: 300,
+          more: false,
+          roundsBefore: 0,
+          defaults: null,
+          cliStatus: 'idle',
+          cliStatusAt: null,
+          statusLine: null,
+          events: [for (var i = 0; i < 1005; i++) UserEvent(uuid: 'u$i', text: 'm$i')],
+        ),
+      );
+      expect(TranscriptSnapshotCache.shared.get(space, 's-race'), isNull);
+    });
+  });
+
+  test('已打開對話收到 reset: true 且游標較小的新頁面時取代舊快照：關閉後重開第一格即顯示新內容', () async {
+    final api = _GatedTranscriptApi();
+    final listeners = <void Function(Map<String, dynamic>)>[];
+    final space = _ListeningTestSpace(api, listeners);
+
+    // 初始載入較大游標（cursor: 5000）的舊紀錄。
+    api.pages['/sessions/s-reset/transcript'] = _transcriptPage(
+      agentSessionId: 'conv-reset',
+      start: 0,
+      cursor: 5000,
+      events: [
+        {'kind': 'user', 'uuid': 'u-old', 'at': 1000, 'text': '重寫前的舊提問'},
+        {'kind': 'assistant', 'uuid': 'a-old', 'at': 1500, 'text': '重寫前較長的舊回覆'},
+      ],
+    );
+
+    final first = TranscriptFeed(space, 's-reset');
+    await pumpEventQueue();
+    expect(first.loaded, isTrue);
+    expect((logEvents(first.events).last as AssistantEvent).text, '重寫前較長的舊回覆');
+    expect(TranscriptSnapshotCache.shared.get(space, 's-reset')?.cursor, 5000);
+
+    // 紀錄檔在磁碟被重寫變短：後端 Window::After 推送 reset: true 且游標較小（cursor: 420 < 5000）。
+    for (final on in List.of(listeners)) {
+      on({
+        'type': 'transcript',
+        'id': 's-reset',
+        'page': {
+          'available': true,
+          'agentSessionId': 'conv-reset',
+          'parser': 1,
+          'start': 0,
+          'cursor': 420,
+          'size': 420,
+          'reset': true,
+          'more': false,
+          'cliStatus': 'idle',
+          'events': [
+            {'kind': 'user', 'uuid': 'u-new', 'at': 2000, 'text': '重寫後的新提問'},
+            {'kind': 'assistant', 'uuid': 'a-new', 'at': 2500, 'text': '重寫後變短的新回覆'},
+          ],
+        },
+      });
+    }
+    expect((logEvents(first.events).last as AssistantEvent).text, '重寫後變短的新回覆');
+    first.dispose();
+
+    // 關閉後重新打開（網路請求尚未返回前）：第一格就必須水合重寫後的新內容，絕不可顯示已不存在的舊內容。
+    final reopenGate = Completer<void>();
+    api.gates['/sessions/s-reset/transcript'] = reopenGate;
+    api.pages['/sessions/s-reset/transcript'] = _transcriptPage(
+      agentSessionId: 'conv-reset',
+      start: 0,
+      cursor: 420,
+      events: [
+        {'kind': 'user', 'uuid': 'u-new', 'at': 2000, 'text': '重寫後的新提問'},
+        {'kind': 'assistant', 'uuid': 'a-new', 'at': 2500, 'text': '重寫後變短的新回覆'},
+      ],
+    );
+
+    final reopened = TranscriptFeed(space, 's-reset');
+    addTearDown(reopened.dispose);
+    expect(reopened.loaded, isTrue);
+    final hydratedEvents = logEvents(reopened.events);
+    expect(hydratedEvents, hasLength(2));
+    expect((hydratedEvents.first as UserEvent).text, '重寫後的新提問');
+    expect((hydratedEvents.last as AssistantEvent).text, '重寫後變短的新回覆');
+
+    reopenGate.complete();
+    await pumpEventQueue();
+    expect((logEvents(reopened.events).last as AssistantEvent).text, '重寫後變短的新回覆');
+  });
+}
+
+class _ListeningTestSpace extends _TestSpace {
+  _ListeningTestSpace(super.fakeApi, this.listeners);
+
+  final List<void Function(Map<String, dynamic>)> listeners;
+
+  @override
+  void listen(void Function(Map<String, dynamic>) on) => listeners.add(on);
+
+  @override
+  void unlisten(void Function(Map<String, dynamic>) on) => listeners.remove(on);
 }

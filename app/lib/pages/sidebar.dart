@@ -188,6 +188,7 @@ class Sidebar extends StatefulWidget {
     this.onTeamArchived,
     this.onInboxCount,
     this.browse,
+    this.liveIds,
   });
 
   /// 正在查看的團隊 ID。
@@ -253,6 +254,9 @@ class Sidebar extends StatefulWidget {
 
   /// 打開著的會話（列上左邊那道短線）。
   final Set<String> openIds;
+
+  /// 已掛載並持續接收即時更新的會話（預取時略過，避免重複下載）。
+  final Set<String>? liveIds;
   final ValueChanged<Session> onSelect;
   final VoidCallback onClose;
 
@@ -342,8 +346,13 @@ class SidebarState extends State<Sidebar> {
   bool _canPrefetchSession(Session? session) {
     if (session == null || _selecting || !widget.onScreen) return false;
     if (widget.activeTeamId == null && session.id == widget.activeId) return false;
+    final mountedIds =
+        widget.liveIds ?? (widget.mobile && widget.activeTeamId == null ? widget.openIds : const <String>{});
+    if (mountedIds.contains(session.id)) return false;
     if (!hasTranscript(session.agent)) return false;
     if (widget.workspace.isProjectRemoving(session.projectId)) return false;
+    final space = widget.workspace.spaceOf(session.id);
+    if (space == null || TranscriptSnapshotCache.shared.isLive(space, session.id)) return false;
     return true;
   }
 
@@ -7583,6 +7592,16 @@ class _Pressable extends StatefulWidget {
 class _PressableState extends State<_Pressable> {
   bool _down = false;
   bool _over = false;
+  PointerDeviceKind? _downKind;
+
+  void _handleTap() {
+    final kind = _downKind;
+    _downKind = null;
+    if (kind != PointerDeviceKind.mouse) {
+      widget.onPointerDown?.call();
+    }
+    widget.onTap();
+  }
 
   Widget _box(TapColors c, bool hot) {
     final core = BoxDecoration(
@@ -7630,7 +7649,7 @@ class _PressableState extends State<_Pressable> {
     final hot = _down || (widget.hover && _over);
     // 鍵盤焦點（ui/key_focus.dart）：會話欄的一列、資料夾、分段標題都是 button，外框照圓角。
     return FocusTap(
-      onTap: widget.onTap,
+      onTap: _handleTap,
       radius: widget.radius,
       enabled: widget.focusable,
       traverse: widget.focusable,
@@ -7643,7 +7662,7 @@ class _PressableState extends State<_Pressable> {
         label: widget.label,
         hint: widget.hint,
         excludeSemantics: true,
-        onTap: widget.accessibleTap ? widget.onTap : null,
+        onTap: widget.accessibleTap ? _handleTap : null,
         onLongPress: widget.onHold == null ? null : () => widget.onHold!(context),
         child: MouseRegion(
           cursor: widget.accessibleTap ? SystemMouseCursors.click : MouseCursor.defer,
@@ -7664,7 +7683,9 @@ class _PressableState extends State<_Pressable> {
             onPointerDown: widget.onPointerDown == null
                 ? null
                 : (event) {
-                    if (event.kind == PointerDeviceKind.mouse && (event.buttons & kPrimaryButton) == 0) return;
+                    _downKind = event.kind;
+                    if (event.kind != PointerDeviceKind.mouse) return;
+                    if ((event.buttons & kPrimaryButton) == 0) return;
                     widget.onPointerDown!();
                   },
             child: RawGestureDetector(
@@ -7674,9 +7695,12 @@ class _PressableState extends State<_Pressable> {
                   () => TapGestureRecognizer(debugOwner: this),
                   (recognizer) => recognizer
                     ..onTapDown = ((_) => setState(() => _down = true))
-                    ..onTapCancel = (() => setState(() => _down = false))
+                    ..onTapCancel = (() {
+                      _downKind = null;
+                      setState(() => _down = false);
+                    })
                     ..onTapUp = ((_) => setState(() => _down = false))
-                    ..onTap = widget.onTap
+                    ..onTap = _handleTap
                     ..onSecondaryTapUp = widget.onSecondary == null
                         ? null
                         : (details) => widget.onSecondary!(details.globalPosition),

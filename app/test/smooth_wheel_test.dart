@@ -11,11 +11,14 @@ import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tap_code/logic/theme_check.dart' show ThemeBuild, ThemeVariantTokens;
+import 'package:tap_code/logic/transcript.dart' show AssistantEvent, TurnEvent, UserEvent;
 import 'package:tap_code/main.dart' show configureInputResampling;
 import 'package:tap_code/pages/session/chat_search.dart' show ChatSearchButton;
 import 'package:tap_code/theme/theme.dart';
 import 'package:tap_code/ui/smooth_wheel.dart';
+import 'package:tap_code/ui/ui_scale.dart';
 
+import 'conversation_test.dart' show Fixed, view;
 import 'login_test.dart' show wrap;
 
 Widget _reverseScrollApp(ScrollController controller, {bool disableAnimations = false}) => MediaQuery(
@@ -277,6 +280,59 @@ void main() {
       );
       await tester.pump();
       expect(tester.layers.whereType<BackdropFilterLayer>(), hasLength(1));
+    });
+
+    testWidgets('真實 Conversation 開啟平滑滾輪：多種滾動距離與 4／8／16ms 格距停下後搜尋鈕皆恢復且捲動中不逐格交替', (tester) async {
+      tester.view.physicalSize = const Size(1280, 860);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      SmoothWheelScroll.enableInTests = true;
+      addTearDown(() => SmoothWheelScroll.enableInTests = false);
+
+      final feed = Fixed([
+        for (var r = 0; r < 12; r++) ...[
+          UserEvent(uuid: 'u$r', at: r * 10000 + 1000, text: '第 $r 個問題'),
+          AssistantEvent(uuid: 'a$r', at: r * 10000 + 2000, text: List.filled(14, '回答 $r 的一段內容。').join('\n\n')),
+          TurnEvent(at: r * 10000 + 3000, ms: 2000),
+        ],
+      ]);
+
+      await tester.pumpWidget(wrap(UiScale(touch: false, child: view(feed)), Brightness.light));
+      await tester.pump(const Duration(seconds: 1));
+      final mouse = TestPointer(1, PointerDeviceKind.mouse);
+      await tester.sendEventToBinding(mouse.hover(const Offset(600, 400)));
+
+      final stuckHidden = <String>[];
+      final stuckMotion = <String>[];
+      final oscillating = <String>[];
+      for (final step in [-40.0, -53.0, -100.0, -120.0, -133.0, -240.0, 60.0, 80.0, 100.0, 120.0]) {
+        for (final frame in [4, 8, 16]) {
+          ChatSearchButton currentButton() => tester.widget<ChatSearchButton>(find.byType(ChatSearchButton));
+          var prevHidden = currentButton().hidden;
+          var flips = 0;
+
+          await tester.sendEventToBinding(mouse.scroll(Offset(0, step)));
+          for (var i = 0; i < 600 ~/ frame; i++) {
+            await tester.pump(Duration(milliseconds: frame));
+            final nowHidden = currentButton().hidden;
+            if (nowHidden != prevHidden) {
+              flips++;
+              prevHidden = nowHidden;
+            }
+          }
+          // 90ms 靜止計時器到期後，_scrolling 與 _inMotion 都必須歸零（不靠延長數秒等待掩蓋問題）。
+          await tester.pump(const Duration(milliseconds: 120));
+          final btn = currentButton();
+          if (btn.hidden) stuckHidden.add('$step/${frame}ms');
+          if (btn.scrolling?.value == true) stuckMotion.add('$step/${frame}ms');
+          // 一次滾動最多只有「開始時隱藏、停下時恢復」兩次狀態轉換，不可逐格來回切換。
+          if (flips > 2) oscillating.add('$step/${frame}ms(flips=$flips)');
+        }
+      }
+
+      expect(stuckHidden, isEmpty, reason: '滾輪停下後搜尋鈕仍卡在隱藏：$stuckHidden');
+      expect(stuckMotion, isEmpty, reason: '滾輪停下後 _inMotion 未歸零：$stuckMotion');
+      expect(oscillating, isEmpty, reason: '平滑捲動期間 _scrolling 逐格來回切換：$oscillating');
     });
   });
 }

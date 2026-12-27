@@ -565,11 +565,15 @@ class _ConversationState extends State<Conversation> {
   /// 送出後，畫好時要找最近的一處、捲過去。
   var _seek = false;
 
-  /// 捲動中：搜尋圓鈕淡出。
+  /// 捲動中：搜尋圓鈕淡出。[_wantScrolling] 記錄最新狀態，避免延後寫入期間讀到舊值而逐格切換或卡住。
   final _scrolling = ValueNotifier(false);
+  var _wantScrolling = false;
+  var _scrollingQueued = false;
 
   /// 捲動進行中（含離散滾輪與慣性尾段，靜止 90ms 後歸零）：非毛玻璃主題於捲動期間略過浮動按鈕高斯模糊。
   final _inMotion = ValueNotifier(false);
+  var _wantMotion = false;
+  var _motionQueued = false;
   Timer? _motionIdle;
 
   /// 停下來讀了一會兒。手機上有一句停在頁頂時，搜尋鈕與輪次膠囊在它下面，正好壓著正文的前兩行：停下 2.5 秒後淡出，
@@ -1393,32 +1397,40 @@ class _ConversationState extends State<Conversation> {
     return true;
   }
 
-  /// 捲動中：排版時跳過去（jumpTo）也會送捲動的通知，那時不能重畫，等這一格畫完。
+  /// 捲動中：排版時跳過去（jumpTo）或動畫回呼途中也會送捲動的通知，延到格末並以最後一次的狀態為準。
   void _setScrolling(bool scrolling) {
+    _wantScrolling = scrolling;
     void apply() {
+      _scrollingQueued = false;
       if (!mounted) return;
-      _scrolling.value = scrolling;
+      if (_scrolling.value != _wantScrolling) {
+        _scrolling.value = _wantScrolling;
+      }
       _restSoon();
     }
 
     final phase = SchedulerBinding.instance.schedulerPhase;
-    if (phase == SchedulerPhase.idle || phase == SchedulerPhase.postFrameCallbacks) {
+    if (phase != SchedulerPhase.persistentCallbacks) {
       apply();
-    } else {
+    } else if (!_scrollingQueued) {
+      _scrollingQueued = true;
       WidgetsBinding.instance.addPostFrameCallback((_) => apply());
     }
   }
 
   void _setMotion(bool active) {
+    _wantMotion = active;
     void apply() {
-      if (!mounted || _inMotion.value == active) return;
-      _inMotion.value = active;
+      _motionQueued = false;
+      if (!mounted || _inMotion.value == _wantMotion) return;
+      _inMotion.value = _wantMotion;
     }
 
     final phase = SchedulerBinding.instance.schedulerPhase;
-    if (phase == SchedulerPhase.idle || phase == SchedulerPhase.postFrameCallbacks) {
+    if (phase != SchedulerPhase.persistentCallbacks) {
       apply();
-    } else {
+    } else if (!_motionQueued) {
+      _motionQueued = true;
       WidgetsBinding.instance.addPostFrameCallback((_) => apply());
     }
   }
@@ -1427,16 +1439,16 @@ class _ConversationState extends State<Conversation> {
     if (notification.depth != 0) return;
     if (notification is ScrollStartNotification || notification is ScrollUpdateNotification) {
       _motionIdle?.cancel();
-      if (!_inMotion.value) _setMotion(true);
-      if (!_scrolling.value && notification is! ScrollStartNotification) {
+      if (!_wantMotion) _setMotion(true);
+      if (!_wantScrolling && notification is! ScrollStartNotification) {
         _motionIdle = Timer(const Duration(milliseconds: 90), () {
-          if (mounted && !_scrolling.value) _setMotion(false);
+          if (mounted && !_wantScrolling) _setMotion(false);
         });
       }
     } else if (notification is ScrollEndNotification) {
       _motionIdle?.cancel();
       _motionIdle = Timer(const Duration(milliseconds: 90), () {
-        if (mounted && !_scrolling.value) _setMotion(false);
+        if (mounted && !_wantScrolling) _setMotion(false);
       });
     }
   }
@@ -3095,12 +3107,14 @@ class _ConversationState extends State<Conversation> {
               },
               child: NotificationListener<ScrollNotification>(
                 onNotification: (notification) {
-                  final scrolling = switch (notification) {
-                    ScrollStartNotification() => true,
-                    ScrollEndNotification() => false,
-                    _ => _scrolling.value,
-                  };
-                  if (notification.depth == 0 && scrolling != _scrolling.value) _setScrolling(scrolling);
+                  if (notification.depth == 0) {
+                    final scrolling = switch (notification) {
+                      ScrollStartNotification() => true,
+                      ScrollEndNotification() => false,
+                      _ => _wantScrolling,
+                    };
+                    if (scrolling != _wantScrolling) _setScrolling(scrolling);
+                  }
                   _noteMotion(notification);
                   // 捲動時工具列跟著選取範圍走；跳轉點跟著讀到的那一輪。
                   if (_quote != null && notification is ScrollUpdateNotification) _selectionMoved();

@@ -1650,12 +1650,19 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
   /// 會話欄裡這個會話上面、下面那一列（看得到的列，網頁端 App.tsx 的 topbarNav.neighbours）：開始滑標題時才算。
   Neighbours _neighbours(String id) => neighboursOf(_order(), id);
 
+  bool _isSessionLiveMounted(String id) =>
+      _activeTeam == null &&
+      _active != null &&
+      widget.workspace.session(_active!) != null &&
+      _opened.contains(id) &&
+      (id == _active || _tabs.ids.contains(id));
+
   void _prefetchSession(Session target) {
-    if (_activeTeam == null && target.id == _active) return;
+    if (_isSessionLiveMounted(target.id)) return;
     if (!hasTranscript(target.agent)) return;
     if (widget.workspace.isProjectRemoving(target.projectId)) return;
     final space = widget.workspace.spaceOf(target.id);
-    if (space == null) return;
+    if (space == null || TranscriptSnapshotCache.shared.isLive(space, target.id)) return;
     unawaited(TranscriptSnapshotCache.shared.prefetch(space, target.id, agent: target.agent));
   }
 
@@ -1925,6 +1932,12 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
           draftTab,
           activeTeam == null && session == null,
         );
+        // 只有開著標籤的會話（與正在看的）保持連線，最多保留最近看過的 3 個掛載畫面。
+        final live = [
+          for (final id in _opened)
+            if (id == session?.id || _tabs.ids.contains(id)) id,
+        ];
+        final liveSet = activeTeam == null && session != null ? live.toSet() : const <String>{};
         Widget buildSessionTabs() {
           final currentTabSessions = [for (final id in _tabs.ids) ?workspace.session(id)];
           final currentDraftTab = !mobile && (session == null || _drafting);
@@ -1935,6 +1948,7 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
             everyone: workspace.sessions,
             placeOf: _placeOf,
             activeId: activeTeam != null ? null : session?.id,
+            liveIds: liveSet,
             onSelect: _select,
             onClose: _closeTabs,
             onEnd: _endTabs,
@@ -1958,11 +1972,6 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
         final tabs = !hasTabs
             ? null
             : ListenableBuilder(listenable: workspace, builder: (context, _) => buildSessionTabs());
-        // 只有開著標籤的會話（與正在看的）保持連線，最多保留最近看過的 3 個掛載畫面。
-        final live = [
-          for (final id in _opened)
-            if (id == session?.id || _tabs.ids.contains(id)) id,
-        ];
         final unavailable =
             directConnect &&
             local != null &&
@@ -2298,6 +2307,7 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
           activeId: _active,
           // 桌面側欄與 8 頁籤共用真源（_tabs.ids）；手機仍讀 _opened。
           openIds: mobile ? _opened.toSet() : _tabs.ids.toSet(),
+          liveIds: liveSet,
           onSelect: (session) => _select(session.id),
           onClose: () => setState(() => _drawer = false),
           onNew: (project) => _openNew(projectId: project?.id),

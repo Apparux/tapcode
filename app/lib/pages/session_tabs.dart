@@ -161,6 +161,7 @@ class SessionTabs extends StatefulWidget {
     this.onRename,
     this.onCompare,
     this.onPrefetch,
+    this.liveIds = const {},
   });
 
   /// 開著標籤的會話（照標籤的順序）。
@@ -184,8 +185,11 @@ class SessionTabs extends StatefulWidget {
   /// 右鍵「比较方案」。
   final void Function(Session session, String group)? onCompare;
 
-  /// 滑鼠懸停滿 80ms 或主鍵／觸控按下時預取該會話最新對話紀錄。
+  /// 滑鼠懸停滿 80ms、主鍵按下或觸控確定點擊時預取該會話最新對話紀錄。
   final ValueChanged<Session>? onPrefetch;
+
+  /// 已掛載並持續接收即時更新的會話 ID（預取時略過）。
+  final Set<String> liveIds;
 
   /// 全部的會話：同一組方案的標籤上也列出還沒打開的方案。
   final List<Session> everyone;
@@ -264,7 +268,11 @@ class _SessionTabsState extends State<SessionTabs> {
   String? _prefetchTargetId;
 
   bool _canPrefetch(Session? session) =>
-      widget.onPrefetch != null && session != null && session.id != widget.activeId && hasTranscript(session.agent);
+      widget.onPrefetch != null &&
+      session != null &&
+      session.id != widget.activeId &&
+      !widget.liveIds.contains(session.id) &&
+      hasTranscript(session.agent);
 
   void _cancelHoverPrefetch([String? sessionId]) {
     if (sessionId != null && _prefetchTargetId != sessionId) return;
@@ -1321,9 +1329,21 @@ class _TabMain extends StatefulWidget {
 }
 
 class _TabMainState extends State<_TabMain> {
+  static const _nonMouseTapDevices = <PointerDeviceKind>{
+    PointerDeviceKind.touch,
+    PointerDeviceKind.stylus,
+    PointerDeviceKind.invertedStylus,
+    PointerDeviceKind.unknown,
+  };
+
   /// 按下的指標與那時按著哪幾顆鍵（放開時看是點選、中鍵還是右鍵）；中途重畫（滑過的底色）也記著。
   int? _down;
   var _buttons = 0;
+
+  void _activateNonMouseTap() {
+    widget.onPrefetchDown?.call();
+    widget.onTap();
+  }
 
   // 用鍵盤移到這個標籤時畫焦點的外框（`.tab-main:focus-visible`：畫在裡面、離邊 2，圓角 9；ui/key_focus.dart）。
   @override
@@ -1367,7 +1387,7 @@ class _TabMainState extends State<_TabMain> {
       onKeyEvent: (_, event) {
         if (event is! KeyUpEvent &&
             (event.logicalKey == LogicalKeyboardKey.enter || event.logicalKey == LogicalKeyboardKey.space)) {
-          widget.onTap();
+          _activateNonMouseTap();
           return KeyEventResult.handled;
         }
         return widget.onKey(event);
@@ -1378,7 +1398,7 @@ class _TabMainState extends State<_TabMain> {
         selected: widget.selected,
         label: widget.label,
         hint: widget.hint,
-        onTap: widget.onTap,
+        onTap: _activateNonMouseTap,
         excludeSemantics: true,
         child: MouseRegion(
           cursor: SystemMouseCursors.click,
@@ -1387,6 +1407,7 @@ class _TabMainState extends State<_TabMain> {
             child: Listener(
               behavior: HitTestBehavior.opaque,
               onPointerDown: (event) {
+                if (event.kind != PointerDeviceKind.mouse) return;
                 _down = event.pointer;
                 _buttons = event.buttons;
                 // 右鍵：在指標旁邊打開選單。
@@ -1399,8 +1420,12 @@ class _TabMainState extends State<_TabMain> {
                 }
                 if (event.buttons & kPrimaryButton != 0) widget.onDown?.call(event);
               },
-              onPointerMove: (event) => widget.onMove?.call(event),
+              onPointerMove: (event) {
+                if (event.kind != PointerDeviceKind.mouse) return;
+                widget.onMove?.call(event);
+              },
               onPointerUp: (event) {
+                if (event.kind != PointerDeviceKind.mouse) return;
                 final pointer = _down;
                 _down = null;
                 widget.onUp?.call(event);
@@ -1416,54 +1441,64 @@ class _TabMainState extends State<_TabMain> {
                 widget.onTap();
               },
               onPointerCancel: (event) {
+                if (event.kind != PointerDeviceKind.mouse) return;
                 _down = null;
                 widget.onCancel?.call(event);
               },
-              child: CustomPaint(
-                foregroundPainter: widget.focus.hasPrimaryFocus && KeyModality.instance.keyboard.value
-                    ? FocusRingPainter(
-                        TapTheme.colorsOf(context).focusRing,
-                        radius: TapSizes.radiusSm * 9 / 8 * px,
-                        unit: px,
-                        offset: -2,
-                      )
-                    : null,
-                child: Padding(
-                  padding: NotchScope.of(context) == null
-                      ? EdgeInsets.only(left: 10 * px, right: 4 * px)
-                      : EdgeInsets.only(left: 11 * px),
-                  child: Row(
-                    children: [
-                      if (widget.titleWidth == null) ...[
-                        SizedBox(
-                          width: 16 * px,
-                          height: 16 * px,
-                          child: Center(child: widget.icon),
+              child: RawGestureDetector(
+                behavior: HitTestBehavior.opaque,
+                gestures: {
+                  TapGestureRecognizer: GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
+                    () => TapGestureRecognizer(debugOwner: this, supportedDevices: _nonMouseTapDevices),
+                    (recognizer) => recognizer.onTap = _activateNonMouseTap,
+                  ),
+                },
+                child: CustomPaint(
+                  foregroundPainter: widget.focus.hasPrimaryFocus && KeyModality.instance.keyboard.value
+                      ? FocusRingPainter(
+                          TapTheme.colorsOf(context).focusRing,
+                          radius: TapSizes.radiusSm * 9 / 8 * px,
+                          unit: px,
+                          offset: -2,
+                        )
+                      : null,
+                  child: Padding(
+                    padding: NotchScope.of(context) == null
+                        ? EdgeInsets.only(left: 10 * px, right: 4 * px)
+                        : EdgeInsets.only(left: 11 * px),
+                    child: Row(
+                      children: [
+                        if (widget.titleWidth == null) ...[
+                          SizedBox(
+                            width: 16 * px,
+                            height: 16 * px,
+                            child: Center(child: widget.icon),
+                          ),
+                          SizedBox(width: 7 * px),
+                        ] else
+                          AnimatedContainer(
+                            duration: TapMotion.fast,
+                            curve: tapEase,
+                            width: (widget.slot ?? 18) * px,
+                            height: 16 * px,
+                            alignment: Alignment.centerLeft,
+                            child: widget.slot == null
+                                ? SizedBox(
+                                    width: 12 * px,
+                                    child: Center(child: widget.icon),
+                                  )
+                                : null,
+                          ),
+                        Expanded(
+                          child: _TabText(
+                            title: widget.title,
+                            active: widget.active,
+                            status: widget.status,
+                            width: widget.titleWidth,
+                          ),
                         ),
-                        SizedBox(width: 7 * px),
-                      ] else
-                        AnimatedContainer(
-                          duration: TapMotion.fast,
-                          curve: tapEase,
-                          width: (widget.slot ?? 18) * px,
-                          height: 16 * px,
-                          alignment: Alignment.centerLeft,
-                          child: widget.slot == null
-                              ? SizedBox(
-                                  width: 12 * px,
-                                  child: Center(child: widget.icon),
-                                )
-                              : null,
-                        ),
-                      Expanded(
-                        child: _TabText(
-                          title: widget.title,
-                          active: widget.active,
-                          status: widget.status,
-                          width: widget.titleWidth,
-                        ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -1632,6 +1667,16 @@ class _PlanLetter extends StatefulWidget {
 
 class _PlanLetterState extends State<_PlanLetter> {
   var _hover = false;
+  PointerDeviceKind? _downKind;
+
+  void _handleTap() {
+    final kind = _downKind;
+    _downKind = null;
+    if (kind != PointerDeviceKind.mouse) {
+      widget.onPrefetchDown?.call();
+    }
+    widget.onTap();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1659,7 +1704,7 @@ class _PlanLetterState extends State<_PlanLetter> {
         selected: widget.here,
         label: name,
         hint: hint,
-        onTap: widget.onTap,
+        onTap: _handleTap,
         excludeSemantics: true,
         child: MouseRegion(
           cursor: SystemMouseCursors.click,
@@ -1676,12 +1721,14 @@ class _PlanLetterState extends State<_PlanLetter> {
             onPointerDown: widget.onPrefetchDown == null
                 ? null
                 : (event) {
-                    if (event.kind == PointerDeviceKind.mouse && (event.buttons & kPrimaryButton) == 0) return;
+                    _downKind = event.kind;
+                    if (event.kind != PointerDeviceKind.mouse) return;
+                    if ((event.buttons & kPrimaryButton) == 0) return;
                     widget.onPrefetchDown!();
                   },
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onTap: widget.onTap,
+              onTap: _handleTap,
               child: Container(
                 constraints: BoxConstraints(minWidth: 20 * px),
                 height: 20 * px,

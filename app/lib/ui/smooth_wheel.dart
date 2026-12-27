@@ -24,6 +24,57 @@ class SmoothWheelScroll extends StatefulWidget {
   State<SmoothWheelScroll> createState() => _SmoothWheelScrollState();
 }
 
+class _SmoothWheelScrollActivity extends ScrollActivity {
+  _SmoothWheelScrollActivity(super.delegate, {required this.onCanceled});
+
+  final VoidCallback onCanceled;
+  var _active = true;
+  var _endingByOwner = false;
+
+  bool get isActive => _active;
+
+  @override
+  bool get shouldIgnorePointer => false;
+
+  @override
+  bool get isScrolling => true;
+
+  @override
+  double get velocity => 0.0;
+
+  void detachWithoutEnding() {
+    _endingByOwner = true;
+    _active = false;
+  }
+
+  void applyStep(ScrollPosition position, double step) {
+    if (!_active || step == 0.0) return;
+    final target = (position.pixels + step).clamp(position.minScrollExtent, position.maxScrollExtent).toDouble();
+    final actualStep = target - position.pixels;
+    if (actualStep == 0.0) return;
+    delegate.applyUserOffset(-actualStep);
+    if ((position.pixels - target).abs() > 0.001) {
+      delegate.setPixels(target);
+    }
+  }
+
+  void finish() {
+    if (!_active) return;
+    _endingByOwner = true;
+    _active = false;
+    delegate.goIdle();
+  }
+
+  @override
+  void dispose() {
+    final canceledExternally = _active && !_endingByOwner;
+    _active = false;
+    _endingByOwner = true;
+    super.dispose();
+    if (canceledExternally) onCanceled();
+  }
+}
+
 class _SmoothWheelScrollState extends State<SmoothWheelScroll> with SingleTickerProviderStateMixin {
   static const double _tauMs = 42.0;
   static const double _initialDtMs = 8.0;
@@ -34,6 +85,8 @@ class _SmoothWheelScrollState extends State<SmoothWheelScroll> with SingleTicker
   Duration? _lastElapsed;
   var _listeningKeys = false;
   final _pressedPointers = <int>{};
+  _SmoothWheelScrollActivity? _activity;
+  ScrollPosition? _activityPosition;
 
   static bool get _bypassForTestBinding =>
       !SmoothWheelScroll.enableInTests && WidgetsBinding.instance.runtimeType.toString().contains('Test');
@@ -68,11 +121,53 @@ class _SmoothWheelScrollState extends State<SmoothWheelScroll> with SingleTicker
     return false;
   }
 
-  void _stop() {
+  void _beginActivity(ScrollPosition position) {
+    if (position is! ScrollPositionWithSingleContext) return;
+    final current = _activity;
+    if (current != null && current.isActive && identical(_activityPosition, position)) {
+      return;
+    }
+    _endActivity();
+    final activity = _SmoothWheelScrollActivity(position, onCanceled: _onActivityCanceled);
+    _activity = activity;
+    _activityPosition = position;
+    position.beginActivity(activity);
+  }
+
+  void _endActivity({bool notifyEnd = true}) {
+    final activity = _activity;
+    _activity = null;
+    _activityPosition = null;
+    if (activity == null) return;
+    if (!notifyEnd) {
+      activity.detachWithoutEnding();
+      return;
+    }
+    activity.finish();
+  }
+
+  void _onActivityCanceled() {
+    _activity = null;
+    _activityPosition = null;
+    _stop(endActivity: false);
+  }
+
+  void _applyStep(ScrollPosition position, double step) {
+    if (step == 0.0) return;
+    final activity = _activity;
+    if (activity != null && activity.isActive && identical(_activityPosition, position)) {
+      activity.applyStep(position, step);
+      return;
+    }
+    position.pointerScroll(step);
+  }
+
+  void _stop({bool endActivity = true}) {
     _remaining = 0.0;
     _lastElapsed = null;
     if (_ticker.isActive) _ticker.stop();
     _detachKeys();
+    _endActivity(notifyEnd: endActivity);
   }
 
   @override
@@ -85,7 +180,7 @@ class _SmoothWheelScrollState extends State<SmoothWheelScroll> with SingleTicker
 
   @override
   void dispose() {
-    _stop();
+    _stop(endActivity: false);
     _ticker.dispose();
     super.dispose();
   }
@@ -146,6 +241,7 @@ class _SmoothWheelScrollState extends State<SmoothWheelScroll> with SingleTicker
         return;
       }
       _remaining = nextRemaining;
+      _beginActivity(pos);
       if (!_ticker.isActive) {
         _lastElapsed = null;
         _attachKeys();
@@ -156,10 +252,17 @@ class _SmoothWheelScrollState extends State<SmoothWheelScroll> with SingleTicker
 
   void _onTick(Duration elapsed) {
     final position = _singlePosition;
-    if (position == null ||
-        !position.hasPixels ||
-        !position.hasContentDimensions ||
-        position.isScrollingNotifier.value) {
+    if (position == null || !position.hasPixels || !position.hasContentDimensions) {
+      _stop();
+      return;
+    }
+    if (position is ScrollPositionWithSingleContext) {
+      final activity = _activity;
+      if (activity == null || !activity.isActive || !identical(_activityPosition, position)) {
+        _stop(endActivity: false);
+        return;
+      }
+    } else if (position.isScrollingNotifier.value) {
       _stop();
       return;
     }
@@ -177,8 +280,8 @@ class _SmoothWheelScrollState extends State<SmoothWheelScroll> with SingleTicker
     _remaining = clampedTarget - position.pixels;
     if (_remaining.abs() <= _snapEpsilon) {
       final finalStep = _remaining;
+      if (finalStep != 0.0) _applyStep(position, finalStep);
       _stop();
-      if (finalStep != 0.0) position.pointerScroll(finalStep);
       return;
     }
 
@@ -187,14 +290,14 @@ class _SmoothWheelScrollState extends State<SmoothWheelScroll> with SingleTicker
     final nextRemaining = _remaining - step;
     if (nextRemaining.abs() <= _snapEpsilon) {
       final finalStep = _remaining;
+      _applyStep(position, finalStep);
       _stop();
-      position.pointerScroll(finalStep);
       return;
     }
 
     _remaining = nextRemaining;
     final before = position.pixels;
-    position.pointerScroll(step);
+    _applyStep(position, step);
     if ((position.pixels - before).abs() < 0.01) {
       _stop();
     }

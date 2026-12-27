@@ -127,6 +127,7 @@ class TranscriptSnapshotCache {
 
   final _entries = <_CacheKey, _CacheEntry>{};
   final _inFlight = <_CacheKey, _InFlightFetch>{};
+  final _liveFeeds = <_CacheKey, int>{};
   int _totalEvents = 0;
   int _activePrefetches = 0;
   int _clearEpoch = 0;
@@ -136,6 +137,41 @@ class TranscriptSnapshotCache {
 
   @visibleForTesting
   int get activePrefetches => _activePrefetches;
+
+  /// 登記某個會話的 [TranscriptFeed] 已掛載並持續跟隨即時更新。
+  void noteFeedOpened(ServerSpace space, String sessionId) {
+    if (sessionId.isEmpty) return;
+    final key = _keyOf(space, sessionId);
+    _liveFeeds[key] = (_liveFeeds[key] ?? 0) + 1;
+  }
+
+  /// 取消登記已關閉的 [TranscriptFeed]。
+  void noteFeedClosed(ServerSpace space, String sessionId) {
+    if (sessionId.isEmpty) return;
+    final key = _keyOf(space, sessionId);
+    final next = (_liveFeeds[key] ?? 0) - 1;
+    if (next > 0) {
+      _liveFeeds[key] = next;
+    } else {
+      _liveFeeds.remove(key);
+    }
+  }
+
+  /// 該會話目前是否有已打開且持續接收更新的 [TranscriptFeed]。
+  bool isLive(ServerSpace space, String sessionId) =>
+      sessionId.isNotEmpty && (_liveFeeds[_keyOf(space, sessionId)] ?? 0) > 0;
+
+  static bool _isOlderPrefetch(TranscriptSnapshot existing, TranscriptSnapshot incoming) {
+    if (existing.agentSessionId != incoming.agentSessionId) {
+      return false;
+    }
+    if (existing.parser != incoming.parser) {
+      final oldParser = existing.parser;
+      final newParser = incoming.parser;
+      return oldParser != null && (newParser == null || newParser < oldParser);
+    }
+    return incoming.cursor < existing.cursor;
+  }
 
   /// 讀取指定會話的尾部快照並將其升為最近使用（LRU 尾端）；未命中時回傳 null。
   TranscriptSnapshot? get(ServerSpace space, String sessionId) {
@@ -153,16 +189,25 @@ class TranscriptSnapshotCache {
     String sessionId,
     TranscriptSnapshot snapshot, {
     Map<String, dynamic>? unconsumedPrefetchJson,
+    bool fromPrefetch = false,
   }) {
     if (sessionId.isEmpty) return;
     final key = _keyOf(space, sessionId);
+    if (fromPrefetch) {
+      if (isLive(space, sessionId)) return;
+      final existing = _entries[key];
+      if (existing != null && _isOlderPrefetch(existing.snapshot, snapshot)) {
+        return;
+      }
+    } else {
+      if (_inFlight[key] case final inflight? when !inflight.consumedByFeed) {
+        _inFlight.remove(key);
+      }
+    }
     final count = snapshot.events.length;
     if (count > maxEventsPerEntry || count > maxTotalEvents) {
-      // 單頁或往前翻頁累積過大時不寫入快取，避免擠掉其他會話或破壞分頁起點；若對話 ID 已變更則移除舊對話快照。
-      final existing = _entries[key];
-      if (existing != null && existing.snapshot.agentSessionId != snapshot.agentSessionId) {
-        _removeEntry(key);
-      }
+      // 最新快照超出快取容量上限時一律移除舊快照，確保重新打開時不會先顯示比上次看過更舊的內容或舊狀態。
+      _removeEntry(key);
       return;
     }
     final previous = _entries.remove(key);
@@ -202,7 +247,7 @@ class TranscriptSnapshotCache {
   /// - 快取內已有 12 秒內的新鮮快照時直接略過；
   /// - 限制背景同時預取數上限（預設 1），快速滑過側欄時不產生請求風暴。
   Future<Map<String, dynamic>?> prefetch(ServerSpace space, String sessionId, {String? agent}) {
-    if (sessionId.isEmpty || !_supportsTranscript(space, sessionId, agent)) {
+    if (sessionId.isEmpty || isLive(space, sessionId) || !_supportsTranscript(space, sessionId, agent)) {
       return Future<Map<String, dynamic>?>.value(null);
     }
     final key = _keyOf(space, sessionId);
@@ -305,6 +350,7 @@ class TranscriptSnapshotCache {
         outline: previousOutline?.id == (page.agentSessionId ?? '') ? previousOutline : null,
       ),
       unconsumedPrefetchJson: json,
+      fromPrefetch: true,
     );
   }
 
