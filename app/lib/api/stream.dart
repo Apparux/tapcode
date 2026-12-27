@@ -21,8 +21,7 @@
 //   不受影響）；補齊的終端換上之後 [SessionStream.adoptFull] 讓這一條從那裡接著寫（網頁端 fullReplay.ts 照這裡做）。
 //   那一條的回放也等它自己收到的 PTY 大小到了才交出去，之後改大小照它收到的順序（見 [ReplayFetch]）。
 // - 終端較早的輸出沒有保留（gap）：記下那一刻（[SessionStream.gap]），畫面看終端時提示。
-// - 原生版登入時說解得開壓縮（`deflate: true`），後端之後的訊息放進同一條 deflate 串流（platform 的 Inflater）；網頁版
-//   還沒有，照原樣收。
+// - 原生版與網頁版建立 Inflater 後在登入時送 `deflate: true`，同一條連線共用 deflate 串流。
 // 還沒做的：看不到的會話暫停串流。
 import 'dart:async';
 import 'dart:convert';
@@ -236,6 +235,7 @@ class SessionStream {
   var _fatal = false;
   var _attempts = 0;
   var _cursor = 0;
+  bool _adoptedAhead = false;
   var _authAfter = 0;
   var _replayed = 0;
   var _generation = 0;
@@ -308,6 +308,7 @@ class SessionStream {
     final inflater = _inflater = createInflater();
     final after = _cursor;
     _authAfter = after;
+    _adoptedAhead = false;
     final wanted = after == 0 && !_full && tail();
     final limits = wanted ? (tailLimits?.call() ?? replayTail) : null;
     final wantAcquire = _reclaim || shouldAcquireControl(_opened, _holding);
@@ -361,6 +362,14 @@ class SessionStream {
     }
     if (data is List<int>) {
       final frame = decodeOutput(data is Uint8List ? data : Uint8List.fromList(data));
+      // 舊核心的合併框只有結尾序號；若跳過補齊點，無法從位元組猜出分界。從補齊點續接。
+      if (_adoptedAhead && frame != null) {
+        if (frame.sequence > _cursor) {
+          reconnect();
+          return;
+        }
+        if (frame.sequence == _cursor) _adoptedAhead = false;
+      }
       if (frame != null && frame.sequence > _cursor) {
         final live = frame.sequence > _replayed;
         // PTY 的大小還沒到：先攢著（游標照樣往前，重連、補齊照收到的算）。
@@ -810,7 +819,10 @@ class SessionStream {
     _full = !stillPartial;
     partial = stillPartial;
     hasOlder = stillPartial;
-    if (sequence > _cursor) _cursor = sequence;
+    if (sequence > _cursor) {
+      _cursor = sequence;
+      _adoptedAhead = true;
+    }
     // 還攢著、等大小的那幾框裡，補齊的那一份已經有的不再交出去。
     _early.drop(sequence);
   }

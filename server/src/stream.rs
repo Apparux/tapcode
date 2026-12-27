@@ -16,7 +16,13 @@ use axum::{
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 use tokio::time::timeout;
 use uuid::Uuid;
 
@@ -443,7 +449,7 @@ struct CoalescedReplay<F: Iterator<Item = Frame>, S: Iterator<Item = Resize>> {
     frames: std::iter::Peekable<F>,
     sizes: std::iter::Peekable<S>,
     keep_first_unmerged: bool,
-    allow_merge: bool,
+    merge_after: u64,
 }
 
 impl<F: Iterator<Item = Frame>, S: Iterator<Item = Resize>> CoalescedReplay<F, S> {
@@ -451,13 +457,13 @@ impl<F: Iterator<Item = Frame>, S: Iterator<Item = Resize>> CoalescedReplay<F, S
         frames: impl IntoIterator<Item = Frame, IntoIter = F>,
         sizes: impl IntoIterator<Item = Resize, IntoIter = S>,
         keep_first_unmerged: bool,
-        allow_merge: bool,
+        merge_after: u64,
     ) -> Self {
         Self {
             frames: frames.into_iter().peekable(),
             sizes: sizes.into_iter().peekable(),
             keep_first_unmerged,
-            allow_merge,
+            merge_after,
         }
     }
 }
@@ -475,7 +481,7 @@ impl<F: Iterator<Item = Frame>, S: Iterator<Item = Resize>> Iterator for Coalesc
         }
         let frame = self.frames.next()?;
         let mut sequence = frame.sequence;
-        let unmerged = self.keep_first_unmerged || !self.allow_merge;
+        let unmerged = self.keep_first_unmerged || sequence <= self.merge_after;
         self.keep_first_unmerged = false;
         let mut raw = encode_output_header(sequence, frame.data.len());
         raw.extend_from_slice(&frame.data);
@@ -596,12 +602,38 @@ async fn feed_non_output_event(
     Ok(Step::Continue)
 }
 
+// 持回放鎖訂閱，記住另一條連線能立即取到的最後序號；不能等傳送時才看還有幾個人。
+fn subscribe(
+    events: &tokio::sync::broadcast::Sender<Event>,
+    merge_after: &AtomicU64,
+    latest: u64,
+) -> tokio::sync::broadcast::Receiver<Event> {
+    let rx = events.subscribe();
+    if events.receiver_count() > 1 {
+        merge_after.store(latest, Ordering::Release);
+    }
+    rx
+}
+
+// 回放鎖內一起取快照與訂閱。舊佇列中的大小沒有序號，不能靠輸出游標去重。
+fn catch_up(
+    journal: &crate::replay::Journal,
+    after: u64,
+    events: &tokio::sync::broadcast::Sender<Event>,
+) -> (
+    crate::replay::Batch,
+    tokio::sync::broadcast::Receiver<Event>,
+) {
+    (journal.after(after), events.subscribe())
+}
+
 /// 廣播通道落後（`RecvError::Lagged`）時原地從回放補齊遺漏的輸出與改大小，不斷開 WebSocket；
 /// 僅在回放環形緩衝已被超過 8 MiB 新輸出覆寫（`catchup.gap`）或此附著已被移除時才要求重連。
 async fn recover_lagged(
     sender: &mut Sender,
     attachment: &Attachment,
     cursor: &mut u64,
+    events: &mut tokio::sync::broadcast::Receiver<Event>,
 ) -> anyhow::Result<Step> {
     if !attachment.session.has_attendee(&attachment.id) {
         sender.flush().await?;
@@ -609,22 +641,28 @@ async fn recover_lagged(
     }
     let after = *cursor;
     let session = Arc::clone(&attachment.session);
-    let (catchup, (cols, rows), info) = tokio::task::spawn_blocking(move || {
+    let (catchup, (cols, rows), info, pending) = tokio::task::spawn_blocking(move || {
         let journal = session.journal.lock().unwrap();
         let size = *session.size.lock().unwrap();
-        let catchup = journal.after(after);
+        let (catchup, pending) = catch_up(&journal, after, &session.events);
         let info = session.info.lock().unwrap().clone();
-        (catchup, size, info)
+        (catchup, size, info, pending)
     })
     .await?;
+    *events = pending;
+    // 舊佇列可能也有斷開通知，換好訂閱再核對一次。
+    if !attachment.session.has_attendee(&attachment.id) {
+        sender.flush().await?;
+        return Ok(Step::Break);
+    }
     if catchup.gap {
         feed_json(sender, json!({"type":"resync_required"})).await?;
         sender.flush().await?;
         return Ok(Step::Break);
     }
     if !catchup.frames.is_empty() {
-        let allow_merge = attachment.session.events.receiver_count() <= 1;
-        for item in CoalescedReplay::new(catchup.frames, catchup.sizes, false, allow_merge) {
+        let merge_after = attachment.session.merge_after.load(Ordering::Acquire);
+        for item in CoalescedReplay::new(catchup.frames, catchup.sizes, false, merge_after) {
             match item {
                 ReplayItem::Resize(size) => feed_resize(sender, size).await?,
                 ReplayItem::Output { sequence, raw } => {
@@ -746,7 +784,7 @@ async fn handle(
     let session = Arc::clone(&attachment.session);
     let (batch, mut events, (cols, rows)) = tokio::task::spawn_blocking(move || {
         let journal = session.journal.lock().unwrap();
-        let events = session.events.subscribe();
+        let events = subscribe(&session.events, &session.merge_after, journal.latest());
         let size = *session.size.lock().unwrap();
         let batch = match tail {
             Some(bytes) => journal.tail(bytes, tail_lines),
@@ -800,7 +838,7 @@ async fn handle(
     let mut cursor = batch.latest;
     // 回放裡記著的改大小（replay.rs 的 `Resize`）照位置夾在輸出之間送：先是第一框那時的大小，之後每一次都在它記著的
     // 那一框後面。中間無改大小的連續輸出合併至 32 KiB 並經 `feed` 批次送出，送一框放一框，最後統一 `flush`。
-    for item in CoalescedReplay::new(batch.frames, batch.sizes, true, true) {
+    for item in CoalescedReplay::new(batch.frames, batch.sizes, true, 0) {
         match item {
             ReplayItem::Resize(size) => feed_resize(&mut sender, size).await?,
             ReplayItem::Output { raw, .. } => sender.feed(1, raw).await?,
@@ -851,7 +889,6 @@ async fn handle(
                         cursor=frame.sequence;
                         current=Some((frame.sequence,raw));
                     }
-                    let allow_merge=attachment.session.events.receiver_count()<=1;
                     let mut step=Step::Continue;
                     let mut lagged=false;
                     while total_fed<LIVE_BURST_LIMIT{
@@ -860,7 +897,7 @@ async fn handle(
                                 if next.sequence<=cursor{continue;}
                                 cursor=next.sequence;
                                 if let Some((seq,raw))=&mut current{
-                                    if allow_merge&&(raw.len()-9)+next.data.len()<=COALESCE_LIMIT{
+                                    if *seq>attachment.session.merge_after.load(Ordering::Acquire)&&(raw.len()-9)+next.data.len()<=COALESCE_LIMIT{
                                         *seq=next.sequence;
                                         raw.extend_from_slice(&next.data);
                                         continue;
@@ -897,7 +934,7 @@ async fn handle(
                     }
                     if matches!(step,Step::Break){break;}
                     if lagged{
-                        if matches!(recover_lagged(&mut sender,&attachment,&mut cursor).await?,Step::Break){
+                        if matches!(recover_lagged(&mut sender,&attachment,&mut cursor,&mut events).await?,Step::Break){
                             break;
                         }
                     }else{
@@ -910,7 +947,7 @@ async fn handle(
                     sender.flush().await?;
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{
-                    if matches!(recover_lagged(&mut sender,&attachment,&mut cursor).await?,Step::Break){
+                    if matches!(recover_lagged(&mut sender,&attachment,&mut cursor,&mut events).await?,Step::Break){
                         break;
                     }
                 }
@@ -1063,6 +1100,74 @@ mod tests {
     }
 
     #[test]
+    fn adopted_boundary_survives_second_receiver_closing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut journal = crate::replay::Journal::open(tmp.path(), 4096, 8192).unwrap();
+        let (tx, _primary) = tokio::sync::broadcast::channel::<Event>(4);
+        for b in 1..=2 {
+            journal.append(&[b]).unwrap();
+        }
+        let floor = AtomicU64::new(0);
+        let fetch = subscribe(&tx, &floor, journal.latest());
+        let adopted = journal.latest();
+        drop(fetch);
+        for b in 3..=5 {
+            journal.append(&[b]).unwrap();
+        }
+        let batch = journal.after(0);
+        let mut output = vec![1, 2];
+        let mut ends = vec![];
+        for item in CoalescedReplay::new(
+            batch.frames,
+            batch.sizes,
+            false,
+            floor.load(Ordering::Acquire),
+        ) {
+            if let ReplayItem::Output { sequence, raw } = item {
+                ends.push(sequence);
+                if sequence > adopted {
+                    output.extend_from_slice(&raw[9..]);
+                }
+            }
+        }
+        assert_eq!(output, [1, 2, 3, 4, 5]);
+        assert!(ends.contains(&2) && ends.last() == Some(&5) && ends.len() < 5);
+    }
+
+    #[test]
+    fn lag_recovery_keeps_only_events_after_snapshot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut journal = crate::replay::Journal::open(tmp.path(), 4096, 8192).unwrap();
+        let (tx, mut rx) = tokio::sync::broadcast::channel(4);
+        for cols in 80..83 {
+            journal.resized(cols, 24).unwrap();
+            assert!(tx.send(Event::Resize { cols, rows: 24 }).is_ok());
+            assert!(tx
+                .send(Event::Output(journal.append(&[cols as u8]).unwrap()))
+                .is_ok());
+        }
+        assert!(matches!(
+            rx.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))
+        ));
+        let (batch, mut rx) = catch_up(&journal, 0, &tx);
+        assert_eq!(batch.latest, 3);
+        assert!(tx
+            .send(Event::Resize {
+                cols: 100,
+                rows: 25
+            })
+            .is_ok());
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Event::Resize {
+                cols: 100,
+                rows: 25
+            })
+        ));
+    }
+
+    #[test]
     fn coalesced_replay_merges_contiguous_frames_without_crossing_resize_boundaries() {
         let frame = |sequence: u64, data: &[u8]| Frame {
             sequence,
@@ -1090,7 +1195,7 @@ mod tests {
             ],
             vec![resize(0, 80, 24), resize(2, 100, 30), resize(5, 120, 40)],
             true,
-            true,
+            0,
         )
         .map(decode)
         .collect();
@@ -1118,7 +1223,7 @@ mod tests {
             ],
             Vec::new(),
             false,
-            true,
+            0,
         )
         .map(decode)
         .collect();

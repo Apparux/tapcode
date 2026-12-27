@@ -32,6 +32,41 @@ Future<void> until(bool Function() test) async {
 
 void main() {
   setUpAll(() => HttpOverrides.global = null);
+  test('補齊超前而舊核心送出跨界合併框時，從補齊游標只接未顯示的尾段', () async {
+    final server = await HttpServer.bind('127.0.0.1', 0);
+    final afters = <int>[];
+    final received = <String>[];
+    late WebSocket peer;
+    server.listen((request) async {
+      final socket = peer = await WebSocketTransformer.upgrade(request);
+      socket.listen((data) {
+        if (data is! String || jsonDecode(data)['type'] != 'auth') return;
+        final after = jsonDecode(data)['after'] as int;
+        afters.add(after);
+        socket.add(jsonEncode({'type': 'attached', 'latest': after == 0 ? 1 : 4}));
+        socket.add(after == 0 ? output(1, 'a') : output(4, 'd'));
+        socket.add(jsonEncode({'type': 'size', 'cols': 80, 'rows': 24}));
+      });
+    });
+    final stream = SessionStream(
+      address: 'http://127.0.0.1:${server.port}',
+      token: 't',
+      session: 's1',
+      onChanged: () {},
+      onOutput: (data, live) => received.add(utf8.decode(data)),
+    );
+    addTearDown(() async {
+      stream.close();
+      await server.close(force: true);
+    });
+    await until(() => received.isNotEmpty);
+    stream.adoptFull(3);
+    peer.add(output(4, 'bcd'));
+    await until(() => received.length > 1);
+    expect(received, ['a', 'd']);
+    expect(afters, [0, 3]);
+  });
+
   test('頁面自己說是什麼：原生版「Tap-Code 应用」，Flutter 網頁版「Tap-Code 网页应用」（跟「设备与登录」的名稱同一個說法）', () {
     expect(clientLabelFor(web: false), 'Tap-Code 应用');
     expect(clientLabelFor(web: true), 'Tap-Code 网页应用');

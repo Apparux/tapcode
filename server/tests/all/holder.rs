@@ -237,6 +237,81 @@ fn a_holder_with_missing_or_incompatible_guard_proof_reattaches_as_notify_only()
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn version_one_holder_resumes_from_complete_records_even_when_ack_is_lost() {
+    use std::{
+        io::{Read, Write},
+        os::unix::net::UnixListener,
+    };
+    let fixture = Fixture::new();
+    let id = "ab52af91-31de-43c1-a07d-dfa0bd162573";
+    let info = serde_json::from_value(serde_json::json!({
+        "id":id, "projectId":fixture.project, "title":"Fixture", "agent":"shell",
+        "executable":"/bin/sh", "args":[], "createdAt":1, "status":"running", "exitCode":null,
+    }))
+    .unwrap();
+    fixture.store.save_session(&info).unwrap();
+    let socket = holder::socket_path(&fixture.data(), id);
+    std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let listener = UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    // 模擬 v1 保管程序從未收到 ACK。每輪只認新後端 HELLO 裡明確要求的位置。
+    let mut expected = String::new();
+    for n in [4096, 8192, 16384, 131072] {
+        let backend = fixture.backend();
+        let start = expected.len();
+        expected.push_str(&"x".repeat(n));
+        let bytes = expected.clone().into_bytes();
+        let accept = listener.try_clone().unwrap();
+        let holder = std::thread::spawn(move || {
+            let mut connection = None;
+            assert!(wait_for(|| {
+                connection = accept.accept().ok();
+                connection.is_some()
+            }));
+            let (mut stream, _) = connection.unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut header = [0; 5];
+            stream.read_exact(&mut header).unwrap();
+            assert_eq!(header[0], 1);
+            let mut payload = vec![0; u32::from_be_bytes(header[1..].try_into().unwrap()) as usize];
+            stream.read_exact(&mut payload).unwrap();
+            let hello: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+            assert_eq!(hello["version"], 1);
+            let from = hello["from"].as_u64().unwrap_or(0);
+            let welcome = serde_json::to_vec(&serde_json::json!({
+                "version":1, "pid":std::process::id(), "start":0, "end":bytes.len(),
+                "from":from, "exit":null, "cols":80, "rows":24, "meta":{}
+            }))
+            .unwrap();
+            let mut output = from.to_be_bytes().to_vec();
+            output.extend_from_slice(&bytes[from as usize..]);
+            for (kind, data) in [(101, welcome), (102, output)] {
+                stream.write_all(&[kind]).unwrap();
+                stream
+                    .write_all(&(data.len() as u32).to_be_bytes())
+                    .unwrap();
+                stream.write_all(&data).unwrap();
+            }
+            (stream, from)
+        });
+        assert_eq!(backend.reattach(), [id]);
+        let (mut stream, from) = holder.join().unwrap();
+        if start == 0 {
+            let mut ack = [0; 13];
+            stream.read_exact(&mut ack).unwrap();
+            assert_eq!(&ack[..5], &[5, 0, 0, 0, 8]);
+            assert_eq!(u64::from_be_bytes(ack[5..].try_into().unwrap()), n as u64);
+        }
+        assert!(wait_for(|| output(&backend, id).len() >= expected.len()));
+        backend.shutdown();
+        assert_eq!(from as usize, start);
+        assert!(output(&backend, id) == expected);
+    }
+}
+
 #[test]
 fn a_held_shell_keeps_running_across_a_backend_restart() {
     let fixture = Fixture::new();

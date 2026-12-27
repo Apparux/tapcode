@@ -148,10 +148,11 @@ fn reconcile_statusline_backgrounds(
 struct HeldAck {
     persisted: AtomicU64,
     acked: AtomicU64,
+    pending: AtomicBool,
 }
 
 /// 連續大塊輸出累積達 64 KiB（低於保管程序 4 MiB 緩衝的 2%）時才送一次 `ACK`；
-/// 小於 4 KiB 的互動輸入與批次尾段立即送出，不需計時器即可在編譯等連續輸出期間大幅減少反向系統呼叫。
+/// 小於 4 KiB 的互動輸入與批次尾段立即送出，未滿批次的尾段由延遲確認收尾。
 const HELD_ACK_BATCH: u64 = 64 * 1024;
 const HELD_ACK_IMMEDIATE_BELOW: usize = 4096;
 
@@ -494,6 +495,8 @@ pub struct Runtime {
     pub held: Mutex<Option<Arc<holder::Link>>>,
     /// 已寫入回放與已向保管程序回報確認的輸出位元組位置（供合併確認與優雅停機前補齊）。
     held_ack: HeldAck,
+    /// 多條串流可能各自換上不同的游標。即使其中一條已離開，積壓的輸出仍須保留這些分界。
+    pub(crate) merge_after: AtomicU64,
     /// 你看過這個會話到哪一刻（後端時鐘，各裝置共用）：之後 CLI 做完一輪就算「有新回复」。
     pub seen: Mutex<Option<u64>>,
     /// CLI 經 PermissionRequest hook 交來、等你在網頁上決定的權限請求（見 approvals.rs）。
@@ -3999,6 +4002,7 @@ impl Manager {
             hibernating: AtomicBool::new(false),
             held: Mutex::new(held),
             held_ack: Default::default(),
+            merge_after: AtomicU64::new(0),
             seen: Mutex::new(None),
             approvals: Mutex::new(Vec::new()),
             screen_approval: Mutex::new(Default::default()),
@@ -4031,6 +4035,7 @@ impl Manager {
         // 接著之前的對話時紀錄已經在了：馬上找主題，不等下一輪背景更新。
         crate::topics::kick();
         let pump = Pump {
+            timer: tokio::runtime::Handle::try_current().ok(),
             runtime: Arc::clone(&runtime),
             store: Arc::clone(&self.store),
             changed: Arc::clone(&self.changed),
@@ -4074,15 +4079,6 @@ impl Manager {
             if !socket.exists() {
                 continue;
             }
-            let (link, welcome, reader) = match holder::Link::connect(&socket, None) {
-                Ok(connected) => connected,
-                Err(error) => {
-                    // 保管程序不在了（或版本不一樣）：照舊標成這次重啟停掉的。
-                    crate::log_warn!("未能接回会话 {}：{error:#}", info.title);
-                    let _ = std::fs::remove_file(&socket);
-                    continue;
-                }
-            };
             let journal =
                 match Journal::open(&self.root.join(&info.id), 1024 * 1024, 8 * 1024 * 1024) {
                     Ok(journal) => journal,
@@ -4091,10 +4087,19 @@ impl Manager {
                             "未能接回会话 {}：无法打开终端记录（{error:#}）",
                             info.title
                         );
-                        link.detach();
                         continue;
                     }
                 };
+            // v1 已支援明確位移；舊回放沒有分段起點時才沿用保管程序的 ACK。
+            let (link, welcome, reader) = match holder::Link::connect(&socket, journal.held_end()) {
+                Ok(connected) => connected,
+                Err(error) => {
+                    // 保管程序不在了（或版本不一樣）：照舊標成這次重啟停掉的。
+                    crate::log_warn!("未能接回会话 {}：{error:#}", info.title);
+                    let _ = std::fs::remove_file(&socket);
+                    continue;
+                }
+            };
             let id = info.id.clone();
             let queue = Queue::recover(self.store.clone(), &id, &info.title)
                 .with_wake(Arc::clone(&self.queue_wake));
@@ -4254,6 +4259,7 @@ impl Manager {
             hibernating: AtomicBool::new(false),
             held: Mutex::new(None),
             held_ack: Default::default(),
+            merge_after: AtomicU64::new(0),
             seen: Mutex::new(None),
             approvals: Mutex::new(Vec::new()),
             screen_approval: Mutex::new(Default::default()),
@@ -4998,6 +5004,7 @@ fn launched_hooks(meta: &Value, agent: &str) -> Vec<String> {
 
 /// 讀取的執行緒：輸出寫進回放、推給頁面、看 CLI 送出的訊號；程序結束了記下結束碼。
 struct Pump {
+    timer: Option<tokio::runtime::Handle>,
     runtime: Arc<Runtime>,
     store: Arc<Store>,
     changed: Arc<Notify>,
@@ -5017,6 +5024,35 @@ enum Ended {
 }
 
 impl Pump {
+    // 每個會話最多排一個延遲確認，避免最後一段剛好是大塊時一直等下一筆。
+    // 恢復依據仍是回放，不依賴計時器能在後端結束前執行。
+    fn defer_ack(&self) {
+        let Some(timer) = &self.timer else { return };
+        if self.runtime.held_ack.pending.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let weak = Arc::downgrade(&self.runtime);
+        timer.spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            let Some(runtime) = weak.upgrade() else {
+                return;
+            };
+            let ack = &runtime.held_ack;
+            ack.pending.store(false, Ordering::Release);
+            let end = ack.persisted.load(Ordering::Acquire);
+            if end > ack.acked.load(Ordering::Acquire) {
+                tokio::task::spawn_blocking(move || {
+                    if let Some(link) = runtime.held.lock().unwrap().as_ref() {
+                        if runtime.held_ack.acked.load(Ordering::Acquire) < end {
+                            link.ack(end);
+                            runtime.held_ack.acked.fetch_max(end, Ordering::Release);
+                        }
+                    }
+                });
+            }
+        });
+    }
+
     fn run(self, source: Source) {
         let mut scanner = Scanner::new();
         let mut signals = Vec::new();
@@ -5092,12 +5128,18 @@ impl Pump {
                 .ok();
             (signal, handle)
         });
-        let mut feed = |bytes: &[u8]| {
-            {
+        let mut feed = |bytes: &[u8], offset: Option<u64>| {
+            let saved = {
                 let mut journal = runtime.journal.lock().unwrap();
-                match journal.append(bytes) {
+                if runtime.events.receiver_count() > 1 {
+                    runtime
+                        .merge_after
+                        .store(journal.latest() + 1, Ordering::Release);
+                }
+                match journal.append_at(bytes, offset) {
                     Ok(frame) => {
                         let _ = runtime.events.send(Event::Output(frame));
+                        true
                     }
                     Err(_) => {
                         *runtime.disk_error.lock().unwrap() =
@@ -5109,9 +5151,10 @@ impl Pump {
                         let _ = runtime
                             .events
                             .send(Event::Error("输出回放写入失败，请检查后端磁盘".into()));
+                        false
                     }
                 }
-            }
+            };
             scanner.feed(bytes, &mut signals);
             let at = now();
             let observed = runtime.observe(at, &mut signals);
@@ -5133,6 +5176,7 @@ impl Pump {
                 let info = runtime.info.lock().unwrap().clone();
                 let _ = self.store.update_session(&info);
             }
+            saved
         };
         let ended = match source {
             Source::Local {
@@ -5165,7 +5209,9 @@ impl Pump {
                 loop {
                     match reader.read(&mut buffer) {
                         Ok(0) | Err(_) => break,
-                        Ok(length) => feed(&buffer[..length]),
+                        Ok(length) => {
+                            feed(&buffer[..length], None);
+                        }
                     }
                 }
                 Ended::Exited {
@@ -5177,12 +5223,29 @@ impl Pump {
                 mut reader,
                 mut link,
             } => {
-                let mut last_acked = 0u64;
+                let mut last_acked = runtime.journal.lock().unwrap().held_end().unwrap_or(0);
+                if last_acked != 0 {
+                    link.ack(last_acked);
+                    runtime
+                        .held_ack
+                        .persisted
+                        .store(last_acked, Ordering::Release);
+                    runtime.held_ack.acked.store(last_acked, Ordering::Release);
+                }
                 loop {
                     match reader.next() {
                         holder::Incoming::Output { offset, data } => {
                             let end = offset + data.len() as u64;
-                            feed(&data);
+                            // v1 補送最多 256 KiB，回放每筆最多 64 KiB；每筆都能獨立接回。
+                            let mut start = offset;
+                            let mut saved = true;
+                            for chunk in data.chunks(64 * 1024) {
+                                saved &= feed(chunk, Some(start));
+                                start += chunk.len() as u64;
+                            }
+                            if !saved {
+                                continue;
+                            }
                             runtime.held_ack.persisted.store(end, Ordering::Release);
                             // 寫進回放了：互動與尾段立即確認，連續大塊輸出合併確認。
                             if should_ack_held(
@@ -5194,6 +5257,8 @@ impl Pump {
                                 link.ack(end);
                                 last_acked = end;
                                 runtime.held_ack.acked.store(end, Ordering::Release);
+                            } else {
+                                self.defer_ack();
                             }
                         }
                         holder::Incoming::Exit(code) => {
@@ -8979,6 +9044,7 @@ mod tests {
             hibernating: AtomicBool::new(false),
             held: Mutex::new(None),
             held_ack: Default::default(),
+            merge_after: AtomicU64::new(0),
             seen: Mutex::new(None),
             approvals: Mutex::new(Vec::new()),
             screen_approval: Mutex::new(Default::default()),
@@ -12897,6 +12963,7 @@ mod tests {
             hibernating: AtomicBool::new(false),
             held: Mutex::new(None),
             held_ack: Default::default(),
+            merge_after: AtomicU64::new(0),
             seen: Mutex::new(None),
             approvals: Mutex::new(Vec::new()),
             screen_approval: Mutex::new(Default::default()),
@@ -13311,6 +13378,7 @@ mod tests {
             hibernating: AtomicBool::new(false),
             held: Mutex::new(None),
             held_ack: Default::default(),
+            merge_after: AtomicU64::new(0),
             seen: Mutex::new(None),
             approvals: Mutex::new(Vec::new()),
             screen_approval: Mutex::new(Default::default()),
