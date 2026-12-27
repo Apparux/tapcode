@@ -24,6 +24,7 @@ import '../logic/turn_rail.dart'
         railOutlineRounds,
         usableOutline;
 import 'render_timing.dart';
+import 'transcript_snapshot_cache.dart';
 import 'workspace.dart';
 
 /// 往前讀一次至少多出幾則提問，避免點多次「查看更早对话」才看得到先前內容。
@@ -120,6 +121,10 @@ abstract interface class TranscriptOutline {
 class TranscriptFeed extends ChangeNotifier
     implements TranscriptSource, TranscriptSearch, TranscriptRounds, TranscriptOutline {
   TranscriptFeed(this.space, this.session) {
+    final cached = TranscriptSnapshotCache.shared.get(space, session);
+    if (cached != null) {
+      _hydrate(cached);
+    }
     space.listen(_message);
     space.onReady(_refollow);
     _fetchLatest();
@@ -164,6 +169,57 @@ class TranscriptFeed extends ChangeNotifier
   TimelineCache? _cache;
   var _closed = false;
   var _following = false;
+  var _loadedOlder = false;
+  var _receivedLivePush = false;
+
+  void _hydrate(TranscriptSnapshot snapshot) {
+    _id = snapshot.agentSessionId;
+    _parser = snapshot.parser;
+    _state = (
+      events: EventLog(
+        list: List<TranscriptEvent>.of(snapshot.events),
+        length: snapshot.events.length,
+        contentCursor: snapshot.contentCursor,
+      ),
+      start: snapshot.start,
+      cursor: snapshot.cursor,
+    );
+    available = true;
+    loaded = true;
+    more = snapshot.more;
+    roundsBefore = snapshot.roundsBefore;
+    reason = null;
+    defaults = snapshot.defaults;
+    cliStatus = snapshot.cliStatus;
+    cliStatusAt = snapshot.cliStatusAt;
+    statusLine = snapshot.statusLine;
+    _outline = snapshot.outline;
+  }
+
+  void _saveSnapshot() {
+    final current = _state;
+    final id = _id;
+    if (_closed || !available || current == null || id == null) return;
+    TranscriptSnapshotCache.shared.put(
+      space,
+      session,
+      TranscriptSnapshot(
+        agentSessionId: id,
+        parser: _parser,
+        start: current.start,
+        cursor: current.cursor,
+        more: more,
+        roundsBefore: roundsBefore,
+        defaults: defaults,
+        cliStatus: cliStatus,
+        cliStatusAt: cliStatusAt,
+        statusLine: statusLine,
+        events: logEvents(current.events),
+        contentCursor: current.events.contentCursor,
+        outline: _outline,
+      ),
+    );
+  }
 
   // ── 跳轉點的大綱：手上的、要列幾輪、正在讀的那一次（條件沒變就不重讀）、上一次讀不到的那一次（不一直重試）。 ──
   HeldOutline? _outline;
@@ -236,6 +292,7 @@ class TranscriptFeed extends ChangeNotifier
                   if (item is Map && item['offset'] is num) outlinePromptFromJson(item.cast<String, dynamic>()),
             ],
           );
+          _saveSnapshot();
         })
         .catchError((Object _) {
           if (!_closed && _outlineAsking?.token == token) _outlineFailed = (id: id, before: before, limit: limit);
@@ -286,8 +343,12 @@ class TranscriptFeed extends ChangeNotifier
 
   Future<void> _fetchLatest() async {
     try {
-      final json = await space.api.get<Map<String, dynamic>>(_path);
-      _apply(json);
+      final json = await TranscriptSnapshotCache.shared.consumeOrFetch(
+        space,
+        session,
+        () => space.api.get<Map<String, dynamic>>(_path),
+      );
+      _apply(json, fromLatestFetch: true);
     } on ApiError {
       // 讀不到（斷線、後端重啟）：事件連線連上後從頭推。
     } finally {
@@ -340,7 +401,7 @@ class TranscriptFeed extends ChangeNotifier
     if (page is Map) _apply(page.cast<String, dynamic>());
   }
 
-  void _apply(Map<String, dynamic> json) {
+  void _apply(Map<String, dynamic> json, {bool fromLatestFetch = false}) {
     if (_closed) return;
     final page = TranscriptPage.fromJson(json);
     // 還沒寫出第一行的新對話也算對上了，對話視圖先顯示空白狀態。
@@ -352,40 +413,80 @@ class TranscriptFeed extends ChangeNotifier
       available = false;
       loaded = true;
       more = false;
+      roundsBefore = null;
       reason = page.reason;
       defaults = page.defaults;
+      TranscriptSnapshotCache.shared.evictSession(space, session);
       notifyListeners();
       return;
     }
     final at = _state;
-    if (at != null && page.reset != true && (_id != id || _parser != page.parser)) {
-      // 換了對話，或後端更新後解析方式變了：丟掉手上的事件，請後端從最新的一段重送。
-      _state = null;
-      _cache = null;
-      _follow();
-      return;
+    if (at != null && page.reset != true) {
+      if (fromLatestFetch) {
+        if (_id == id && _parser == page.parser && page.start == at.start && page.cursor == at.cursor) {
+          // 與快取首幀水合的頁面完全一致：保留既有時間軸快取避免重複排版，僅同步最新狀態欄位與大綱。
+          final nextLine = json['statusLine'] is Map ? (json['statusLine'] as Map).cast<String, dynamic>() : statusLine;
+          final nextDefaults = page.defaults ?? defaults;
+          final changed =
+              more != page.more ||
+              roundsBefore != page.roundsBefore ||
+              reason != null ||
+              cliStatus != page.cliStatus ||
+              cliStatusAt != page.cliStatusAt ||
+              !identical(defaults, nextDefaults) ||
+              !identical(statusLine, nextLine);
+          more = page.more;
+          roundsBefore = page.roundsBefore;
+          reason = null;
+          defaults = nextDefaults;
+          cliStatus = page.cliStatus;
+          cliStatusAt = page.cliStatusAt;
+          statusLine = nextLine;
+          _saveSnapshot();
+          if (changed) notifyListeners();
+          _syncOutline();
+          return;
+        }
+        final continuesFromLatest = _id == id && _parser == page.parser && page.start == at.cursor;
+        if (!continuesFromLatest && (_receivedLivePush || _loadedOlder) && _id == id && _parser == page.parser) {
+          if (page.cursor > at.cursor) _follow();
+          return;
+        }
+      } else {
+        if (_id != id || _parser != page.parser) {
+          // 換了對話，或後端更新後解析方式變了：丟掉手上的事件，請後端從最新的一段重送。
+          _state = null;
+          _cache = null;
+          _follow();
+          return;
+        }
+        if (page.start != at.cursor) {
+          // 接不上手上的內容（重連前後的舊頁）：比手上新就請後端從手上的游標接著送，否則不理。
+          if (page.cursor > at.cursor) _follow();
+          return;
+        }
+      }
     }
-    final continues = at != null && page.reset != true && page.start == at.cursor;
-    if (at != null && page.reset != true && !continues) {
-      // 接不上手上的內容（重連前後的舊頁）：比手上新就請後端從手上的游標接著送，否則不理。
-      if (page.cursor > at.cursor) _follow();
-      return;
-    }
+    final continues =
+        at != null && page.reset != true && _id == id && _parser == page.parser && page.start == at.cursor;
     _id = id;
     _parser = page.parser;
     _state = mergePage(continues ? at : null, page, continues ? PageDirection.newer : PageDirection.initial);
     if (!continues) _cache = null;
+    if (!fromLatestFetch) _receivedLivePush = true;
     available = true;
     loaded = true;
     if (!continues) {
       more = page.more;
       roundsBefore = page.roundsBefore;
     }
+    if (page.defaults != null) defaults = page.defaults;
     reason = null;
     cliStatus = page.cliStatus;
     cliStatusAt = page.cliStatusAt;
     final line = json['statusLine'];
     if (line is Map) statusLine = line.cast<String, dynamic>();
+    _saveSnapshot();
     notifyListeners();
     if (!continues) _syncOutline();
   }
@@ -422,6 +523,7 @@ class TranscriptFeed extends ChangeNotifier
       final now = _state;
       if (now == null || now.start != current.start) return;
       _state = mergePage(now, page, PageDirection.older);
+      _loadedOlder = true;
       _cache = null;
       more = page.more;
       roundsBefore = page.roundsBefore;

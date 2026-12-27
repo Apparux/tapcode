@@ -3,6 +3,7 @@ import 'dart:async';
 
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoThemeData;
 import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform, visibleForTesting;
+import 'package:flutter/gestures.dart' show GestureBinding;
 import 'package:flutter/services.dart' show SystemChrome, SystemUiMode;
 import 'package:material_ui/material_ui.dart';
 
@@ -54,11 +55,20 @@ Future<void> configureSystemUi({TargetPlatform? platform}) async {
   }
 }
 
+/// Android 與 iOS 原生端啟用觸控事件重取樣，對齊高更新率觸控採樣與螢幕 VSync 相位。
+@visibleForTesting
+void configureInputResampling({TargetPlatform? platform}) {
+  if (isWebApp) return;
+  final target = platform ?? defaultTargetPlatform;
+  GestureBinding.instance.resamplingEnabled = target == TargetPlatform.android || target == TargetPlatform.iOS;
+}
+
 Future<void> main() async {
   // 網頁版：網址的 # 由 App 自己管（`#/s/<會話>`，見 platform/page_web.dart 與 state/browser_route.dart），要在引擎碰網址之前設定。
   preparePage();
   // 讀鑰匙圈、偏好要先有 Flutter 的 binding（平台通道）。
   WidgetsFlutterBinding.ensureInitialized();
+  configureInputResampling();
   configureClientMemoryLimits();
   await configureSystemUi();
   try {

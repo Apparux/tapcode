@@ -24,7 +24,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../api/models.dart' show Session;
-import '../logic/agent_kinds.dart' show agentNameOf;
+import '../logic/agent_kinds.dart' show agentNameOf, hasTranscript;
 import '../logic/format.dart';
 import '../logic/plans.dart' show groupTitle;
 import '../logic/seen.dart';
@@ -160,6 +160,7 @@ class SessionTabs extends StatefulWidget {
     this.onPin,
     this.onRename,
     this.onCompare,
+    this.onPrefetch,
   });
 
   /// 開著標籤的會話（照標籤的順序）。
@@ -182,6 +183,9 @@ class SessionTabs extends StatefulWidget {
 
   /// 右鍵「比较方案」。
   final void Function(Session session, String group)? onCompare;
+
+  /// 滑鼠懸停滿 80ms 或主鍵／觸控按下時預取該會話最新對話紀錄。
+  final ValueChanged<Session>? onPrefetch;
 
   /// 全部的會話：同一組方案的標籤上也列出還沒打開的方案。
   final List<Session> everyone;
@@ -255,8 +259,43 @@ class _SessionTabsState extends State<SessionTabs> {
     });
   }
 
+  static const _hoverPrefetchDelay = Duration(milliseconds: 80);
+  Timer? _prefetchTimer;
+  String? _prefetchTargetId;
+
+  bool _canPrefetch(Session? session) =>
+      widget.onPrefetch != null && session != null && session.id != widget.activeId && hasTranscript(session.agent);
+
+  void _cancelHoverPrefetch([String? sessionId]) {
+    if (sessionId != null && _prefetchTargetId != sessionId) return;
+    _prefetchTimer?.cancel();
+    _prefetchTimer = null;
+    _prefetchTargetId = null;
+  }
+
+  void _prefetchNow(Session? session) {
+    if (!_canPrefetch(session)) return;
+    _cancelHoverPrefetch(session!.id);
+    widget.onPrefetch?.call(session);
+  }
+
+  void _scheduleHoverPrefetch(Session? session) {
+    if (!_canPrefetch(session)) return;
+    final target = session!;
+    if (_prefetchTargetId == target.id && _prefetchTimer?.isActive == true) return;
+    _cancelHoverPrefetch();
+    _prefetchTargetId = target.id;
+    _prefetchTimer = Timer(_hoverPrefetchDelay, () {
+      _prefetchTimer = null;
+      _prefetchTargetId = null;
+      if (!mounted) return;
+      _prefetchNow(target);
+    });
+  }
+
   @override
   void dispose() {
+    _cancelHoverPrefetch();
     _clock?.cancel();
     PaintingBinding.instance.systemFonts.removeListener(_fontsChanged);
     widget.browse?.removeListener(_browsed);
@@ -519,6 +558,7 @@ class _SessionTabsState extends State<SessionTabs> {
 
   /// 滑鼠滾輪上下滾也能左右捲動標籤。
   void _wheel(PointerSignalEvent event) {
+    _cancelHoverPrefetch();
     if (event is! PointerScrollEvent || !_scroll.hasClients) return;
     final delta = event.scrollDelta;
     if (delta.dy.abs() <= delta.dx.abs()) return;
@@ -716,6 +756,7 @@ class _SessionTabsState extends State<SessionTabs> {
     final Widget body;
     final String closeLabel;
     final String closeTip;
+    final Session hoverTarget;
     var unread = false;
     if (plans != null) {
       final lead = entry.lead;
@@ -730,6 +771,7 @@ class _SessionTabsState extends State<SessionTabs> {
       closeTip = running ? '关闭这组方案的标签（继续运行）' : '关闭标签';
       final current =
           entry.members.where((session) => session.id == widget.activeId).firstOrNull ?? entry.members.first;
+      hoverTarget = current;
       body = Row(
         children: [
           Expanded(
@@ -741,6 +783,7 @@ class _SessionTabsState extends State<SessionTabs> {
               selected: active,
               onKey: (event) => _key(event, keys, key, ids),
               onDown: (event) => _start(event, key, at, rects),
+              onPrefetchDown: () => _prefetchNow(current),
               onMove: _move,
               onUp: (event) => _end(event, entries),
               onCancel: (event) => _end(event, entries),
@@ -769,6 +812,9 @@ class _SessionTabsState extends State<SessionTabs> {
                     opened: ids.contains(plan.id),
                     now: _now,
                     onTap: () => widget.onSelect(plan.id),
+                    onPrefetchDown: () => _prefetchNow(plan),
+                    onHoverEnter: () => _scheduleHoverPrefetch(plan),
+                    onHoverExit: () => _cancelHoverPrefetch(plan.id),
                   ),
               ],
             ),
@@ -777,6 +823,7 @@ class _SessionTabsState extends State<SessionTabs> {
       );
     } else {
       final session = entry.members.first;
+      hoverTarget = session;
       final title = widget.titleOf?.call(session) ?? displayTitle(session);
       unread = !active && isUnread(session);
       final place = widget.placeOf(session);
@@ -797,6 +844,7 @@ class _SessionTabsState extends State<SessionTabs> {
         selected: active,
         onKey: (event) => _key(event, keys, key, ids),
         onDown: (event) => _start(event, key, at, rects),
+        onPrefetchDown: () => _prefetchNow(session),
         onMove: _move,
         onUp: (event) => _end(event, entries),
         onCancel: (event) => _end(event, entries),
@@ -835,7 +883,12 @@ class _SessionTabsState extends State<SessionTabs> {
         dragging: dragging,
         rule: rule,
         unread: unread,
-        onHover: (inside) => _hovered(key, inside),
+        onHover: (inside, {required mouse}) {
+          _hovered(key, inside);
+          if (mouse) {
+            inside ? _scheduleHoverPrefetch(hoverTarget) : _cancelHoverPrefetch(hoverTarget.id);
+          }
+        },
         close: _CloseButton(label: closeLabel, tip: closeTip, shown: active || hover, onTap: () => widget.onClose(ids)),
         child: body,
       ),
@@ -867,7 +920,7 @@ class _SessionTabsState extends State<SessionTabs> {
       dragging: false,
       rule: rule,
       unread: false,
-      onHover: (inside) => _hovered(key, inside),
+      onHover: (inside, {required mouse}) => _hovered(key, inside),
       close: _CloseButton(label: '关闭新会话（写到一半的字会清掉）', tip: '关闭新会话', shown: draft.active || hover, onTap: draft.onClose),
       child: _TabMain(
         focus: _focusOf(key),
@@ -1003,7 +1056,7 @@ class _TabFrame extends StatelessWidget {
   final bool dragging;
   final bool rule;
   final bool unread;
-  final ValueChanged<bool> onHover;
+  final void Function(bool inside, {required bool mouse}) onHover;
   final Widget close;
   final Widget child;
 
@@ -1026,8 +1079,8 @@ class _TabFrame extends StatelessWidget {
         dx: shift,
         animate: animate,
         child: MouseRegion(
-          onEnter: (_) => onHover(true),
-          onExit: (_) => onHover(false),
+          onEnter: (event) => onHover(true, mouse: event.kind == PointerDeviceKind.mouse),
+          onExit: (event) => onHover(false, mouse: event.kind == PointerDeviceKind.mouse),
           child: DefaultTextStyle.merge(
             style: TextStyle(color: color),
             child: Stack(
@@ -1109,8 +1162,8 @@ class _TabFrame extends StatelessWidget {
         slot: NotchSlot.tab,
         active: active,
         child: MouseRegion(
-          onEnter: (_) => onHover(true),
-          onExit: (_) => onHover(false),
+          onEnter: (event) => onHover(true, mouse: event.kind == PointerDeviceKind.mouse),
+          onExit: (event) => onHover(false, mouse: event.kind == PointerDeviceKind.mouse),
           child: DefaultTextStyle.merge(
             style: TextStyle(color: active || hover || dragging ? c.fg : c.mutedFg),
             child: Stack(
@@ -1225,6 +1278,7 @@ class _TabMain extends StatefulWidget {
     this.titleWidth,
     this.slot,
     this.onDown,
+    this.onPrefetchDown,
     this.onMove,
     this.onUp,
     this.onCancel,
@@ -1255,6 +1309,7 @@ class _TabMain extends StatefulWidget {
   /// 圖示那一格連同後面的間隔多寬；沒給時照圖示的大小。
   final double? slot;
   final ValueChanged<PointerDownEvent>? onDown;
+  final VoidCallback? onPrefetchDown;
   final ValueChanged<PointerMoveEvent>? onMove;
   final ValueChanged<PointerUpEvent>? onUp;
   final ValueChanged<PointerCancelEvent>? onCancel;
@@ -1338,6 +1393,9 @@ class _TabMainState extends State<_TabMain> {
                 if (event.buttons & kSecondaryButton != 0) {
                   widget.onMenu?.call(event.position);
                   return;
+                }
+                if (event.buttons & kMiddleMouseButton == 0) {
+                  widget.onPrefetchDown?.call();
                 }
                 if (event.buttons & kPrimaryButton != 0) widget.onDown?.call(event);
               },
@@ -1553,6 +1611,9 @@ class _PlanLetter extends StatefulWidget {
     required this.opened,
     required this.now,
     required this.onTap,
+    this.onPrefetchDown,
+    this.onHoverEnter,
+    this.onHoverExit,
   });
 
   final Session session;
@@ -1561,6 +1622,9 @@ class _PlanLetter extends StatefulWidget {
   final bool opened;
   final int now;
   final VoidCallback onTap;
+  final VoidCallback? onPrefetchDown;
+  final VoidCallback? onHoverEnter;
+  final VoidCallback? onHoverExit;
 
   @override
   State<_PlanLetter> createState() => _PlanLetterState();
@@ -1599,36 +1663,54 @@ class _PlanLetterState extends State<_PlanLetter> {
         excludeSemantics: true,
         child: MouseRegion(
           cursor: SystemMouseCursors.click,
-          onEnter: (_) => setState(() => _hover = true),
-          onExit: (_) => setState(() => _hover = false),
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: widget.onTap,
-            child: Container(
-              constraints: BoxConstraints(minWidth: 20 * px),
-              height: 20 * px,
-              padding: widget.lead ? EdgeInsets.symmetric(horizontal: 3 * px) : null,
-              decoration: BoxDecoration(color: background, borderRadius: BorderRadius.circular(TapSizes.radiusXs * px)),
-              child: Stack(
-                clipBehavior: Clip.none,
-                alignment: Alignment.center,
-                children: [
-                  Text(
-                    letter,
-                    style: TapText.sans(10.6786, height: 16.0179, weight: FontWeight.w600, color: color),
-                  ),
-                  Positioned(
-                    right: (widget.lead ? -4 : -1) * px,
-                    bottom: -1 * px,
-                    child: Transform.scale(
-                      scale: 0.7,
-                      child: StateGlyph(
-                        GlyphState.values.byName(state.name),
-                        busy: isSessionBusy(widget.session, widget.now),
+          onEnter: (event) {
+            setState(() => _hover = true);
+            if (event.kind == PointerDeviceKind.mouse) widget.onHoverEnter?.call();
+          },
+          onExit: (event) {
+            setState(() => _hover = false);
+            if (event.kind == PointerDeviceKind.mouse) widget.onHoverExit?.call();
+          },
+          child: Listener(
+            behavior: HitTestBehavior.translucent,
+            onPointerDown: widget.onPrefetchDown == null
+                ? null
+                : (event) {
+                    if (event.kind == PointerDeviceKind.mouse && (event.buttons & kPrimaryButton) == 0) return;
+                    widget.onPrefetchDown!();
+                  },
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: widget.onTap,
+              child: Container(
+                constraints: BoxConstraints(minWidth: 20 * px),
+                height: 20 * px,
+                padding: widget.lead ? EdgeInsets.symmetric(horizontal: 3 * px) : null,
+                decoration: BoxDecoration(
+                  color: background,
+                  borderRadius: BorderRadius.circular(TapSizes.radiusXs * px),
+                ),
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  alignment: Alignment.center,
+                  children: [
+                    Text(
+                      letter,
+                      style: TapText.sans(10.6786, height: 16.0179, weight: FontWeight.w600, color: color),
+                    ),
+                    Positioned(
+                      right: (widget.lead ? -4 : -1) * px,
+                      bottom: -1 * px,
+                      child: Transform.scale(
+                        scale: 0.7,
+                        child: StateGlyph(
+                          GlyphState.values.byName(state.name),
+                          busy: isSessionBusy(widget.session, widget.now),
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),

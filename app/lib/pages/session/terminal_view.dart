@@ -24,6 +24,7 @@
 // 桌面網格支援照字元格滑鼠拖選（含雙擊選詞、三擊選邏輯行）與自訂右鍵選單（複製、貼上、全選）；手機是上面的長按選字。終端裡的連結尚未接 WebLinksAddon。
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:typed_data' show Int32List;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, listEquals;
@@ -309,6 +310,17 @@ class TerminalStageState extends State<TerminalStage> {
       grid._looks.clear();
     }
   }
+
+  /// 測試用：目前終端網格快取的已編譯列數。
+  @visibleForTesting
+  int get debugCompiledRowCount {
+    final grid = _gridKey.currentContext?.findRenderObject();
+    return grid is _RenderTerminalGrid ? grid.cachedRowCount : 0;
+  }
+
+  /// 測試用：目前閱讀版快取的已轉換列元件數。
+  @visibleForTesting
+  int get debugReaderCachedLineCount => _readerKey.currentState?.debugCachedLineCount ?? 0;
 
   /// 測試用：檢查瀏覽器 `contextmenu` 事件落在根視窗邏輯座標 [viewPosition] 時是否會被此終端攔截。
   @visibleForTesting
@@ -1583,10 +1595,84 @@ bool _drawsBackground(int code) => (code >= 0x2500 && code <= 0x259f) || (code >
 /// 畫在自己的位置，字形比格子寬也不會把後面的字推開。框線與方塊不照字型畫（見 [isBoxGlyph]）。
 bool _onGrid(int code) => code < 0x7f || (code >= 0xa0 && code < 0x180) || code == 0x2026;
 
+/// 快取的原生段落包裝：淘汰或整批清除時先標記 [disposed]，已編譯列持有的直接參照絕不會誤用已釋放的 C++ 物件。
+class _CachedParagraph {
+  _CachedParagraph(this.paragraph);
+
+  final ui.Paragraph paragraph;
+  var disposed = false;
+
+  void dispose() {
+    if (disposed) return;
+    disposed = true;
+    paragraph.dispose();
+  }
+}
+
+class _CompiledBgRect {
+  const _CompiledBgRect(this.startCol, this.cellCount, this.color);
+
+  final int startCol;
+  final int cellCount;
+  final Color color;
+}
+
+class _CompiledTextRun {
+  _CompiledTextRun(this.startCol, this.text, this.look, this.paragraph);
+
+  final int startCol;
+  final String text;
+  final _CellLook look;
+  _CachedParagraph? paragraph;
+}
+
+class _CompiledBoxGlyph {
+  const _CompiledBoxGlyph(this.glyph, this.fg, this.startCol, this.cellCount);
+
+  final int glyph;
+  final Color fg;
+  final int startCol;
+  final int cellCount;
+}
+
+/// 一列終端緩衝編譯出的繪製指令與 32 位元儲存格快照（每格 4 個 32 位元整數：字色、底色、屬性、字元與寬度）。
+class _CompiledTerminalRow {
+  const _CompiledTerminalRow({
+    required this.cols,
+    required this.cells,
+    required this.bgRects,
+    required this.textRuns,
+    required this.boxGlyphs,
+  });
+
+  final int cols;
+  final Int32List cells;
+  final List<_CompiledBgRect> bgRects;
+  final List<_CompiledTextRun> textRuns;
+  final List<_CompiledBoxGlyph> boxGlyphs;
+
+  bool matches(BufferLine line, int count, int cols) {
+    if (this.cols != cols) return false;
+    final ints = count * 4;
+    final snap = cells;
+    if (snap.length != ints) return false;
+    final raw = line.data;
+    if (raw.length < ints) return false;
+    for (var i = 0; i < ints; i++) {
+      if (snap[i] != raw[i]) return false;
+    }
+    return true;
+  }
+}
+
 /// 畫終端網格（RenderBox）：只畫看得到的那幾列，一段樣式相同的字排成一個段落（快取起來，沒變的列不重新排版）。
 /// 測試用：終端的網格一共新排了幾個段落（快取裡沒有、照字重排的）。
 @visibleForTesting
 int debugTerminalParagraphs = 0;
+
+/// 測試用：終端網格一共重新編譯了幾列（快取命中時不增加）。
+@visibleForTesting
+int debugTerminalRowCompiles = 0;
 
 /// 終端的網格。段落照（字、樣式）快取著，字型換了（Flutter 網頁版向後端要的後備字型到了，「❯」「⏸」這類打包的字型
 /// 沒有的字）要整份丟掉重排：快取裡的是後備字型還沒到時排的，不丟掉會讓缺字一直顯示空白。
@@ -1635,6 +1721,7 @@ class _RenderTerminalGrid extends RenderBox with RelayoutWhenSystemFontsChangeMi
     if (attached) _terminal.removeListener(_changed);
     _terminal = value;
     if (attached) _terminal.addListener(_changed);
+    _rowCache.clear();
     _stick = true;
     _highWaterLines = 0;
     _lastPtyCols = 0;
@@ -1690,7 +1777,12 @@ class _RenderTerminalGrid extends RenderBox with RelayoutWhenSystemFontsChangeMi
 
   TerminalPalette _palette;
   set palette(TerminalPalette value) {
-    if (value.background == _palette.background && value.foreground == _palette.foreground) return;
+    if (identical(value, _palette) ||
+        (value.background == _palette.background &&
+            value.foreground == _palette.foreground &&
+            listEquals(value.ansi, _palette.ansi))) {
+      return;
+    }
     _palette = value;
     _looks.clear();
     _clearParagraphs();
@@ -1715,6 +1807,7 @@ class _RenderTerminalGrid extends RenderBox with RelayoutWhenSystemFontsChangeMi
   set dpr(double value) {
     if (value == _dpr) return;
     _dpr = value;
+    _rowCache.clear();
     markNeedsPaint();
   }
 
@@ -1953,20 +2046,27 @@ class _RenderTerminalGrid extends RenderBox with RelayoutWhenSystemFontsChangeMi
     );
   }
 
-  final _paragraphs = <(String, _CellLook), ui.Paragraph>{};
+  static const _maxCachedRows = 256;
+
+  final _paragraphs = <(String, _CellLook), _CachedParagraph>{};
+  final _rowCache = <BufferLine, _CompiledTerminalRow>{};
+  final _bgPaint = Paint();
 
   int get cachedParagraphCount => _paragraphs.length;
 
+  int get cachedRowCount => _rowCache.length;
+
   void _clearParagraphs() {
-    for (final paragraph in _paragraphs.values) {
-      paragraph.dispose();
+    for (final entry in _paragraphs.values) {
+      entry.dispose();
     }
     _paragraphs.clear();
+    _rowCache.clear();
   }
 
   /// 一段字排成段落：設定的等寬字體（中文用它的後備字型），所有段落用同一條基線（strut 照等寬字型的高）。有連字的
   /// 字型關掉連字（網頁端的 xterm 一格一格畫，`=>` 不會連成一個字形）。
-  ui.Paragraph _paragraph(String text, _CellLook look) {
+  _CachedParagraph _cachedParagraph(String text, _CellLook look) {
     final key = (text, look);
     final known = _paragraphs.remove(key);
     if (known != null) {
@@ -2007,9 +2107,12 @@ class _RenderTerminalGrid extends RenderBox with RelayoutWhenSystemFontsChangeMi
           )
           ..addText(text);
     final paragraph = builder.build()..layout(const ui.ParagraphConstraints(width: double.infinity));
-    _paragraphs[key] = paragraph;
-    return paragraph;
+    final entry = _CachedParagraph(paragraph);
+    _paragraphs[key] = entry;
+    return entry;
   }
+
+  ui.Paragraph _paragraph(String text, _CellLook look) => _cachedParagraph(text, look).paragraph;
 
   /// 字的基線離一列頂端多遠：照 CSS 的 half-leading（上下高度各自取整，跟網頁端量到的一樣）。
   double get _baseline => cellBaseline(_fontSize, _cell.height, metrics: _metrics);
@@ -2086,10 +2189,30 @@ class _RenderTerminalGrid extends RenderBox with RelayoutWhenSystemFontsChangeMi
     return result;
   }
 
-  void _paintLine(Canvas canvas, Offset origin, BufferLine line, int cols, double baseline) {
-    final width = _cell.width;
-    final height = _cell.height;
-    final count = math.min(line.length, cols);
+  _CompiledTerminalRow _compileRow(BufferLine line, int count, int cols) {
+    debugTerminalRowCompiles += 1;
+    final raw = line.data;
+    final ints = count * 4;
+    final snapshot = Int32List(ints);
+    for (var i = 0; i < ints; i++) {
+      snapshot[i] = raw[i];
+    }
+
+    final bgRects = <_CompiledBgRect>[];
+    final textRuns = <_CompiledTextRun>[];
+    final boxGlyphs = <_CompiledBoxGlyph>[];
+
+    void addBg(int startCol, int cellCount, Color color) {
+      if (bgRects.isNotEmpty) {
+        final last = bgRects.last;
+        if (last.startCol + last.cellCount == startCol && last.color == color) {
+          bgRects[bgRects.length - 1] = _CompiledBgRect(last.startCol, last.cellCount + cellCount, color);
+          return;
+        }
+      }
+      bgRects.add(_CompiledBgRect(startCol, cellCount, color));
+    }
+
     var runStart = 0;
     _CellLook? runLook;
     final text = StringBuffer();
@@ -2097,20 +2220,15 @@ class _RenderTerminalGrid extends RenderBox with RelayoutWhenSystemFontsChangeMi
     void flush() {
       final look = runLook;
       if (look == null || runCells == 0) return;
-      final left = origin.dx + runStart * width;
       if (look.bg != null) {
-        canvas.drawRect(
-          Rect.fromLTRB(_snap(left), origin.dy, _snap(left + runCells * width), origin.dy + height),
-          Paint()..color = look.bg!,
-        );
+        addBg(runStart, runCells, look.bg!);
       }
       var string = text.toString();
       final decorated = look.underline || look.strike;
       if (!look.invisible && (decorated || string.trim().isNotEmpty)) {
         // 底線、刪除線畫不到空白底下：換成不換行的空白。
         if (decorated) string = string.replaceAll(' ', ' ');
-        final paragraph = _paragraph(string, look);
-        canvas.drawParagraph(paragraph, Offset(left, origin.dy + baseline - paragraph.alphabeticBaseline));
+        textRuns.add(_CompiledTextRun(runStart, string, look, _cachedParagraph(string, look)));
       }
       text.clear();
       runCells = 0;
@@ -2126,15 +2244,11 @@ class _RenderTerminalGrid extends RenderBox with RelayoutWhenSystemFontsChangeMi
     void flushGlyph() {
       final look = glyphLook;
       if (look == null || glyphCells == 0) return;
-      final left = origin.dx + glyphStart * width;
       if (look.bg != null) {
-        canvas.drawRect(
-          Rect.fromLTRB(_snap(left), origin.dy, _snap(left + glyphCells * width), origin.dy + height),
-          Paint()..color = look.bg!,
-        );
+        addBg(glyphStart, glyphCells, look.bg!);
       }
       if (!look.invisible) {
-        _glyphs.add(glyph, look.fg, Rect.fromLTWH(left, origin.dy, width, height), _dpr, count: glyphCells);
+        boxGlyphs.add(_CompiledBoxGlyph(glyph, look.fg, glyphStart, glyphCells));
       }
       glyphCells = 0;
       glyphLook = null;
@@ -2185,6 +2299,68 @@ class _RenderTerminalGrid extends RenderBox with RelayoutWhenSystemFontsChangeMi
     }
     flush();
     flushGlyph();
+
+    return _CompiledTerminalRow(
+      cols: cols,
+      cells: snapshot,
+      bgRects: bgRects.isEmpty ? const [] : bgRects,
+      textRuns: textRuns.isEmpty ? const [] : textRuns,
+      boxGlyphs: boxGlyphs.isEmpty ? const [] : boxGlyphs,
+    );
+  }
+
+  void _paintCompiledRow(Canvas canvas, Offset origin, _CompiledTerminalRow row, double baseline) {
+    final width = _cell.width;
+    final height = _cell.height;
+    final bgRects = row.bgRects;
+    for (var i = 0; i < bgRects.length; i++) {
+      final bg = bgRects[i];
+      final left = origin.dx + bg.startCol * width;
+      _bgPaint.color = bg.color;
+      canvas.drawRect(
+        Rect.fromLTRB(_snap(left), origin.dy, _snap(left + bg.cellCount * width), origin.dy + height),
+        _bgPaint,
+      );
+    }
+    final textRuns = row.textRuns;
+    for (var i = 0; i < textRuns.length; i++) {
+      final run = textRuns[i];
+      var entry = run.paragraph;
+      if (entry == null || entry.disposed) {
+        entry = _cachedParagraph(run.text, run.look);
+        run.paragraph = entry;
+      }
+      final paragraph = entry.paragraph;
+      canvas.drawParagraph(
+        paragraph,
+        Offset(origin.dx + run.startCol * width, origin.dy + baseline - paragraph.alphabeticBaseline),
+      );
+    }
+    final boxGlyphs = row.boxGlyphs;
+    for (var i = 0; i < boxGlyphs.length; i++) {
+      final g = boxGlyphs[i];
+      _glyphs.add(
+        g.glyph,
+        g.fg,
+        Rect.fromLTWH(origin.dx + g.startCol * width, origin.dy, width, height),
+        _dpr,
+        count: g.cellCount,
+      );
+    }
+  }
+
+  void _paintLine(Canvas canvas, Offset origin, BufferLine line, int cols, double baseline) {
+    final count = math.min(line.length, cols);
+    var cached = _rowCache[line];
+    if (cached == null || !cached.matches(line, count, cols)) {
+      final isNew = cached == null;
+      cached = _compileRow(line, count, cols);
+      if (isNew && _rowCache.length >= _maxCachedRows) {
+        _rowCache.remove(_rowCache.keys.first);
+      }
+      _rowCache[line] = cached;
+    }
+    _paintCompiledRow(canvas, origin, cached, baseline);
   }
 
   /// 畫面裡要自己畫的框線與方塊（每次畫完就清空，重複用）。
@@ -2320,19 +2496,24 @@ class _ReaderScrollPosition extends ScrollPositionWithSingleContext {
 
   @override
   bool applyContentDimensions(double minScrollExtent, double maxScrollExtent) {
-    final first = !hasContentDimensions;
-    final accepted = super.applyContentDimensions(minScrollExtent, maxScrollExtent);
-    _bufferReplaced = false;
-    if (first && accepted) {
+    if (!hasContentDimensions) {
+      double? target;
       if (_initialFraction case final fraction?) {
         _initialFraction = null;
-        final target = (maxScrollExtent * fraction).clamp(minScrollExtent, maxScrollExtent);
+        target = (maxScrollExtent * fraction).clamp(minScrollExtent, maxScrollExtent);
         _stick = fraction >= 1.0;
-        if ((pixels - target).abs() > 0.001) correctPixels(target);
-      } else if (_stick && (pixels - maxScrollExtent).abs() > 0.001) {
-        correctPixels(maxScrollExtent);
+      } else if (_stick) {
+        target = maxScrollExtent;
+      } else if (pixels < minScrollExtent || pixels > maxScrollExtent) {
+        target = pixels.clamp(minScrollExtent, maxScrollExtent);
+      }
+      if (target != null && (pixels - target).abs() > 0.001) {
+        correctPixels(target);
+        return false;
       }
     }
+    final accepted = super.applyContentDimensions(minScrollExtent, maxScrollExtent);
+    if (accepted) _bufferReplaced = false;
     return accepted;
   }
 
@@ -2348,17 +2529,18 @@ class _ReaderScrollPosition extends ScrollPositionWithSingleContext {
         );
         if ((newPosition.pixels - target).abs() > 0.001) {
           correctPixels(target);
+          return false;
         }
         return true;
       }
     }
-    // 停底且未處於拖動／慣性期間時，不論可視高度或內容高度變更，都在當格直接貼齊新底部。
+    // 停底且未處於拖動／慣性期間時，不論可視高度或內容高度變更，都在當格直接貼齊新底部並觸發視口於新位置重排。
     if (!activity!.isScrolling && (_stick || (oldPosition.maxScrollExtent - newPosition.pixels).abs() < 0.5)) {
       _stick = true;
       if ((newPosition.pixels - newPosition.maxScrollExtent).abs() > 0.001) {
         correctPixels(newPosition.maxScrollExtent);
+        return false;
       }
-      // SingleChildViewport 不會照 false 重排；當格接受尺寸，下一格才不會再拿舊底部判斷。
       return true;
     }
     return super.correctForNewDimensions(oldPosition, newPosition);
@@ -2378,6 +2560,10 @@ class _ReaderViewState extends State<_ReaderView> {
   List<List<ReaderRun>> _lines = const [];
   Timer? _timer;
   Object? _buffer;
+
+  static const _maxCachedReaderLines = 512;
+
+  int get debugCachedLineCount => _identityLineCache.length;
 
   void _clearLineWidgetCaches() {
     _identityLineCache = Map.identity();
@@ -2466,6 +2652,35 @@ class _ReaderViewState extends State<_ReaderView> {
     }
     _cols = widget.terminal.cols;
     _lines = readerLines(currentBuffer, widget.clip, widget.palette, cache: _cache);
+    _join.updateLines(_lines);
+  }
+
+  _ReaderLine _buildReaderLine(
+    int index, {
+    required TextStyle base,
+    required Color selection,
+    required bool widen,
+    required _ReaderLine emptyLine,
+  }) {
+    final line = _lines[index];
+    if (line.isEmpty) return emptyLine;
+    var built = _identityLineCache[line];
+    if (built != null) return built;
+    final key = _ReaderLineKey(line);
+    built = _contentLineCache[key];
+    if (built == null) {
+      final (:spans, :boxes) = _lineOf(line, widen: widen);
+      built = _ReaderLine(spans: spans, boxes: boxes, base: base, selection: selection);
+      if (_contentLineCache.length >= _maxCachedReaderLines) {
+        _contentLineCache.remove(_contentLineCache.keys.first);
+      }
+      _contentLineCache[key] = built;
+    }
+    if (_identityLineCache.length >= _maxCachedReaderLines) {
+      _identityLineCache.remove(_identityLineCache.keys.first);
+    }
+    _identityLineCache[line] = built;
+    return built;
   }
 
   @override
@@ -2487,33 +2702,27 @@ class _ReaderViewState extends State<_ReaderView> {
       base: base,
       selection: selection,
     );
-    final nextIdentity = Map<List<ReaderRun>, _ReaderLine>.identity();
-    final nextContent = <_ReaderLineKey, _ReaderLine>{};
-    final lineWidgets = <Widget>[];
-    for (final line in _lines) {
-      if (line.isEmpty) {
-        lineWidgets.add(emptyLine);
-        continue;
-      }
-      final key = _ReaderLineKey(line);
-      var built = _identityLineCache[line] ?? _contentLineCache[key];
-      if (built == null) {
-        final (:spans, :boxes) = _lineOf(line, widen: widen);
-        built = _ReaderLine(spans: spans, boxes: boxes, base: base, selection: selection);
-      }
-      nextIdentity[line] = built;
-      nextContent[key] = built;
-      lineWidgets.add(built);
-    }
-    _identityLineCache = nextIdentity;
-    _contentLineCache = nextContent;
-    final lines = Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: lineWidgets);
+    _join.updateLines(_lines);
     // 每一列直接登記在接換行的那一層，捲動區自己不登記（SelectionContainer.disabled）：捲動區裡再包一層選取時，拖選的位置
     // 算錯（選到往下兩行，偏多少跟閱讀版在畫面上的位置有關；長按選一個詞看不出來，滑鼠拖選就錯了）。
     final view = SelectionContainer.disabled(
-      child: SingleChildScrollView(
+      child: CustomScrollView(
         controller: _scroll,
-        child: SelectionRegistrarScope(registrar: _join, child: lines),
+        scrollCacheExtent: ScrollCacheExtent.pixels(UiScale.touchOf(context) ? 1500 : 1000),
+        slivers: [
+          _ReaderSliverList(
+            delegate: SliverChildBuilderDelegate(
+              (context, index) => SelectionRegistrarScope(
+                registrar: _join,
+                child: _buildReaderLine(index, base: base, selection: selection, widen: widen, emptyLine: emptyLine),
+              ),
+              childCount: _lines.length,
+              addAutomaticKeepAlives: false,
+              addRepaintBoundaries: false,
+              addSemanticIndexes: false,
+            ),
+          ),
+        ],
       ),
     );
     return NotificationListener<ScrollNotification>(
@@ -2632,6 +2841,20 @@ class _ReaderViewState extends State<_ReaderView> {
       decorationColor: color,
     );
   }
+}
+
+class _ReaderSliverList extends SliverList {
+  const _ReaderSliverList({required super.delegate});
+
+  @override
+  SliverMultiBoxAdaptorElement createElement() => _ReaderSliverElement(this);
+}
+
+class _ReaderSliverElement extends SliverMultiBoxAdaptorElement {
+  _ReaderSliverElement(super.widget);
+
+  @override
+  void debugVisitOnstageChildren(ElementVisitor visitor) => visitChildren(visitor);
 }
 
 /// 閱讀版一列裡的一段框線或方塊：在這一列的字裡從第幾個字起、是哪幾個字、什麼顏色。
@@ -2758,10 +2981,61 @@ class _ReaderParagraph extends RenderParagraph {
   }
 }
 
-/// 閱讀版選取的字：一列一段，拷貝時列與列之間接上換行（空的一列畫成一個空白，拷貝時是空行）。
+/// 閱讀版選取的字：一列一段，拷貝時列與列之間接上換行（空的一列畫成一個空白，拷貝時是空行）；全選時涵蓋虛擬化未掛載的所有列。
 class _ReaderLinesDelegate extends StaticSelectionContainerDelegate {
+  List<List<ReaderRun>> _lines = const [];
+  var _allSelected = false;
+
+  void updateLines(List<List<ReaderRun>> next) {
+    if (identical(_lines, next)) return;
+    _lines = next;
+    if (_allSelected && _lines.every((line) => line.isEmpty)) {
+      _allSelected = false;
+    }
+  }
+
+  @override
+  SelectionResult dispatchSelectionEvent(SelectionEvent event) {
+    if (event is SelectAllSelectionEvent) {
+      _allSelected = _lines.any((line) => line.isNotEmpty);
+      return super.dispatchSelectionEvent(event);
+    }
+    if (event is ClearSelectionEvent ||
+        event is SelectionEdgeUpdateEvent ||
+        event is SelectWordSelectionEvent ||
+        event is SelectParagraphSelectionEvent ||
+        event is GranularlyExtendSelectionEvent ||
+        event is DirectionallyExtendSelectionEvent) {
+      _allSelected = false;
+    }
+    return super.dispatchSelectionEvent(event);
+  }
+
+  @override
+  void ensureChildUpdated(Selectable selectable) {
+    if (_allSelected) {
+      selectable.dispatchSelectionEvent(const SelectAllSelectionEvent());
+      return;
+    }
+    super.ensureChildUpdated(selectable);
+  }
+
+  @override
+  void didChangeSelectables() {
+    if (_allSelected && selectables.isNotEmpty) {
+      super.handleSelectAll(const SelectAllSelectionEvent());
+    }
+    super.didChangeSelectables();
+  }
+
   @override
   SelectedContent? getSelectedContent() {
+    if (_allSelected && _lines.isNotEmpty) {
+      final all = [
+        for (final line in _lines) line.isEmpty ? '' : [for (final run in line) run.text].join(),
+      ];
+      return all.every((line) => line.isEmpty) ? null : SelectedContent(plainText: all.join('\n'));
+    }
     final lines = <String>[];
     for (final selectable in selectables) {
       final content = selectable.getSelectedContent();

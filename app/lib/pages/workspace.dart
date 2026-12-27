@@ -40,6 +40,7 @@ import 'add_project_page.dart';
 import 'server_switch.dart';
 import '../api/models.dart' show Session;
 import '../cli/index.dart' show clis;
+import '../logic/agent_kinds.dart' show hasTranscript;
 import '../logic/composer.dart' show pillsOf;
 import '../logic/dispatch.dart' show canUpgradeToTeam;
 import '../logic/format.dart' show SessionState, isSessionBusy, sessionState;
@@ -87,6 +88,7 @@ import '../state/session_ops.dart';
 import '../state/session_requests.dart';
 import '../state/teams.dart' show teamSpaceFor, upgradeSessionToTeam;
 import '../state/themes.dart' show seeHarness;
+import '../state/transcript_snapshot_cache.dart';
 import '../state/workspace.dart';
 import '../ui/context_menu.dart' show contextMenuOpen;
 import '../ui/menu_focus.dart' show MenuFocus;
@@ -329,6 +331,9 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
   Future<void> _cleanupBlankSession(Session session) async {
     try {
       await SessionOps(widget.workspace).remove(session);
+      for (final space in widget.workspace.spaces) {
+        TranscriptSnapshotCache.shared.evictSession(space, session.id);
+      }
       if (!mounted) return;
       setState(() {
         _opened.remove(session.id);
@@ -342,6 +347,7 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
   }
 
   Future<void> _unmountRoot() {
+    TranscriptSnapshotCache.shared.clear();
     // 主頁切換前收起設定與其子頁，避免保留仍指向舊根的控制器。
     final navigator = Navigator.of(context);
     final routes = <Route<dynamic>>[];
@@ -459,6 +465,7 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
   @override
   void didHaveMemoryPressure() {
     _draftConfig.pruneUnreferenced(_draftText.text);
+    TranscriptSnapshotCache.shared.clear();
     ClientMemoryRegistry.instance.handleMemoryPressure();
   }
 
@@ -1643,6 +1650,15 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
   /// 會話欄裡這個會話上面、下面那一列（看得到的列，網頁端 App.tsx 的 topbarNav.neighbours）：開始滑標題時才算。
   Neighbours _neighbours(String id) => neighboursOf(_order(), id);
 
+  void _prefetchSession(Session target) {
+    if (_activeTeam == null && target.id == _active) return;
+    if (!hasTranscript(target.agent)) return;
+    if (widget.workspace.isProjectRemoving(target.projectId)) return;
+    final space = widget.workspace.spaceOf(target.id);
+    if (space == null) return;
+    unawaited(TranscriptSnapshotCache.shared.prefetch(space, target.id, agent: target.agent));
+  }
+
   /// 關掉一個開著的會話（會話欄選單的「关闭」，網頁端 App.tsx 的 unload）：只是不再保持掛載，CLI 繼續跑；正在看的不關。
   void _unload(String id) {
     if (id == _active) return;
@@ -1654,6 +1670,9 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
   void _removed(Set<String> ids) {
     for (final id in ids) {
       SessionHandles.removeDigest(id);
+      for (final space in widget.workspace.spaces) {
+        TranscriptSnapshotCache.shared.evictSession(space, id);
+      }
     }
     final leaving = _active != null && ids.contains(_active);
     setState(() {
@@ -1925,6 +1944,7 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
             onLocate: _locateInSidebar,
             onPin: (target) => unawaited(_togglePinSession(target)),
             onRename: _renameInSidebar,
+            onPrefetch: _prefetchSession,
             onCompare: (target, group) {
               final sp = workspace.spaceOf(target.id);
               if (sp != null) _openCompare(sp, group);

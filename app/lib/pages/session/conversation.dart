@@ -90,8 +90,9 @@ import '../../ui/scroll_anchor.dart' show ScrollAnchorBox, ScrollAnchorControlle
 import '../../ui/scroll_selection.dart';
 import '../../ui/seek_list.dart';
 import '../../ui/shell_text.dart';
+import '../../ui/smooth_wheel.dart';
 import '../../ui/theme_part.dart';
-import '../../ui/theme_surface.dart' show surfaceDecoration;
+import '../../ui/theme_surface.dart' show panelGlass, surfaceDecoration;
 import '../../ui/title_tip.dart';
 import '../../ui/toast.dart' show showToast;
 import '../../ui/form.dart' show cssPx;
@@ -567,6 +568,10 @@ class _ConversationState extends State<Conversation> {
   /// 捲動中：搜尋圓鈕淡出。
   final _scrolling = ValueNotifier(false);
 
+  /// 捲動進行中（含離散滾輪與慣性尾段，靜止 90ms 後歸零）：非毛玻璃主題於捲動期間略過浮動按鈕高斯模糊。
+  final _inMotion = ValueNotifier(false);
+  Timer? _motionIdle;
+
   /// 停下來讀了一會兒。手機上有一句停在頁頂時，搜尋鈕與輪次膠囊在它下面，正好壓著正文的前兩行：停下 2.5 秒後淡出，
   /// 手指一動、停下就再出現。
   final _resting = ValueNotifier(false);
@@ -816,8 +821,10 @@ class _ConversationState extends State<Conversation> {
     _scroll.dispose();
     _listFocus.dispose();
     _rest?.cancel();
+    _motionIdle?.cancel();
     _resting.dispose();
     _scrolling.dispose();
+    _inMotion.dispose();
     _collapseTarget.dispose();
     _rowsSeen.dispose();
     _pinBottom.dispose();
@@ -1399,6 +1406,38 @@ class _ConversationState extends State<Conversation> {
       apply();
     } else {
       WidgetsBinding.instance.addPostFrameCallback((_) => apply());
+    }
+  }
+
+  void _setMotion(bool active) {
+    void apply() {
+      if (!mounted || _inMotion.value == active) return;
+      _inMotion.value = active;
+    }
+
+    final phase = SchedulerBinding.instance.schedulerPhase;
+    if (phase == SchedulerPhase.idle || phase == SchedulerPhase.postFrameCallbacks) {
+      apply();
+    } else {
+      WidgetsBinding.instance.addPostFrameCallback((_) => apply());
+    }
+  }
+
+  void _noteMotion(ScrollNotification notification) {
+    if (notification.depth != 0) return;
+    if (notification is ScrollStartNotification || notification is ScrollUpdateNotification) {
+      _motionIdle?.cancel();
+      if (!_inMotion.value) _setMotion(true);
+      if (!_scrolling.value && notification is! ScrollStartNotification) {
+        _motionIdle = Timer(const Duration(milliseconds: 90), () {
+          if (mounted && !_scrolling.value) _setMotion(false);
+        });
+      }
+    } else if (notification is ScrollEndNotification) {
+      _motionIdle?.cancel();
+      _motionIdle = Timer(const Duration(milliseconds: 90), () {
+        if (mounted && !_scrolling.value) _setMotion(false);
+      });
     }
   }
 
@@ -2293,109 +2332,116 @@ class _ConversationState extends State<Conversation> {
           focusNode: _listFocus,
           includeSemantics: false,
           onFocusChange: _entered,
-          child: CustomScrollView(
-            key: _listKey,
+          child: SmoothWheelScroll(
             controller: _scroll,
-            reverse: true,
-            shrinkWrap: true,
-            semanticChildCount: itemCount,
-            slivers: [
-              SliverScrollAnchor(
-                minScrollOffset: 48,
-                controller: _anchor,
-                onCorrected: _onAnchorCorrected,
-                keepTop: widget.insertsOnly,
-                sliver: SliverPadding(
-                  padding: older ? padding : padding.copyWith(top: padding.top + pull),
-                  sliver: SeekSliverList(
-                    controller: _seekList,
-                    extents: _rows,
-                    delegate: SliverChildBuilderDelegate(
-                      (context, index) {
-                        // 等你的卡片在最下面，上面是 ⚡ 送進 CLI、還沒插入的訊息（網頁端的 `.chat-pending` 在清單與卡片之間）。
-                        if (index < lead && (footer == null || index > 0)) {
-                          return ScrollAnchorBox(
-                            key: const ValueKey('pending'),
-                            child: ScrollSelectionScope(
-                              delegate: _quoteDelegate,
-                              // 上面那一項的負下外距（過程 -5）也算進去：網頁端它在清單的 flex 裡，清單的底跟著往上縮。
-                              child: KeyedSubtree(
-                                key: _pendingKey,
-                                child: _pending(
-                                  context,
-                                  top: (14 + (units.isEmpty ? 0 : _bottomMargin(units.last))) * _cssPx,
-                                ),
-                              ),
-                            ),
-                          );
-                        }
-                        if (index < lead) {
-                          return ScrollAnchorBox(
-                            key: const ValueKey('waiting'),
-                            child: Padding(
-                              padding: const EdgeInsets.only(top: 14),
+            enabled: !UiScale.touchOf(context) && !_selecting,
+            child: CustomScrollView(
+              key: _listKey,
+              controller: _scroll,
+              reverse: true,
+              shrinkWrap: true,
+              semanticChildCount: itemCount,
+              slivers: [
+                SliverScrollAnchor(
+                  minScrollOffset: 48,
+                  controller: _anchor,
+                  onCorrected: _onAnchorCorrected,
+                  keepTop: widget.insertsOnly,
+                  sliver: SliverPadding(
+                    padding: older ? padding : padding.copyWith(top: padding.top + pull),
+                    sliver: SeekSliverList(
+                      controller: _seekList,
+                      extents: _rows,
+                      delegate: SliverChildBuilderDelegate(
+                        (context, index) {
+                          // 等你的卡片在最下面，上面是 ⚡ 送進 CLI、還沒插入的訊息（網頁端的 `.chat-pending` 在清單與卡片之間）。
+                          if (index < lead && (footer == null || index > 0)) {
+                            return ScrollAnchorBox(
+                              key: const ValueKey('pending'),
                               child: ScrollSelectionScope(
                                 delegate: _quoteDelegate,
-                                child: KeyedSubtree(key: _footerKey, child: footer!),
-                              ),
-                            ),
-                          );
-                        }
-                        index -= lead;
-                        if (index == units.length) {
-                          return ScrollAnchorBox(
-                            key: const ValueKey('older'),
-                            child: ScrollSelectionScope(
-                              delegate: _quoteDelegate,
-                              child: _Older(
-                                loading: widget.feed.older,
-                                failed: _olderFailed,
-                                onTap: _tapOlder,
-                                pull: pull,
-                              ),
-                            ),
-                          );
-                        }
-                        final at = units.length - 1 - index;
-                        final unit = units[at];
-                        final top = at == 0 ? 0.0 : _spacing(units[at - 1], unit);
-                        final shown = _Shown(
-                          id: unit.key,
-                          shown: _shown,
-                          child: Builder(
-                            builder: (context) => _unit(context, unit, items, lastStepsIndex, lastAssistantIndex, live),
-                          ),
-                        );
-                        final selectable = ScrollSelectionScope(delegate: _quoteDelegate, child: shown);
-                        // 前一項的負下外距加上這一項的負上外距比間距還多（手機上收尾列緊接在步驟後面：10 − 5 − 6）：往上疊（CSS 的外距
-                        // 可以是負的，Padding 不行）。
-                        return ScrollAnchorBox(
-                          key: ValueKey(unit.key),
-                          controller: _anchor,
-                          tag: unit.key,
-                          topInset: top,
-                          child: top < 0
-                              ? PullUp(by: -top, child: selectable)
-                              : Padding(
-                                  padding: EdgeInsets.only(top: top),
-                                  child: selectable,
+                                // 上面那一項的負下外距（過程 -5）也算進去：網頁端它在清單的 flex 裡，清單的底跟著往上縮。
+                                child: KeyedSubtree(
+                                  key: _pendingKey,
+                                  child: _pending(
+                                    context,
+                                    top: (14 + (units.isEmpty ? 0 : _bottomMargin(units.last))) * _cssPx,
+                                  ),
                                 ),
-                        );
-                      },
-                      childCount: itemCount,
-                      // 照 key 找回同一項（展開、新內容進來時位置變了，元件與它的狀態跟著走，不重建）。
-                      findChildIndexCallback: (key) {
-                        if (key == const ValueKey('waiting')) return footer != null ? 0 : null;
-                        if (key == const ValueKey('pending')) return lead > (footer == null ? 0 : 1) ? lead - 1 : null;
-                        if (key == const ValueKey('older')) return older ? lead + units.length : null;
-                        final at = key is ValueKey<String> ? _indexOf[key.value] : null;
-                        return at == null ? null : lead + units.length - 1 - at;
-                      },
+                              ),
+                            );
+                          }
+                          if (index < lead) {
+                            return ScrollAnchorBox(
+                              key: const ValueKey('waiting'),
+                              child: Padding(
+                                padding: const EdgeInsets.only(top: 14),
+                                child: ScrollSelectionScope(
+                                  delegate: _quoteDelegate,
+                                  child: KeyedSubtree(key: _footerKey, child: footer!),
+                                ),
+                              ),
+                            );
+                          }
+                          index -= lead;
+                          if (index == units.length) {
+                            return ScrollAnchorBox(
+                              key: const ValueKey('older'),
+                              child: ScrollSelectionScope(
+                                delegate: _quoteDelegate,
+                                child: _Older(
+                                  loading: widget.feed.older,
+                                  failed: _olderFailed,
+                                  onTap: _tapOlder,
+                                  pull: pull,
+                                ),
+                              ),
+                            );
+                          }
+                          final at = units.length - 1 - index;
+                          final unit = units[at];
+                          final top = at == 0 ? 0.0 : _spacing(units[at - 1], unit);
+                          final shown = _Shown(
+                            id: unit.key,
+                            shown: _shown,
+                            child: Builder(
+                              builder: (context) =>
+                                  _unit(context, unit, items, lastStepsIndex, lastAssistantIndex, live),
+                            ),
+                          );
+                          final selectable = ScrollSelectionScope(delegate: _quoteDelegate, child: shown);
+                          // 前一項的負下外距加上這一項的負上外距比間距還多（手機上收尾列緊接在步驟後面：10 − 5 − 6）：往上疊（CSS 的外距
+                          // 可以是負的，Padding 不行）。
+                          return ScrollAnchorBox(
+                            key: ValueKey(unit.key),
+                            controller: _anchor,
+                            tag: unit.key,
+                            topInset: top,
+                            child: top < 0
+                                ? PullUp(by: -top, child: selectable)
+                                : Padding(
+                                    padding: EdgeInsets.only(top: top),
+                                    child: selectable,
+                                  ),
+                          );
+                        },
+                        childCount: itemCount,
+                        // 照 key 找回同一項（展開、新內容進來時位置變了，元件與它的狀態跟著走，不重建）。
+                        findChildIndexCallback: (key) {
+                          if (key == const ValueKey('waiting')) return footer != null ? 0 : null;
+                          if (key == const ValueKey('pending')) {
+                            return lead > (footer == null ? 0 : 1) ? lead - 1 : null;
+                          }
+                          if (key == const ValueKey('older')) return older ? lead + units.length : null;
+                          final at = key is ValueKey<String> ? _indexOf[key.value] : null;
+                          return at == null ? null : lead + units.length - 1 - at;
+                        },
+                      ),
                     ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -3018,7 +3064,8 @@ class _ConversationState extends State<Conversation> {
               order: const NumericFocusOrder(1),
               child: ListenableBuilder(
                 listenable: Listenable.merge([_scrolling, _resting, _pinBottom]),
-                builder: (context, _) => ChatSearchButton(hidden: _aside(mobile), onTap: _openFind),
+                builder: (context, _) =>
+                    ChatSearchButton(hidden: _aside(mobile), scrolling: _inMotion, onTap: _openFind),
               ),
             ),
           )
@@ -3054,6 +3101,7 @@ class _ConversationState extends State<Conversation> {
                     _ => _scrolling.value,
                   };
                   if (notification.depth == 0 && scrolling != _scrolling.value) _setScrolling(scrolling);
+                  _noteMotion(notification);
                   // 捲動時工具列跟著選取範圍走；跳轉點跟著讀到的那一輪。
                   if (_quote != null && notification is ScrollUpdateNotification) _selectionMoved();
                   if (notification.depth == 0 && notification is ScrollUpdateNotification) _queueReading();
@@ -3089,7 +3137,7 @@ class _ConversationState extends State<Conversation> {
               top: widget.linkPillShown ? 64 : 8,
               left: 10,
               child: ListenableBuilder(
-                listenable: Listenable.merge([_scrolling, _resting, _pinBottom, _collapseTarget, _rail]),
+                listenable: Listenable.merge([_scrolling, _inMotion, _resting, _pinBottom, _collapseTarget, _rail]),
                 builder: (context, _) {
                   final total = _rail.total;
                   final current = (_rail.base + _rail.reading + 1).clamp(1, math.max(1, total)).toInt();
@@ -3097,6 +3145,7 @@ class _ConversationState extends State<Conversation> {
                     current: current,
                     total: total,
                     hidden: _aside(mobile) || _collapseTarget.value != null,
+                    scrolling: _inMotion.value,
                     onTap: _openRail,
                   );
                 },
@@ -4220,11 +4269,18 @@ class _CollapseBar extends StatelessWidget {
 
 /// 行動端頂角輕量「轮次大纲」膠囊（與右上搜尋圓鈕視覺統一，捲動或頂部收起條出現時淡出避讓）。
 class _TurnOutlinePill extends StatelessWidget {
-  const _TurnOutlinePill({required this.current, required this.total, required this.hidden, required this.onTap});
+  const _TurnOutlinePill({
+    required this.current,
+    required this.total,
+    required this.hidden,
+    this.scrolling = false,
+    required this.onTap,
+  });
 
   final int current;
   final int total;
   final bool hidden;
+  final bool scrolling;
   final VoidCallback onTap;
 
   @override
@@ -4232,6 +4288,33 @@ class _TurnOutlinePill extends StatelessWidget {
     final theme = TapTheme.of(context);
     final c = theme.colors;
     final radius = BorderRadius.circular(TapSizes.radiusPill);
+    final keepBlur = panelGlass(context) || !scrolling;
+    final inner = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      decoration: BoxDecoration(
+        borderRadius: radius,
+        color: c.panelBg.withValues(alpha: keepBlur ? 0.85 : 0.95),
+        border: Border.all(color: c.border),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        spacing: 5,
+        children: [
+          TapIconView(TapIcon.layers, size: 13.5, color: c.mutedFg),
+          Text(
+            '$current/$total',
+            maxLines: 1,
+            softWrap: false,
+            style: TapText.sans(
+              11.5,
+              height: 15,
+              weight: FontWeight.w500,
+              color: c.fg2,
+            ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+          ),
+        ],
+      ),
+    );
     return IgnorePointer(
       ignoring: hidden,
       child: AnimatedOpacity(
@@ -4261,35 +4344,9 @@ class _TurnOutlinePill extends StatelessWidget {
                   ).withInset(theme.shadows.floatInset),
                   child: ClipRRect(
                     borderRadius: radius,
-                    child: BackdropFilter(
-                      filter: ImageFilter.blur(sigmaX: 5, sigmaY: 5),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                        decoration: BoxDecoration(
-                          borderRadius: radius,
-                          color: c.panelBg.withValues(alpha: 0.85),
-                          border: Border.all(color: c.border),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          spacing: 5,
-                          children: [
-                            TapIconView(TapIcon.layers, size: 13.5, color: c.mutedFg),
-                            Text(
-                              '$current/$total',
-                              maxLines: 1,
-                              softWrap: false,
-                              style: TapText.sans(
-                                11.5,
-                                height: 15,
-                                weight: FontWeight.w500,
-                                color: c.fg2,
-                              ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
+                    child: keepBlur
+                        ? BackdropFilter(filter: ImageFilter.blur(sigmaX: 5, sigmaY: 5), child: inner)
+                        : inner,
                   ),
                 ),
               ),

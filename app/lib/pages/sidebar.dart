@@ -35,7 +35,7 @@ import '../api/api.dart';
 import '../api/events.dart';
 import '../api/models.dart';
 import '../cli/index.dart' show clis;
-import '../logic/agent_kinds.dart' show agentNameOf;
+import '../logic/agent_kinds.dart' show agentNameOf, hasTranscript;
 import '../logic/automations.dart' show inbox, needsLook;
 import '../logic/compat.dart' show assessServerCompat;
 import '../logic/context_detail.dart' show contextDetailFor;
@@ -89,6 +89,7 @@ import '../state/restarts.dart';
 import '../state/self_update.dart';
 import '../state/session_handles.dart';
 import '../state/session_ops.dart';
+import '../state/transcript_snapshot_cache.dart';
 import '../state/update_all_controller.dart';
 import '../state/workspace.dart';
 import '../theme/color_mix.dart' show MixSpace;
@@ -333,6 +334,47 @@ class SidebarState extends State<Sidebar> {
 
   /// 外部「在侧栏中定位」請求的會話 ID 與各列 BuildContext 索引。
   final _rowContexts = <String, BuildContext>{};
+
+  static const _hoverPrefetchDelay = Duration(milliseconds: 80);
+  Timer? _prefetchHoverTimer;
+  String? _prefetchHoverSessionId;
+
+  bool _canPrefetchSession(Session? session) {
+    if (session == null || _selecting || !widget.onScreen) return false;
+    if (widget.activeTeamId == null && session.id == widget.activeId) return false;
+    if (!hasTranscript(session.agent)) return false;
+    if (widget.workspace.isProjectRemoving(session.projectId)) return false;
+    return true;
+  }
+
+  void _cancelPrefetchHover([String? sessionId]) {
+    if (sessionId != null && _prefetchHoverSessionId != sessionId) return;
+    _prefetchHoverTimer?.cancel();
+    _prefetchHoverTimer = null;
+    _prefetchHoverSessionId = null;
+  }
+
+  void _prefetchSessionNow(Session? session) {
+    if (!_canPrefetchSession(session)) return;
+    _cancelPrefetchHover(session!.id);
+    final space = widget.workspace.spaceOf(session.id);
+    if (space == null) return;
+    unawaited(TranscriptSnapshotCache.shared.prefetch(space, session.id, agent: session.agent));
+  }
+
+  void _scheduleSessionHoverPrefetch(Session? session) {
+    if (!_canPrefetchSession(session)) return;
+    final target = session!;
+    if (_prefetchHoverSessionId == target.id && _prefetchHoverTimer?.isActive == true) return;
+    _cancelPrefetchHover();
+    _prefetchHoverSessionId = target.id;
+    _prefetchHoverTimer = Timer(_hoverPrefetchDelay, () {
+      _prefetchHoverTimer = null;
+      _prefetchHoverSessionId = null;
+      if (!mounted) return;
+      _prefetchSessionNow(target);
+    });
+  }
 
   /// 正在翻看的那一個：突出的那一列先跟著它走，放開才真的打開。
   String? get _browsing => _framed ? widget.browse?.value : null;
@@ -1153,8 +1195,11 @@ class SidebarState extends State<Sidebar> {
       oldWidget.browse?.removeListener(_browseChanged);
       widget.browse?.addListener(_browseChanged);
     }
-    // 抽屜收起：滑開的列收回（網頁端 onScreen 變了時 setSwiped(null)）。
-    if (!widget.onScreen && _swiped != null) _swiped = null;
+    // 抽屜收起：滑開的列收回（網頁端 onScreen 變了時 setSwiped(null)），並取消懸停預取計時器。
+    if (!widget.onScreen) {
+      if (_swiped != null) _swiped = null;
+      _cancelPrefetchHover();
+    }
     if (widget.activeId != oldWidget.activeId) {
       if (_wasDrawerShown) {
         WidgetsBinding.instance.addPostFrameCallback((_) => _revealActive());
@@ -1189,6 +1234,7 @@ class SidebarState extends State<Sidebar> {
     _rowHold.dispose();
     _life.dispose();
     _clock.cancel();
+    _cancelPrefetchHover();
     _undoTimer?.cancel();
     _peekWait?.cancel();
     _peekEnd?.cancel();
@@ -4026,6 +4072,7 @@ class SidebarState extends State<Sidebar> {
     bool trailingMono = false,
     required MarkKind mark,
     required VoidCallback onTap,
+    Session? prefetchSession,
     ValueChanged<Offset>? onSecondary,
     ValueChanged<BuildContext>? onHold,
   }) {
@@ -4040,6 +4087,9 @@ class SidebarState extends State<Sidebar> {
       shadows: card ? _activeCardShadow(context, px) : null,
       hover: _fine,
       onTap: onTap,
+      onPointerDown: prefetchSession == null ? null : () => _prefetchSessionNow(prefetchSession),
+      onHoverEnter: _fine && prefetchSession != null ? () => _scheduleSessionHoverPrefetch(prefetchSession) : null,
+      onHoverExit: _fine && prefetchSession != null ? () => _cancelPrefetchHover(prefetchSession.id) : null,
       onSecondary: onSecondary,
       onHold: onHold,
       child: ConstrainedBox(
@@ -4311,6 +4361,7 @@ class SidebarState extends State<Sidebar> {
               contextPercent: contextPercent,
               trailingLabel: trailingLabel,
               trailingMono: member.taskCode != null,
+              prefetchSession: projectRemoving ? null : session,
               onTap: () {
                 if (projectRemoving) return;
                 if (session != null) {
@@ -4561,6 +4612,7 @@ class SidebarState extends State<Sidebar> {
               active: activeMember,
               time: relativeTime(lastActive(session), _now),
               trailingLabel: !session.running ? '已结束' : null,
+              prefetchSession: projectRemoving ? null : session,
               onTap: () {
                 if (projectRemoving) return;
                 widget.onSelect(session);
@@ -6560,6 +6612,9 @@ class SidebarState extends State<Sidebar> {
             checked: _selecting ? (checked ? Check.on : Check.off) : null,
             hover: _fine,
             onTap: () => _tapRow(session, where: where, bundled: bundled),
+            onPointerDown: _selecting ? null : () => _prefetchSessionNow(session),
+            onHoverEnter: _fine && !_selecting ? () => _scheduleSessionHoverPrefetch(session) : null,
+            onHoverExit: _fine && !_selecting ? () => _cancelPrefetchHover(session.id) : null,
             // 長按（觸控）在這一列左下打開選單（網頁端 rect.left + 24、rect.bottom - 2）；右鍵在指標旁邊。選擇時都沒有。
             onHold: _selecting
                 ? null
@@ -7471,6 +7526,9 @@ class _Pressable extends StatefulWidget {
     this.hover = false,
     this.focusable = true,
     this.accessibleTap = false,
+    this.onPointerDown,
+    this.onHoverEnter,
+    this.onHoverExit,
     this.onHold,
     this.onSecondary,
     this.hint,
@@ -7484,6 +7542,11 @@ class _Pressable extends StatefulWidget {
 
   /// 無障礙的說明（名稱之後念；worktree 的分支與 base）。
   final String? hint;
+
+  /// 主鍵或觸控按下當下立即觸發（用於會話切換前的 0ms 意圖預取）。
+  final VoidCallback? onPointerDown;
+  final VoidCallback? onHoverEnter;
+  final VoidCallback? onHoverExit;
 
   /// 觸控長按（按住 500ms、手指移動不超過 10，網頁端 longPress.ts 的 HOLD、HOLD_SLOP）：拿到這一塊的 context（選單照它的
   /// 位置擺）；長按之後放開手指不算點擊。
@@ -7584,32 +7647,51 @@ class _PressableState extends State<_Pressable> {
         onLongPress: widget.onHold == null ? null : () => widget.onHold!(context),
         child: MouseRegion(
           cursor: widget.accessibleTap ? SystemMouseCursors.click : MouseCursor.defer,
-          onEnter: widget.hover ? (_) => setState(() => _over = true) : null,
-          onExit: widget.hover ? (_) => setState(() => _over = false) : null,
-          child: RawGestureDetector(
-            behavior: HitTestBehavior.opaque,
-            gestures: {
-              TapGestureRecognizer: GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
-                () => TapGestureRecognizer(debugOwner: this),
-                (recognizer) => recognizer
-                  ..onTapDown = ((_) => setState(() => _down = true))
-                  ..onTapCancel = (() => setState(() => _down = false))
-                  ..onTapUp = ((_) => setState(() => _down = false))
-                  ..onTap = widget.onTap
-                  ..onSecondaryTapUp = widget.onSecondary == null
-                      ? null
-                      : (details) => widget.onSecondary!(details.globalPosition),
-              ),
-              if (widget.onHold != null)
-                _Hold: GestureRecognizerFactoryWithHandlers<_Hold>(
-                  () => _Hold(debugOwner: this),
-                  (recognizer) => recognizer.onLongPress = () {
-                    HapticFeedback.selectionClick();
-                    widget.onHold!(context);
+          onEnter: (widget.hover || widget.onHoverEnter != null)
+              ? (event) {
+                  if (widget.hover) setState(() => _over = true);
+                  if (event.kind == PointerDeviceKind.mouse) widget.onHoverEnter?.call();
+                }
+              : null,
+          onExit: (widget.hover || widget.onHoverExit != null)
+              ? (event) {
+                  if (widget.hover) setState(() => _over = false);
+                  if (event.kind == PointerDeviceKind.mouse) widget.onHoverExit?.call();
+                }
+              : null,
+          child: Listener(
+            behavior: HitTestBehavior.translucent,
+            onPointerDown: widget.onPointerDown == null
+                ? null
+                : (event) {
+                    if (event.kind == PointerDeviceKind.mouse && (event.buttons & kPrimaryButton) == 0) return;
+                    widget.onPointerDown!();
                   },
+            child: RawGestureDetector(
+              behavior: HitTestBehavior.opaque,
+              gestures: {
+                TapGestureRecognizer: GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
+                  () => TapGestureRecognizer(debugOwner: this),
+                  (recognizer) => recognizer
+                    ..onTapDown = ((_) => setState(() => _down = true))
+                    ..onTapCancel = (() => setState(() => _down = false))
+                    ..onTapUp = ((_) => setState(() => _down = false))
+                    ..onTap = widget.onTap
+                    ..onSecondaryTapUp = widget.onSecondary == null
+                        ? null
+                        : (details) => widget.onSecondary!(details.globalPosition),
                 ),
-            },
-            child: _box(c, hot),
+                if (widget.onHold != null)
+                  _Hold: GestureRecognizerFactoryWithHandlers<_Hold>(
+                    () => _Hold(debugOwner: this),
+                    (recognizer) => recognizer.onLongPress = () {
+                      HapticFeedback.selectionClick();
+                      widget.onHold!(context);
+                    },
+                  ),
+              },
+              child: _box(c, hot),
+            ),
           ),
         ),
       ),
