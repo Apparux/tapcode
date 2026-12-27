@@ -2,8 +2,8 @@
 // 外層有 UiScale 時偏差會隨捲動距離累積。直接登記清單內容，端點以捲動原點的 local 座標保存，
 // 再由 RenderBox 轉回 global；自動捲動與新項目加入時的選取仍交給公開的框架元件。
 //
-// 後半（LazySelection…）給只建看得到的那幾列的清單用（大型改動的 diff）：選取的兩端記成「第幾項的第幾個字」，中間沒有建出來的
-// 內容照資料補齊，不必為了選取把捲過的每一列都留著。
+// 後半（LazySelection…）給只建看得到的那幾列的清單用（大型改動的 diff、終端的閱讀版）：選取的兩端記成「第幾項的第幾個字」，
+// 中間沒有建出來的內容照資料補齊，不必為了選取把捲過的每一列都留著。
 import 'dart:async' show scheduleMicrotask;
 import 'dart:math' as math;
 
@@ -420,6 +420,66 @@ class LazySelectionDelegate extends SelectionContainerDelegate with ChangeNotifi
       _start = start;
       _end = end;
       _origin = first == null || last == null ? null : (first: first, last: last);
+    }
+    _schedule();
+  }
+
+  /// 內容接著往下長，前面的被移除，或有幾項改寫了（終端的輸出）。[moved] 說原本的第幾項現在是第幾項，不在了是 null；同一項
+  /// 只會在後面接上字，或前面少掉一截。兩端跟著原來的字走：那一項不在了時縮到選取裡還在的部分，全部不在了才清除，不會換成
+  /// 別的字。正在拖動時不縮，起點留在原來的地方。
+  void follow(LazySelectionText texts, int? Function(int item) moved) {
+    final old = _texts;
+    _texts = texts;
+    final (start, end) = (_start ?? _end, _end ?? _start);
+    if (start == null || end == null) return;
+    final dragging = _dragging != null;
+
+    _LazyEdge? same(_LazyEdge edge) {
+      final at = moved(edge.item);
+      if (at == null) return null;
+      final now = _texts.textsAt(at)[edge.part].length;
+      final cut = math.max(0, old.textsAt(edge.item)[edge.part].length - now);
+      if (cut == 0 && at == edge.item) return edge;
+      return _LazyEdge(at, edge.part, math.max(0, edge.offset - cut), cut == 0 ? edge.point : null);
+    }
+
+    // 那一項不在了：從最近一項還在的數過去，就是它原來的地方。前面的都被移除時是開頭。
+    _LazyEdge? place(_LazyEdge edge) {
+      int? item;
+      for (var near = edge.item - 1; near >= 0 && item == null; near--) {
+        if (moved(near) case final at?) item = at + edge.item - near;
+      }
+      for (var near = edge.item + 1; near < old.length && item == null; near++) {
+        if (moved(near) case final at?) item = at + edge.item - near;
+      }
+      item ??= edge.item;
+      if (item < 0) return _first;
+      final at = _find(math.min(item, _texts.length - 1), 0, true);
+      return at == null ? null : _LazyEdge(at.item, at.part, math.min(edge.offset, _textOf(at).length));
+    }
+
+    _LazyEdge? shrink(_LazyEdge edge, _LazyEdge other) {
+      if (same(edge) case final kept?) return kept;
+      final forward = edge.compareTo(other) <= 0;
+      for (var item = edge.item; item != other.item;) {
+        item += forward ? 1 : -1;
+        if (moved(item) case final at?) return forward ? _find(at, 0, true) : _find(at + 1, -1, false);
+      }
+      return null;
+    }
+
+    final first = dragging ? same(start) ?? place(start) : shrink(start, end);
+    final last = dragging ? same(end) ?? place(end) : shrink(end, start);
+    if (first == null || last == null || first.compareTo(last) == 0 && start.compareTo(end) != 0 && !dragging) {
+      _forget();
+    } else {
+      _start = first;
+      _end = last;
+      if (_origin case final origin?) {
+        final head = same(origin.first) ?? (dragging ? place(origin.first) : null);
+        final tail = same(origin.last) ?? (dragging ? place(origin.last) : null);
+        _origin = head == null || tail == null ? null : (first: head, last: tail);
+      }
     }
     _schedule();
   }

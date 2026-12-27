@@ -49,6 +49,7 @@ import '../../theme/theme.dart';
 import '../../ui/box_glyphs.dart';
 import '../../ui/controls.dart' show mix;
 import '../../ui/icon.dart';
+import '../../ui/scroll_selection.dart';
 import '../../ui/theme_part.dart';
 import '../../ui/ui_scale.dart';
 import '../../ui/view_prefs.dart';
@@ -2604,14 +2605,17 @@ class _ReaderViewState extends State<_ReaderView> {
     _timer?.cancel();
     _selectionFocus.dispose();
     _scroll.dispose();
-    _join.dispose();
+    _selection.dispose();
     super.dispose();
   }
 
-  final _join = _ReaderLinesDelegate();
+  /// [_lines] 的內容，與畫面上（上一次 build）的那一份。
+  _ReaderTexts _texts = _ReaderTexts(const [], const {});
+  late _ReaderTexts _shown = _texts;
+  late final _selection = _ReaderSelection(_shown);
   final _selectionAreaKey = GlobalKey<SelectionAreaState>();
 
-  String get selectedText => _join.getSelectedContent()?.plainText ?? '';
+  String get selectedText => _selection.getSelectedContent()?.plainText ?? '';
 
   bool get hasSelection => selectedText.isNotEmpty;
 
@@ -2652,7 +2656,9 @@ class _ReaderViewState extends State<_ReaderView> {
     }
     _cols = widget.terminal.cols;
     _lines = readerLines(currentBuffer, widget.clip, widget.palette, cache: _cache);
-    _join.updateLines(_lines);
+    // 折行的列接回上一列（跟 readerLines 一樣）。
+    var at = -1;
+    _texts = _ReaderTexts(_lines, {for (final row in _cache.keys) row: row.isWrapped && at >= 0 ? at : ++at});
   }
 
   _ReaderLine _buildReaderLine(
@@ -2702,18 +2708,26 @@ class _ReaderViewState extends State<_ReaderView> {
       base: base,
       selection: selection,
     );
-    _join.updateLines(_lines);
-    // 每一列直接登記在接換行的那一層，捲動區自己不登記（SelectionContainer.disabled）：捲動區裡再包一層選取時，拖選的位置
-    // 算錯（選到往下兩行，偏多少跟閱讀版在畫面上的位置有關；長按選一個詞看不出來，滑鼠拖選就錯了）。
-    final view = SelectionContainer.disabled(
+    // 選取記在內容上，跟著這一份內容走；在換掉畫面的同一格換，免得指標照舊的畫面對到新的內容。
+    if (!identical(_texts, _shown)) {
+      final (texts, shown) = (_texts, _shown);
+      _shown = texts;
+      late final moved = texts.carried(shown);
+      _selection.follow(texts, (item) => moved[item]);
+    }
+    // 每一列直接登記在接換行的那一層，捲動區自己不登記：捲動區裡再包一層選取時，拖選的位置算錯（選到往下兩行，偏多少跟
+    // 閱讀版在畫面上的位置有關；長按選一個詞看不出來，滑鼠拖選就錯了）。
+    final view = LazySelectionArea(
+      delegate: _selection,
       child: CustomScrollView(
         controller: _scroll,
         scrollCacheExtent: ScrollCacheExtent.pixels(UiScale.touchOf(context) ? 1500 : 1000),
         slivers: [
           _ReaderSliverList(
             delegate: SliverChildBuilderDelegate(
-              (context, index) => SelectionRegistrarScope(
-                registrar: _join,
+              (context, index) => LazySelectionItem(
+                delegate: _selection,
+                index: index,
                 child: _buildReaderLine(index, base: base, selection: selection, widen: widen, emptyLine: emptyLine),
               ),
               childCount: _lines.length,
@@ -2739,7 +2753,7 @@ class _ReaderViewState extends State<_ReaderView> {
             key: _selectionAreaKey,
             focusNode: _selectionFocus,
             contextMenuBuilder: _contextMenu,
-            child: SelectionContainer(delegate: _join, child: view),
+            child: view,
           ),
         ),
       ),
@@ -2981,67 +2995,95 @@ class _ReaderParagraph extends RenderParagraph {
   }
 }
 
-/// 閱讀版選取的字：一列一段，拷貝時列與列之間接上換行（空的一列畫成一個空白，拷貝時是空行）；全選時涵蓋虛擬化未掛載的所有列。
-class _ReaderLinesDelegate extends StaticSelectionContainerDelegate {
-  List<List<ReaderRun>> _lines = const [];
-  var _allSelected = false;
+/// 閱讀版的內容，給選取用：捲出畫面、沒有建出來的列也知道是什麼字。[_rows] 是終端的每一列（由上到下）接在閱讀版的第幾列。
+class _ReaderTexts implements LazySelectionText {
+  _ReaderTexts(this._lines, this._rows);
 
-  void updateLines(List<List<ReaderRun>> next) {
-    if (identical(_lines, next)) return;
-    _lines = next;
-    if (_allSelected && _lines.every((line) => line.isEmpty)) {
-      _allSelected = false;
-    }
-  }
+  final List<List<ReaderRun>> _lines;
+  final Map<BufferLine, int> _rows;
+  late final _plain = List<String?>.filled(_lines.length, null);
+
+  String plain(int index) => _plain[index] ??= [for (final run in _lines[index]) run.text].join();
 
   @override
-  SelectionResult dispatchSelectionEvent(SelectionEvent event) {
-    if (event is SelectAllSelectionEvent) {
-      _allSelected = _lines.any((line) => line.isNotEmpty);
-      return super.dispatchSelectionEvent(event);
-    }
-    if (event is ClearSelectionEvent ||
-        event is SelectionEdgeUpdateEvent ||
-        event is SelectWordSelectionEvent ||
-        event is SelectParagraphSelectionEvent ||
-        event is GranularlyExtendSelectionEvent ||
-        event is DirectionallyExtendSelectionEvent) {
-      _allSelected = false;
-    }
-    return super.dispatchSelectionEvent(event);
-  }
+  int get length => _lines.length;
+
+  /// 空的一列在畫面上是一個空白。
+  @override
+  List<String> textsAt(int index) => [_lines[index].isEmpty ? ' ' : plain(index)];
 
   @override
-  void ensureChildUpdated(Selectable selectable) {
-    if (_allSelected) {
-      selectable.dispatchSelectionEvent(const SelectAllSelectionEvent());
-      return;
+  Object idAt(int index) => index;
+
+  /// [old] 的每一列現在是第幾列，不在了是 null。先認終端的同一列：字沒變、後面又接了字，或最前面那一列的前半截被移除。其餘的
+  /// （CLI 就地重畫、整份換過）照內容依序對齊，對不到的就是原來的字已經不在。
+  List<int?> carried(_ReaderTexts old) {
+    final moved = List<int?>.filled(old.length, null);
+    var (from, to, last) = (0, 0, -1);
+    for (final MapEntry(key: row, value: at) in _rows.entries) {
+      if (at == last) continue;
+      last = at;
+      if (at >= length) break;
+      final was = old._rows[row];
+      if (was == null || was < from || was >= old.length) continue;
+      final (before, now) = (old.plain(was), plain(at));
+      // 空的列到處都是，只靠前後的內容認。
+      if (before.isEmpty || now.isEmpty) continue;
+      if (!now.startsWith(before) && (at > 0 || !before.endsWith(now))) continue;
+      _align(old, moved, from, was, to, at);
+      moved[was] = at;
+      (from, to) = (was + 1, at + 1);
     }
-    super.ensureChildUpdated(selectable);
+    _align(old, moved, from, old.length, to, length);
+    return moved;
   }
 
-  @override
-  void didChangeSelectables() {
-    if (_allSelected && selectables.isNotEmpty) {
-      super.handleSelectAll(const SelectAllSelectionEvent());
+  /// [old] 的 [from]..[until] 與這一份的 [to]..[end]：找出順序一致、對得上最多字的一組，記進 [moved]。
+  void _align(_ReaderTexts old, List<int?> moved, int from, int until, int to, int end) {
+    while (from < until && to < end && old.plain(from) == plain(to)) {
+      moved[from++] = to++;
     }
-    super.didChangeSelectables();
+    while (from < until && to < end && old.plain(until - 1) == plain(end - 1)) {
+      moved[--until] = --end;
+    }
+    final (rows, columns) = (until - from, end - to);
+    if (rows == 0 || columns == 0) return;
+    final ids = <String, int>{};
+    int id(String text) => text.isEmpty ? 0 : ids.putIfAbsent(text, () => ids.length + 1);
+    final before = [for (var row = from; row < until; row++) id(old.plain(row))];
+    final now = [for (var column = to; column < end; column++) id(plain(column))];
+    // best[row][column]：從這裡往後最多對上多少，有字的一列比空的重要。
+    final best = [for (var row = 0; row <= rows; row++) Int32List(columns + 1)];
+    int worth(int row, int column) => best[row + 1][column + 1] + (before[row] == 0 ? 1 : 8);
+    for (var row = rows - 1; row >= 0; row--) {
+      for (var column = columns - 1; column >= 0; column--) {
+        best[row][column] = before[row] == now[column]
+            ? worth(row, column)
+            : math.max(best[row + 1][column], best[row][column + 1]);
+      }
+    }
+    for (var (row, column) = (0, 0); row < rows && column < columns;) {
+      if (before[row] == now[column] && best[row][column] == worth(row, column)) {
+        moved[from + row++] = to + column++;
+      } else if (best[row][column] == best[row + 1][column]) {
+        row++;
+      } else {
+        column++;
+      }
+    }
   }
+}
+
+/// 閱讀版選取的字：一列一段，拷貝時列與列之間接上換行（空的一列畫成一個空白，拷貝時是空行）。
+class _ReaderSelection extends LazySelectionDelegate {
+  _ReaderSelection(super.texts);
 
   @override
   SelectedContent? getSelectedContent() {
-    if (_allSelected && _lines.isNotEmpty) {
-      final all = [
-        for (final line in _lines) line.isEmpty ? '' : [for (final run in line) run.text].join(),
-      ];
-      return all.every((line) => line.isEmpty) ? null : SelectedContent(plainText: all.join('\n'));
-    }
-    final lines = <String>[];
-    for (final selectable in selectables) {
-      final content = selectable.getSelectedContent();
-      if (content != null) lines.add(readerCopyLine(content.plainText));
-    }
-    return lines.isEmpty ? null : SelectedContent(plainText: lines.join('\n'));
+    final content = super.getSelectedContent();
+    return content == null
+        ? null
+        : SelectedContent(plainText: content.plainText.split('\n').map(readerCopyLine).join('\n'));
   }
 }
 
