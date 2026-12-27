@@ -2193,6 +2193,7 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
                           busy: isSessionBusy(item, now),
                           space: itemSpace,
                           localSpace: local,
+                          spaceSnapshot: isCurrent ? SessionSpaceSnapshot.capture(item, itemSpace, local) : null,
                           projectName: itemProjectName,
                           waiting: waiting,
                           visible: isCurrent && _foreground,
@@ -2441,6 +2442,7 @@ class _MountedTabSlot extends StatefulWidget {
     required this.busy,
     required this.space,
     required this.localSpace,
+    required this.spaceSnapshot,
     required this.projectName,
     required this.waiting,
     required this.visible,
@@ -2466,6 +2468,7 @@ class _MountedTabSlot extends StatefulWidget {
   final bool busy;
   final ServerSpace space;
   final ServerSpace? localSpace;
+  final SessionSpaceSnapshot? spaceSnapshot;
   final String? projectName;
   final int waiting;
   final bool visible;
@@ -2514,6 +2517,7 @@ class _MountedTabSlotState extends State<_MountedTabSlot> {
         old.busy != widget.busy ||
         !identical(old.space, widget.space) ||
         !identical(old.localSpace, widget.localSpace) ||
+        old.spaceSnapshot != widget.spaceSnapshot ||
         old.projectName != widget.projectName ||
         old.waiting != widget.waiting ||
         old.visible != widget.visible ||

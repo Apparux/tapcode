@@ -291,6 +291,17 @@ class Sidebar extends StatefulWidget {
 
 enum _ListFilter { all, active, waiting }
 
+/// 手機抽屜完全收合時給內層 [ListenableBuilder] 掛載的靜止監聽源，避免背景 `workspace` 通知觸發子樹重建。
+class _InertListenable implements Listenable {
+  const _InertListenable();
+
+  @override
+  void addListener(VoidCallback listener) {}
+
+  @override
+  void removeListener(VoidCallback listener) {}
+}
+
 class SidebarState extends State<Sidebar> {
   /// 收起的資料夾、伺服器、團隊（`team:<id>`）與展開了「已结束」的資料夾，透過 [Prefs] 依直連伺服器持久化。
   late final _collapsed = widget.folds?.collapsed ?? {...?widget.prefs?.sidebarCollapsed};
@@ -342,9 +353,13 @@ class SidebarState extends State<Sidebar> {
   /// 上一次回報的定時任務待看數。
   int _reportedInbox = -1;
 
-  /// 手機抽屜完全收合期間快取的子樹與結構版本：略過背景輸出造成的 20Hz 重建，結構變更或展開時立即刷新。
+  /// 手機抽屜完全收合期間快取的子樹：略過背景輸出與無關通知的重建，抽屜露出當幀立即丟棄並以最新狀態重畫。
+  static const _inertListenable = _InertListenable();
   Widget? _offscreenCache;
+  Widget? _offscreenInnerCache;
   List<Object?>? _offscreenToken;
+  var _wasDrawerShown = true;
+  var _pendingRevealActive = false;
 
   static List<Object?> _offscreenTokenOf(Workspace workspace) => [
     workspace.servers.active?.id,
@@ -1111,30 +1126,42 @@ class SidebarState extends State<Sidebar> {
 
   @override
   void setState(VoidCallback fn) {
-    _offscreenCache = null;
-    _offscreenToken = null;
+    if (_wasDrawerShown) {
+      _offscreenCache = null;
+      _offscreenInnerCache = null;
+    }
     super.setState(fn);
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _offscreenCache = null;
-    _offscreenToken = null;
+    if (_wasDrawerShown) {
+      _offscreenCache = null;
+      _offscreenInnerCache = null;
+    }
   }
 
   @override
   void didUpdateWidget(Sidebar oldWidget) {
     super.didUpdateWidget(oldWidget);
-    _offscreenCache = null;
-    _offscreenToken = null;
+    if (_wasDrawerShown) {
+      _offscreenCache = null;
+      _offscreenInnerCache = null;
+    }
     if (oldWidget.browse != widget.browse) {
       oldWidget.browse?.removeListener(_browseChanged);
       widget.browse?.addListener(_browseChanged);
     }
     // 抽屜收起：滑開的列收回（網頁端 onScreen 變了時 setSwiped(null)）。
     if (!widget.onScreen && _swiped != null) _swiped = null;
-    if (widget.activeId != oldWidget.activeId) WidgetsBinding.instance.addPostFrameCallback((_) => _revealActive());
+    if (widget.activeId != oldWidget.activeId) {
+      if (_wasDrawerShown) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _revealActive());
+      } else {
+        _pendingRevealActive = true;
+      }
+    }
   }
 
   @override
@@ -1355,22 +1382,50 @@ class SidebarState extends State<Sidebar> {
 
   @override
   Widget build(BuildContext context) {
-    final c = TapTheme.colorsOf(context);
     final workspace = widget.workspace;
+    final drawerShown = TapDrawer.shownOf(context) ?? true;
+    if (!drawerShown) {
+      if (_wasDrawerShown) {
+        _wasDrawerShown = false;
+        _offscreenCache = null;
+      }
+      final nextToken = _offscreenTokenOf(workspace);
+      if (!_sameOffscreenToken(_offscreenToken, nextToken)) {
+        _offscreenToken = nextToken;
+        _syncLocalPoolShares();
+        _projectPathByKey = {for (final p in workspace.projects) '${p.server ?? ''}:${p.id}': p.path};
+        _trackPoolSessionTransitions(workspace.sessions);
+      }
+      final cached = _offscreenCache;
+      if (cached != null) return cached;
+    } else {
+      if (!_wasDrawerShown) {
+        _wasDrawerShown = true;
+        _offscreenCache = null;
+        _offscreenInnerCache = null;
+        _offscreenToken = null;
+        _now = DateTime.now().millisecondsSinceEpoch;
+        _clockSig = _computeClockSig(_now);
+        if (_pendingRevealActive) {
+          _pendingRevealActive = false;
+          WidgetsBinding.instance.addPostFrameCallback((_) => _revealActive());
+        }
+      } else {
+        _offscreenCache = null;
+        _offscreenInnerCache = null;
+      }
+    }
     // 整個側欄範圍（含分組標題、空白處、底部列）統一屏蔽瀏覽器原生右鍵選單，僅放行行內改名輸入框。
-    return BrowserContextMenuGuard(
+    final outer = BrowserContextMenuGuard(
       allowEditable: true,
       child: ListenableBuilder(
-        listenable: workspace,
+        listenable: drawerShown ? workspace : _inertListenable,
         builder: (context, _) {
-          final drawerShown = TapDrawer.shownOf(context) ?? widget.onScreen;
-          final List<Object?>? offscreenToken = drawerShown ? null : _offscreenTokenOf(workspace);
           if (!drawerShown) {
-            final cached = _offscreenCache;
-            if (cached != null && _sameOffscreenToken(_offscreenToken, offscreenToken!)) {
-              return cached;
-            }
+            final inner = _offscreenInnerCache;
+            if (inner != null) return inner;
           }
+          final c = TapTheme.colorsOf(context);
           _syncLocalPoolShares();
           _rowHold.menu(_menuOpen);
           _projectPathByKey = {for (final p in workspace.projects) '${p.server ?? ''}:${p.id}': p.path};
@@ -1991,17 +2046,15 @@ class SidebarState extends State<Sidebar> {
               ),
             ),
           );
-          if (!drawerShown) {
-            _offscreenCache = built;
-            _offscreenToken = offscreenToken;
-          } else {
-            _offscreenCache = null;
-            _offscreenToken = null;
-          }
+          _offscreenInnerCache = built;
           return built;
         },
       ),
     );
+    if (!drawerShown) {
+      _offscreenCache = outer;
+    }
+    return outer;
   }
 
   /// 清單最下面的「已隐藏 N 个」（`.nav-hidden`）：跟分區標題同一欄的一行安靜的字，前面 12 的 EyeOff，最後 13 的箭頭；
