@@ -22,6 +22,8 @@ class ViewPrefs extends InheritedWidget {
         enterSends: prefs.enterSends(touch: touch),
         keybar: prefs.keybar(touch: touch),
         mascots: prefs.mascots,
+        weave: prefs.weave,
+        weaveCloth: prefs.weaveCloth,
         chatWidth: prefs.chatWidth,
         shellDock: prefs.shellDock,
       );
@@ -34,6 +36,10 @@ class ViewPrefs extends InheritedWidget {
 
   /// 像素小圖開著嗎（設定「外观」的「像素小图」；網頁端根元素的 data-mascots）。
   static bool mascotsOf(BuildContext context) => of(context).mascots;
+
+  /// 對話的織帶、團隊流程的布面開著嗎（設定「外观」的「织线」）。
+  static bool weaveOf(BuildContext context) => of(context).weave;
+  static bool weaveClothOf(BuildContext context) => of(context).weaveCloth;
 
   /// 提示裡的修飾鍵寫 ⌘ 嗎（網頁端照 navigator.platform 的 Mac、iPhone、iPad）。
   static bool get mac => defaultTargetPlatform == TargetPlatform.macOS || defaultTargetPlatform == TargetPlatform.iOS;
@@ -71,10 +77,15 @@ class ChatText extends InheritedWidget {
   /// 選了等寬的字體。
   static bool monoOf(BuildContext context) => faceOf(context).mono;
 
-  /// 正文的樣式：[height] 是行高的倍數（氣泡 1.5、回覆 1.6）。
-  static TextStyle style(BuildContext context, {required double height, Color? color}) {
+  /// 正文的樣式：[height] 是行高的倍數（氣泡與回覆都是 1.6）。
+  static TextStyle style(
+    BuildContext context, {
+    required double height,
+    FontWeight weight = FontWeight.w400,
+    Color? color,
+  }) {
     final size = sizeOf(context);
-    return faceOf(context).style(size, height: size * height, color: color);
+    return faceOf(context).style(size, height: size * height, weight: weight, color: color);
   }
 
   @override

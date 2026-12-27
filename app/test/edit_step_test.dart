@@ -121,10 +121,9 @@ Future<void> _tapLast(WidgetTester tester, Pattern label) async {
   await tester.pumpAndSettle();
 }
 
-/// 展開做完的過程、步驟，再展開「编辑」那一步。
+/// 展開做完的過程，再展開「编辑」那一步。
 Future<void> _openEdit(WidgetTester tester) async {
-  await _tapLast(tester, RegExp('工作了'));
-  if (_label(RegExp(r'^编辑')).evaluate().isEmpty) await _tapLast(tester, RegExp('个步骤'));
+  await _tapLast(tester, RegExp('^步骤：'));
   await _tapLast(tester, RegExp(r'^编辑'));
 }
 
@@ -136,8 +135,7 @@ void main() {
       wrap(_chat(editRound(), onPreview: (path, uuid, cwd) => opened.add((path, uuid, cwd))), Brightness.light),
     );
     await tester.pumpAndSettle();
-    await _tapLast(tester, RegExp('工作了'));
-    if (_label(RegExp(r'^编辑')).evaluate().isEmpty) await _tapLast(tester, RegExp('个步骤'));
+    await _tapLast(tester, RegExp('^步骤：'));
     final row = tester.getSemantics(_label(RegExp(r'^编辑')).last);
     expect(row.flagsCollection.isEnabled.toString(), endsWith('isTrue'), reason: '「编辑」那一列按得下（以前是停用的）');
     expect(row.flagsCollection.isExpanded.toString(), endsWith('isFalse'));
@@ -177,8 +175,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await _tapLast(tester, RegExp('工作了'));
-    if (_label(RegExp(r'^读取')).evaluate().isEmpty) await _tapLast(tester, RegExp('个步骤'));
+    await _tapLast(tester, RegExp('^步骤：'));
     await _tapLast(tester, RegExp(r'^读取'));
     expect(_label('预览文件'), findsOneWidget);
     await tester.tap(_label('预览文件'));

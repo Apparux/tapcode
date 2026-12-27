@@ -115,6 +115,8 @@ TeamSummary _mixedTeam() => TeamSummary.fromJson({
       'agent': 'claude',
       'status': 'running',
       'liveState': 'running',
+      // 第二行寫固定的文字：沒有回覆與任務時會寫最近會話的實際時刻，截圖每次都不同。
+      'progress': {'text': '接口已拆分，等待后端完成。', 'at': _now - 5 * 60000},
     },
     {
       'sessionId': 't-archived-deputy',
@@ -172,6 +174,7 @@ TeamSummary _teamOnlyProjectTeam() => TeamSummary.fromJson({
       'agent': 'claude',
       'status': 'running',
       'liveState': 'running',
+      'progress': {'text': '安装说明已更新。', 'at': _now - 5 * 60000},
     },
   ],
   'stats': {'totalTasks': 1, 'doneTasks': 0, 'runningMembers': 1},

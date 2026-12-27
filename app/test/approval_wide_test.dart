@@ -78,6 +78,15 @@ void _square(Rect box, double side) {
   expect(box.height, closeTo(side, 0.01));
 }
 
+/// 標題左邊的琥珀圓點。
+final _dot = find.byWidgetPredicate(
+  (widget) =>
+      widget is Container &&
+      widget.decoration is BoxDecoration &&
+      (widget.decoration! as BoxDecoration).shape == BoxShape.circle &&
+      (widget.decoration! as BoxDecoration).color == TapColors.light.warning,
+);
+
 void main() {
   testWidgets('寬的對話區：允许、拒绝、拒绝并说明… 照字寬排成一列，「在终端里选」同一列靠右', (tester) async {
     await desktop(tester);
@@ -100,10 +109,10 @@ void main() {
     expect(deny.width, closeTo(48, 4));
     expect(explain.width, closeTo(100, 6));
     expect(allow.height, closeTo(29.4, 0.6));
-    // 「在终端里选」：32 高，貼著卡片內容的右緣（卡片的框 1、內距 14）。
+    // 「在终端里选」：32 高，貼著卡片內容的右緣（卡片的框 1、內距 15，合起來是往外多出的 16）。
     expect(terminal.height, closeTo(32, 0.01));
-    expect(card.right - terminal.right, closeTo(15, 0.01));
-    expect(allow.left - card.left, closeTo(15, 0.01));
+    expect(card.right - terminal.right, closeTo(16, 0.01));
+    expect(allow.left - card.left, closeTo(16, 0.01));
     await tester.tap(find.bySemanticsLabel('在终端里选'));
     expect(decided.single.decision, Decision.terminal);
   });
@@ -120,13 +129,13 @@ void main() {
     expect(submit.width, closeTo(93, 5));
     expect(skip.width, closeTo(61, 4));
     expect(skip.left - submit.right, closeTo(8, 0.01));
-    expect(tester.getRect(find.byType(WaitingCard)).right - terminal.right, closeTo(15, 0.01));
+    expect(tester.getRect(find.byType(WaitingCard)).right - terminal.right, closeTo(16, 0.01));
   });
 
   // 卡片裡的固定像素須照 CSS 像素換算（標題圖示 17.2、隔 8.6，提問選項一列 58.2、隔 6.46）。網頁端量的
   // （1280×860、滑鼠）：卡片左緣 377.9，圖示 392.9 起 16 見方，標題 416.9 起；命令框裡的字 403.9 起，框高 36.6，在「运行」
   // 那一行下面隔 6；允许的勾 14、與字隔 5。
-  testWidgets('電腦的審批卡片：標題圖示盒 24×24、允许的勾 14、隔 5，命令框照 CSS 像素', (tester) async {
+  testWidgets('電腦的審批卡片：標題的圓點 8、隔 7，說明靠右，允许的勾 14、隔 5，命令框照 CSS 像素', (tester) async {
     await desktop(tester);
     await tester.pumpWidget(wrap(deskCard(install, []), Brightness.light));
     await tester.pumpAndSettle();
@@ -136,60 +145,49 @@ void main() {
       return within == null ? match : find.descendant(of: within, matching: match);
     }
 
-    final headIcon = tester.getRect(icon(TapIcon.shieldQuestion));
-    final headBox = tester.getRect(
-      find.ancestor(of: icon(TapIcon.shieldQuestion), matching: find.byType(Container)).first,
-    );
-    _square(headIcon, 14);
-    _square(headBox, 24);
-    expect(headBox.left - card.left, closeTo(15, 0.01));
-    expect(tester.getRect(find.text('Claude Code 在等你批准')).left - headBox.right, closeTo(8, 0.01));
+    final dot = tester.getRect(_dot);
+    _square(dot, 8);
+    expect(dot.left - card.left, closeTo(16, 0.01));
+    final title = tester.getRect(find.text('等待批准'));
+    expect(title.left - dot.right, closeTo(7, 0.01));
+    expect(dot.center.dy, closeTo(title.center.dy, 0.5));
+    expect(card.right - tester.getRect(find.text('安装依赖')).right, closeTo(16, 0.01));
     final allow = find.ancestor(of: find.text('允许'), matching: find.byType(TapButton)).first;
     final check = tester.getRect(icon(TapIcon.check, within: allow));
     _square(check, 14);
     expect(tester.getRect(find.descendant(of: allow, matching: find.text('允许'))).left - check.right, closeTo(5, 0.01));
-    // 命令框（`.code.is-command`）：框 1、內距 11 9；跟「运行 npm ci」那一行隔 6。
-    final command = tester.getRect(find.textContaining('# 安装依赖'));
+    // 命令框：框 1、內距 11 9，在標題下面。
+    final command = tester.getRect(find.textContaining('npm ci', findRichText: true).first);
     final box = tester.getRect(
-      find.ancestor(of: find.textContaining('# 安装依赖'), matching: find.byType(Container)).first,
+      find
+          .ancestor(of: find.textContaining('npm ci', findRichText: true).first, matching: find.byType(Container))
+          .first,
     );
-    expect(command.left - box.left, closeTo(12, 0.01));
+    // `$` 從內距開始，命令在它右邊隔 9。
+    final prompt = tester.getRect(find.descendant(of: find.byType(ApprovalDetail), matching: find.text(r'$')));
+    expect(prompt.left - box.left, closeTo(13, 0.01));
+    expect(command.left - prompt.right, closeTo(9, 0.01));
     expect(command.top - box.top, closeTo(10, 0.01));
     expect(box.height - command.height, closeTo(20, 0.01));
-    final tool = tester.getRect(
-      find.byWidgetPredicate((widget) => widget is RichText && widget.text.toPlainText().endsWith('npm ci')).first,
-    );
-    expect(box.top - tool.bottom, closeTo(6, 0.5));
+    expect(box.left - card.left, closeTo(16, 0.01));
+    expect(box.top - title.bottom, closeTo(10, 0.5));
   });
 
-  testWidgets('電腦的提問卡片：標題圖示盒 24×24，選項內距 8 12、一列 56.5 高、隔 6，圓點 16 見方在左上 13、11，題目下面 8、兩題隔 14', (tester) async {
+  testWidgets('電腦的提問卡片：外框與標題同批准卡，選項內距 8 12、一列 56.5 高、隔 6，圓點 16 見方在左上 13、11，題目下面 8、兩題隔 14', (tester) async {
     await desktop(tester);
     await tester.pumpWidget(wrap(deskCard(ask, []), Brightness.light));
     await tester.pumpAndSettle();
     final card = tester.getRect(find.byType(WaitingCard));
-    final headIcon = tester.getRect(
-      find.byWidgetPredicate((widget) => widget is TapIconView && widget.icon == TapIcon.messageCircleQuestion),
-    );
-    final headBox = tester.getRect(
-      find
-          .ancestor(
-            of: find.byWidgetPredicate(
-              (widget) => widget is TapIconView && widget.icon == TapIcon.messageCircleQuestion,
-            ),
-            matching: find.byType(Container),
-          )
-          .first,
-    );
-    _square(headIcon, 14);
-    _square(headBox, 24);
-    expect(headBox.left - card.left, closeTo(15, 0.01));
-    expect(tester.getRect(find.text('Claude Code 在问你')).left - headBox.right, closeTo(8, 0.01));
+    final dot = tester.getRect(_dot);
+    _square(dot, 8);
+    expect(dot.left - card.left, closeTo(16, 0.01));
+    expect(tester.getRect(find.text('等待回答')).left - dot.right, closeTo(7, 0.01));
     final sqlite = rect(tester, 'SQLite，单文件，部署简单');
     final postgres = rect(tester, 'Postgres，功能完整，需要另外部署');
     final other = find.bySemanticsLabel('其他，自己写回答');
     // 有說明的一列：框 1、內距 8、名稱一行（網頁端 20.15，App 的行高取整數 20.46）、隔 1、說明一行（17.4 對 17.23）。
     expect(sqlite.height, closeTo(56.5, 0.3));
-    expect(sqlite.left - card.left, closeTo(15, 0.01));
+    expect(sqlite.left - card.left, closeTo(16, 0.01));
     expect(postgres.top - sqlite.bottom, closeTo(6, 0.01));
     expect(tester.getRect(other.first).top - postgres.bottom, closeTo(6, 0.01));
     // 沒有說明的「导出」：框 1、內距 8 加一行（網頁端 38.1）。

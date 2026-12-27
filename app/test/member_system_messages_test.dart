@@ -121,7 +121,8 @@ Future<void> _mountSession(
   required Session session,
   bool visible = true,
 }) async {
-  tester.view.physicalSize = const Size(1280, 860);
+  // 清單只建看得到的幾項：高一些，整段對話才都在樹上。
+  tester.view.physicalSize = const Size(1280, 1400);
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.reset);
   await tester.pumpWidget(
@@ -139,6 +140,14 @@ Future<void> _mountSession(
       ),
     ),
   );
+  for (var i = 0; i < 6; i++) {
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+}
+
+/// 內容不滿一頁時沒有縮影：把畫面縮矮，縮影（讀屏也讀得到各輪）才會出現。
+Future<void> _shortView(WidgetTester tester) async {
+  tester.view.physicalSize = const Size(1280, 460);
   for (var i = 0; i < 6; i++) {
     await tester.pump(const Duration(milliseconds: 50));
   }
@@ -219,11 +228,12 @@ void main() {
     expect(find.textContaining('不要推送到远程仓库', findRichText: true), findsNothing);
 
     // 輪次導覽顯示各系統訊息標題，不顯示原始【Tap-Code …】全文。
-    expect(find.bySemanticsLabel(RegExp('^第 1 轮：角色说明已更新')), findsOneWidget);
-    expect(find.bySemanticsLabel(RegExp('^第 2 轮：团队规则已更新')), findsOneWidget);
-    expect(find.bySemanticsLabel(RegExp('^第 3 轮：资源提醒')), findsOneWidget);
-    expect(find.bySemanticsLabel(RegExp('^第 4 轮：验证结果 · 后端测试 · 失败')), findsOneWidget);
-    expect(find.bySemanticsLabel(RegExp('^第 5 轮：附加内容（续）')), findsOneWidget);
+    await _shortView(tester);
+    expect(find.semantics.byLabel(RegExp('^第 1 轮：角色说明已更新')), findsOne);
+    expect(find.semantics.byLabel(RegExp('^第 2 轮：团队规则已更新')), findsOne);
+    expect(find.semantics.byLabel(RegExp('^第 3 轮：资源提醒')), findsOne);
+    expect(find.semantics.byLabel(RegExp('^第 4 轮：验证结果 · 后端测试 · 失败')), findsOne);
+    expect(find.semantics.byLabel(RegExp('^第 5 轮：附加内容（续）')), findsOne);
 
     await _unmount(tester, space);
   });
@@ -284,8 +294,9 @@ void main() {
     expect(find.textContaining('负责前端开发', findRichText: true), findsOneWidget);
 
     // 輪次導覽顯示派工正文而非前言。
-    expect(find.bySemanticsLabel(RegExp('^第 1 轮：\\[团队任务 T10\\] 补齐成员系统消息卡片')), findsOneWidget);
-    expect(find.bySemanticsLabel(RegExp('^第 2 轮：请先检查构建脚本')), findsOneWidget);
+    await _shortView(tester);
+    expect(find.semantics.byLabel(RegExp('^第 1 轮：\\[团队任务 T10\\] 补齐成员系统消息卡片')), findsOne);
+    expect(find.semantics.byLabel(RegExp('^第 2 轮：请先检查构建脚本')), findsOne);
 
     await _unmount(tester, space);
   });
@@ -353,7 +364,8 @@ void main() {
     expect(find.textContaining('这句话是什么意思？', findRichText: true), findsOneWidget);
     expect(find.textContaining('我贴了一条原文想问细节', findRichText: true), findsOneWidget);
     expect(find.textContaining('请看$_rulesHead这一段说明', findRichText: true), findsOneWidget);
-    expect(find.bySemanticsLabel(RegExp('^第 1 轮：${RegExp.escape(teamRoleUpdatedHead)}')), findsOneWidget);
+    await _shortView(tester);
+    expect(find.semantics.byLabel(RegExp('^第 1 轮：${RegExp.escape(teamRoleUpdatedHead)}')), findsOne);
     await _unmount(tester, space);
 
     // 一般會話（非團隊成員）收到以「【Tap-Code 」開頭的系統訊息亦畫成系統卡片。

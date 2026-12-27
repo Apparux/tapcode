@@ -116,21 +116,44 @@ void main() {
   });
 
   group('各 CLI 的額度', () {
-    test('每個時間窗取比較新的那一份；會話沒回報的也照樣有', () {
+    test('伺服器記著的時間窗一律照伺服器，沒有的才用會話自己的', () {
       final recorded = agentLimits([
-        const Pace(agent: 'claude', kind: 'five_hour', usedPercent: 40, at: 1000, lasts: false),
+        const Pace(agent: 'claude', kind: 'five_hour', usedPercent: 3, at: 1000, lasts: false),
         const Pace(agent: 'claude', kind: 'seven_day', usedPercent: 20, at: 1000, lasts: false),
         const Pace(agent: 'codex', kind: 'primary', usedPercent: 5, at: 3000, lasts: false),
       ], 'claude');
-      final newer = mergeLimits([limit('five_hour', 50, at: 2000)], recorded);
-      expect(newer.map((limit) => [limit.kind, limit.usedPercent]).toList(), [
-        ['five_hour', 50],
-        ['seven_day', 20],
-      ]);
-      final older = mergeLimits([limit('five_hour', 50, at: 500)], recorded);
-      expect(older[0].usedPercent, 40);
+      // 會話閒著時重畫，時間比較新，數字卻是重置前的。
+      for (final at in [500, 2000, null]) {
+        final merged = mergeLimits([limit('five_hour', 100, at: at)], recorded);
+        expect(merged.map((limit) => [limit.kind, limit.usedPercent]).toList(), [
+          ['five_hour', 3],
+          ['seven_day', 20],
+        ]);
+      }
       expect(mergeLimits([], recorded), hasLength(2));
+      expect(mergeLimits([limit('spend_limit', 9, at: 1)], recorded).last.kind, 'spend_limit');
       expect(mergeLimits([limit('spend_limit', 9)], []), hasLength(1));
+    });
+
+    test('推來的額度沿用讀到的花費：數字與速度照推來的，換了時間窗就不沿用', () {
+      Pace pace(double used, int resetsAt, {double? perHour, double? spent}) => Pace(
+        agent: 'claude',
+        kind: 'five_hour',
+        usedPercent: used,
+        resetsAt: resetsAt,
+        perHour: perHour,
+        lasts: true,
+        at: 0,
+        spentUsd: spent,
+      );
+      final loaded = [pace(40, 9000, perHour: 5, spent: 4.2)];
+      final same = withSpent([pace(41, 9060, perHour: 8)], loaded).single;
+      expect((same.usedPercent, same.resetsAt, same.perHour, same.spentUsd), (41, 9060, 8, 4.2));
+      // 推送已帶花費時也照讀到的（比較新）；讀到的沒有花費就保留推送的。
+      expect(withSpent([pace(41, 9000, spent: 3.9)], loaded).single.spentUsd, 4.2);
+      expect(withSpent([pace(41, 9000, spent: 3.9)], [pace(40, 9000)]).single.spentUsd, 3.9);
+      expect(withSpent([pace(1, 27000)], loaded).single.spentUsd, isNull);
+      expect(withSpent([], loaded), loaded);
     });
 
     test('過了重設時間的當作重新開始', () {

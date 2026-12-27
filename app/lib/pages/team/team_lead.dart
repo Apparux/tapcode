@@ -1,12 +1,12 @@
 // 團隊模式的統籌會話頁：團隊頁共用統籌的會話頁版面，在狀態列補上團隊狀態並將成員工作呈現為可展開的小卡片。
 // 團隊頁就是統籌那個會話的 SessionScreen，帶著 [TeamLeadSetup]；這個檔案的 [TeamLead] 拿著團隊的資料（TeamController）與
 // 動作（TeamOps），交給會話頁：
-// - 對話裡照時間插入的成員卡片、你直接發給成員的訊息、團隊的系統提示與驗證（[TeamLead.inserts]）；
+// - 「团队动态」的每一列（[TeamLead.inserts]，排法在 logic/team_chat.dart、元件在 team_chat.dart）；
 // - 統籌收到的訊息前面接上的團隊說明與通知怎麼畫（[TeamLead.userItem]）；
 // - 對話最下面還沒處理的成員審批與暫停任務（[TeamLead.pending]，跟統籌自己的「在等你」卡一起）；
 // - 輸入卡的收件人、@ 成員清單、插件、上傳引用與送出（一般訊息經團隊的發送接口，`/` 命令照舊給統籌的 CLI）；
 // - 對話分成「对话」與「团队动态」兩個分頁（[TeamLead.tab]、[TeamLead.rounds]）：「对话」是統籌的每一輪，自動
-//   送來的通知在那裡只寫一行小字；「团队动态」只有卡片。
+//   送來的通知在那裡只寫一行小字；「团队动态」是群聊樣式的成員往來。
 import 'dart:async';
 
 import 'package:clock/clock.dart';
@@ -19,8 +19,10 @@ import '../../logic/approval_flow.dart' show WaitGrace;
 import '../../logic/limits.dart' show Pace, pacesOf;
 import '../../logic/mention.dart' show mentionMatches;
 import '../../logic/team.dart';
+import '../../logic/team_chat.dart';
 import '../../logic/team_dashboard.dart' show DashboardTab;
 import '../../logic/team_flow.dart' show FlowWait, teamFlowSupported;
+import '../../logic/team_timeline.dart' show TimelineWait, teamTimelineSupported;
 import '../../logic/team_member_detail.dart' show teamMemberSeatKey;
 import '../../logic/team_pending.dart';
 import '../../logic/team_pill.dart';
@@ -31,24 +33,23 @@ import '../../plugins/composer_addons.dart';
 import '../../state/prefs.dart';
 import '../../state/team_dashboard.dart';
 import '../../state/team_flow.dart';
+import '../../state/team_timeline.dart';
 import '../../state/teams.dart';
 import '../../state/workspace.dart';
 import '../../theme/theme.dart';
 import '../../ui/agent_icon.dart';
-import '../../ui/context_menu.dart' show MenuEntry, overlayRect, showContextMenu;
-import '../../ui/controls.dart' show TouchHitPad, mix;
+import '../../ui/context_menu.dart' show MenuEntry, showContextMenu;
 import '../../ui/form.dart' show cssPx;
 import '../../ui/icon.dart';
-import '../../ui/key_focus.dart';
-import '../../ui/no_select_tap.dart';
+import '../../ui/outset.dart' show Outset, chatOutset;
 import '../../ui/toast.dart';
 import '../../ui/ui_scale.dart';
 import '../../widgets/team_system_message.dart' show buildTeamSystemUserView;
 import '../session/composer.dart' show ComposerMentionItem;
-import '../session/conversation.dart' show ChatInsert, ChatUserBubble, ChatUserView, chatLatest;
+import '../session/conversation.dart' show ChatInsert, ChatUserView, chatLatest;
 import 'team_approval_card.dart';
-import 'team_bubble.dart' show TeamTaskRecoveryRow, memberStateColor;
-import 'team_event_card.dart';
+import 'team_bubble.dart' show TeamTaskRecoveryRow;
+import 'team_chat.dart';
 import 'team_inspector.dart';
 import 'team_leader_leave_sheet.dart';
 import 'team_member_detail.dart' show debugVacationNowMs, debugVacationUtcOffset;
@@ -57,10 +58,7 @@ import 'team_member_status.dart';
 import 'team_notice.dart';
 import 'team_ops.dart';
 import 'team_pending_bar.dart';
-import 'team_tap.dart';
-import 'team_verify.dart';
 import 'team_watchdog.dart';
-import 'team_work_card.dart';
 import 'member_cli_scope.dart' show TeamMemberCliScope;
 
 /// 讓團隊子元件（分頁列、通知卡、檢查器、驗證與面板）在不更動會話頁介面的前提下安全存取目前 [TeamLead]。
@@ -231,7 +229,6 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
   Timer? _localWaitGraceTimer;
   var _visible = true;
   var _inBackground = isWatchdogLifecycleBackground();
-  final _approvalKeys = <String, GlobalKey>{};
 
   /// 本機第一次看到成員進入「無後端 `waitGraceSince` 終端等待」的時間（毫秒），用以套用 3 秒寬限而不受時鐘偏差影響。
   final Map<String, int> _localWaitFirstSeen = <String, int>{};
@@ -243,9 +240,6 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
   int _pendingEpoch = 0;
   (TeamSummary?, bool, List<TeamEvent>, List<TeamTask>, List<Session>, String?, bool, int, int)? _pendingCacheKey;
   List<TeamPendingItem> _pendingCache = const [];
-
-  GlobalKey _approvalKeyOf(String id) =>
-      _approvalKeys.putIfAbsent(id, () => GlobalKey(debugLabel: 'team-lead-approval:$id'));
 
   /// 會話頁切換可見性時同步：不可見（例如切到其他會話進了 Offstage）或 App 在背景時暫停看守計時器。
   void setVisible(bool next) {
@@ -279,6 +273,11 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
     if (summary case final team?) {
       _dashboard?.noteTeam(lastSeq: team.lastSeq, revision: team.revision);
       _flow?.noteTeam(lastSeq: team.lastSeq, revision: team.revision);
+      _timeline?.noteTeam(lastSeq: team.lastSeq, revision: team.revision);
+    }
+    if (_pendingMember case final sid? when controller.loaded) {
+      _pendingMember = null;
+      scheduleMicrotask(() => showPendingMember(sid));
     }
     notifyListeners();
   }
@@ -290,6 +289,7 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
       ..write(canWatchdog ? '1' : '0')
       ..write(canCancel ? '1' : '0')
       ..write(canDashboard ? '1' : '0')
+      ..write(canTimeline ? '1' : '0')
       ..write(canLeaderLeave ? '1' : '0');
     if (team == null) return buf.toString();
     final screenSid = screenSessionId;
@@ -359,6 +359,8 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
     if (_disposed) return;
     _flow?.setSupported(canFlow);
     _flow?.noteLink(space.link);
+    _timeline?.setSupported(canTimeline);
+    _timeline?.noteLink(space.link);
     _syncLocalWaitGrace(clock.now().millisecondsSinceEpoch);
     final fp = _memberWaitingFingerprint();
     if (fp == _lastSpaceWaitingFp) return;
@@ -405,6 +407,8 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
     if (wanted != null) return wanted;
     // 有成員待處理時每 30 秒更新置頂提醒的等待時長與寬限期判斷。
     if (pendingItems().isNotEmpty) return const Duration(seconds: 30);
+    // 「团队动态」裡工作中的那幾行寫已進行幾分鐘。
+    if (_tab == LeaderTab.team && team.members.any((member) => member.isRunning)) return const Duration(seconds: 30);
     return null;
   }
 
@@ -441,7 +445,9 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
     _dashboard?.dispose();
     dashboardScroll.dispose();
     _flow?.dispose();
+    _timeline?.dispose();
     flowScroll.dispose();
+    chatFolds.dispose();
     _dropAddons();
     super.dispose();
   }
@@ -562,6 +568,7 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
     _tab = next;
     prefs?.setTeamLeaderTab(teamId, next.name);
     if (next != LeaderTab.chat) _chatScrolledAway = false;
+    _syncWatchdogTimer();
     notifyListeners();
   }
 
@@ -684,7 +691,7 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 會話切走、App 進背景或回來時：打開過面板或流程就通知會話頁重畫，讓 `visible` 跟著變。
   void _syncDashboard() {
-    if (_dashboard != null || _flow != null) notifyListeners();
+    if (_dashboard != null || _flow != null || _timeline != null) notifyListeners();
   }
 
   /// 打開過「面板」（之後面板留在樹裡，切回時捲動位置照舊）。
@@ -716,7 +723,79 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// 打開過「流程」（之後留在樹裡，切回時維持展開、篩選與捲動位置）。
-  bool get flowOpened => _flow != null;
+  bool get flowOpened => _flow != null || _timeline != null;
+
+  /// 伺服器回報支援團隊時間線接口（`capabilities.teamTimeline`）；未支援時流程頁隱藏「按时间」切換。
+  bool get canTimeline => teamTimelineSupported(space.capabilities);
+
+  TeamTimelineController? _timeline;
+
+  /// 流程分頁「按时间」時間線控制器（與流程分頁同生命週期，首次存取時建立）。
+  TeamTimelineController get timeline {
+    final existing = _timeline;
+    if (existing != null) return existing;
+    final created = TeamTimelineController(
+      api: space.api,
+      teamId: teamId,
+      supported: canTimeline,
+      initialLink: space.link,
+    );
+    if (summary case final team?) created.noteTeam(lastSeq: team.lastSeq, revision: team.revision);
+    return _timeline = created;
+  }
+
+  /// 從時間線詳情列點擊「查看过程」：依成員會話與可選任務開啟過程抽屜或對話頁。
+  void openProcessBySession(String sessionId, {String? taskId}) {
+    if (_disposed || sessionId.isEmpty) return;
+    if (sessionId == screenSessionId || sessionId == leader?.sessionId) {
+      show(chatLatest, tab: LeaderTab.chat);
+      return;
+    }
+    final member = summary?.memberBySession(sessionId);
+    if (member != null && !member.isStandby && !member.sessionId.startsWith('pending:')) {
+      TeamWorkCard? card;
+      if (taskId != null && taskId.isNotEmpty && controller.loaded) {
+        card = layout.cards.where((c) => c.taskId == taskId && c.sessionId == sessionId).lastOrNull;
+      }
+      openProcess(member, card);
+      return;
+    }
+    setup.onOpenSession(sessionId);
+  }
+
+  /// 從時間線點擊「<成员> 在等你」或等待詳情：交由既有的審批／待處理定位流程處理。
+  void locateWaitFromTimeline(TimelineWait wait) {
+    if (_disposed) return;
+    final sid = wait.sessionId;
+    final isLeaderSession = sid.isNotEmpty && (sid == screenSessionId || sid == leader?.sessionId);
+    final member = sid.isNotEmpty && !isLeaderSession ? summary?.memberBySession(sid) : null;
+    if ((wait.kind == 'approval' || wait.kind == 'question') && wait.id.isNotEmpty) {
+      final approvalId = wait.id.startsWith('approval:') ? wait.id.substring('approval:'.length) : wait.id;
+      if (controller.loaded && teamChatTarget(chatRows, 'wait:approval:$approvalId') != null) {
+        _focusApproval(approvalId);
+        return;
+      }
+      if (member != null) {
+        showPendingMember(member.sessionId);
+        return;
+      }
+      if (isLeaderSession) {
+        show(chatLatest, tab: LeaderTab.chat);
+        return;
+      }
+      _focusApproval(approvalId);
+      return;
+    }
+    if (member != null) {
+      showPendingMember(member.sessionId);
+      return;
+    }
+    if (isLeaderSession) {
+      show(chatLatest, tab: LeaderTab.chat);
+      return;
+    }
+    showPending();
+  }
 
   /// 流程分頁自己的捲動位置。
   final flowScroll = ScrollController();
@@ -751,7 +830,7 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
     if (wait.kind == 'approval' || wait.kind == 'question') {
       final approvalId = wait.sourceApprovalId;
       if (approvalId != null && approvalId.isNotEmpty) {
-        if (controller.loaded && layout.loose.any((ev) => ev.kind == 'approval' && ev.approvalId == approvalId)) {
+        if (controller.loaded && teamChatTarget(chatRows, 'wait:approval:$approvalId') != null) {
           _focusApproval(approvalId);
           return;
         }
@@ -814,16 +893,9 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
   /// 從流程分頁定位到指定會話或時間線位置（優先比對 `seq` 事件與卡片）。
   void locateFromFlow(String sessionId, int? seq) {
     if (_disposed) return;
-    if (seq != null && controller.loaded) {
-      if (layout.loose.any((ev) => ev.seq == seq)) {
-        show('insert:event:$seq', tab: LeaderTab.team);
-        return;
-      }
-      final matchedCard = layout.cards.where((c) => c.log.any((ev) => ev.seq == seq)).lastOrNull;
-      if (matchedCard != null) {
-        show('insert:${matchedCard.key}', tab: LeaderTab.team);
-        return;
-      }
+    if (seq != null && controller.loaded && teamChatTarget(chatRows, 'event:$seq') != null) {
+      show('insert:event:$seq', tab: LeaderTab.team);
+      return;
     }
     if (sessionId.isNotEmpty && (sessionId == screenSessionId || sessionId == leader?.sessionId)) {
       show(chatLatest, tab: LeaderTab.chat);
@@ -905,11 +977,12 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
     return items;
   }
 
-  /// 「N 待处理」（1.1.4）：時間線載入後直接取 [pendingItems] 筆數，與狀態列、置頂提醒完全使用同一套算法；
-  /// 載入團隊時間線之前照摘要再加「不屬於審批」的成員會話等待（啟動提示與終端等待），避免重複計入摘要已含的審批。
+  /// 「N 待处理」（1.1.4）：一律用後端算好的 `stats.pendingItems`，跟側欄同一個數字。舊版執行內核沒有這個欄位時，時間線載入後
+  /// 取 [pendingItems] 筆數；還沒載入時照摘要再加「不屬於審批」的成員會話等待（啟動提示與終端等待），避免重複計入摘要已含的審批。
   int get pendingCount {
     final team = summary;
     if (team == null) return 0;
+    if (team.stats.pendingItems case final count?) return count;
     if (controller.loaded) return pendingItems().length;
     final now = clock.now().millisecondsSinceEpoch;
     final sessionExtra = teamMemberSessionWaitings(
@@ -971,38 +1044,55 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  /// 跳到對話裡的一項（`insert:<卡片的鍵>` 或 [chatLatest]）：成員卡片只在「团队动态」，給了 [tab] 時照它。
-  /// 若目標在「团队动态」且目前分組看不到或被「进行中与异常」／成員快篩藏起，先切換分組並關掉對應篩選，等下一幀重畫後再定位。
-  void show(String key, {LeaderTab? tab, TeamDynamicGroup? preferGroup}) {
+  /// 跳到對話裡的一項（`insert:<卡片的鍵>` 或 [chatLatest]）：成員的往來只在「团队动态」，給了 [tab] 時照它。
+  /// 目標在「团队动态」時先換成群聊裡對應的那一列（[_aim]），等下一幀畫好再定位。
+  void show(String key, {LeaderTab? tab}) {
     final target = tab ?? (key.startsWith('insert:') ? LeaderTab.team : conversationTab);
-    final filterChanged = target == LeaderTab.team && _ensureDynamicTargetVisible(key, preferGroup: preferGroup);
-    if (target == _tab) {
-      if (filterChanged) {
-        notifyListeners();
-        WidgetsBinding.instance.addPostFrameCallback((_) => reveal(key));
-      } else {
-        reveal(key);
-      }
+    final aimed = target == LeaderTab.team ? _aim(key) : key;
+    if (target != _tab) {
+      showTab(target);
+    } else if (target == LeaderTab.team) {
+      notifyListeners();
+    } else {
+      reveal(aimed);
       return;
     }
-    showTab(target);
-    WidgetsBinding.instance.addPostFrameCallback((_) => reveal(key));
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_disposed) reveal(aimed);
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
-  /// 供會話頁（搜尋結果、右側欄「详情」「交付」）跨分頁或跨分組跳轉前先備妥目標分頁、分組與篩選；
-  /// 回傳是否改動了分頁或分組／篩選（呼叫端為 true 時延後至下一幀再捲動定位）。
-  bool prepareReveal(String key, {required LeaderTab tab}) {
-    if (_disposed) return false;
-    final filterChanged = tab == LeaderTab.team && _ensureDynamicTargetVisible(key);
+  /// 群聊裡對應的那一列：被篩選藏起時先取消篩選，收起的先展開（在執行紀錄裡時展開後捲到那一筆）。
+  String _aim(String key) {
+    if (key == chatLatest) return key;
+    final target = key.startsWith('insert:') ? key.substring('insert:'.length) : key;
+    // 只看團隊通知時一則一列，跟平時收在執行紀錄裡不是同一列：先在正在看的清單裡找。
+    final shown = teamChatTarget(_shownRows, target);
+    final here = _chatFocus == null && _chatMember == null || shown?.part != null;
+    final found = here ? shown : teamChatTarget(chatRows, target);
+    if (found == null) return key;
+    // 執行紀錄那一列可能還在，但要看的那一筆被篩掉了：一樣要取消篩選。
+    if (!here && (found.part != null || !_shownRows.any((row) => row.key == found.row.key))) {
+      _chatFocus = null;
+      _chatMember = null;
+    }
+    chatFolds.reveal(found.row.key, part: found.part);
+    return 'insert:${found.row.key}';
+  }
+
+  /// 供會話頁（搜尋結果、右側欄「详情」「交付」）跳轉前先備妥目標分頁、篩選與展開；[key] 換成要定位的那一列，[wait] 是要不要
+  /// 等下一幀再捲（換了分頁、展開或取消篩選之後，那一列還沒畫好）。
+  ({String key, bool wait}) prepareReveal(String key, {required LeaderTab tab}) {
+    if (_disposed) return (key: key, wait: false);
+    final aimed = tab == LeaderTab.team ? _aim(key) : key;
     if (tab != _tab) {
       showTab(tab);
-      return true;
+      return (key: aimed, wait: true);
     }
-    if (filterChanged) {
-      notifyListeners();
-      return true;
-    }
-    return false;
+    if (tab != LeaderTab.team) return (key: aimed, wait: false);
+    notifyListeners();
+    return (key: aimed, wait: true);
   }
 
   /// 已把你的話直接送進統籌（經團隊接口、`/` 命令、⚡ 插入當前回合、「+」清單直接執行的命令）。
@@ -1012,214 +1102,200 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
     if (_tab == LeaderTab.dashboard) showTab(LeaderTab.chat);
   }
 
-  /// 「对话」裡通知那一行小字：換到「团队动态」的「团队通知」並定位到那張卡片；若被「进行中与异常」藏起則先關掉該開關。
+  /// 「对话」裡通知那一行小字：換到「团队动态」並定位到收著那則通知的那一列、展開它。
   void showNotice(String key) {
     if (_disposed) return;
-    show(key, tab: LeaderTab.team, preferGroup: TeamDynamicGroup.notices);
+    show(key, tab: LeaderTab.team);
   }
 
-  /// 從面板等處點擊具體成員待處理時，切換至「团队动态」並於置頂待處理條直接展開該成員對應的審批卡。
-  String? _pendingFocusMember;
-  var _pendingFocusNonce = 0;
+  /// 時間線還沒讀到時先記下要看哪位成員，讀到再定位。
+  String? _pendingMember;
 
+  /// 從面板等處點擊具體成員的待處理：到「团队动态」展開他在等你處理的那一項；沒有時看他的異常，再沒有就看他最新的往來。
   void showPendingMember(String sessionId) {
     if (_disposed) return;
-    _pendingFocusMember = sessionId;
-    _pendingFocusNonce++;
-    showTab(LeaderTab.team);
-    notifyListeners();
-  }
-
-  /// 狀態列的「N 待处理」：若有底部待處理卡則跳到「团队动态」最下方，否則定位到最新的看守異常任務卡。
-  void showPending() {
-    if (canWatchdog && summary != null && controller.loaded) {
-      final hasFooterCard = pendingItems().any((item) => item.showInFooter);
-      if (!hasFooterCard) {
-        final all = tasks;
-        final (:cards, :loose) = layout;
-        final attCard = cards
-            .where(
-              (c) =>
-                  (c.task != null &&
-                      c.task!.status != 'done' &&
-                      c.task!.status != 'cancelled' &&
-                      c.task!.attention != null) ||
-                  c.log.any((ev) => resolveWatchdogEventAttention(ev, c.task) != null),
-            )
-            .lastOrNull;
-        if (attCard != null) {
-          show('insert:${attCard.key}', tab: LeaderTab.team);
-          return;
-        }
-        final looseAtt = loose
-            .where((ev) => resolveWatchdogEventAttention(ev, ev.taskId == null ? null : all[ev.taskId]) != null)
-            .lastOrNull;
-        if (looseAtt != null) {
-          show('insert:event:${looseAtt.seq}', tab: LeaderTab.team);
-          return;
-        }
-      }
-    }
-    show(chatLatest, tab: LeaderTab.team);
-  }
-
-  /// 點看守框的「查看审批」：優先定位到對應 `approvalId` 的批准卡，找不到時捲至對話底部待處理區。
-  void _focusApproval(String? approvalId, {BuildContext? fallbackContext}) {
-    if (approvalId != null && approvalId.isNotEmpty) {
-      final looseApproval = layout.loose.where((ev) => ev.kind == 'approval' && ev.approvalId == approvalId).lastOrNull;
-      if (looseApproval != null) {
-        show('insert:event:${looseApproval.seq}', tab: LeaderTab.team);
-        return;
-      }
-      final key = _approvalKeyOf(approvalId);
-      if (key.currentContext case final ctx?) {
-        unawaited(Scrollable.ensureVisible(ctx, duration: const Duration(milliseconds: 280), curve: Curves.easeOut));
-        return;
-      }
-      show(chatLatest, tab: LeaderTab.team);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (key.currentContext case final ctx?) {
-          unawaited(Scrollable.ensureVisible(ctx, duration: const Duration(milliseconds: 280), curve: Curves.easeOut));
-        }
-      });
+    if (!controller.loaded) {
+      _pendingMember = sessionId;
+      showTab(LeaderTab.team);
       return;
     }
-    if (fallbackContext != null) {
-      final pos = Scrollable.maybeOf(fallbackContext)?.position;
-      if (pos != null) {
-        unawaited(pos.animateTo(0, duration: const Duration(milliseconds: 280), curve: Curves.easeOut));
-        return;
-      }
+    final mine = pendingItems().where((item) => item.sessionId == sessionId && !item.isScreenLeader).toList();
+    final item = mine.where(teamChatWaits).firstOrNull ?? mine.firstOrNull;
+    if (item != null) return _showPendingItem(item);
+    if (latestCard(sessionId) case final card?) return show('insert:${card.key}', tab: LeaderTab.team);
+    showTab(LeaderTab.team);
+  }
+
+  void _showPendingItem(TeamPendingItem item) {
+    // 統籌自己在等你：卡片接在清單最下面。
+    if (item.isScreenLeader && teamChatWaits(item)) return show(chatLatest, tab: LeaderTab.team);
+    if (teamChatWaits(item)) return show('insert:wait:${item.id}', tab: LeaderTab.team);
+    if (item.kind == TeamPendingKind.watchdog || item.kind == TeamPendingKind.leaderUnavailable) {
+      return show('insert:issue:${item.id}', tab: LeaderTab.team);
+    }
+    if (item.event case final event?) return show('insert:event:${event.seq}', tab: LeaderTab.team);
+    show(chatLatest, tab: LeaderTab.team);
+  }
+
+  /// 狀態列的「N 待处理」：先看等你處理的（最早的一項），沒有時看異常；統籌無法接收通知在兩個分頁頂端都看得到，最後才看它。
+  void showPending() {
+    final items = controller.loaded ? pendingItems() : const <TeamPendingItem>[];
+    final item =
+        items.where(teamChatWaits).firstOrNull ??
+        items.where((item) => item.kind != TeamPendingKind.leaderUnavailable).firstOrNull ??
+        items.firstOrNull;
+    if (item != null) return _showPendingItem(item);
+    show(chatLatest, tab: LeaderTab.team);
+  }
+
+  /// 點看守異常的「查看审批」：定位到那一項審批並展開；找不到（已處理、還沒讀到）時到最新。
+  void _focusApproval(String? approvalId) {
+    final key = 'wait:approval:$approvalId';
+    if (approvalId != null && approvalId.isNotEmpty && teamChatTarget(chatRows, key) != null) {
+      show('insert:$key', tab: LeaderTab.team);
+      return;
     }
     show(chatLatest, tab: LeaderTab.team);
   }
 
-  /// 「团队动态」分頁頂部分組切換（預設「成员」，不跨會話記住）、並用的「进行中与异常」開關、成員快篩與「当前进行中」即時槽折疊狀態。
-  TeamDynamicGroup _dynamicGroup = TeamDynamicGroup.members;
-  var _dynamicActiveOnly = false;
-  String? _dynamicMemberFilter;
-  var _liveSlotOpen = false;
+  // ── 「团队动态」：群聊的每一列。 ──
 
-  TeamDynamicGroup get dynamicGroup => _dynamicGroup;
-  bool get dynamicActiveOnly => _dynamicActiveOnly;
-  String? get dynamicMemberFilter => _dynamicMemberFilter;
-  bool get liveSlotOpen => _liveSlotOpen;
+  /// 各列的展開狀態（捲出畫面、換分頁再回來都照舊）。
+  final chatFolds = TeamChatFolds();
 
-  void setDynamicGroup(TeamDynamicGroup next) {
-    if (_disposed || _dynamicGroup == next) return;
-    _dynamicGroup = next;
+  /// 只看哪一種、或哪一位成員（兩者只有一個；不跨會話記住）。
+  TeamChatFocus? _chatFocus;
+  String? _chatMember;
+
+  TeamChatFocus? get chatFocus => _chatFocus;
+  String? get chatMember => _chatMember;
+
+  void setChatFocus(TeamChatFocus? next) {
+    if (_disposed || (_chatFocus == next && _chatMember == null)) return;
+    _chatFocus = next;
+    _chatMember = null;
     notifyListeners();
   }
 
-  void setDynamicActiveOnly(bool next) {
-    if (_disposed || _dynamicActiveOnly == next) return;
-    _dynamicActiveOnly = next;
+  void setChatMember(String? sessionId) {
+    if (_disposed || (_chatMember == sessionId && _chatFocus == null)) return;
+    _chatMember = sessionId;
+    _chatFocus = null;
     notifyListeners();
   }
 
-  void toggleDynamicActiveOnly() => setDynamicActiveOnly(!_dynamicActiveOnly);
+  (List<TeamWorkCard>, TeamSummary?, List<TeamPendingItem>, List<TeamChatNotice>, int)? _rowsFor;
+  List<TeamChatRow> _rows = const [];
+  TeamChatGlance _glance = (waiting: const [], failed: const [], working: const [], noted: const []);
 
-  void setDynamicMemberFilter(String? sessionId) {
-    if (_disposed || _dynamicMemberFilter == sessionId) return;
-    _dynamicMemberFilter = sessionId;
-    notifyListeners();
-  }
-
-  void toggleLiveSlot() {
-    if (_disposed) return;
-    _liveSlotOpen = !_liveSlotOpen;
-    notifyListeners();
-  }
-
-  static bool _layoutContainsInsertKey(TeamSessionLayout filtered, String insertKey) {
-    for (final card in filtered.cards) {
-      if (card.key == insertKey) return true;
-    }
-    for (final ev in filtered.loose) {
-      final evKey = ev.kind == 'verify' ? 'verify:${ev.verifyJob.jobId}' : 'event:${ev.seq}';
-      if (evKey == insertKey) return true;
-    }
-    return false;
-  }
-
-  TeamDynamicGroup? _targetDynamicGroup(String key) {
-    if (key == chatLatest) return null;
-    if (key.startsWith('insert:')) {
-      final insertKey = key.substring('insert:'.length);
-      if (insertKey.startsWith('event:')) {
-        final seq = int.tryParse(insertKey.substring('event:'.length));
-        final team = summary;
-        if (seq != null && team != null && controller.loaded) {
-          final ev = layout.loose.where((e) => e.seq == seq).firstOrNull;
-          if (ev != null) return teamLooseEventGroup(ev, team);
-        }
-        return TeamDynamicGroup.notices;
-      }
-      return TeamDynamicGroup.members;
-    }
-    if (_rounds.isCard(key)) return TeamDynamicGroup.notices;
-    return null;
-  }
-
-  bool _ensureDynamicTargetVisible(String key, {TeamDynamicGroup? preferGroup}) {
-    var changed = false;
-    final targetGroup = preferGroup ?? _targetDynamicGroup(key);
-    if (preferGroup != null) {
-      if (_dynamicGroup != preferGroup) {
-        _dynamicGroup = preferGroup;
-        changed = true;
-      }
-    } else if (targetGroup != null && _dynamicGroup != TeamDynamicGroup.all && _dynamicGroup != targetGroup) {
-      _dynamicGroup = targetGroup;
-      changed = true;
-    }
-
+  /// 群聊的全部列（資料沒變時沿用上一次的）。
+  List<TeamChatRow> get chatRows {
     final team = summary;
-    if (key.startsWith('insert:') && team != null && controller.loaded) {
-      final insertKey = key.substring('insert:'.length);
-      if (_dynamicMemberFilter != null && _dynamicGroup != TeamDynamicGroup.notices) {
-        final byMember = filterTeamSessionLayout(
-          layout,
-          team,
-          group: _dynamicGroup,
-          activeAndIssues: false,
-          memberSessionId: _dynamicMemberFilter,
-          watchdogEnabled: canWatchdog,
-        );
-        if (!_layoutContainsInsertKey(byMember, insertKey)) {
-          _dynamicMemberFilter = null;
-          changed = true;
-        }
-      }
-      if (_dynamicActiveOnly) {
-        final byActive = filterTeamSessionLayout(
-          layout,
-          team,
-          group: _dynamicGroup,
-          activeAndIssues: true,
-          memberSessionId: _dynamicMemberFilter,
-          watchdogEnabled: canWatchdog,
-        );
-        if (!_layoutContainsInsertKey(byActive, insertKey)) {
-          _dynamicActiveOnly = false;
-          changed = true;
-        }
-      }
-    } else if (targetGroup == TeamDynamicGroup.notices) {
-      if (_dynamicGroup == TeamDynamicGroup.all && _dynamicMemberFilter != null) {
-        _dynamicMemberFilter = null;
-        changed = true;
-      }
-      if (_dynamicActiveOnly && !_activeNoticeCardKeys.contains(key)) {
-        _dynamicActiveOnly = false;
-        changed = true;
-      }
+    if (team == null || !controller.loaded) return const [];
+    final now = clock.now();
+    final cards = layout.cards;
+    final pending = pendingItems();
+    final day = DateTime(now.year, now.month, now.day).millisecondsSinceEpoch;
+    final last = _rowsFor;
+    if (last != null &&
+        identical(last.$1, cards) &&
+        identical(last.$2, team) &&
+        identical(last.$3, pending) &&
+        identical(last.$4, _notices) &&
+        last.$5 == day) {
+      return _rows;
     }
-    return changed;
+    _rowsFor = (cards, team, pending, _notices, day);
+    final rows = teamChatRows(layout, team, now: now.millisecondsSinceEpoch, pending: pending, notices: _notices);
+    _noteFresh(rows, now.millisecondsSinceEpoch);
+    _glance = teamChatGlance(rows);
+    _shownFor = null;
+    return _rows = rows;
   }
 
-  /// 統籌頁頂部橫條：包含統籌休假／交接／全員休假提示、看守通知阻擋橫條（嚴重阻擋兩分頁皆呈現），
-  /// 以及使用者主動展開「当前进行中 (K)」即時槽時的抽屜列表（只在「成员」「全部」顯示；收合時歸併入工具列不另佔垂直空間）。
+  TeamChatGlance get chatGlance {
+    chatRows;
+    return _glance;
+  }
+
+  /// 打開頁面之後才到的列（[TeamChatEnter] 淡入）：往前讀進來的舊紀錄、捲動時重建的不算。
+  final _freshAt = <String, int>{};
+
+  void _noteFresh(List<TeamChatRow> rows, int now) {
+    _freshAt.removeWhere((_, at) => now - at > 1000);
+    if (_rows.isEmpty) return;
+    final known = {for (final row in _rows) row.key};
+    final latest = _rows.where((row) => row is TeamChatMessageRow || row is TeamChatSystemRow).lastOrNull?.at ?? 0;
+    for (final row in rows) {
+      if (known.contains(row.key) || row is TeamChatDayRow || row is TeamChatProcessRow) continue;
+      if (row is TeamChatWaitingRow || row is TeamChatIssueRow || row.at >= latest) _freshAt[row.key] = now;
+    }
+  }
+
+  (List<TeamChatRow>, TeamChatFocus?, String?)? _shownFor;
+  List<TeamChatRow> _shown = const [];
+
+  /// 照篩選留下的列。
+  List<TeamChatRow> get _shownRows {
+    final rows = chatRows;
+    final last = _shownFor;
+    if (last != null && identical(last.$1, rows) && last.$2 == _chatFocus && last.$3 == _chatMember) return _shown;
+    _shownFor = (rows, _chatFocus, _chatMember);
+    return _shown = _chatMember != null
+        ? filterTeamChatRows(rows, _chatMember)
+        : focusTeamChatRows(rows, _glance, _chatFocus);
+  }
+
+  /// 畫面統籌自己在等你處理的項數（卡片由會話頁接在清單下面）。
+  int get _leaderWaiting => pendingItems().where((item) => item.isScreenLeader && teamChatWaits(item)).length;
+
+  /// 清單是空的時寫什麼。
+  String get chatEmptyText => switch (_chatFocus) {
+    TeamChatFocus.waiting => _leaderWaiting > 0 ? '统筹在等你处理，请在下方完成。' : '没有等你处理的事项。',
+    TeamChatFocus.failed => '没有未解决的异常。',
+    TeamChatFocus.noted => '没有失败的验证，也没有额度用完的成员。',
+    TeamChatFocus.working => '没有正在执行的成员。',
+    TeamChatFocus.notices => '已读取的对话记录中没有团队通知。',
+    TeamChatFocus.issueNotices => '已读取的对话记录中没有异常通知。',
+    null => _chatMember != null ? '这位成员暂无动态。' : '暂无团队动态。派工、回报与需要你处理的事项将显示在这里。',
+  };
+
+  /// 頂部的概況列與「筛选」：電腦寬屏（[inline]）與分頁列同一行；較窄時自成一行，「筛选」固定在右邊。
+  Widget buildChatControls(BuildContext context, {required bool inline}) {
+    final team = summary;
+    if (team == null) return const SizedBox.shrink();
+    final k = cssPx(context);
+    final bar = TeamChatGlanceBar(
+      glance: chatGlance,
+      focus: _chatFocus,
+      onFocus: setChatFocus,
+      leaderWaiting: _leaderWaiting,
+    );
+    final filter = TeamChatFilterButton(
+      people: TeamChatPeople(summary: team),
+      members: nonLeaderMembers,
+      member: _chatMember,
+      focus: _chatFocus,
+      noted: chatGlance.noted.isNotEmpty,
+      onMember: setChatMember,
+      onFocus: setChatFocus,
+    );
+    if (inline) return Row(mainAxisSize: MainAxisSize.min, spacing: 6 * k, children: [bar, filter]);
+    return Padding(
+      padding: EdgeInsets.fromLTRB(12 * k, (UiScale.touchOf(context) ? 0 : 3) * k, 8 * k, 4 * k),
+      child: Row(
+        spacing: 6 * k,
+        children: [
+          Expanded(
+            child: SingleChildScrollView(scrollDirection: Axis.horizontal, child: bar),
+          ),
+          filter,
+        ],
+      ),
+    );
+  }
+
+  /// 統籌頁頂部橫條：統籌休假／交接／全員休假提示、看守通知阻擋橫條（嚴重阻擋兩分頁皆呈現）。
   Widget? leaderBanner(BuildContext context, {required LeaderTab activeTab}) {
     final team = summary;
     if (team == null) return null;
@@ -1253,535 +1329,41 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
         );
       }
     }
-    if (_tab == LeaderTab.team &&
-        _dynamicGroup != TeamDynamicGroup.notices &&
-        controller.loaded &&
-        _liveSlotOpen &&
-        MediaQuery.viewInsetsOf(context).bottom <= 0) {
-      final activeCards = activeTeamWorkCards(
-        layout,
-        team,
-        watchdogEnabled: canWatchdog,
-        memberSessionId: _dynamicMemberFilter,
-      );
-      if (activeCards.isNotEmpty) {
-        banners.add(_buildLiveSlotDrawer(context, team, activeCards));
-      }
-    }
     if (banners.isEmpty) return null;
     if (banners.length == 1) return banners.first;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: 6, children: banners);
   }
 
-  /// 「团队动态」的分組切換（「成员」「团队通知」「全部」）、並用的「进行中与异常」開關、成員快篩與「进行中 (K)」入口：
-  /// 電腦寬屏（[inline] 為 true）與分頁列同行零增高呈現；較窄電腦與手機以單條輕量橫向捲動條完整呈現各按鈕與未讀數。
-  Widget buildDynamicControls(BuildContext context, {required bool inline}) {
-    final team = summary;
-    if (team == null) return const SizedBox.shrink();
-    final c = TapTheme.colorsOf(context);
-    final k = cssPx(context);
-    final touch = UiScale.touchOf(context);
-    final showMemberTools = _dynamicGroup != TeamDynamicGroup.notices;
-    final members = nonLeaderMembers;
-    final selectedMember = _dynamicMemberFilter == null ? null : team.memberBySession(_dynamicMemberFilter!);
-    final activeCards = showMemberTools
-        ? activeTeamWorkCards(layout, team, watchdogEnabled: canWatchdog, memberSessionId: _dynamicMemberFilter)
-        : const <TeamWorkCard>[];
-    final pillH = 22 * k;
-    final fontSize = inline ? 10.8 : 11.0;
-
-    Widget groupSegment(TeamDynamicGroup value, String label, {int unread = 0, bool urgent = false}) {
-      final active = _dynamicGroup == value;
-      final badgeBg = urgent ? mix(c.warning, 0.18, c.bg) : (active ? c.muted : mix(c.fg, 0.08, c.muted));
-      final badgeFg = urgent ? c.warning : c.mutedFg;
-      final semanticsLabel = unread > 0 ? '$label，$unread 条未读' : label;
-      return TouchHitPad(
-        enabled: touch,
-        minWidth: 36,
-        minHeight: 36,
-        child: FocusTap(
-          onTap: () => setDynamicGroup(value),
-          radius: (TapSizes.radiusSm - 1) * k,
-          unit: k,
-          child: Semantics(
-            container: true,
-            button: true,
-            selected: active,
-            label: semanticsLabel,
-            excludeSemantics: true,
-            child: NoSelectTap(
-              behavior: HitTestBehavior.opaque,
-              onTap: () => setDynamicGroup(value),
-              child: Container(
-                key: ValueKey('team-dynamic-group:${value.name}'),
-                height: 18 * k,
-                padding: EdgeInsets.symmetric(horizontal: 7 * k),
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: active ? c.bg : null,
-                  borderRadius: BorderRadius.circular((TapSizes.radiusSm - 1) * k),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  spacing: 4 * k,
-                  children: [
-                    Text(
-                      label,
-                      style: TapText.sans(
-                        fontSize,
-                        height: 14.5,
-                        weight: active ? FontWeight.w600 : FontWeight.w500,
-                        color: active ? c.fg : c.mutedFg,
-                      ),
-                    ),
-                    if (unread > 0)
-                      Container(
-                        key: ValueKey('team-dynamic-unread:${value.name}'),
-                        constraints: BoxConstraints(minWidth: 15 * k),
-                        padding: EdgeInsets.symmetric(horizontal: 4 * k),
-                        decoration: BoxDecoration(
-                          color: badgeBg,
-                          borderRadius: BorderRadius.circular(TapSizes.radiusPill),
-                        ),
-                        child: Text(
-                          unread > 99 ? '99+' : '$unread',
-                          textAlign: TextAlign.center,
-                          style: TapText.sans(10.0, height: 14.0, weight: FontWeight.w600, color: badgeFg),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-
-    final groupSwitcher = Container(
-      height: pillH,
-      padding: EdgeInsets.all(1.5 * k),
-      decoration: BoxDecoration(
-        color: c.muted,
-        border: Border.all(color: c.border, width: k),
-        borderRadius: BorderRadius.circular(TapSizes.radiusSm * k),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        spacing: 1 * k,
-        children: [
-          groupSegment(TeamDynamicGroup.members, '成员', unread: membersUnread, urgent: membersUrgentUnread),
-          groupSegment(TeamDynamicGroup.notices, '团队通知', unread: noticesUnread, urgent: noticesUrgentUnread),
-          groupSegment(TeamDynamicGroup.all, '全部'),
-        ],
-      ),
-    );
-
-    Widget activeOnlyToggle() {
-      final active = _dynamicActiveOnly;
-      return TouchHitPad(
-        enabled: touch,
-        minWidth: 36,
-        minHeight: 36,
-        child: FocusTap(
-          onTap: toggleDynamicActiveOnly,
-          radius: TapSizes.radiusPill,
-          unit: k,
-          child: Semantics(
-            container: true,
-            button: true,
-            toggled: active,
-            selected: active,
-            label: '进行中与异常',
-            excludeSemantics: true,
-            child: NoSelectTap(
-              behavior: HitTestBehavior.opaque,
-              onTap: toggleDynamicActiveOnly,
-              child: Container(
-                key: const ValueKey('team-dynamic-active-toggle'),
-                height: pillH,
-                padding: EdgeInsets.symmetric(horizontal: 8 * k),
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: active ? c.brandSoft : c.panelBg,
-                  border: Border.all(color: active ? mix(c.brand, 0.35, c.border) : c.border, width: k),
-                  borderRadius: BorderRadius.circular(TapSizes.radiusPill),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  spacing: 4 * k,
-                  children: [
-                    if (active) TapIconView(TapIcon.check, size: 11 * k, color: c.brand),
-                    Text(
-                      '进行中与异常',
-                      style: TapText.sans(
-                        fontSize,
-                        height: 14.5,
-                        weight: active ? FontWeight.w600 : FontWeight.w500,
-                        color: active ? c.brand : c.mutedFg,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-
-    Widget liveSlotPill() {
-      final expanded = _liveSlotOpen && MediaQuery.viewInsetsOf(context).bottom <= 0;
-      final hasIssue = activeCards.any((card) => teamWorkCardHasIssue(card, team, watchdogEnabled: canWatchdog));
-      final dotColor = hasIssue ? c.warning : c.success;
-      return TouchHitPad(
-        enabled: touch,
-        minWidth: 36,
-        minHeight: 36,
-        child: FocusTap(
-          onTap: toggleLiveSlot,
-          radius: TapSizes.radiusPill,
-          unit: k,
-          child: Semantics(
-            container: true,
-            button: true,
-            selected: expanded,
-            label: '当前进行中 ${activeCards.length} 项，${expanded ? '收起' : '展开'}',
-            excludeSemantics: true,
-            child: NoSelectTap(
-              behavior: HitTestBehavior.opaque,
-              onTap: toggleLiveSlot,
-              child: Container(
-                key: expanded ? null : const ValueKey('team-dynamic-live-slot'),
-                height: pillH,
-                padding: EdgeInsets.symmetric(horizontal: 8 * k),
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: expanded ? c.brandSoft : c.panelBg,
-                  border: Border.all(color: expanded ? mix(c.brand, 0.35, c.border) : c.border, width: k),
-                  borderRadius: BorderRadius.circular(TapSizes.radiusPill),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  spacing: 5 * k,
-                  children: [
-                    Container(
-                      width: 6 * k,
-                      height: 6 * k,
-                      decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle),
-                    ),
-                    Text(
-                      '进行中 (${activeCards.length})',
-                      style: TapText.sans(
-                        fontSize,
-                        height: 14.5,
-                        weight: FontWeight.w600,
-                        color: expanded ? c.brand : c.fg,
-                      ),
-                    ),
-                    TapIconView(
-                      expanded ? TapIcon.chevronUp : TapIcon.chevronDown,
-                      size: 11 * k,
-                      color: expanded ? c.brand : c.mutedFg,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-
-    final controls = Row(
-      key: inline ? const ValueKey('team-dynamic-filter-bar') : null,
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.center,
-      spacing: 6 * k,
-      children: [
-        groupSwitcher,
-        activeOnlyToggle(),
-        if (showMemberTools && members.isNotEmpty)
-          Builder(
-            builder: (anchor) {
-              final active = selectedMember != null;
-              return TouchHitPad(
-                enabled: touch,
-                minWidth: 36,
-                minHeight: 36,
-                child: FocusTap(
-                  onTap: () => _openDynamicMemberFilterMenu(anchor, members),
-                  radius: TapSizes.radiusPill,
-                  unit: k,
-                  child: Semantics(
-                    container: true,
-                    button: true,
-                    selected: active,
-                    label: active ? '筛选成员：${selectedMember.displayName}' : '按成员筛选',
-                    excludeSemantics: true,
-                    child: NoSelectTap(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () => _openDynamicMemberFilterMenu(anchor, members),
-                      child: Container(
-                        key: const ValueKey('team-dynamic-member-filter'),
-                        height: pillH,
-                        constraints: BoxConstraints(maxWidth: 104 * k),
-                        padding: EdgeInsets.symmetric(horizontal: 8 * k),
-                        decoration: BoxDecoration(
-                          color: active ? c.brandSoft : c.panelBg,
-                          border: Border.all(color: active ? mix(c.brand, 0.35, c.border) : c.border, width: k),
-                          borderRadius: BorderRadius.circular(TapSizes.radiusPill),
-                        ),
-                        child: Center(
-                          widthFactor: 1,
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            spacing: 4 * k,
-                            children: [
-                              if (active) AgentIcon(selectedMember.agent, size: 12 * k),
-                              Flexible(
-                                child: Text(
-                                  active ? selectedMember.displayName : '按成员',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TapText.sans(
-                                    fontSize,
-                                    height: 14.5,
-                                    weight: active ? FontWeight.w600 : FontWeight.w500,
-                                    color: active ? c.brand : c.mutedFg,
-                                  ),
-                                ),
-                              ),
-                              TapIconView(TapIcon.chevronDown, size: 11 * k, color: active ? c.brand : c.mutedFg),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              );
-            },
-          ),
-        if (showMemberTools && activeCards.isNotEmpty) liveSlotPill(),
-      ],
-    );
-
-    if (inline) return controls;
-    return SizedBox(
-      key: const ValueKey('team-dynamic-filter-bar'),
-      height: 30 * k,
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        padding: EdgeInsets.symmetric(horizontal: 10 * k),
-        child: controls,
-      ),
-    );
-  }
-
-  void _openDynamicMemberFilterMenu(BuildContext anchor, List<TeamMember> members) {
-    final rect = overlayRect(anchor);
-    showContextMenu(
-      anchor,
-      x: rect.left,
-      y: rect.bottom + 4,
-      flipY: rect.top - 4,
-      dropdown: true,
-      items: [
-        MenuEntry(
-          id: '__all__',
-          label: '全部成员',
-          hint: _dynamicMemberFilter == null ? '当前' : null,
-          run: () => setDynamicMemberFilter(null),
-        ),
-        for (final member in members)
-          MenuEntry(
-            id: member.sessionId,
-            label: member.displayName,
-            hint: _dynamicMemberFilter == member.sessionId
-                ? '当前'
-                : memberStateLabel(member, cli: memberCli(member.sessionId)),
-            run: () => setDynamicMemberFilter(member.sessionId),
-          ),
-      ],
-    );
-  }
-
-  Widget _buildLiveSlotDrawer(BuildContext context, TeamSummary team, List<TeamWorkCard> activeCards) {
-    final c = TapTheme.colorsOf(context);
-    final k = cssPx(context);
-    final touch = UiScale.touchOf(context);
-    final hasIssue = activeCards.any((card) => teamWorkCardHasIssue(card, team, watchdogEnabled: canWatchdog));
-    final dotColor = hasIssue ? c.warning : c.success;
-    final previewNames = activeCards
-        .map((card) => team.memberBySession(card.sessionId)?.displayName)
-        .nonNulls
-        .toSet()
-        .take(3)
-        .join('、');
-    return Container(
-      key: const ValueKey('team-dynamic-live-slot'),
-      decoration: BoxDecoration(
-        color: c.panelBg,
-        border: Border.all(color: c.border, width: k),
-        borderRadius: BorderRadius.circular(TapSizes.radiusMd * k),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          TeamTap(
-            label: '当前进行中 ${activeCards.length} 项，收起',
-            selected: true,
-            radius: TapSizes.radiusMd * k,
-            minSize: touch ? 36 : 28 * k,
-            onTap: toggleLiveSlot,
-            child: Padding(
-              padding: EdgeInsets.symmetric(horizontal: 10 * k, vertical: 4 * k),
-              child: Row(
-                spacing: 7 * k,
-                children: [
-                  Container(
-                    width: 6.5 * k,
-                    height: 6.5 * k,
-                    decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle),
-                  ),
-                  Text(
-                    '当前进行中 (${activeCards.length})',
-                    style: TapText.sans(11.4, height: 15.5, weight: FontWeight.w600, color: c.fg),
-                  ),
-                  Expanded(
-                    child: Text(
-                      previewNames,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TapText.sans(10.8, height: 15.0, color: c.mutedFg),
-                    ),
-                  ),
-                  TapIconView(TapIcon.chevronUp, size: 13 * k, color: c.mutedFg),
-                ],
-              ),
-            ),
-          ),
-          Container(height: k, color: c.border),
-          ConstrainedBox(
-            constraints: BoxConstraints(maxHeight: 136 * k),
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (var i = 0; i < activeCards.length; i++) ...[
-                    if (i > 0) Container(height: k, color: c.border.withValues(alpha: 0.6)),
-                    _liveSlotRow(context, c, k, touch, team, activeCards[i]),
-                  ],
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _liveSlotRow(BuildContext context, TapColors c, double k, bool touch, TeamSummary team, TeamWorkCard card) {
-    final member = team.memberBySession(card.sessionId);
-    final name = member?.displayName ?? '成员';
-    final progress = member == null ? null : visibleMemberProgress(member);
-    final stepText =
-        progress?.summary ??
-        (member != null && member.isWorking && member.activity?.text.trim().isNotEmpty == true
-            ? member.activity!.text.trim().split('\n').first
-            : [?card.taskCode, ?card.taskTitle].join(' '));
-    final stateColor = member == null ? c.mutedFg : memberStateColor(c, member);
-    final stateLabel = member == null ? '进行中' : memberStateLabel(member, cli: memberCli(member.sessionId));
-    return TeamTap(
-      label: '定位到「$name」${card.taskCode == null ? '' : ' ${card.taskCode}'}',
-      minSize: touch ? 36 : 28 * k,
-      radius: 0,
-      onTap: () => show('insert:${card.key}', tab: LeaderTab.team),
-      child: Padding(
-        padding: EdgeInsets.symmetric(horizontal: 10 * k, vertical: 5 * k),
-        child: Row(
-          spacing: 7 * k,
-          children: [
-            AgentIcon(member?.agent ?? 'claude', size: 14 * k),
-            Text(
-              name,
-              style: TapText.sans(11.4, height: 15.5, weight: FontWeight.w600, color: c.fg),
-            ),
-            if (card.taskCode case final code? when code.isNotEmpty)
-              Text(
-                code,
-                style: TapText.mono(10.2, height: 15.0, weight: FontWeight.w600, color: c.brand),
-              ),
-            Expanded(
-              child: Text(
-                stepText.isEmpty ? '正在处理' : stepText,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TapText.sans(11.0, height: 15.0, color: c.fg2),
-              ),
-            ),
-            Text(
-              stateLabel,
-              style: TapText.sans(10.6, height: 14.5, weight: FontWeight.w600, color: stateColor),
-            ),
-            TapIconView(TapIcon.chevronRight, size: 12 * k, color: c.mutedFg),
-          ],
-        ),
-      ),
-    );
-  }
-
-  (List<Item>, List<TeamEvent>, TeamDynamicGroup, bool, String?)? _roundsFor;
+  (List<Item>, List<TeamEvent>)? _roundsFor;
   LeaderRounds _rounds = const LeaderRounds(chat: [], team: [], teamTimes: []);
-  Set<String> _activeNoticeCardKeys = const {};
-  List<int> _urgentNoticeTimes = const [];
+
+  /// 統籌收到的團隊通知（「团队动态」收在執行紀錄裡），與每一則的原文。
+  List<TeamChatNotice> _notices = const [];
+  Map<String, UserItem> _noticeItems = const {};
 
   /// 統籌的時間軸分成兩頁（[splitLeaderRounds]）：同一份紀錄、同一份團隊事件沿用上一次的結果（對話視圖每次畫都要問，
-  /// 收尾的快取照清單是不是同一份判斷）；「团队动态」依所選分組與「进行中与异常」開關決定呈現的通知卡片。
+  /// 收尾的快取照清單是不是同一份判斷）。「团队动态」的每一列都由 [inserts] 給，不從統籌的紀錄直接畫。
   LeaderRounds rounds(List<Item> items) {
     final events = controller.events;
     final last = _roundsFor;
-    if (last != null &&
-        identical(last.$1, items) &&
-        identical(last.$2, events) &&
-        last.$3 == _dynamicGroup &&
-        last.$4 == _dynamicActiveOnly &&
-        last.$5 == _dynamicMemberFilter) {
-      return _rounds;
-    }
-    _roundsFor = (items, events, _dynamicGroup, _dynamicActiveOnly, _dynamicMemberFilter);
+    if (last != null && identical(last.$1, items) && identical(last.$2, events)) return _rounds;
+    _roundsFor = (items, events);
     final base = splitLeaderRounds(items, _tabOf);
-    final activeNoticeKeys = <String>{};
-    final urgentNoticeTimes = <int>[];
-    for (final item in base.team) {
-      if (item is! UserItem) continue;
+    final notices = <TeamChatNotice>[];
+    var at = 0;
+    for (final item in base.team.whereType<UserItem>()) {
+      at = item.at ?? at;
       final found = _leaderPromptOf(item.text, item.at ?? 0, origin: item.origin, hasImages: (item.images ?? 0) > 0);
-      if (teamNoticeRoundHasIssueOrActive(item, event: found?.event, prompt: found?.prompt)) {
-        activeNoticeKeys.add(item.key);
-      }
-      if (teamNoticeRoundIsUrgent(item, event: found?.event, prompt: found?.prompt)) {
-        if (item.at case final at?) urgentNoticeTimes.add(at);
-      }
+      notices.add((
+        key: item.key,
+        at: at,
+        label: leaderNoticeLineLabel(found?.prompt),
+        issue: teamNoticeRoundIsUrgent(item, event: found?.event, prompt: found?.prompt),
+      ));
     }
-    _activeNoticeCardKeys = activeNoticeKeys;
-    _urgentNoticeTimes = urgentNoticeTimes;
-
-    final List<Item> visibleTeam;
-    if (_dynamicGroup == TeamDynamicGroup.members ||
-        (_dynamicGroup == TeamDynamicGroup.all && _dynamicMemberFilter != null)) {
-      visibleTeam = const [];
-    } else if (_dynamicActiveOnly) {
-      visibleTeam = [
-        for (final item in base.team)
-          if (activeNoticeKeys.contains(item.key)) item,
-      ];
-    } else {
-      visibleTeam = base.team;
-    }
-    return _rounds = LeaderRounds(chat: base.chat, team: visibleTeam, teamTimes: base.teamTimes, cards: base.cards);
+    _notices = notices;
+    _noticeItems = {for (final item in base.team.whereType<UserItem>()) item.key: item};
+    return _rounds = LeaderRounds(chat: base.chat, team: const [], teamTimes: base.teamTimes, cards: base.cards);
   }
 
   /// 一則訊息是誰送的：有後端標明的 `origin` 時直接依它決定（`user` 與 `handoff` 是「对话」，派工是「团队动态」，其餘
@@ -1798,60 +1380,22 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
         : leaderTabOf(leaderPrompt(item.text, typed: _typed, hasImages: (item.images ?? 0) > 0));
   }
 
-  /// 「团队动态」兩組（「成员」「团队通知」）各自的已讀水位（毫秒）；還沒讀到時是 null。
-  int? _seenMembersAt;
-  int? _seenNoticesAt;
+  TeamChatSeen? _chatSeen;
+  var _unreadUrgent = false;
 
-  /// 「团队动态」兩組各自的未讀數與緊急標記，供分頁角標與兩組切換按鈕顯示。
-  TeamDynamicUnread _unreadState = TeamDynamicUnread.zero;
-  int get membersUnread => _unreadState.members;
-  int get noticesUnread => _unreadState.notices;
-  bool get membersUrgentUnread => _unreadState.membersUrgent;
-  bool get noticesUrgentUnread => _unreadState.noticesUrgent;
-  bool get hasUrgentUnread => _unreadState.anyUrgent;
+  /// 未讀裡有要你處理的或失敗的：分頁名稱旁的數字用琥珀色。
+  bool get hasUrgentUnread => _unreadUrgent;
 
-  /// 「团队动态」兩組各自的未讀數（兩組合計顯示在分頁名稱旁）：打開團隊頁時已有的不算；
-  /// 在「团队动态」查看哪一組就清哪一組（看「全部」兩組都清）；看「对话」裡的小字不清零。
+  /// 「团队动态」的未讀數（[teamChatUnread]）：打開團隊頁時已有的不算，看著這一頁時都算看過；看「对话」裡的小字不清零。
   int unread(LeaderRounds rounds, {required bool loaded}) {
     if (!loaded || !controller.loaded || summary == null) {
-      _unreadState = TeamDynamicUnread.zero;
+      _unreadUrgent = false;
       return 0;
     }
-    final currentLayout = layout;
-    final cardTaskIds = <String>{
-      for (final card in currentLayout.cards)
-        if (card.taskId != null && card.taskId!.isNotEmpty) card.taskId!,
-    };
-    final pending = pendingItems();
-    final hasMemberPending = pending.any(
-      (item) =>
-          item.kind != TeamPendingKind.leaderUnavailable &&
-          !(item.kind == TeamPendingKind.watchdog && (item.taskId == null || !cardTaskIds.contains(item.taskId))),
-    );
-    final hasNoticePending = pending.any(
-      (item) =>
-          item.kind == TeamPendingKind.leaderUnavailable ||
-          (item.kind == TeamPendingKind.watchdog && (item.taskId == null || !cardTaskIds.contains(item.taskId))),
-    );
-    final next = computeTeamDynamicUnread(
-      layout: currentLayout,
-      summary: summary!,
-      allEvents: controller.events,
-      tasks: tasks,
-      noticeTimes: rounds.teamTimes,
-      urgentNoticeTimes: _urgentNoticeTimes,
-      watchdogEnabled: canWatchdog,
-      activeTab: _tab,
-      activeGroup: _dynamicGroup,
-      seenMembersAt: _seenMembersAt,
-      seenNoticesAt: _seenNoticesAt,
-      hasMemberPending: hasMemberPending,
-      hasNoticePending: hasNoticePending,
-    );
-    _seenMembersAt = next.seenMembersAt;
-    _seenNoticesAt = next.seenNoticesAt;
-    _unreadState = next;
-    return next.total;
+    final next = teamChatUnread(chatRows, seen: _chatSeen, reading: _tab == LeaderTab.team);
+    _chatSeen = next.seen;
+    _unreadUrgent = next.urgent;
+    return next.count;
   }
 
   // ── 輸入卡 ──
@@ -2308,150 +1852,260 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
 
   // ── 對話 ──
 
-  /// 照時間插入對話的項目：成員卡片（直接訊息卡接在你的那則訊息下面）、不屬於卡片的系統提示、驗證、找不到成員的卡片。
-  List<ChatInsert> inserts() {
+  /// 「团队动态」的每一列（[ChatInsert]：對話清單只建看得到的，往上看時新的列不推動畫面）。時間嚴格遞增，照排法的順序放。
+  /// 只看團隊通知時，更早的通知在還沒讀進來的對話紀錄裡（[moreNotices]），由會話頁往前讀。
+  List<ChatInsert> inserts({bool moreNotices = false, bool loadingNotices = false, VoidCallback? onOlderNotices}) {
     final team = summary;
-    if (team == null) return const [];
-    final (:cards, :loose) = filterTeamSessionLayout(
-      layout,
-      team,
-      group: _dynamicGroup,
-      activeAndIssues: _dynamicActiveOnly,
-      memberSessionId: _dynamicMemberFilter,
-      watchdogEnabled: canWatchdog,
-    );
-    return [
-      for (final card in cards)
-        ChatInsert(key: card.key, at: card.at, builder: (context) => _cardOf(context, card, team)),
-      for (final event in loose)
+    if (team == null || !controller.loaded) return const [];
+    final rows = _shownRows;
+    final people = TeamChatPeople(summary: team, onOpenSession: setup.onOpenSession);
+    final firstWaiting = rows.whereType<TeamChatWaitingRow>().firstOrNull?.key;
+    final notices = _chatFocus == TeamChatFocus.notices || _chatFocus == TeamChatFocus.issueNotices;
+    final older = notices ? moreNotices && onOlderNotices != null : _chatFocus == null && controller.hasOlder;
+    final trust = _chatFocus == TeamChatFocus.waiting ? _sameFolderTrusts() : null;
+    var at = rows.firstOrNull?.at ?? clock.now().millisecondsSinceEpoch;
+    at -= 2;
+    final out = <ChatInsert>[
+      if (older)
         ChatInsert(
-          key: event.kind == 'verify' ? 'verify:${event.verifyJob.jobId}' : 'event:${event.seq}',
-          at: event.createdAt,
-          builder: (context) => _looseOf(context, event, team),
-        ),
-    ];
-  }
-
-  Widget _cardOf(BuildContext context, TeamWorkCard card, TeamSummary team) {
-    final member = team.memberBySession(card.sessionId);
-    final open = member != null && !member.isStandby && !member.sessionId.startsWith('pending:');
-    final canMention = member != null && !member.isLeadershipSeat;
-    final view = Builder(
-      builder: (inner) => TeamWorkCardView(
-        key: ValueKey('card:${card.key}'),
-        card: card,
-        member: member,
-        quota: quota,
-        now: clock.now().millisecondsSinceEpoch,
-        onOpenProcess: open ? () => openProcess(member, card) : null,
-        onOpenSession: open ? () => setup.onOpenSession(member.sessionId) : null,
-        onMention: canMention ? () => mentionMember(member, taskCode: card.taskCode) : null,
-        compactHistory: teamWorkCardIsFinishedHistory(card, team, watchdogEnabled: canWatchdog),
-        // 「在下方处理」：對話是倒過來排的，捲到 0 就是最下面（待處理那一疊在那裡）。
-        onPending: () =>
-            Scrollable.maybeOf(inner)?.position
-                .animateTo(0, duration: const Duration(milliseconds: 280), curve: Curves.easeOut),
-        onStop: (id) => unawaited(ops.stopTask(id)),
-        onCancel: canCancel ? (id) => unawaited(ops.cancelTask(id)) : null,
-        onRetry: (id) => unawaited(ops.retryTask(id)),
-        onReassign: ops.openReassign,
-        taskAction: card.taskId == null ? null : controller.taskActions[card.taskId],
-        canWatchdog: canWatchdog,
-        liveWatchdogClock: true,
-        loadingLastReplies: controller.loadingLastReplies,
-        watchdogErrors: controller.watchdogErrors,
-        nextWatchdogRequestId: controller.nextWatchdogRequestId,
-        onWatchdogLastReply: (att) => unawaited(ops.openWatchdogLastReply(att)),
-        onWatchdogResend: ops.watchdogResend,
-        onWatchdogRemind: (att) => unawaited(ops.watchdogRemind(att)),
-        onWatchdogReassign: ops.openWatchdogReassign,
-        onWatchdogApproval: (att) => _focusApproval(att.approvalId, fallbackContext: inner),
-      ),
-    );
-    if (card.kind != TeamWorkKind.direct || card.anchor == null) return view;
-    // 你直接發給成員的訊息：照你的訊息畫，底下寫發給誰，接著那位成員的卡片。
-    final c = TapTheme.colorsOf(context);
-    final message = card.anchor!;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: 4,
-      children: [
-        ChatUserBubble(id: 'team:${message.seq}', text: message.text, at: message.createdAt),
-        Align(
-          alignment: Alignment.centerRight,
-          child: Text(
-            '发给 @${member?.displayName ?? message.targetName ?? '成员'}',
-            style: TapText.sans(10.6, height: 14.0, color: c.brand),
+          key: 'chat-older',
+          at: at,
+          builder: (_) => TeamChatOlder(
+            label: notices ? '读取更早的通知' : '读取更早的动态',
+            busy: notices ? loadingNotices : controller.loadingOlder,
+            onTap: notices ? onOlderNotices! : () => unawaited(ops.loadOlder()),
           ),
         ),
-        view,
+    ];
+    at += 1;
+    TeamChatRow? last;
+    for (final row in rows) {
+      at = row.at > at ? row.at : at + 1;
+      // 接著同一位說的、並排的幾行靠近一些，換人說話時隔開。
+      final gap = switch (row) {
+        TeamChatMessageRow(:final merged, :final sameSender) => merged || sameSender ? -5.0 : 4.0,
+        TeamChatWorkingRow() when last is TeamChatWorkingRow => -9.0,
+        TeamChatProcessRow() => -3.0,
+        _ => 2.0,
+      };
+      out.add(
+        ChatInsert(
+          key: row.key,
+          at: at,
+          gap: gap,
+          builder: (context) => TeamChatEnter(
+            key: ValueKey('chat-row:${row.key}'),
+            fresh: clock.now().millisecondsSinceEpoch - (_freshAt[row.key] ?? 0) < 600,
+            child: _rowOf(context, row, people, team, firstWaiting: row.key == firstWaiting),
+          ),
+        ),
+      );
+      last = row;
+    }
+    // 篩選後停在最下面：放在最後一則之後，不必往上找。
+    if (trust != null) {
+      out.add(
+        ChatInsert(
+          key: 'chat-trust-all',
+          at: at + 1,
+          builder: (_) => TeamChatTrustAll(
+            count: trust.targets.length,
+            path: trust.path,
+            onTrust: () => ops.trustMembersStartup(trust.targets),
+          ),
+        ),
+      );
+    }
+    return out;
+  }
+
+  Widget _rowOf(
+    BuildContext context,
+    TeamChatRow row,
+    TeamChatPeople people,
+    TeamSummary team, {
+    required bool firstWaiting,
+  }) {
+    final now = clock.now().millisecondsSinceEpoch;
+    switch (row) {
+      case TeamChatDayRow():
+        return TeamChatDayView(label: teamChatDayLabel(row.at, now: now));
+      case TeamChatMessageRow():
+        final dispatch = row.kind == TeamChatMessageKind.dispatch;
+        final member = people.memberOf(dispatch ? row.to.sessionId : row.from.sessionId);
+        final task = row.card?.task;
+        final paused = row.paused;
+        return TeamChatMessageView(
+          row: row,
+          people: people,
+          folds: chatFolds,
+          meta: [
+            if (row.kind == TeamChatMessageKind.report && task?.status == 'done')
+              ?teamWorkTimeText(row.card!, now: now),
+          ],
+          menu: dispatch ? _taskMenu(task) : const [],
+          onOpenProcess: _processOf(member, row.card),
+          onMention: _mentionOf(member, row.taskCode),
+          below: paused == null ? null : _recoveryOf(paused),
+        );
+      case TeamChatProcessRow():
+        return TeamChatProcessView(row: row, people: people, folds: chatFolds, noticeOf: _noticeOf);
+      case TeamChatSystemRow():
+        final event = row.event;
+        final paused = row.paused;
+        final text = teamWorkLogText(event);
+        return TeamChatSystemView(
+          row: row,
+          folds: chatFolds,
+          initialOpen: paused != null,
+          detail: event.kind == 'verify'
+              ? (_) => TeamChatVerifyDetail(
+                  job: event.verifyJob,
+                  summary: team,
+                  onOpen: (job) => openInspector(TeamInspectorTab.verify, verifyJob: job),
+                )
+              : paused != null
+              ? (_) => Center(child: _recoveryOf(paused) ?? const SizedBox.shrink())
+              : text.contains('\n')
+              ? (_) => TeamChatSystemText(text: text)
+              : null,
+        );
+      case TeamChatWorkingRow():
+        final task = row.card.task;
+        return TeamChatWorkingView(
+          row: row,
+          people: people,
+          folds: chatFolds,
+          elapsed: teamChatElapsed(now - row.at),
+          status: TeamMemberStatusInline(member: row.member, quota: quota),
+          onOpenProcess: _processOf(row.member, row.card),
+          onMention: _mentionOf(row.member, row.card.taskCode),
+          onStop: task == null || !_stoppable(task) ? null : () => unawaited(ops.stopTask(task.id)),
+          onCancel: task == null || !_stoppable(task) || !canCancel ? null : () => unawaited(ops.cancelTask(task.id)),
+        );
+      case TeamChatIssueRow():
+        final member = people.memberOf(row.sessionId);
+        final taskId = row.taskId;
+        final action = taskId == null ? null : controller.taskActions[taskId];
+        final attention = row.item?.attention;
+        return TeamChatIssueView(
+          row: row,
+          people: people,
+          onOpenProcess: _processOf(member, row.card),
+          onMention: _mentionOf(member, row.taskCode),
+          child: row.quota
+              ? TeamChatQuotaBody(
+                  taskAction: action,
+                  onReassign: taskId == null ? null : (anchor) => ops.openReassign(anchor, taskId),
+                )
+              : attention == null
+              ? _issueBody(row.item!)
+              : TeamWatchdogBox(
+                  key: ValueKey('watchdog-box:${attention.id}'),
+                  attention: attention,
+                  embedded: true,
+                  noticeRounds: row.item?.task?.noticeRounds,
+                  deliveredAt: row.item?.task?.deliveredAt,
+                  taskAction: action,
+                  loadingLastReply: controller.loadingLastReplies.contains(attention.id),
+                  errorText: controller.watchdogErrors[attention.id],
+                  nextRequestId: controller.nextWatchdogRequestId,
+                  onViewLastReply: (att) => unawaited(ops.openWatchdogLastReply(att)),
+                  onResend: ops.watchdogResend,
+                  onRemind: (att) => unawaited(ops.watchdogRemind(att)),
+                  onReassign: ops.openWatchdogReassign,
+                  onViewApproval: (att) => _focusApproval(att.approvalId),
+                  onCancelTask: canCancel && taskId != null ? (id) => unawaited(ops.cancelTask(id)) : null,
+                ),
+        );
+      case TeamChatWaitingRow():
+        return TeamChatWaitingView(
+          row: row,
+          people: people,
+          folds: chatFolds,
+          // 只看等你處理的時全部展開；平時只展開最早的一項。
+          initialOpen: firstWaiting || _chatFocus == TeamChatFocus.waiting,
+          child: buildPendingCard(context, row.item, embedded: true) ?? const SizedBox.shrink(),
+        );
+    }
+  }
+
+  /// 沒有看守細節的異常：統籌無法接收通知（喚醒、查看佇列的操作在對話區頂端的橫幅），或暫停的任務。
+  Widget _issueBody(TeamPendingItem item) {
+    final leader = item.kind == TeamPendingKind.leaderUnavailable;
+    final text = Text(leader ? '${item.summary}，处理方式见上方提示。' : item.summary, style: TapText.sans(12.0, height: 18.0));
+    if (leader) return text;
+    final recovery = _recoveryOf(item);
+    if (recovery == null) return text;
+    final cause = item.note?.trim() ?? '';
+    if (cause.isEmpty) return recovery;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(cause, style: TapText.sans(12.0, height: 18.0)),
+        recovery,
       ],
     );
   }
 
-  Widget _looseOf(BuildContext context, TeamEvent event, TeamSummary team) {
-    if (event.kind == 'verify') {
-      return TeamVerifyLine(
-        job: event.verifyJob,
-        onOpen: (job) => openInspector(TeamInspectorTab.verify, verifyJob: job),
-      );
+  bool _started(TeamMember? member) =>
+      member != null && !member.isStandby && !member.sessionId.startsWith('pending:') && !member.isLeadershipSeat;
+
+  VoidCallback? _processOf(TeamMember? member, TeamWorkCard? card) =>
+      _started(member) ? () => openProcess(member!, card) : null;
+
+  VoidCallback? _mentionOf(TeamMember? member, String? code) =>
+      member == null || member.isLeadershipSeat ? null : () => mentionMember(member, taskCode: code);
+
+  static bool _stoppable(TeamTask task) => const {'running', 'waiting_approval', 'pending'}.contains(task.status);
+
+  /// 派工那一則「⋯」裡的操作：還沒結束的任務可以停止、不再处理。
+  List<MenuEntry> _taskMenu(TeamTask? task) => [
+    if (task != null && _stoppable(task) && !controller.taskActions.containsKey(task.id)) ...[
+      MenuEntry(id: 'stop', label: '停止', run: () => ops.stopTask(task.id)),
+      if (canCancel) MenuEntry(id: 'cancel', label: '不再处理', run: () => ops.cancelTask(task.id)),
+    ],
+  ];
+
+  /// 暫停任務的操作；沒寫是哪一項任務的（舊紀錄）沒有可按的，是 null。
+  Widget? _recoveryOf(TeamPendingItem item) => switch (item.taskId) {
+    final taskId? when taskId.isNotEmpty => TeamChatRecovery(
+      taskId: taskId,
+      taskAction: controller.taskActions[taskId],
+      onRetry: (id) => unawaited(ops.retryTask(id)),
+      onReassign: ops.openReassign,
+      onCancel: canCancel ? (id) => unawaited(ops.cancelTask(id)) : null,
+    ),
+    _ => null,
+  };
+
+  /// 執行紀錄裡一則團隊通知的內容：跟統籌收到的是同一張卡片（條目可以跳到那項任務，原文可以展開）。
+  Widget _noticeOf(BuildContext context, TeamChatNotice notice) {
+    final item = _noticeItems[notice.key];
+    final view = item == null ? null : userItem(item, tab: LeaderTab.team);
+    return view?.replace ?? (item == null ? const SizedBox.shrink() : TeamChatSystemText(text: item.text));
+  }
+
+  /// 兩位以上成員停在信任同一個資料夾：可以一次全部信任（人數最多的那一個資料夾）。
+  ({String path, List<({String sessionId, String startup})> targets})? _sameFolderTrusts() {
+    if (!ops.canAnswerScreen) return null;
+    final groups = <(String, String), List<({String sessionId, String startup})>>{};
+    for (final item in pendingItems()) {
+      final startup = switch (item.kind) {
+        TeamPendingKind.startupTrust => 'trust',
+        TeamPendingKind.startupHooks => 'hooks',
+        _ => null,
+      };
+      final sid = item.sessionId;
+      final path = _workPathOf(item)?.trim() ?? '';
+      if (startup == null || sid == null || path.isEmpty) continue;
+      (groups[(startup, path)] ??= []).add((sessionId: sid, startup: startup));
     }
-    if (canWatchdog && event.isWatchdog) {
-      final task = event.taskId == null ? null : tasks[event.taskId];
-      final att = resolveWatchdogEventAttention(event, task);
-      final tid = (att != null && att.taskId.isNotEmpty) ? att.taskId : event.taskId;
-      final incId = (att != null && att.id.isNotEmpty) ? att.id : event.incidentId;
-      return Builder(
-        builder: (inner) => TeamWatchdogEventCard(
-          event: event,
-          summary: team,
-          quota: quota,
-          task: task,
-          taskAction: tid == null ? null : controller.taskActions[tid],
-          loadingLastReply: incId != null && controller.loadingLastReplies.contains(incId),
-          errorText: incId == null ? null : controller.watchdogErrors[incId],
-          nextRequestId: controller.nextWatchdogRequestId,
-          onOpenSession: setup.onOpenSession,
-          onViewLastReply: (a) => unawaited(ops.openWatchdogLastReply(a)),
-          onResend: ops.watchdogResend,
-          onRemind: (a) => unawaited(ops.watchdogRemind(a)),
-          onReassign: ops.openWatchdogReassign,
-          onViewApproval: (a) => _focusApproval(a.approvalId, fallbackContext: inner),
-          onCancelTask: canCancel && tid != null ? (id) => unawaited(ops.cancelTask(id)) : null,
-        ),
-      );
+    ({String path, List<({String sessionId, String startup})> targets})? best;
+    for (final MapEntry(key: (_, path), value: targets) in groups.entries) {
+      if (targets.length >= 2 && targets.length > (best?.targets.length ?? 0)) best = (path: path, targets: targets);
     }
-    final member = event.sessionId == null ? null : team.memberBySession(event.sessionId!);
-    final session = member?.sessionId ?? event.sessionId;
-    return TeamEventCard(
-      event: event,
-      summary: team,
-      quota: quota,
-      task: event.taskId == null ? null : tasks[event.taskId],
-      showTaskActions: false,
-      approving: event.approvalId == null ? null : controller.decidingApprovals[event.approvalId],
-      taskAction: event.taskId == null ? null : controller.taskActions[event.taskId],
-      agent: session == null ? (member?.agent ?? '') : ops.agentOf(session),
-      fieldAddons: session == null ? null : ops.addonsFor(session),
-      onOpenSession: setup.onOpenSession,
-      onDecideApproval: session == null || event.approvalId == null
-          ? null
-          : (decision, {message, answers, option, persist = false}) => unawaited(
-              ops.decideApproval(
-                event,
-                session,
-                decision,
-                message: message,
-                answers: answers,
-                option: option,
-                persist: persist,
-              ),
-            ),
-      onRetryTask: (id) => unawaited(ops.retryTask(id)),
-      onStopTask: (id) => unawaited(ops.stopTask(id)),
-      onCancelTask: canCancel ? (id) => unawaited(ops.cancelTask(id)) : null,
-      onReassignTask: ops.openReassign,
-    );
+    return best;
   }
 
   /// 統籌收到的訊息：只有通知的那一則畫成「团队通知」卡片，跟你的訊息一起送的附加內容收在泡泡下面一行，點開是同一種
@@ -2662,63 +2316,34 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
     return sessionWorkPath(session.worktree, project?.path, session.directory);
   }
 
-  /// 置頂待處理提醒：
-  /// - 「团队动态」分頁固定於頂部列出所有待處理，點單項可就地展開或步進 `1/N ‹ ›`；
-  /// - 「对话」分頁往上捲離底部時，頂部浮出 32px 折疊態待處理條，免切分頁即可就地展開審批。
+  /// 「对话」分頁往上捲離底部時，頂部浮出 32px 折疊態的待處理條，不切分頁就能就地展開審批（「团队动态」由概況列與清單
+  /// 最下面的泡泡處理，不放這一條）。
   Widget? pinnedPendingBanner(
     BuildContext context, {
     required LeaderTab activeTab,
     double? maxHeight,
     bool keyboardOpen = false,
   }) {
-    final inTeam = activeTab == LeaderTab.team;
-    final inScrolledChat = activeTab == LeaderTab.chat && _chatScrolledAway;
-    if (!inTeam && !inScrolledChat) return null;
+    if (activeTab != LeaderTab.chat || !_chatScrolledAway) return null;
     final now = clock.now().millisecondsSinceEpoch;
     final items = pendingItems();
     if (items.isEmpty) return null;
     return TeamPendingPinnedBar(
-      key: ValueKey(inTeam ? 'team-pending-pinned:$teamId' : 'team-pending-pinned-chat:$teamId'),
+      key: ValueKey('team-pending-pinned-chat:$teamId'),
       items: items,
       nowMs: now,
       maxHeight: maxHeight,
       keyboardOpen: keyboardOpen,
-      initialCollapsed: inScrolledChat,
-      focusMemberSessionId: inTeam ? _pendingFocusMember : null,
-      focusNonce: inTeam ? _pendingFocusNonce : 0,
+      initialCollapsed: true,
       workPathOf: _workPathOf,
       onTrustAll: ops.canAnswerScreen ? ops.trustMembersStartup : null,
       cardBuilder: buildPendingCard,
-      onLocate: _locatePendingItem,
+      onLocate: _showPendingItem,
     );
   }
 
-  void _locatePendingItem(TeamPendingItem item) {
-    if (item.kind == TeamPendingKind.watchdog) {
-      if (item.attention?.kind == 'awaitingApproval' && (item.attention?.approvalId?.isNotEmpty ?? false)) {
-        _focusApproval(item.attention!.approvalId);
-        return;
-      }
-      if (item.taskId case final tid? when tid.isNotEmpty) {
-        showTask(tid);
-        return;
-      }
-      if (item.sessionId case final sid? when sid.isNotEmpty) {
-        showMember(sid);
-        return;
-      }
-      showPending();
-      return;
-    }
-    if (item.kind == TeamPendingKind.leaderUnavailable) {
-      show(chatLatest, tab: LeaderTab.chat);
-      return;
-    }
-    show(chatLatest, tab: LeaderTab.team);
-  }
-
-  /// 為單一 [TeamPendingItem] 建立處理卡片（供「对话」與「团队动态」底部及置頂提醒展開共用）。
-  Widget? buildPendingCard(BuildContext context, TeamPendingItem item) {
+  /// 為單一 [TeamPendingItem] 建立處理卡片（「对话」底部、往上捲時的待處理條與「团队动态」的琥珀泡泡共用；泡泡裡是 [embedded]）。
+  Widget? buildPendingCard(BuildContext context, TeamPendingItem item, {bool embedded = false}) {
     final sid = item.sessionId;
     switch (item.kind) {
       case TeamPendingKind.approval || TeamPendingKind.sessionApproval:
@@ -2729,6 +2354,7 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
           agent: ops.agentOf(sid),
           approving: event.approvalId == null ? null : controller.decidingApprovals[event.approvalId],
           fieldAddons: ops.addonsFor(sid),
+          embedded: embedded,
           onDecide: event.approvalId == null
               ? null
               : (decision, {message, answers, option, persist = false}) => unawaited(
@@ -2761,20 +2387,20 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
           item: item,
           workPath: workPath,
           trusting: controller.trustingMembers.contains(sid),
+          embedded: embedded,
           onTrust: startupAction == null || !ops.canAnswerScreen
               ? null
               : () => unawaited(ops.trustMemberStartup(sid, startupAction)),
           onOpenSession: () => ops.enterSession(sid, terminal: true),
         );
       case TeamPendingKind.pausedTask:
-        final event = item.event;
         final taskId = item.taskId;
-        if (event == null || taskId == null) return null;
+        if (taskId == null) return null;
         return TeamTaskRecoveryRow(
           taskId: taskId,
           taskAction: controller.taskActions[taskId],
           label: [if (item.taskCode != null && item.taskCode!.isNotEmpty) item.taskCode!, '已暂停'].join(' · '),
-          note: event.text,
+          note: item.event?.text ?? item.note ?? '',
           onRetryTask: (id) => unawaited(ops.retryTask(id)),
           onReassignTask: ops.openReassign,
           onCancelTask: canCancel ? (id) => unawaited(ops.cancelTask(id)) : null,
@@ -2784,25 +2410,20 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  /// 對話最下面還沒處理的成員待處理卡片（與「团队动态」置頂提醒共用同一份 [pendingItems] 資料）。每一張上面一行寫成員與任務。
+  /// 「对话」最下面還沒處理的成員待處理卡片（跟「团队动态」用同一份 [pendingItems]）。每一張上面一行寫成員與任務。
   List<Widget> pending(BuildContext context) {
     final team = summary;
     if (team == null) return const [];
     final c = TapTheme.colorsOf(context);
     final items = pendingItems();
     final out = <Widget>[];
-    final seenApprovals = <String>{};
     for (final item in items) {
       if (!item.showInFooter) continue;
       final body = buildPendingCard(context, item);
       if (body == null) continue;
-      final apId = (item.kind == TeamPendingKind.approval || item.kind == TeamPendingKind.sessionApproval)
-          ? item.event?.approvalId
-          : null;
-      final useApprovalKey = canWatchdog && apId != null && apId.isNotEmpty && seenApprovals.add(apId);
       out.add(
         Column(
-          key: useApprovalKey ? _approvalKeyOf(apId) : ValueKey('pending:${item.id}'),
+          key: ValueKey('pending:${item.id}'),
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: 4,
           children: [
@@ -2810,13 +2431,11 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
               item.cardHeading,
               style: TapText.sans(11.0, height: 16.0, weight: FontWeight.w600, color: c.mutedFg),
             ),
-            body,
+            // 卡片往外伸出自己的內距，裡面的字跟正文在同一條左緣（會話頁的批准卡也是）。
+            Outset.sides(chatOutset(context), child: body),
           ],
         ),
       );
-    }
-    if (_approvalKeys.isNotEmpty) {
-      _approvalKeys.removeWhere((id, _) => !seenApprovals.contains(id));
     }
     return out;
   }

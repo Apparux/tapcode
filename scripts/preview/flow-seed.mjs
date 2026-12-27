@@ -2198,6 +2198,7 @@ function cleanEnvForServer() {
 export async function seedDataDir({
   dataDir,
   scenario = 'prototype',
+  dataBuilder = null,
   server = path.join(REPO, 'server/target/debug/tap-code-server'),
   projectDir,
   nowMs = Date.now(),
@@ -2220,7 +2221,10 @@ export async function seedDataDir({
   }
 
   const effectiveProject = projectDir ? resolveRealish(projectDir) : path.join(path.dirname(safeDir), 'project');
-  const rawData = buildScenario(scenario, { projectDir: effectiveProject, nowMs });
+  const rawData =
+    typeof dataBuilder === 'function'
+      ? dataBuilder({ projectDir: effectiveProject, nowMs })
+      : buildScenario(scenario, { projectDir: effectiveProject, nowMs });
   const data = applySessionBindings(rawData, sessionBindings);
 
   const pyRes = spawnSync('python3', ['-I', '-c', PYTHON_SEED_SQL, dbPath], {
@@ -2368,6 +2372,7 @@ export async function startSeededBackend({
   app,
   bridge,
   scenario = 'prototype',
+  dataBuilder = null,
   live = true,
   root,
   keep = false,
@@ -2392,7 +2397,7 @@ export async function startSeededBackend({
   try {
     let sessionBindings = null;
     if (live) {
-      const bootSeeded = await seedDataDir({ dataDir, scenario, server, projectDir, stage: 'bootstrap' });
+      const bootSeeded = await seedDataDir({ dataDir, scenario, dataBuilder, server, projectDir, stage: 'bootstrap' });
       bootBackend = await startBackend({ server, app: effectiveApp, bridge, root: realRoot, keep: true });
       sessionBindings = await bootstrapExecutingSessions(bootBackend, bootSeeded);
       await bootBackend.stop();
@@ -2404,7 +2409,7 @@ export async function startSeededBackend({
       }
     }
 
-    const seeded = await seedDataDir({ dataDir, scenario, server, projectDir, sessionBindings });
+    const seeded = await seedDataDir({ dataDir, scenario, dataBuilder, server, projectDir, sessionBindings });
     backend = await startBackend({ server, app: effectiveApp, bridge, root: realRoot, keep: true });
     const liveState = live ? await activateLiveFlow(backend, seeded) : null;
 

@@ -1029,6 +1029,7 @@ fn review_of_places_review_task_in_review_column_and_keeps_verdict_from_reviews(
         name: "审查".into(),
         role: "member".into(),
         agent: "claude".into(),
+        color_index: Some(1),
         live_state: "running".into(),
         cli: FlowCli::Busy,
         turn_task_id: Some("id-T2".into()),

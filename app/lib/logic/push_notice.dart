@@ -94,13 +94,13 @@ class PushNotice {
   /// 同一個會話同一個 tag：新的通知取代舊的（系統通知的識別碼）。從連上的其他伺服器轉來的是 `<那台的 ID>:<tag>`。
   final String tag;
 
-  /// `/#/s/<會話>`；這一輪完成的帶 `?result`；額度提醒、測試通知是 `/`。
+  /// `/#/s/<會話>`；這一輪完成的帶 `?result`；共享資料夾的是 `/#/pool/…`；額度提醒、測試通知是 `/`。
   final String url;
 
   /// 卡在你身上的會話數（程序坞圖示上的數字）；額度提醒、測試通知沒有。
   final int? badge;
 
-  /// needs_you、finished、quota、test（更早的後端沒寫）。
+  /// needs_you、finished、quota、shared_folder、test（更早的後端沒寫）。
   final String event;
 
   /// 從連上的其他伺服器轉來的：回應要經那台，通知上不加「允许」「拒绝」。
@@ -168,11 +168,15 @@ class NoticeTap {
   String get server => info['server'] ?? '';
 
   /// 點擊之後打開哪裡：那台伺服器的那個會話（跟點 Bark 通知的 tapcode:// 同一套「下一步」，見 logic/app_link.dart 的
-  /// nextLinkStep），這一輪完成的直接看交付卡；沒有會話的（額度提醒、測試通知）是 null，只把視窗叫到前面。
+  /// nextLinkStep），這一輪完成的直接看交付卡；共享資料夾的打開它的詳情；兩者都沒有的（額度提醒、測試通知）是 null，只把視窗
+  /// 叫到前面。
   AppLink? get link {
-    final route = notificationRoute(info['url'] ?? '');
+    final url = info['url'] ?? '';
+    final servers = [if (server.isNotEmpty) server];
+    if (notificationPool(url) case final pool?) return AppLink.pool(pool, servers: servers);
+    final route = notificationRoute(url);
     if (route == null) return null;
-    return AppLink(session: route.session, servers: [if (server.isNotEmpty) server], result: route.result);
+    return AppLink(session: route.session, servers: servers, result: route.result);
   }
 
   /// 按下「允许」「拒绝」的那個請求：會話與請求的 ID；不是能直接決定的通知時是 null。

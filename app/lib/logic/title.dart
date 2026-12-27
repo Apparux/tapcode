@@ -29,3 +29,10 @@ String displayTitle(Session session, {bool named = true}) {
   if (title.isEmpty || _genericTitle(title) || title == project) return '未命名对话';
   return title;
 }
+
+/// 團隊成員會話的短標題：標題是「團隊名稱-成員名稱」時只留後半（會話欄也只寫成員名稱）；你改過名字、對不上時是 null。
+String? memberTitle(String title, String? team) {
+  if (team == null || team.isEmpty || !title.startsWith('$team-')) return null;
+  final rest = title.substring(team.length + 1).trim();
+  return rest.isEmpty ? null : rest;
+}

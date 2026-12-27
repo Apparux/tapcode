@@ -99,6 +99,7 @@ pub(super) fn detail(
             value["branch"] = json!(branch);
         }
         value["skipped"] = json!(j.skipped);
+        value["theirs"] = json!(j.theirs);
         value["artifacts"] = json!(["backup", "incoming", "replaced", "quarantine", "attempts"]
             .iter()
             .any(

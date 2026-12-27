@@ -69,6 +69,10 @@ class ScrollAnchorController {
     _render?._setPin(null);
   }
 
+  /// 建出來的每一項（有 tag 的）這時在捲動區裡的上下緣：上緣扣掉 [ScrollAnchorBox.topInset]。清單排完就能問（外層的版面在
+  /// 同一格裡照它排，不必等畫完），不碰子孫的 `size`。只給 `shrinkWrap: true` 的反轉清單用。
+  Map<Object, ({double top, double bottom})> spans() => _render?._spans(_boxes) ?? const {};
+
   RenderScrollAnchorBox? _boxOf(Object tag) {
     final box = _boxes[tag];
     return box != null && box.attached ? box : null;
@@ -154,8 +158,14 @@ class RenderScrollAnchorBox extends RenderProxyBox {
 /// 包住捲動區裡的 sliver（例如 `SliverPadding` 加 `SliverList`），照瀏覽器的捲動錨定排（見檔案開頭）。要放在捲動區的第一個
 /// sliver（內容與可視範圍都從它的頂端算），同時支援往下捲（`AxisDirection.down`）與反轉對話清單（`AxisDirection.up`）。
 class SliverScrollAnchor extends SingleChildRenderObjectWidget {
-  const SliverScrollAnchor({super.key, required Widget sliver, this.minScrollOffset, this.controller, this.onCorrected})
-    : super(child: sliver);
+  const SliverScrollAnchor({
+    super.key,
+    required Widget sliver,
+    this.minScrollOffset,
+    this.controller,
+    this.onCorrected,
+    this.keepTop = false,
+  }) : super(child: sliver);
 
   /// 超過此捲動距離才啟用錨定；省略時 `AxisDirection.down` 為 0、`AxisDirection.up` 為 48（避免停在底端附近時擋住貼底跟隨）。
   final double? minScrollOffset;
@@ -166,21 +176,30 @@ class SliverScrollAnchor extends SingleChildRenderObjectWidget {
   /// 同一格排版中以 `scrollOffsetCorrection` 校正捲動位置後，於該格畫完回呼（`correctBy` 不會通知 `ScrollController` 監聽器）。
   final VoidCallback? onCorrected;
 
+  /// 反轉清單預設留住看得到的最下面一項（新內容都接在最下面）。新內容會插在看得到的範圍中間時（團隊動態：進行中與待處理
+  /// 固定在最下面，新的一則插在它們上面）改留最上面一項，正在讀的上半段才不會被推走。
+  final bool keepTop;
+
   @override
-  RenderSliverScrollAnchor createRenderObject(BuildContext context) =>
-      RenderSliverScrollAnchor(minScrollOffset: minScrollOffset, controller: controller, onCorrected: onCorrected);
+  RenderSliverScrollAnchor createRenderObject(BuildContext context) => RenderSliverScrollAnchor(
+    minScrollOffset: minScrollOffset,
+    controller: controller,
+    onCorrected: onCorrected,
+    keepTop: keepTop,
+  );
 
   @override
   void updateRenderObject(BuildContext context, RenderSliverScrollAnchor renderObject) {
     renderObject
       ..minScrollOffset = minScrollOffset
       ..controller = controller
-      ..onCorrected = onCorrected;
+      ..onCorrected = onCorrected
+      ..keepTop = keepTop;
   }
 }
 
 class RenderSliverScrollAnchor extends RenderProxySliver {
-  RenderSliverScrollAnchor({this._minScrollOffset, this._controller, this.onCorrected});
+  RenderSliverScrollAnchor({this._minScrollOffset, this._controller, this.onCorrected, this.keepTop = false});
 
   double? _minScrollOffset;
   set minScrollOffset(double? value) {
@@ -197,6 +216,9 @@ class RenderSliverScrollAnchor extends RenderProxySliver {
   }
 
   VoidCallback? onCorrected;
+
+  /// 見 [SliverScrollAnchor.keepTop]；畫完重找錨點時生效。
+  bool keepTop;
 
   @override
   void attach(PipelineOwner owner) {
@@ -247,6 +269,9 @@ class RenderSliverScrollAnchor extends RenderProxySliver {
 
   /// 找錨點時暫存的候選（只露出一部分的）。
   RenderBox? _candidate;
+
+  /// [keepTop]：這一次已經找到完整看得到的。
+  var _wholeFound = false;
 
   /// 已經排了「畫完之後找錨點」（一格只排一次）。
   var _queued = false;
@@ -388,6 +413,21 @@ class RenderSliverScrollAnchor extends RenderProxySliver {
     return null;
   }
 
+  Map<Object, ({double top, double bottom})> _spans(Map<Object, RenderScrollAnchorBox> boxes) {
+    final laid = geometry;
+    if (laid == null || laid.scrollOffsetCorrection != null || !_upward) return const {};
+    // 捲動區只有內容那麼高（shrinkWrap），內容比畫面長時是畫面那麼高。
+    final view = math.min(constraints.viewportMainAxisExtent, laid.scrollExtent) + constraints.scrollOffset;
+    final out = <Object, ({double top, double bottom})>{};
+    for (final MapEntry(key: tag, value: box) in boxes.entries) {
+      final at = _topOffsetOf(box);
+      if (at == null) continue;
+      final top = view - at;
+      out[tag] = (top: top + box.topInset, bottom: top + box.extent);
+    }
+    return out;
+  }
+
   static RenderSliverMultiBoxAdaptor? _findAdaptor(RenderObject? node) {
     while (node != null) {
       if (node is RenderSliverMultiBoxAdaptor) return node;
@@ -484,6 +524,7 @@ class RenderSliverScrollAnchor extends RenderProxySliver {
     if (!_supported || constraints.scrollOffset <= _threshold) return;
     final top = constraints.scrollOffset;
     _candidate = null;
+    _wholeFound = false;
     _find(child!, 0, top, top + constraints.remainingPaintExtent, upward: _upward);
     final found = _candidate;
     _candidate = null;
@@ -502,8 +543,15 @@ class RenderSliverScrollAnchor extends RenderProxySliver {
       final size = node.size;
       final end = at + size.height;
       if (size.width <= 0 || size.height <= 0 || end <= top || at >= bottom) return false;
+      final whole = at >= top - _slack && end <= bottom + _slack;
+      if (upward && keepTop) {
+        // 由下往上看完全部：最後一個完整看得到的就是最上面那一項；一個都沒有時用露出一部分的。
+        if (whole || !_wholeFound) _candidate = node;
+        _wholeFound |= whole;
+        return false;
+      }
       _candidate = node;
-      if (at >= top - _slack && end <= bottom + _slack) return true;
+      if (whole) return true;
       if (upward) return false;
     }
     var found = false;

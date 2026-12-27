@@ -60,10 +60,10 @@ check_tag() {
   local code sha kind
   code=$(api GET "git/ref/tags/$tag")
   [[ $code != 404 ]] || fail "标签 $tag 已被移动或删除，不会发布"
-  [[ $code == 200 ]] || fail "无法读取标签 $tag（HTTP $code），不会发布"
+  [[ $code == 200 ]] || fail "无法读取标签 ${tag}（HTTP ${code}），不会发布"
   kind=$(field object.type) sha=$(field object.sha)
   while [[ $kind == tag ]]; do
-    [[ $(api GET "git/tags/$sha") == 200 ]] || fail "无法读取标签 $tag，不会发布"
+    [[ $(api GET "git/tags/$sha") == 200 ]] || fail "无法读取标签 ${tag}，不会发布"
     kind=$(field object.type) sha=$(field object.sha)
   done
   [[ $sha == "$RELEASE_COMMIT" ]] || fail "标签 $tag 已被移动或删除，不会发布"

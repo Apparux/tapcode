@@ -213,5 +213,19 @@ void main() {
       final replies2 = turns[1].blocks.whereType<ReplyBlock>().toList();
       expect([for (final r in replies2) (r.text, r.last)], [('完整主报告', true), ('背景任务完成无遗漏', true)]);
     });
+
+    test('途中有份量的說明在對話裡留在摺疊外面，匯出成圖片時也算回答；夾在中間的短旁白不算', () {
+      const report = '检查结果：\n\n- 两处链接失效\n- 其余正常';
+      final [only] = exportTurns([
+        UserItem(key: 'u', text: '检查链接'),
+        AssistantItem(key: 'w', text: report, phase: 'commentary'),
+        AssistantItem(key: 'c', text: '接下来修正。', phase: 'commentary'),
+        AssistantItem(key: 'a', text: '已完成。', phase: 'final'),
+      ]);
+      expect(
+        [for (final reply in only.blocks.whereType<ReplyBlock>()) (reply.text, reply.last)],
+        [(report, true), ('接下来修正。', false), ('已完成。', true)],
+      );
+    });
   });
 }

@@ -1,9 +1,8 @@
-// 收尾列與成果卡（pages/session/conversation.dart 的 _TurnFooter、turn_outcome.dart）：
-// - CLI 停下了、紀錄還沒寫一輪結束時補上最後一輪的收尾列與成果卡（網頁端 Conversation.tsx 的 closeLastRound）；這一輪還在
-//   進行（工作中、先停下來等子代理）時不補。
-// - 電腦（滑鼠操作）的排法：26 見方的小按鈕、多一顆「回到这一轮的提问」、用量（完成的時刻、用時、花費）接在動作後面；成果卡
-//   高 52、右邊有「›」。數字是網頁端量的（approval-desktop-light：按鈕 x 372.9／400.9／428.9／456.9，用量從 484.9
-//   起、高 24；成果卡 62 高、裡面的按鈕 52）。這裡的對話欄比網頁端右移 5（網頁端 Linux 的 Chromium 留 10 的捲軸位置）。
+// 一輪做完的那一行（pages/session/conversation.dart 的 _TurnFooter、turn_outcome.dart）：
+// - CLI 停下了、紀錄還沒寫一輪結束時補上最後一輪的收尾（網頁端 Conversation.tsx 的 closeLastRound）；這一輪還在進行
+//   （工作中、先停下來等子代理）時不補。
+// - 左邊是改了幾個檔案、測試、花費與用時、完成的時刻、「查看改动」，右邊是複製、圖片、回到提问、交付與更多。電腦上右邊那
+//   幾顆 26 見方，滑到這一輪、或以鍵盤聚焦時才顯示；手機一直顯示，點得到的高度 42。六種結論見 turn_outcome_test.dart。
 import 'package:clock/clock.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:material_ui/material_ui.dart';
@@ -12,7 +11,9 @@ import 'package:tap_code/logic/transcript.dart';
 import 'package:tap_code/logic/view_prefs.dart' show chatColumn;
 import 'package:tap_code/pages/session/conversation.dart';
 import 'package:tap_code/pages/session/turn_outcome.dart';
+import 'package:tap_code/pages/session/turn_trace.dart';
 import 'package:tap_code/theme/theme.dart';
+import 'package:tap_code/ui/hover_reveal.dart';
 import 'package:tap_code/ui/icon.dart';
 import 'package:tap_code/ui/ui_scale.dart';
 import 'package:tap_code/ui/view_prefs.dart' show ChatColumn;
@@ -97,16 +98,17 @@ Finder label(String text) => find.bySemanticsLabel(text);
 
 void main() {
   group('補上最後一輪的收尾列（closeLastRound）', () {
-    testWidgets('CLI 停下了、紀錄還沒寫一輪結束：最後一輪照樣有收尾列與成果卡（複製、回到提問、交付卡）', (tester) async {
+    testWidgets('CLI 停下了、紀錄還沒寫一輪結束：最後一輪照樣有收尾（測試的結論、用量、複製）', (tester) async {
       await phone(tester);
       await tester.pumpWidget(wrap(phoneChat(round('1', from: at(3, 20), closed: false)), Brightness.light));
       await tester.pumpAndSettle();
       expect(label('复制这一轮的回复'), findsOneWidget);
-      expect(label('打开交付卡：测试通过'), findsOneWidget);
-      // 做完的過程照樣收起來（「工作了 X」）。
-      expect(find.textContaining('工作了'), findsOneWidget);
+      expect(label('测试通过，查看结果'), findsOneWidget);
+      // 做完的過程照樣收成一行。
+      expect(find.byType(TraceHead), findsOneWidget);
+      expect(tester.widget<TraceHead>(find.byType(TraceHead)).open, isFalse);
       // 用時算從提問到最後一則回答（2.5 秒，跟網頁端一樣四捨五入成 3s）。
-      expect(find.text('3s'), findsOneWidget);
+      expect(label('这一轮的用量：用时 3s，查看 token 与缓存'), findsOneWidget);
     });
 
     testWidgets('這一輪還在進行（CLI 在工作）：不補', (tester) async {
@@ -120,7 +122,7 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
 
-    testWidgets('先停下來等子代理（CLI 的狀態是 background）：照樣算在進行，不補；膠囊寫等誰回來', (tester) async {
+    testWidgets('先停下來等子代理（CLI 的狀態是 background）：照樣算在進行，不補；最後一行寫等誰回來，膠囊寫「等待中」', (tester) async {
       await phone(tester);
       await tester.pumpWidget(
         wrap(
@@ -130,7 +132,8 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 500));
       expect(label('复制这一轮的回复'), findsNothing);
-      expect(find.text('等 2 个子代理回来'), findsWidgets);
+      expect(find.descendant(of: find.byType(DoingLine), matching: find.text('等 2 个子代理回来')), findsOneWidget);
+      expect(find.descendant(of: find.byType(LivePill), matching: find.text('等待中')), findsWidgets);
       expect(find.text('工作中'), findsNothing);
       await tester.pumpWidget(const SizedBox());
     });
@@ -159,7 +162,7 @@ void main() {
   });
 
   group('電腦的排法', () {
-    testWidgets('26 見方的小按鈕：複製、复制为图片、回到这一轮的提问、更多；用量接在後面（時刻、用時、花費），24 高', (tester) async {
+    testWidgets('26 見方的小按鈕靠右：複製、复制为图片、回到这一轮的提问、交付、更多；左邊的字貼齊回覆的左緣', (tester) async {
       await desktop(tester);
       await withClock(Clock.fixed(today), () async {
         await tester.pumpWidget(
@@ -176,48 +179,65 @@ void main() {
         expect(rect.width, closeTo(26, 0.01));
         expect(rect.height, closeTo(26, 0.01));
       }
-      // 一顆隔 2；往左伸 5（貼著回覆的左緣再往外 5）。
-      expect(image.left - copy.left, closeTo(28, 0.01));
-      expect(prompt.left - image.left, closeTo(28, 0.01));
-      expect(more.left - prompt.left, closeTo(28, 0.01));
+      expect(image.left, greaterThan(copy.right - 0.01));
+      expect(prompt.left, greaterThan(image.right - 0.01));
+      expect(more.left, greaterThan(prompt.right - 0.01));
+      // 有測試結論的一輪也有「交付」，在「更多」前面。
+      expect(label('这一轮的交付卡：测试通过'), findsNWidgets(2));
       final reply = tester.getRect(
         find.descendant(of: find.byType(CustomScrollView), matching: find.text('测试结果：12 项通过。')).first,
       );
-      expect(copy.left, closeTo(reply.left - 5, 0.5));
-      // 用量：接在「更多」後面隔 2、24 高，跟按鈕上下置中；第一項是完成的時刻（今天只寫時:分）。
+      // 按鈕那一格往外 6，圖示貼齊正文的右緣（回覆的字框就是正文的寬）。
+      expect(more.right, closeTo(reply.right + 6, 1));
+      // 左邊第一段的字貼齊回覆的左緣，跟按鈕同一行。
+      final tests = tester.getRect(find.text('测试通过').first);
+      expect(tests.left, closeTo(reply.left, 0.5));
+      expect(tests.center.dy, closeTo(copy.center.dy, 1));
+      // 用量在同一行：花費、用時、完成的時刻（今天只寫時:分）。
       final stats = tester.getRect(find.bySemanticsLabel(RegExp(r'^这一轮的用量：用时 2s，花费 <\$0\.01')).first);
-      expect(stats.left - more.right, closeTo(2, 0.01));
       expect(stats.height, closeTo(24, 0.01));
-      expect(stats.center.dy, closeTo(more.center.dy, 0.01));
-      expect(find.text('03:20'), findsOneWidget);
-      expect(find.text('03:25'), findsOneWidget);
+      expect(stats.center.dy, closeTo(copy.center.dy, 0.5));
+      expect(find.descendant(of: find.byType(CodaLink), matching: find.text('03:20')), findsOneWidget);
+      expect(find.descendant(of: find.byType(CodaLink), matching: find.text('03:25')), findsOneWidget);
       // 最新一則回覆的「更多」才有分叉；前面那一輪只有回到這一輪之前。
       expect(label('更多操作：回到这一轮之前'), findsOneWidget);
-      // 有成果摘要的一輪不再放「交付」；手機才有的「回到提问」「查看改动」在電腦上不在「更多」裡。
-      expect(find.text('交付'), findsNothing);
     });
 
-    testWidgets('成果卡：62 高、裡面的按鈕 52，右邊一個淡淡的「›」；收尾列接在下面隔 6', (tester) async {
+    testWidgets('按鈕滑到這一輪才顯示，移開就收起；以鍵盤聚焦時也顯示；文字那一段一直都在', (tester) async {
       await desktop(tester);
       await withClock(Clock.fixed(today), () async {
-        await tester.pumpWidget(wrap(deskChat(round('1', from: at(3, 20))), Brightness.light));
+        await tester.pumpWidget(
+          wrap(deskChat([...round('1', from: at(3, 20)), ...round('2', from: at(3, 25))]), Brightness.light),
+        );
         await tester.pumpAndSettle();
       });
-      final card = tester.getRect(find.byType(TurnOutcome));
-      final main = tester.getRect(label('打开交付卡：测试通过'));
-      expect(card.height, closeTo(62, 0.01));
-      expect(main.height, closeTo(52, 0.01));
-      final chevron = find.descendant(
-        of: find.byType(TurnOutcome),
-        matching: find.byWidgetPredicate((widget) => widget is TapIconView && widget.icon == TapIcon.chevronRight),
-      );
-      expect(chevron, findsOneWidget);
-      final arrow = tester.getRect(chevron);
-      expect(arrow.width, closeTo(16, 0.01));
-      // 卡片右邊的內距 6 加上按鈕右邊的內距 6、框線 1。
-      expect(card.right - arrow.right, closeTo(13, 0.01));
-      final copy = tester.getRect(label('复制这一轮的回复'));
-      expect(copy.top - card.bottom, closeTo(6, 0.01));
+      // 清單從底部排起：0 是最後一輪，1 是上一輪。
+      double shown(int index) => tester
+          .widget<AnimatedOpacity>(
+            find.descendant(
+              of: find.ancestor(of: label('复制这一轮的回复').at(index), matching: find.byType(HoverReveal)).first,
+              matching: find.byType(AnimatedOpacity),
+            ),
+          )
+          .opacity;
+      expect((shown(0), shown(1)), (0, 0));
+      expect(find.text('测试通过').hitTestable(), findsNWidgets(2));
+
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: Offset.zero);
+      // 停在上一輪的回覆上，不必移到那一行。
+      await mouse.moveTo(tester.getCenter(find.text('测试结果：12 项通过。').last));
+      await tester.pumpAndSettle();
+      expect((shown(0), shown(1)), (0, 1));
+      await mouse.moveTo(Offset.zero);
+      await tester.pumpAndSettle();
+      expect((shown(0), shown(1)), (0, 0));
+      await mouse.removePointer();
+
+      Focus.of(tester.element(find.descendant(of: label('复制这一轮的回复').at(0), matching: find.byType(TapIconView))))
+          .requestFocus();
+      await tester.pumpAndSettle();
+      expect(shown(0), 1);
     });
 
     testWidgets('「回到这一轮的提问」：捲到這一輪的提問（在畫面上方往下 12）', (tester) async {
@@ -232,38 +252,42 @@ void main() {
         );
         await tester.pumpAndSettle();
       });
-      // 第二輪的提問捲出了畫面上方。
-      final asked = find.text('跑一下测试，看看哪里有问题');
+      // 第二輪的提問捲出了畫面上方（停在頁頂的那一份不算）。
+      final asked = find.descendant(of: find.byType(CustomScrollView), matching: find.text('跑一下测试，看看哪里有问题'));
       expect(asked.hitTestable(), findsNothing);
       await tester.tap(label('回到这一轮的提问').last);
       await tester.pumpAndSettle();
       expect(asked.hitTestable(), findsOneWidget);
     });
 
-    testWidgets('對話區不到 480 寬、這一列有交付時不寫輸出速度；寬的時候寫在用量最後', (tester) async {
+    testWidgets('輸出速度只寫在用量小框裡；沒有改檔案、沒跑測試的一輪仍有「交付」，窄的時候折行、按鈕留在右邊', (tester) async {
       await desktop(tester);
       final events = [
         UserEvent(uuid: 'u1', at: at(3, 20), text: '看一下'),
         AssistantEvent(uuid: 'a1', at: at(3, 21), text: '好的。'),
         TurnEvent(at: at(3, 21, 5), ms: 4000, cost: 0.02, tps: 42.4),
       ];
+      for (final width in [1008.0, 470.0]) {
+        await withClock(Clock.fixed(today), () async {
+          await tester.pumpWidget(wrap(deskChat(events, width: width), Brightness.light));
+          await tester.pumpAndSettle();
+        });
+        expect(find.text('42 tok/s'), findsNothing);
+        expect(label('这一轮的交付卡：测试未验证'), findsOneWidget);
+        // 問答的一輪不寫「未运行测试」。
+        expect(find.text('未运行测试'), findsNothing);
+        expect(tester.takeException(), isNull);
+      }
       await withClock(Clock.fixed(today), () async {
-        await tester.pumpWidget(wrap(deskChat(events), Brightness.light));
+        await tester.tap(find.bySemanticsLabel(RegExp('^这一轮的用量')));
         await tester.pumpAndSettle();
       });
-      expect(find.text('42 tok/s'), findsOneWidget);
-      expect(find.text('交付'), findsOneWidget);
-      await withClock(Clock.fixed(today), () async {
-        await tester.pumpWidget(wrap(deskChat(events, width: 470), Brightness.light));
-        await tester.pumpAndSettle();
-      });
-      expect(find.text('42 tok/s'), findsNothing);
-      expect(find.text('交付'), findsOneWidget);
+      expect(find.textContaining('42 tok/s'), findsOneWidget);
     });
   });
 
   for (final brightness in lightOnly) {
-    testWidgets('電腦的收尾列與成果卡（${brightness.name}）', (tester) async {
+    testWidgets('電腦的收尾列（${brightness.name}）', (tester) async {
       await desktop(tester);
       await withClock(Clock.fixed(today), () async {
         await tester.pumpWidget(

@@ -7,6 +7,7 @@
 // 原生版沒有網址，這裡都不做事。
 import 'package:flutter/foundation.dart';
 
+import '../logic/app_link.dart';
 import '../logic/page_route.dart';
 import '../platform/page.dart';
 import '../platform/platform.dart' show isWebApp;
@@ -45,6 +46,12 @@ class BrowserRoute {
       }
       _shown = route.session;
       AppLinks.instance.openSession(route.session, result: route.result);
+      return;
+    }
+    if (parsePoolRoute(fragment) case final pool?) {
+      // 共享資料夾的通知：打開它的詳情，網址改回正在看的會話（打開頁面時還沒有，決定了才寫）。
+      if (!identical(_shown, _unset)) writeFragment(sessionFragment(_shown as String?), replace: true);
+      AppLinks.instance.open(AppLink.pool(pool));
       return;
     }
     if (!isHomeFragment(fragment) || initial) return;

@@ -29,7 +29,6 @@ import '../../logic/usage.dart' show formatTokens, formatUsd;
 import '../../state/team_dashboard.dart';
 import '../../state/team_dashboard_usage.dart';
 import '../../theme/theme.dart';
-import '../../ui/agent_icon.dart';
 import '../../ui/charts/bar_list.dart';
 import '../../ui/charts/chart_legend.dart';
 import '../../ui/charts/chart_palette.dart';
@@ -49,6 +48,7 @@ import '../../ui/ui_scale.dart';
 import '../session/inspector_parts.dart' show InspIconButton;
 import '../usage_sheet.dart' show UsageSection;
 import 'team_lead.dart' show TeamLeadScope;
+import 'team_member_avatar.dart';
 import 'team_tap.dart';
 
 part 'team_dashboard_efficiency.dart';

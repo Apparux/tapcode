@@ -80,6 +80,9 @@ class FakeApi extends Api {
 
   final requests = <String>[];
 
+  /// GET /quota 的回答。
+  List<Map<String, dynamic>> quota = paces;
+
   /// 查詢重置次數：給了就等它（查詢中），`failure` 給了就失敗。
   Completer<Map<String, dynamic>>? pending;
   Object? failure;
@@ -99,7 +102,7 @@ class FakeApi extends Api {
   @override
   Future<T> get<T>(String path, {Duration wait = Api.timeout}) async {
     requests.add('GET $path');
-    if (path == '/quota') return <String, dynamic>{'windows': paces} as T;
+    if (path == '/quota') return <String, dynamic>{'windows': quota} as T;
     if (path == '/agents/codex/resets') {
       if (failure case final failure?) throw failure;
       if (pending case final pending?) return await pending.future as T;
@@ -309,12 +312,77 @@ void main() {
     expect(box(tester, find.text('Codex 额度')).top, greaterThan(second.bottom));
   });
 
+  testWidgets('開著時收到新的推送：百分比、速度與花費一起更新，高度不變', (tester) async {
+    await phone(tester);
+    final api = FakeApi();
+    final space = FakeSpace(api);
+    final resets = later(const Duration(hours: 2, minutes: 10));
+    List<Pace> push(num used, {Map<String, dynamic> extra = const {}}) =>
+        pacesOf([window('claude', 'five_hour', used, resets, extra)]);
+    final live = ValueNotifier(push(100));
+    api.quota = [
+      window('claude', 'five_hour', 100, resets, {'spentUsd': 4.2}),
+    ];
+    await tester.pumpWidget(
+      wrap(
+        Align(
+          child: SizedBox(
+            width: 300,
+            child: ValueListenableBuilder(
+              valueListenable: live,
+              builder: (context, windows, _) => OverviewPanel(
+                space: space,
+                agent: 'claude',
+                limits: agentLimits(windows, 'claude'),
+                windows: windows,
+                sessions: const [],
+                costUsd: 1.24,
+                onSelect: (_) {},
+                onUsage: () {},
+                now: () => now,
+              ),
+            ),
+          ),
+        ),
+        Brightness.light,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('已用完'), findsOneWidget);
+    expect(find.text('已花费 \$4.20'), findsOneWidget);
+    final height = tester.getSize(find.byType(OverviewPanel)).height;
+    int reads() => api.requests.where((request) => request == 'GET /quota').length;
+    expect(reads(), 1);
+
+    // 手動重置之後的推送：百分比與速度同一格就換，花費沿用，並再讀一次。
+    api.quota = [
+      window('claude', 'five_hour', 3, resets, {'spentUsd': 4.5}),
+    ];
+    final soon = later(const Duration(hours: 1));
+    live.value = push(3, extra: {'lasts': false, 'runsOutAt': soon});
+    await tester.pump();
+    expect(find.bySemanticsLabel('5 小时窗口 已用 3%'), findsOneWidget);
+    expect(find.text('按目前速度约 1 小时后用完'), findsOneWidget);
+    expect(tester.getSize(find.byType(OverviewPanel)).height, height);
+    await tester.pumpAndSettle();
+    expect(find.text('已花费 \$4.50'), findsOneWidget);
+    expect(find.text('按目前速度约 1 小时后用完'), findsOneWidget);
+    expect(tester.getSize(find.byType(OverviewPanel)).height, height);
+    expect(reads(), 2);
+
+    // 只有時間往前：不再讀。
+    live.value = push(3, extra: {'at': nowMs + 1000});
+    await tester.pumpAndSettle();
+    expect(reads(), 2);
+  });
+
   testWidgets('Antigravity 的 Gemini 與 Claude and GPT 按群組呈現且 5h 排在 weekly 上方', (tester) async {
+    // 速度還算不出來（lasts 是 false、沒有用完的時間）：底部那一行照時間進度寫。
     final agyWindows = pacesOf([
-      window('agy', 'gemini-weekly', 40, day(3, 9), {'windowMinutes': 10080}),
-      window('agy', '3p-5h', 15, later(const Duration(hours: 2)), {'windowMinutes': 300}),
-      window('agy', 'gemini-5h', 25, later(const Duration(hours: 4)), {'windowMinutes': 300}),
-      window('agy', '3p-weekly', 62, day(5, 18), {'windowMinutes': 10080}),
+      window('agy', 'gemini-weekly', 40, day(3, 9), {'windowMinutes': 10080, 'lasts': false}),
+      window('agy', '3p-5h', 15, later(const Duration(hours: 2)), {'windowMinutes': 300, 'lasts': false}),
+      window('agy', 'gemini-5h', 25, later(const Duration(hours: 4)), {'windowMinutes': 300, 'lasts': false}),
+      window('agy', '3p-weekly', 62, day(5, 18), {'windowMinutes': 10080, 'lasts': false}),
     ]);
     await phone(tester);
     await tester.pumpWidget(

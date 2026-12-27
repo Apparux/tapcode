@@ -34,10 +34,14 @@ class TeamMemberWaitingCard extends StatelessWidget {
     this.workPath,
     this.trusting = false,
     this.onTrust,
+    this.embedded = false,
     required this.onOpenSession,
   });
 
   final TeamPendingItem item;
+
+  /// 放在「团队动态」的琥珀泡泡裡：外框、色條與「待确认」標記由泡泡提供，這裡只畫內容。
+  final bool embedded;
 
   /// 成員工作目錄（`startupTrust` 時顯示，方便使用者確認信任的資料夾路徑）。
   final String? workPath;
@@ -98,6 +102,83 @@ class TeamMemberWaitingCard extends StatelessWidget {
     };
 
     final outerRadius = TapSizes.radiusLg * k;
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      spacing: 10 * k,
+      children: [
+        Row(
+          spacing: 8 * k,
+          children: [
+            Container(
+              width: 24 * k,
+              height: 24 * k,
+              decoration: BoxDecoration(color: iconBg, borderRadius: BorderRadius.circular(TapSizes.radiusSm * k)),
+              alignment: Alignment.center,
+              child: TapIconView(icon, size: 14 * k, color: accent),
+            ),
+            Expanded(
+              child: Text(
+                title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TapText.sans(12.2, height: 16.5, weight: FontWeight.w700, color: c.fg),
+              ),
+            ),
+            if (!embedded)
+              ExcludeSemantics(
+                child: MetricPill(text: badgeText, tone: MetricTone.warning, compact: true),
+              ),
+          ],
+        ),
+        if (item.kind == TeamPendingKind.startupTrust && workPath != null && workPath!.isNotEmpty)
+          Container(
+            padding: EdgeInsets.symmetric(horizontal: 9 * k, vertical: 6 * k),
+            decoration: BoxDecoration(
+              color: dark ? c.bg : c.surface,
+              border: Border.all(color: c.border, width: k),
+              borderRadius: BorderRadius.circular(TapSizes.radiusMd * k),
+            ),
+            child: Text(workPath!, style: TapText.mono(11.2, height: 16.5, color: c.fg2)),
+          ),
+        Text(description, style: TapText.sans(11.8, height: 18.0, color: c.fg2)),
+        Wrap(
+          spacing: 8 * k,
+          runSpacing: 8 * k,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            if (canTrust && onTrust != null)
+              TapButton(
+                label: item.kind == TeamPendingKind.startupHooks ? '信任并继续' : '信任此文件夹',
+                small: true,
+                primary: true,
+                busy: trusting,
+                icon: TapIcon.check,
+                iconSize: 14 * k,
+                iconStroke: 2,
+                gap: 5 * k,
+                onPressed: trusting ? null : onTrust,
+              ),
+            TapButton(
+              label: '打开成员会话',
+              small: true,
+              primary: !(canTrust && onTrust != null),
+              icon: TapIcon.externalLink,
+              iconSize: 13 * k,
+              gap: 5 * k,
+              onPressed: onOpenSession,
+            ),
+          ],
+        ),
+        if (footerRule != null && footerRule.isNotEmpty)
+          Text(footerRule, style: TapText.sans(11.0, height: 16.0, color: c.mutedFg)),
+      ],
+    );
+    if (embedded) {
+      return ThemeProtected(
+        child: Semantics(container: true, liveRegion: true, explicitChildNodes: true, child: content),
+      );
+    }
     return ThemeProtected(
       child: Semantics(
         container: true,
@@ -115,83 +196,7 @@ class TeamMemberWaitingCard extends StatelessWidget {
             child: Stack(
               fit: StackFit.passthrough,
               children: [
-                Padding(
-                  padding: EdgeInsets.fromLTRB(16 * k, 12 * k, 14 * k, 13 * k),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    mainAxisSize: MainAxisSize.min,
-                    spacing: 10 * k,
-                    children: [
-                      Row(
-                        spacing: 8 * k,
-                        children: [
-                          Container(
-                            width: 24 * k,
-                            height: 24 * k,
-                            decoration: BoxDecoration(
-                              color: iconBg,
-                              borderRadius: BorderRadius.circular(TapSizes.radiusSm * k),
-                            ),
-                            alignment: Alignment.center,
-                            child: TapIconView(icon, size: 14 * k, color: accent),
-                          ),
-                          Expanded(
-                            child: Text(
-                              title,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: TapText.sans(12.2, height: 16.5, weight: FontWeight.w700, color: c.fg),
-                            ),
-                          ),
-                          ExcludeSemantics(
-                            child: MetricPill(text: badgeText, tone: MetricTone.warning, compact: true),
-                          ),
-                        ],
-                      ),
-                      if (item.kind == TeamPendingKind.startupTrust && workPath != null && workPath!.isNotEmpty)
-                        Container(
-                          padding: EdgeInsets.symmetric(horizontal: 9 * k, vertical: 6 * k),
-                          decoration: BoxDecoration(
-                            color: dark ? c.bg : c.surface,
-                            border: Border.all(color: c.border, width: k),
-                            borderRadius: BorderRadius.circular(TapSizes.radiusMd * k),
-                          ),
-                          child: Text(workPath!, style: TapText.mono(11.2, height: 16.5, color: c.fg2)),
-                        ),
-                      Text(description, style: TapText.sans(11.8, height: 18.0, color: c.fg2)),
-                      Wrap(
-                        spacing: 8 * k,
-                        runSpacing: 8 * k,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          if (canTrust && onTrust != null)
-                            TapButton(
-                              label: item.kind == TeamPendingKind.startupHooks ? '信任并继续' : '信任此文件夹',
-                              small: true,
-                              primary: true,
-                              busy: trusting,
-                              icon: TapIcon.check,
-                              iconSize: 14 * k,
-                              iconStroke: 2,
-                              gap: 5 * k,
-                              onPressed: trusting ? null : onTrust,
-                            ),
-                          TapButton(
-                            label: '打开成员会话',
-                            small: true,
-                            primary: !(canTrust && onTrust != null),
-                            icon: TapIcon.externalLink,
-                            iconSize: 13 * k,
-                            gap: 5 * k,
-                            onPressed: onOpenSession,
-                          ),
-                        ],
-                      ),
-                      if (footerRule != null && footerRule.isNotEmpty)
-                        Text(footerRule, style: TapText.sans(11.0, height: 16.0, color: c.mutedFg)),
-                    ],
-                  ),
-                ),
+                Padding(padding: EdgeInsets.fromLTRB(16 * k, 12 * k, 14 * k, 13 * k), child: content),
                 Positioned(
                   left: 0,
                   top: 0,
@@ -229,8 +234,6 @@ class TeamPendingPinnedBar extends StatefulWidget {
     this.maxHeight,
     this.keyboardOpen = false,
     this.initialCollapsed = false,
-    this.focusMemberSessionId,
-    this.focusNonce = 0,
     this.workPathOf,
     this.onTrustAll,
   });
@@ -246,10 +249,6 @@ class TeamPendingPinnedBar extends StatefulWidget {
 
   /// 是否以單行折疊態啟動（供「对话」分頁捲離底部時的 32px 緊湊待處理條使用）。
   final bool initialCollapsed;
-
-  /// 從面板點擊具體成員時直接展開該成員的待處理審批卡（搭配遞增 [focusNonce] 避免收起後重複觸發）。
-  final String? focusMemberSessionId;
-  final int focusNonce;
 
   /// 取得待處理條目對應的工作目錄（用於識別 ≥2 條同目錄啟動信任，提供「全部信任（N）」）。
   final String? Function(TeamPendingItem item)? workPathOf;
@@ -277,9 +276,6 @@ class _TeamPendingPinnedBarState extends State<TeamPendingPinnedBar> {
   /// 目前在置頂提醒內就地展開處理卡片的項目 ID。
   String? _expandedId;
 
-  /// 上一次已套用的成員直展序號。
-  int _appliedFocusNonce = 0;
-
   /// 處理完當前展開條後順延下一條的防誤觸短暫停頓計時器（避免 0ms 瞬移造成連點誤批）。
   Timer? _autoAdvanceTimer;
 
@@ -287,27 +283,9 @@ class _TeamPendingPinnedBarState extends State<TeamPendingPinnedBar> {
   var _batchTrusting = false;
 
   @override
-  void initState() {
-    super.initState();
-    _applyFocusMember();
-  }
-
-  @override
   void dispose() {
     _autoAdvanceTimer?.cancel();
     super.dispose();
-  }
-
-  void _applyFocusMember() {
-    final sid = widget.focusMemberSessionId;
-    if (sid == null || sid.isEmpty || widget.focusNonce == 0 || widget.focusNonce == _appliedFocusNonce) return;
-    _appliedFocusNonce = widget.focusNonce;
-    final target = widget.items.where((item) => item.sessionId == sid && item.expandableInBar).firstOrNull;
-    if (target != null) {
-      _autoAdvanceTimer?.cancel();
-      _collapsed = false;
-      _expandedId = target.id;
-    }
   }
 
   void _scheduleAutoAdvance(String? nextId) {
@@ -344,7 +322,6 @@ class _TeamPendingPinnedBarState extends State<TeamPendingPinnedBar> {
     } else if (widget.items.length <= 3) {
       _showAll = false;
     }
-    _applyFocusMember();
   }
 
   Color _toneColor(TapColors c, TeamPendingTone tone) => switch (tone) {

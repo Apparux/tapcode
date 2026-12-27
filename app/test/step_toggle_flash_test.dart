@@ -8,7 +8,7 @@ import 'package:tap_code/pages/session/conversation.dart' show Conversation;
 import 'package:tap_code/ui/jump_button.dart' show JumpButton;
 
 import 'composer_test.dart' show phone;
-import 'conversation_test.dart' show Fixed, view;
+import 'conversation_test.dart' show Fixed, traceButton, view;
 import 'login_test.dart' show wrap;
 
 class _BouncingBehavior extends ScrollBehavior {
@@ -99,6 +99,15 @@ bool _jumpShown(WidgetTester tester) {
   return tester.widget<JumpButton>(found).shown;
 }
 
+/// 逐格的顯示狀態裡有沒有「閃現」：變過兩次以上（沒有 → 有 → 沒有，或有 → 沒有 → 有）。
+bool _flashed(List<bool> shown) {
+  var changes = 0;
+  for (var i = 0; i + 1 < shown.length; i++) {
+    if (shown[i] != shown[i + 1]) changes++;
+  }
+  return changes > 1;
+}
+
 void main() {
   for (final scrolled in [false, true]) {
     testWidgets('1. 展開與收起過程與步驟群組（${scrolled ? '往上翻閱' : '停在底部'}）：第 1 格即到位不閃動', (tester) async {
@@ -112,19 +121,14 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      final fold = find.textContaining(RegExp('^工作(了|过程)'));
+      final fold = traceButton();
       await _tapAndMeasureFrames(tester, fold);
-
-      final steps = find.text('8 个步骤');
-      expect(steps.hitTestable(), findsAtLeastNWidgets(1));
-      await _tapAndMeasureFrames(tester, steps);
 
       // 展開與收起單一步驟同樣第 1 格到位。
       final oneStep = find.textContaining('file-').hitTestable().first;
       await _tapAndMeasureFrames(tester, oneStep);
       await _tapAndMeasureFrames(tester, oneStep);
 
-      await _tapAndMeasureFrames(tester, steps);
       await _tapAndMeasureFrames(tester, fold);
     });
   }
@@ -139,15 +143,13 @@ void main() {
     scroll.jumpTo(scroll.position.maxScrollExtent);
     await tester.pumpAndSettle();
 
-    final fold1 = find.text('工作了 1s');
+    final fold1 = traceButton('1s');
     await _tapAndMeasureFrames(tester, fold1);
-
-    final steps60 = find.text('60 个步骤');
-    expect(steps60.hitTestable(), findsOneWidget);
-    await _tapAndMeasureFrames(tester, steps60);
+    expect(find.textContaining('file-1-'), findsWidgets);
 
     // 收起 60 個步驟（停在原標題附近收起）：第 1 格即到位。
-    await _tapAndMeasureFrames(tester, steps60);
+    await _tapAndMeasureFrames(tester, fold1);
+    expect(find.textContaining('file-1-'), findsNothing);
   });
 
   testWidgets('3. 收起後內容比畫面短且使用 BouncingScrollPhysics：無回彈動畫、第 1 格即穩定', (tester) async {
@@ -163,10 +165,13 @@ void main() {
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
+    // 進行中的一輪先收成一行：點了展開。
+    await tester.tap(traceButton());
+    await tester.pump(const Duration(milliseconds: 300));
 
     final scroll = tester.widget<CustomScrollView>(find.byType(CustomScrollView)).controller!;
     expect(scroll.position.maxScrollExtent, greaterThan(400));
-    // 捲到真實頂端使「60 个步骤」在畫面上可見（回彈物理下估高可能偏大，跳到頂端後待穩定再校正一次）。
+    // 捲到真實頂端使步驟那一行在畫面上可見（回彈物理下估高可能偏大，跳到頂端後待穩定再校正一次）。
     scroll.jumpTo(scroll.position.maxScrollExtent);
     await tester.pump(const Duration(milliseconds: 250));
     scroll.jumpTo(scroll.position.maxScrollExtent);
@@ -175,7 +180,7 @@ void main() {
     final pixelsBefore = scroll.position.pixels;
     expect(pixelsBefore, greaterThan(300));
 
-    final steps60 = find.text('60 个步骤');
+    final steps60 = traceButton();
     expect(steps60.hitTestable(), findsOneWidget);
     await tester.tap(steps60);
 
@@ -215,10 +220,10 @@ void main() {
 
     final listRect = tester.getRect(find.byType(CustomScrollView));
     final scroll = tester.widget<CustomScrollView>(find.byType(CustomScrollView)).controller!;
-    // 先捲到看得見第 2 輪，再微調捲動位置把「工作了 2s」停在清單頂端往下約 14px（低於 minTop=46px）。
+    // 先捲到看得見第 2 輪，再微調捲動位置把第 2 輪步驟那一行停在清單頂端往下約 14px（低於 minTop=46px）。
     scroll.jumpTo(scroll.position.maxScrollExtent);
     await tester.pumpAndSettle();
-    final fold = find.text('工作了 2s');
+    final fold = traceButton('2s');
     expect(fold, findsOneWidget);
     final initialTop = tester.getRect(fold).top - listRect.top;
     scroll.jumpTo((scroll.position.pixels + 14 - initialTop).clamp(0.0, scroll.position.maxScrollExtent));
@@ -229,13 +234,11 @@ void main() {
     expect(beforeInList, lessThan(40), reason: '點擊前標題應位於 minTop(46) 之上');
     expect(beforeInList, greaterThanOrEqualTo(0));
 
-    final foldRow = find.ancestor(of: fold, matching: find.byType(Semantics)).first;
-    final textInsetInRow = foldRect.top - tester.getRect(foldRow).top;
     await tester.tap(fold);
     final tops = <double>[];
     for (var i = 1; i <= 6; i++) {
       await tester.pump(i == 1 ? Duration.zero : const Duration(milliseconds: 16));
-      tops.add(tester.getRect(fold).top - textInsetInRow);
+      tops.add(tester.getRect(fold).top);
     }
     expect(tops.first, closeTo(listRect.top + 46, 0.5), reason: '第 1 格即須移至 minTop(46)，逐格=$tops');
     for (var i = 1; i < tops.length; i++) {
@@ -254,7 +257,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
 
-    final fold = find.text('工作了 1s');
+    final fold = traceButton('1s');
     expect(fold.hitTestable(), findsOneWidget);
     await _tapAndMeasureFrames(
       tester,
@@ -272,8 +275,9 @@ void main() {
     await tester.pumpWidget(wrap(view(Fixed([for (var i = 1; i <= 4; i++) ..._round(i)])), Brightness.light));
     await tester.pumpAndSettle();
 
-    final fold = find.text('工作了 4s');
-    final jumpTransitions = <bool>[];
+    final fold = traceButton('4s');
+    // 從點之前的狀態開始記：本來就顯示的收起時消失是應該的，本來沒有的不應閃現。
+    final jumpTransitions = <bool>[_jumpShown(tester)];
     final collapseSeen = <bool>[];
     await _tapAndMeasureFrames(
       tester,
@@ -283,14 +287,14 @@ void main() {
         collapseSeen.add(find.text('收起步骤').evaluate().isNotEmpty || find.text('收起过程').evaluate().isNotEmpty);
       },
     );
-    // 不應出現「第 1 格出現、第 2 格又消失」的閃爍模式（true 後面立刻變 false）。
-    for (var i = 0; i + 1 < jumpTransitions.length; i++) {
-      expect(jumpTransitions[i] && !jumpTransitions[i + 1], isFalse, reason: '回到最新不應閃現一格後消失：$jumpTransitions');
-    }
+    expect(_flashed(jumpTransitions), isFalse, reason: '回到最新不應閃現一格後消失：$jumpTransitions');
     expect(collapseSeen, everyElement(isFalse), reason: '展開後標題仍在畫面內，不應閃現收起列：$collapseSeen');
 
     // 收起過程同樣不應閃現「回到最新」或「收起过程」。
-    jumpTransitions.clear();
+    await tester.pump(const Duration(milliseconds: 300));
+    jumpTransitions
+      ..clear()
+      ..add(_jumpShown(tester));
     collapseSeen.clear();
     await _tapAndMeasureFrames(
       tester,
@@ -300,12 +304,10 @@ void main() {
         collapseSeen.add(find.text('收起步骤').evaluate().isNotEmpty || find.text('收起过程').evaluate().isNotEmpty);
       },
     );
-    for (var i = 0; i + 1 < jumpTransitions.length; i++) {
-      expect(jumpTransitions[i] && !jumpTransitions[i + 1], isFalse, reason: '收起時回到最新不應閃現一格後消失：$jumpTransitions');
-    }
+    expect(_flashed(jumpTransitions), isFalse, reason: '收起時回到最新不應閃現一格後消失：$jumpTransitions');
     expect(collapseSeen, everyElement(isFalse), reason: '收起時不應閃現收起列：$collapseSeen');
 
-    // 測「收起步骤」：重建全新會話，60 個步驟捲出頂端後點「收起步骤」，第 1 格「收起步骤」消失且「60 个步骤」已在最終位置不跳動。
+    // 測「收起步骤」：重建全新會話，60 個步驟捲出頂端後點「收起步骤」，第 1 格「收起步骤」消失且步驟那一行已在最終位置不跳動。
     await tester.pumpWidget(
       KeyedSubtree(
         key: UniqueKey(),
@@ -313,6 +315,8 @@ void main() {
       ),
     );
     await tester.pump();
+    await tester.tap(traceButton());
+    await tester.pump(const Duration(milliseconds: 300));
     final scroll = tester.widget<CustomScrollView>(find.byType(CustomScrollView)).controller!;
     scroll.jumpTo(scroll.position.maxScrollExtent);
     await tester.pump(const Duration(milliseconds: 250));
@@ -327,8 +331,8 @@ void main() {
     for (var i = 1; i <= 6; i++) {
       await tester.pump(i == 1 ? Duration.zero : const Duration(milliseconds: 16));
       expect(find.text('收起步骤'), findsNothing, reason: '第 $i 格「收起步骤」不應再出現');
-      expect(find.text('60 个步骤').hitTestable(), findsOneWidget, reason: '第 $i 格「60 个步骤」應立即出現在畫面中');
-      collapseTops.add(tester.getRect(find.text('60 个步骤')).top);
+      expect(traceButton().hitTestable(), findsOneWidget, reason: '第 $i 格步驟那一行應立即出現在畫面中');
+      collapseTops.add(tester.getRect(traceButton()).top);
     }
     for (var i = 1; i < collapseTops.length; i++) {
       expect(collapseTops[i], closeTo(collapseTops.first, 0.5), reason: '點「收起步骤」後第 1 格即須到位：$collapseTops');
@@ -336,15 +340,16 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('7. 超長一輪（120 段文字與步驟交錯，總高超過 20 個畫面）：展開與收起第 1 格即到位並量測排版耗時', (tester) async {
+  testWidgets('7. 超長一輪（160 段文字與步驟交錯，總高超過 20 個畫面）：展開與收起第 1 格即到位並量測排版耗時', (tester) async {
     await phone(tester);
     final longRound = <TranscriptEvent>[
       UserEvent(uuid: 'u-long', at: 1000, text: '执行一轮超长分析'),
-      for (var seg = 0; seg < 60; seg++) ...[
+      // 每段都不到「有份量的回覆」：整輪收成一段。
+      for (var seg = 0; seg < 80; seg++) ...[
         AssistantEvent(
           uuid: 'mid-$seg',
           at: 1100 + seg * 100,
-          text: List.filled(5, '第 $seg 段过程说明：检查模块状态、确认边界条件并记录差异。').join('\n\n'),
+          text: List.filled(4, '第 $seg 段过程说明：检查模块状态、确认边界条件并记录差异。').join('\n\n'),
         ),
         ToolEvent(uuid: 'lt-$seg', at: 1120 + seg * 100, id: 'lr-$seg', name: 'Read', summary: 'long-file-$seg.dart'),
         ResultEvent(uuid: 'lr-$seg', at: 1140 + seg * 100, id: 'lr-$seg', ok: true, text: 'ok'),
@@ -361,7 +366,7 @@ void main() {
     scroll.jumpTo(scroll.position.maxScrollExtent);
     await tester.pumpAndSettle();
 
-    final fold = find.text('工作了 9s');
+    final fold = traceButton('9s');
     expect(fold.hitTestable(), findsOneWidget);
 
     final beforeExpand = tester.getRect(fold).top;
@@ -414,10 +419,8 @@ void main() {
       final scroll = tester.widget<CustomScrollView>(find.byType(CustomScrollView)).controller!;
       expect(scroll.position.pixels, 0);
 
-      // 展開過程與「8 个步骤」，使捲動位置經 correctBy 由 0 跳增。
-      await tester.tap(find.text('工作了 4s'));
-      await tester.pumpAndSettle();
-      final steps = find.text('8 个步骤');
+      // 展開過程的 8 個步驟，使捲動位置經 correctBy 由 0 跳增。
+      final steps = traceButton('4s');
       expect(steps.hitTestable(), findsOneWidget);
       final beforeVisualTop = tester.getRect(steps).top;
       await tester.tap(steps);
@@ -428,7 +431,12 @@ void main() {
       expect(scroll.position.pixels, greaterThan(100));
       final visualRect = tester.getRect(steps);
       expect(visualRect.top, closeTo(beforeVisualTop, 0.5));
-      final semButton = find.ancestor(of: steps, matching: find.byType(Semantics)).first;
+      final semButton = find
+          .descendant(
+            of: steps,
+            matching: find.byWidgetPredicate((widget) => widget is Semantics && widget.properties.button == true),
+          )
+          .first;
       final buttonRect = tester.getRect(semButton);
 
       // 從語意節點沿父鏈累算至畫面座標，並確認捲動語意節點記錄的 scrollPosition 與實際 pixels 一致。

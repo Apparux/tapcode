@@ -3,6 +3,7 @@
 // 再由 RenderBox 轉回 global；自動捲動與新項目加入時的選取仍交給公開的框架元件。
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
@@ -22,18 +23,24 @@ class ScrollSelectionDelegate extends StaticSelectionContainerDelegate {
   var _refreshing = false;
   var _scheduled = false;
   var _disposed = false;
-  final _pressedPointers = <int>{};
+  final _pressedPointers = <int, PointerDeviceKind>{};
   var _trackingPointers = false;
 
+  /// 錨點是手指按下留的單點（只有電腦系統的觸控螢幕會留）：框架只讓滑鼠拖曳選字，手指接著滑動是捲動對話，
+  /// 這時兩端都跟著內容走，不能把一端當成跟著手指，否則捲多遠就選多長。長按選字照詞計算，不在此列。
+  var _resting = false;
+
   /// 僅在確有指標按住時才視為拖選中（未接入指標追蹤的純單元測試維持既有行為）。
-  bool get _dragging => _changing && (!_trackingPointers || _pressedPointers.isNotEmpty);
+  bool get _dragging => _changing && !_resting && (!_trackingPointers || _pressedPointers.isNotEmpty);
+
+  bool get _touching => _pressedPointers.isNotEmpty && !_pressedPointers.containsValue(PointerDeviceKind.mouse);
 
   /// 目前是否仍有指標按下未放開。
   bool get hasPressedPointer => _pressedPointers.isNotEmpty;
 
-  void pointerDown(int pointer) {
+  void pointerDown(int pointer, PointerDeviceKind kind) {
     _trackingPointers = true;
-    _pressedPointers.add(pointer);
+    _pressedPointers[pointer] = kind;
   }
 
   void pointerEnd(int pointer) {
@@ -74,9 +81,11 @@ class ScrollSelectionDelegate extends StaticSelectionContainerDelegate {
       if (_start == null && _end == null) {
         _startsInside = (Offset.zero & box.size).contains(box.globalToLocal(event.globalPosition));
       }
-      _pointer = event.globalPosition;
-      _activeStart = event.type == SelectionEventType.startEdgeUpdate;
-      if (_activeStart!) {
+      final isStart = event.type == SelectionEventType.startEdgeUpdate;
+      _resting = _touching && event.granularity == TextGranularity.character;
+      _pointer = _resting ? null : event.globalPosition;
+      _activeStart = _resting ? null : isStart;
+      if (isStart) {
         _start = _toOrigin(event.globalPosition);
         _startGranularity = event.granularity;
       } else {
@@ -158,6 +167,7 @@ class ScrollSelectionDelegate extends StaticSelectionContainerDelegate {
       _start = anchor(geometry.startSelectionPoint, _startGranularity);
       _end = anchor(geometry.endSelectionPoint, _endGranularity);
       _activeStart = null;
+      _resting = false;
     }
     return result;
   }
@@ -220,6 +230,7 @@ class ScrollSelectionDelegate extends StaticSelectionContainerDelegate {
     _changing = false;
     _start = _end = _pointer = null;
     _activeStart = null;
+    _resting = false;
     _startGranularity = _endGranularity = TextGranularity.character;
     _startsInside = false;
     return super.handleClearSelection(event);

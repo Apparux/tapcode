@@ -13,6 +13,7 @@ import 'package:tap_code/logic/limits.dart';
 import 'package:tap_code/logic/machine.dart';
 import 'package:tap_code/pages/session/status_row.dart';
 import 'package:tap_code/theme/theme.dart';
+import 'package:tap_code/ui/icon.dart' show TapIconView;
 import 'package:tap_code/ui/ui_scale.dart';
 
 import 'golden_tones.dart';
@@ -276,7 +277,10 @@ void main() {
     await tester.pumpWidget(
       wrap(h.build(git: repo, overview: const OverviewInfo(working: 2, waiting: 1)), Brightness.light),
     );
-    expect(find.bySemanticsLabel('整体状况：1 个等你 · 2 个在工作，点击查看详情'), findsOneWidget);
+    final overview = find.bySemanticsLabel('整体状况：1 个等你 · 2 个在工作，点击查看详情');
+    expect(overview, findsOneWidget);
+    // 沒有額度圈與數字時畫圖示，不是只剩角上的點。
+    expect(find.descendant(of: overview, matching: find.byType(TapIconView)), findsOneWidget);
     // 開發伺服器在跑：「更多」的名稱先寫它。
     await tester.pumpWidget(
       wrap(

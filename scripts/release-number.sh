@@ -430,120 +430,6 @@ function checkFormalTagLocal(tag, commit) {
   });
 }
 
-// 透過 scripts/release-version.sh --filter-files 過濾屬於指定指紋種類的路徑（含已刪除路徑，共用唯一路徑定義）。
-function filterFingerprintFiles(kindsCsv, relPaths) {
-  if (!Array.isArray(relPaths) || relPaths.length === 0) return new Set();
-  if (relPaths.some((p) => p.includes('\n') || p.includes('\r') || p.includes('\t'))) {
-    throw new Error('unexpected control character in path');
-  }
-  const scriptPath = path.join(HERE, 'release-version.sh').replace(/\\/g, '/');
-  const out = execFileSync(BASH_BIN, [scriptPath, '--filter-files', kindsCsv], {
-    input: `${relPaths.join('\n')}\n`,
-    encoding: 'utf8',
-    stdio: ['pipe', 'pipe', 'pipe'],
-    env: { ...process.env, TAP_CODE_RELEASE_SRC: REPO_ROOT },
-  });
-  const matched = new Set();
-  for (const line of out.split(/\r?\n/)) {
-    if (line) matched.add(line);
-  }
-  return matched;
-}
-
-// 只認提交訊息最後一段的 git trailer `Release-Skip: true`（值不分大小寫；正文同文字或其他值皆不算）。
-const releaseSkipCache = new Map();
-function commitHasReleaseSkipTrailer(commitSha) {
-  if (releaseSkipCache.has(commitSha)) return releaseSkipCache.get(commitSha);
-  const msg = execFileSync('git', ['-C', REPO_ROOT, 'log', '-1', '--format=%B', commitSha], {
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'ignore'],
-  });
-  const trailers = execFileSync('git', ['-C', REPO_ROOT, 'interpret-trailers', '--parse'], {
-    input: msg,
-    encoding: 'utf8',
-    stdio: ['pipe', 'pipe', 'ignore'],
-  });
-  const values = [];
-  for (const raw of trailers.split(/\r?\n/)) {
-    const m = /^release-skip:\s*(.*)$/i.exec(raw);
-    if (m) values.push(m[1].trim().toLowerCase());
-  }
-  const ok = values.length > 0 && values.every((v) => v === 'true');
-  releaseSkipCache.set(commitSha, ok);
-  return ok;
-}
-
-// 私有倉開發版（--channel dev）判斷某條線自最新已發佈基準提交至本次提交間，所有改到該線指紋檔案的提交是否都帶 Release-Skip: true。
-// 找不到基準、基準非祖先、列不出指紋提交或任一 git 命令失敗時一律回傳 { skip: false }，照現狀發佈。
-function checkLineReleaseSkip(baseCommitRaw, headCommitFull, kindsCsv) {
-  try {
-    if (!baseCommitRaw || typeof baseCommitRaw !== 'string') return { skip: false };
-    const trimmedBase = baseCommitRaw.trim();
-    if (!/^[0-9a-f]{7,40}$/i.test(trimmedBase)) return { skip: false };
-    const baseFull = execFileSync(
-      'git',
-      ['-C', REPO_ROOT, 'rev-parse', '--verify', '--quiet', `${trimmedBase}^{commit}`],
-      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
-    ).trim();
-    if (!baseFull || baseFull === headCommitFull) return { skip: false };
-    execFileSync('git', ['-C', REPO_ROOT, 'merge-base', '--is-ancestor', baseFull, headCommitFull], {
-      stdio: 'ignore',
-    });
-
-    const revOut = execFileSync(
-      'git',
-      ['-C', REPO_ROOT, 'rev-list', '--parents', `${baseFull}..${headCommitFull}`],
-      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
-    ).trim();
-    if (!revOut) return { skip: false };
-
-    const commitOrder = [];
-    const pathToCommits = new Map();
-    for (const row of revOut.split(/\r?\n/)) {
-      if (!row) continue;
-      const parts = row.trim().split(/\s+/);
-      const sha = parts[0];
-      const parents = parts.slice(1);
-      commitOrder.push(sha);
-      const diffArgs =
-        parents.length >= 2
-          ? ['-C', REPO_ROOT, 'diff-tree', '-c', '--no-commit-id', '--name-only', '-r', '-z', sha]
-          : ['-C', REPO_ROOT, 'diff-tree', '--no-commit-id', '--name-only', '-r', '--root', '-z', sha];
-      const rawPaths = execFileSync('git', diffArgs, {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-      });
-      for (const p of rawPaths.split('\0')) {
-        if (!p) continue;
-        let set = pathToCommits.get(p);
-        if (!set) {
-          set = new Set();
-          pathToCommits.set(p, set);
-        }
-        set.add(sha);
-      }
-    }
-    if (pathToCommits.size === 0) return { skip: false };
-
-    const matchedPaths = filterFingerprintFiles(kindsCsv, [...pathToCommits.keys()]);
-    if (matchedPaths.size === 0) return { skip: false };
-
-    const touchedSet = new Set();
-    for (const p of matchedPaths) {
-      for (const sha of pathToCommits.get(p) || []) touchedSet.add(sha);
-    }
-    const touchedCommits = commitOrder.filter((sha) => touchedSet.has(sha));
-    if (touchedCommits.length === 0) return { skip: false };
-
-    for (const sha of touchedCommits) {
-      if (!commitHasReleaseSkipTrailer(sha)) return { skip: false };
-    }
-    return { skip: true, count: touchedCommits.length };
-  } catch {
-    return { skip: false };
-  }
-}
-
 function resolveTagSha(sourceCommit) {
   if (!CROSS_REPO) return sourceCommit;
   const repoInfo = api('GET', `/repos/${REPO}`);
@@ -920,7 +806,7 @@ function cmdPlan(pos, opts) {
         appPlatforms = [...APP_PLATFORMS];
       }
     } else {
-      // 手動跨倉（如 release-public.yml）指定 --channel stable --line core|app|both --core-version / --app-version。
+      // 指定 --channel stable --line core|app|both --core-version / --app-version。
       if (requestedLine === 'core' || requestedLine === 'both') {
         coreFormalVer = opts['core-version'] || (info.core_exact ? info.core_exact.slice('core-'.length) : '');
         if (!parseVersion(coreFormalVer) || parseVersion(coreFormalVer).isPreview) {
@@ -950,13 +836,6 @@ function cmdPlan(pos, opts) {
     // 預覽版／開發版：照設計 2.2 比對「各自最新一版」的指紋。
     const wantCore = requestedLine === 'core' || requestedLine === 'both';
     const wantApp = requestedLine === 'app' || requestedLine === 'both';
-    // Release-Skip: true 只適用私有倉分支推送的開發版（--channel dev），正式版、跨倉、強制發佈與同提交重跑一律忽略。
-    const allowReleaseSkip = !CROSS_REPO && refType === 'branch' && requestedChannel === 'dev' && !forcePublish;
-    let coreSkippedByMarker = false;
-    let coreSkipCount = 0;
-    let appSkippedByMarker = false;
-    let appSkipCount = 0;
-
     // 先看同提交是否已有 draft／Release（同一提交重跑時沿用）。
     const existingCoreSameCommit = allOfLine(releases, 'core').find((x) => {
       const m = readReleaseMeta('core', x.release, x.parsed.ver.text);
@@ -998,31 +877,8 @@ function cmdPlan(pos, opts) {
           return !m || m.coreTree !== info.core_tree;
         });
         if (!latestCoreMeta || latestCoreMeta.coreTree !== info.core_tree || missingCorePlatform) {
-          const latestPubCore = pubCoreAll[0] || null;
-          const latestPubCoreMeta = latestPubCore
-            ? readReleaseMeta('core', latestPubCore.release, latestPubCore.parsed.ver.text)
-            : null;
-          const baselineCoreComplete =
-            Boolean(latestPubCoreMeta?.coreTree) &&
-            allowedCorePlatforms.every((plat) => {
-              const latestForPlat = pubCoreAll.find((x) => hasPlatformAsset('core', x.release, x.parsed.ver.text, plat));
-              if (!latestForPlat) return false;
-              const m = readReleaseMeta('core', latestForPlat.release, latestForPlat.parsed.ver.text);
-              return Boolean(m && m.coreTree === latestPubCoreMeta.coreTree);
-            });
-          const skipRes =
-            allowReleaseSkip &&
-            baselineCoreComplete &&
-            latestPubCoreMeta.coreTree !== info.core_tree
-              ? checkLineReleaseSkip(latestPubCoreMeta.commit, commitFull, 'core')
-              : { skip: false };
-          if (skipRes.skip) {
-            coreSkippedByMarker = true;
-            coreSkipCount = skipRes.count;
-          } else {
-            publishCore = true;
-            corePlatforms = [...allowedCorePlatforms];
-          }
+          publishCore = true;
+          corePlatforms = [...allowedCorePlatforms];
         }
       }
     }
@@ -1061,65 +917,11 @@ function cmdPlan(pos, opts) {
           const prevTree = m?.trees?.[plat] || (plat === 'web' ? m?.webTree : null);
           return !prevTree || prevTree !== info[`${plat}_tree`];
         });
-        if (changed) {
-          const latestPubApp = pubAppAll[0] || null;
-          const latestPubAppMeta = latestPubApp
-            ? readReleaseMeta('app', latestPubApp.release, latestPubApp.parsed.ver.text)
-            : null;
-          const appTreeOf = (meta, plat) => meta?.trees?.[plat] || (plat === 'web' ? meta?.webTree : null);
-          const baselineAppComplete =
-            Boolean(latestPubAppMeta) &&
-            allowedAppPlatforms.every((plat) => {
-              const baseTree = appTreeOf(latestPubAppMeta, plat);
-              if (!baseTree) return false;
-              const latestForPlat = pubAppAll.find((x) => hasPlatformAsset('app', x.release, x.parsed.ver.text, plat));
-              if (!latestForPlat) return false;
-              const pm = readReleaseMeta('app', latestForPlat.release, latestForPlat.parsed.ver.text);
-              return appTreeOf(pm, plat) === baseTree;
-            });
-          const appFingerprintChanged =
-            Boolean(latestPubAppMeta) &&
-            allowedAppPlatforms.some((plat) => appTreeOf(latestPubAppMeta, plat) !== info[`${plat}_tree`]);
-          const skipRes =
-            allowReleaseSkip && baselineAppComplete && appFingerprintChanged
-              ? checkLineReleaseSkip(latestPubAppMeta.commit, commitFull, allowedAppPlatforms.join(','))
-              : { skip: false };
-          if (skipRes.skip) {
-            appSkippedByMarker = true;
-            appSkipCount = skipRes.count;
-          } else {
-            appPlatforms = [...allowedAppPlatforms];
-          }
-        }
+        if (changed) appPlatforms = [...allowedAppPlatforms];
         publishApp = appPlatforms.length > 0;
       }
     }
 
-    // 用戶端線要發佈，但目前 coreTree 尚無相符的已發佈執行內核時，執行內核必須一起發佈，否則 minCore 無法解析。
-    if (coreSkippedByMarker && publishApp) {
-      const matchingCore = pubCoreAll.find((x) => {
-        const m = readReleaseMeta('core', x.release, x.parsed.ver.text);
-        return m && m.coreTree === info.core_tree;
-      });
-      if (!matchingCore) {
-        coreSkippedByMarker = false;
-        publishCore = true;
-        corePlatforms = [...allowedCorePlatforms];
-        process.stderr.write(
-          `release-number: publishing core dev release together with app (no published core release matches coreTree ${info.core_tree})\n`,
-        );
-      }
-    }
-    if (coreSkippedByMarker) {
-      process.stderr.write(
-        `release-number: skipping core dev release (${coreSkipCount} commit(s) marked Release-Skip: true)\n`,
-      );
-    }
-    if (appSkippedByMarker) {
-      process.stderr.write(
-        `release-number: skipping app dev release (${appSkipCount} commit(s) marked Release-Skip: true)\n`,
-      );
-    }
   }
 
   // 計算 app 的 minCore（4.3、2.5 與 3.6 公開倉換號）：
@@ -1256,6 +1058,8 @@ function cmdReserve(pos, opts) {
   const base = opts.base || (line === 'core' ? info.core_base : info.app_base);
   const pushedTag = opts['pushed-tag'] === 'true';
   if (pushedTag && !opts.version) fail('--pushed-tag requires --version');
+  // 草稿的描述檔上傳之前，靠內文認出它是從哪個提交建立的；公開時內文換成更新說明。
+  const draftBody = pushedTag ? `Commit: ${commitFull}` : '';
 
   for (let attempt = 1; attempt <= 5; attempt++) {
     const releases = listReleases(3);
@@ -1314,8 +1118,8 @@ function cmdReserve(pos, opts) {
       // 若同 tag 已有 draft（例如上次建 draft 但尚未寫進 meta），直接沿用。
       const existingDraft = releases.find((r) => r && r.draft && r.tag_name === tag);
       if (existingDraft) {
-        // 到這裡表示描述檔記的不是這個提交，或上次還沒上傳描述檔就中斷；後者看建立草稿時記的提交。
-        if (pushedTag && (readReleaseMeta(line, existingDraft, ver) || existingDraft.target_commitish !== commitFull)) {
+        // 到這裡表示描述檔記的不是這個提交，或上次還沒上傳描述檔就中斷；後者看建立草稿時寫在內文的提交。
+        if (pushedTag && (readReleaseMeta(line, existingDraft, ver) || existingDraft.body !== draftBody)) {
           fail(`the draft release ${tag} was not created from ${commitShort}; delete it first`);
         }
         const meta = buildInitialMeta(line, channel, ver, commitShort, info, serverVersion, platforms, minCore, sinceCommit);
@@ -1400,11 +1204,12 @@ function cmdReserve(pos, opts) {
     const createRes = api('POST', `/repos/${REPO}/releases`, {
       tag_name: tag,
       name: releaseTitle(line, channel, ver),
-      body: '',
+      body: draftBody,
       prerelease: channel !== 'stable',
       draft: true,
       make_latest: 'false',
-      ...(pushedTag ? { target_commitish: commitFull } : {}),
+      // 不帶 target_commitish：標籤已經存在，這個欄位沒有作用；帶了反而會在 main 的工作流檔案之後又有改動時，
+      // 被 GitHub 以 403 拒絕（內建權杖不能取得 workflows 權限）。
     });
     if (createRes.status !== 201 || !createRes.json?.id) {
       fail(`cannot create draft release for ${tag} (${createRes.status})`);
@@ -1795,6 +1600,10 @@ function cmdPublish(pos, opts) {
 // prune：每條線保留最近 20 個已發出預覽版，保護各平台最新可用版、執行內核各平台最新的過渡版本、正式版與凍結
 // preview（3.5）。
 // ---------------------------------------------------------------------------
+// 只發開發版的倉庫永久保留的兩個預覽版：它們是那裡最後的預覽版，還不認得 dev- 版本號的舊安裝要先升到它，才看得到
+// 之後的開發版。只在這條線已有開發版時生效；其他倉庫同號的預覽版照一般規則清理。
+const KEEP_BEFORE_DEV = ['core-pre-0.0.18', 'app-pre-0.0.20'];
+
 function cmdPrune(pos, opts) {
   const line = pos[0];
   const keep = Number.parseInt(opts.keep || '20', 10);
@@ -1822,6 +1631,12 @@ function cmdPrune(pos, opts) {
     for (const p of plats) {
       const transition = latestCoreTransition(releases, p);
       if (transition) protectedIds.add(transition.release.id);
+    }
+  }
+  // 4) 改發開發版之前的最後一個預覽版。
+  if (previews.some((x) => x.parsed.ver.kind === 'dev')) {
+    for (const item of previews) {
+      if (KEEP_BEFORE_DEV.includes(item.release.tag_name)) protectedIds.add(item.release.id);
     }
   }
 

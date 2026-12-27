@@ -7,9 +7,11 @@ void main() {
   test('沒設定過時照網頁端的預設：觸控與滑鼠不同', () {
     const touch = ViewPrefsData.defaults(touch: true);
     expect((touch.uiSize, touch.chatSize, touch.enterSends, touch.keybar, touch.mascots), (13, 14, false, true, true));
-    expect((touch.chatFont, touch.chatWidth, touch.shellDock), ('ui', 'full', 'side'));
+    expect((touch.chatFont, touch.chatWidth, touch.shellDock), ('ui', 'readable', 'side'));
     const mouse = ViewPrefsData.defaults(touch: false);
     expect((mouse.uiSize, mouse.chatSize, mouse.enterSends, mouse.keybar), (14, 15, true, false));
+    // 織线：對話頁預設關閉，團隊流程的布面預設開啟，兩個分開存。
+    expect((mouse.weave, mouse.weaveCloth), (false, true));
   });
 
   test('對話字級是固定的像素：除掉介面的縮放', () {

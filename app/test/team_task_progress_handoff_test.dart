@@ -9,7 +9,7 @@ import 'package:tap_code/logic/team_session.dart';
 import 'package:tap_code/pages/team/team_event_card.dart';
 import 'package:tap_code/pages/team/team_inspector.dart';
 import 'package:tap_code/pages/team/team_member_detail.dart';
-import 'package:tap_code/pages/team/team_work_card.dart';
+import 'package:tap_code/pages/team/team_chat.dart';
 import 'package:tap_code/state/servers.dart';
 import 'package:tap_code/state/teams.dart';
 import 'package:tap_code/state/workspace.dart';
@@ -246,86 +246,6 @@ void main() {
     expect(teamWorkLogText(progressLogs.single), '进度：第二步最新进度');
   });
 
-  testWidgets('TeamWorkCardView 顯示進行中任務的最新進度與交接檔，無進度／空檔／已完成不誤顯示', (tester) async {
-    final summary = _summary();
-    final runningTask = TeamTask(
-      id: 't1',
-      teamId: 'team_1',
-      code: 'T101',
-      title: '显示任务最新进度与交接档',
-      status: 'running',
-      assigneeSessionId: 's_fe',
-      createdAt: at0811,
-      updatedAt: at0825,
-      latestProgress: TeamTaskProgress(text: '已完成模型解析，正在写界面', at: at0811),
-      handoff: TeamTaskHandoff(firstLine: '# T101 交接：前端完成一半', modifiedAt: at0825),
-    );
-    final dispatch = TeamEvent(
-      seq: 1,
-      teamId: 'team_1',
-      kind: 'dispatch',
-      sessionId: 's_lead',
-      taskId: 't1',
-      createdAt: at0811,
-      payload: {
-        'taskCode': 'T101',
-        'taskTitle': '显示任务最新进度与交接档',
-        'assignments': [
-          {'code': 'T101', 'title': '显示任务最新进度与交接档', 'sessionId': 's_fe'},
-        ],
-      },
-    );
-    final card = teamSessionLayout([dispatch], {'t1': runningTask}, summary).cards.single;
-
-    await tester.pumpWidget(_wrap(TeamWorkCardView(card: card, member: summary.members[1], now: at0825, today: today)));
-    expect(find.byKey(const ValueKey('work-card-progress:t1')), findsOneWidget);
-    expect(find.textContaining('最新进度 08:11：已完成模型解析，正在写界面', findRichText: true), findsOneWidget);
-    expect(find.byKey(const ValueKey('work-card-handoff:t1')), findsOneWidget);
-    expect(find.textContaining('交接档最后更新 08:25：# T101 交接：前端完成一半', findRichText: true), findsOneWidget);
-
-    // 空交接檔（firstLine == ""）且進行中任務：交接檔只寫時間不接空內容。
-    final runningEmptyHandoff = TeamTask(
-      id: 't1',
-      teamId: 'team_1',
-      code: 'T101',
-      title: '显示任务最新进度与交接档',
-      status: 'running',
-      assigneeSessionId: 's_fe',
-      createdAt: at0811,
-      updatedAt: at0825,
-      latestProgress: TeamTaskProgress(text: '进行中进度', at: at0811),
-      handoff: TeamTaskHandoff(firstLine: '', modifiedAt: at0825),
-    );
-    final emptyHandoffCard = teamSessionLayout([dispatch], {'t1': runningEmptyHandoff}, summary).cards.single;
-    await tester.pumpWidget(
-      _wrap(TeamWorkCardView(card: emptyHandoffCard, member: summary.members[1], now: at0825, today: today)),
-    );
-    expect(find.text('交接档最后更新 08:25', findRichText: true), findsOneWidget);
-    expect(find.textContaining('交接档最后更新 08:25：', findRichText: true), findsNothing);
-
-    // 已完成任務：進度列與交接檔列一併隱藏。
-    final doneWithHandoff = TeamTask(
-      id: 't1',
-      teamId: 'team_1',
-      code: 'T101',
-      title: '显示任务最新进度与交接档',
-      status: 'done',
-      assigneeSessionId: 's_fe',
-      createdAt: at0811,
-      updatedAt: at0825,
-      latestProgress: TeamTaskProgress(text: '旧的进行中进度', at: at0811),
-      handoff: TeamTaskHandoff(firstLine: '已完成摘要', modifiedAt: at0825),
-    );
-    final doneCard = teamSessionLayout([dispatch], {'t1': doneWithHandoff}, summary).cards.single;
-    await tester.pumpWidget(
-      _wrap(TeamWorkCardView(card: doneCard, member: summary.members[1], now: at0825, today: today)),
-    );
-    expect(find.byKey(const ValueKey('work-card-progress:t1')), findsNothing);
-    expect(find.textContaining('旧的进行中进度', findRichText: true), findsNothing);
-    expect(find.byKey(const ValueKey('work-card-handoff:t1')), findsNothing);
-    expect(find.textContaining('交接档最后更新', findRichText: true), findsNothing);
-  });
-
   testWidgets('右側欄任務卡與成員詳情顯示最新進度與交接檔', (tester) async {
     await withClock(Clock.fixed(today), () async {
       final api = _StubApi();
@@ -552,25 +472,6 @@ void main() {
       'latestProgress': {'text': '继续收尾', 'at': at1000},
     });
     expect(taskShowsLatestProgress(legacyRunning), isTrue);
-
-    // 已完成與已取消任務不顯示交接檔列。
-    final doneWithHandoff = TeamTask.fromJson({
-      'id': 't_done',
-      'code': 'T06',
-      'title': '已完成任务',
-      'status': 'done',
-      'handoff': {'firstLine': '已完成交接', 'modifiedAt': at1045},
-    });
-    final cancelledWithHandoff = TeamTask.fromJson({
-      'id': 't_cancel',
-      'code': 'T07',
-      'title': '已取消任务',
-      'status': 'cancelled',
-      'handoff': {'firstLine': '取消前交接', 'modifiedAt': at1045},
-    });
-    expect(taskShowsHandoff(doneWithHandoff), isFalse);
-    expect(taskShowsHandoff(cancelledWithHandoff), isFalse);
-    expect(taskShowsHandoff(runningAfterReport), isFalse);
   });
 
   test('latestTaskProgressOnly 無重複時直接回傳原列表，亂序到達、往前翻頁與空 taskId 皆正確', () {
@@ -604,78 +505,12 @@ void main() {
     expect(latestTaskProgressOnly(noTaskId).length, 3);
   });
 
-  testWidgets('改派任務卡、已完成工作卡不顯示交接檔、成員詳情長進度與交接檔皆限制 2 行省略', (tester) async {
+  testWidgets('成員詳情的長進度與交接檔皆限制 2 行省略', (tester) async {
     final today = DateTime(2026, 12, 16, 11, 0);
     final at1000 = DateTime(2026, 12, 16, 10, 0).millisecondsSinceEpoch;
     final at1030 = DateTime(2026, 12, 16, 10, 30).millisecondsSinceEpoch;
     final at1045 = DateTime(2026, 12, 16, 10, 45).millisecondsSinceEpoch;
     final summary = _summary();
-
-    final reassignedBeforeReport = TeamTask(
-      id: 't_re',
-      teamId: 'team_1',
-      code: 'T201',
-      title: '改派后的任务',
-      assigneeSessionId: 's_fe',
-      status: 'running',
-      createdAt: at1000,
-      updatedAt: at1030,
-      deliveredAt: at1030,
-      latestProgress: TeamTaskProgress(text: '上一位负责人的旧进度', at: at1000),
-    );
-    final doneWithHandoff = TeamTask(
-      id: 't_done',
-      teamId: 'team_1',
-      code: 'T202',
-      title: '已完成的任务',
-      assigneeSessionId: 's_fe',
-      status: 'done',
-      createdAt: at1000,
-      updatedAt: at1045,
-      latestProgress: TeamTaskProgress(text: '完成前进度', at: at1030),
-      handoff: TeamTaskHandoff(firstLine: '已完成任务的交接档首行', modifiedAt: at1045),
-    );
-
-    TeamWorkCard cardOf(TeamTask t, int seq) {
-      final dispatch = TeamEvent(
-        seq: seq,
-        teamId: 'team_1',
-        kind: 'dispatch',
-        sessionId: 's_lead',
-        taskId: t.id,
-        createdAt: at1000,
-        payload: {
-          'taskCode': t.code,
-          'taskTitle': t.title,
-          'assignments': [
-            {'code': t.code, 'title': t.title, 'sessionId': 's_fe'},
-          ],
-        },
-      );
-      return teamSessionLayout([dispatch], {t.id: t}, summary).cards.single;
-    }
-
-    await tester.pumpWidget(
-      _wrap(
-        ListView(
-          children: [
-            TeamWorkCardView(
-              card: cardOf(reassignedBeforeReport, 1),
-              member: summary.members[1],
-              now: at1045,
-              today: today,
-            ),
-            TeamWorkCardView(card: cardOf(doneWithHandoff, 2), member: summary.members[1], now: at1045, today: today),
-          ],
-        ),
-      ),
-    );
-    await tester.pump();
-
-    expect(find.byKey(const ValueKey('work-card-progress:t_re')), findsNothing);
-    expect(find.textContaining('上一位负责人的旧进度', findRichText: true), findsNothing);
-    expect(find.byKey(const ValueKey('work-card-progress:t_done')), findsNothing);
-    expect(find.byKey(const ValueKey('work-card-handoff:t_done')), findsNothing);
 
     // 成員詳情的長進度與長交接檔：限制 2 行並帶省略號。
     final longText = List.filled(16, '已完成长段进度说明并持续验证手机端两行截断表现').join('，');

@@ -1,7 +1,7 @@
 // 搬自 web/src/transcript.test.ts：同一批案例、同樣的預期值。vitest 的 toMatchObject 寫成 isA().having()（只比列出的
 // 欄位），toBe 寫成 same（同一個物件），網頁端的 undefined 是 null。
 // 「長對話先畫最後一段」那一項測的是 web/src/Conversation.tsx 的 alignStart，不在 transcript.ts：搬對話畫面時跟著搬。
-// 最後幾組不在 transcript.test.ts：增量建時間線搬自 web/src/timelineIncremental.test.ts；沿用的項目與摺疊取自
+// 「有份量的回覆」（standsAlone）是這裡才有的規則。最後幾組不在 transcript.test.ts：增量建時間線搬自 web/src/timelineIncremental.test.ts；沿用的項目與摺疊取自
 // web/src/incremental.test.ts（只留 transcript.ts 的部分，單位對照表、跳轉點屬於 virtualList.ts、railPrompts.ts）；
 // 從 JSON 讀是這裡才有的（網頁端直接把 JSON 當成型別用）。
 import 'dart:convert';
@@ -617,10 +617,9 @@ void main() {
       Item commentary(String key, [int? at]) => AssistantItem(key: key, text: key, at: at, phase: 'commentary');
       Item finalReply(String key, [int? at]) => AssistantItem(key: key, text: key, at: at, phase: 'final');
       // Codex commentary 緊貼 final_answer，或 agy update_steps 旁白緊貼最終回覆：commentary 收進過程。
-      expect(
-        ranges([user('q', 0), steps('s1', 1000), commentary('c1', 2000), finalReply('a1', 3000), turn('end')]),
-        ['s1,c1 83000'],
-      );
+      expect(ranges([user('q', 0), steps('s1', 1000), commentary('c1', 2000), finalReply('a1', 3000), turn('end')]), [
+        's1,c1 83000',
+      ]);
       // 僅有 commentary 沒有結果（中途打斷）：不把 commentary 當成結果收起過程。
       expect(ranges([user('q', 0), steps('s1', 1000), commentary('c1', 2000)]), <String>[]);
     });
@@ -655,10 +654,9 @@ void main() {
         ['s1,wait,p1 83000'],
       );
       // 輪末停在 Pause（背景任務未回報但已開啟新一輪）：Pause 不阻擋上一輪過程收起。
-      expect(
-        ranges([user('q1', 0), steps('s1', 1000), finalReply('main', 5000), pause('p1'), user('q2', 8000)]),
-        ['s1 5000'],
-      );
+      expect(ranges([user('q1', 0), steps('s1', 1000), finalReply('main', 5000), pause('p1'), user('q2', 8000)]), [
+        's1 5000',
+      ]);
     });
 
     test('buildTimeline 與 closeLastRound 不將 commentary 旁白混入複製回答或誤補收尾列', () {
@@ -679,6 +677,150 @@ void main() {
         AssistantEvent(uuid: 'c1', at: 1500, text: '正在排查', phase: 'commentary'),
       ]).items;
       expect(closeLastRound(interrupted), same(interrupted));
+    });
+  });
+
+  group('有份量的回覆', () {
+    const report = '整理结果如下：\n\n- 书架改为按需渲染\n- 旋转屏幕后回到原来的位置\n- 24 项测试通过';
+    final long = '书架的卡顿来自封面图片的解码，不是节点太多。' * 7;
+
+    test('帶工具寫的長說明、清單、表格、代碼、標題各算一種；一兩句的過程說明不算', () {
+      final cases = <String, bool>{
+        // 三個 CLI 常見的過程說明：照舊收起。
+        '我先看一下测试': false,
+        '正在检查构建脚本的参数，确认后再修改。': false,
+        '测试通过。接下来更新文档，并核对三处引用是否一致。': false,
+        "Now I'll run the test suite to make sure the change works on both layouts.": false,
+        '**检查滚动位置**\n\n按需渲染后总高度固定，可以直接沿用。': false,
+        '先读取配置：\n\n```sh\ncat config.json\n```': false,
+        '接下来只做一件事：\n- 更新依赖': false,
+        '在 `a | b` 与 `c | d` 之间选择前者。': false,
+        '# 检查结果': false,
+        '': false,
+        // 有份量的：留在外面。
+        report: true,
+        '两种做法：\n\n1. 保留最后修改的一份\n2. 两份都保留': true,
+        '1、先备份\n2、再迁移': true,
+        '## 检查结果\n\n共发现一处问题。': true,
+        '| 方案 | 耗时 |\n| --- | ---: |\n| 分页 | 0.6 秒 |': true,
+        '修改如下：\n\n```ts\nconst a = 1;\nconst b = 2;\nreturn a + b;\n```': true,
+        long: true,
+        '${'The covers are decoded on the main thread, which blocks scrolling. ' * 5}Done.': true,
+      };
+      for (final MapEntry(key: text, value: alone) in cases.entries) {
+        expect(standsAlone(text), alone, reason: text);
+      }
+    });
+
+    test('長度照中日韓字算 2、其他字元算 1，合計 280 起算', () {
+      expect(standsAlone('字' * 139), isFalse);
+      expect(standsAlone('字' * 140), isTrue);
+      expect(standsAlone('a' * 279), isFalse);
+      expect(standsAlone('a' * 280), isTrue);
+    });
+
+    test('同一段文字後面又多了內容時，已經算有份量的不會變回來', () {
+      final text = '$report\n\n${'其余内容照旧。' * 2000}';
+      var seen = false;
+      for (var end = 1; end <= 400; end++) {
+        final now = standsAlone(text.substring(0, end));
+        if (seen) expect(now, isTrue, reason: '到第 $end 字');
+        seen |= now;
+      }
+      expect(seen, isTrue);
+      expect(standsAlone(text), isTrue);
+    });
+
+    Item user(String key, [int? at]) => UserItem(key: key, text: key, at: at);
+    Item steps(String key, [int? at]) => StepsItem(key: key, steps: [], at: at);
+    Item say(String key, String text, {int? at, String? phase}) =>
+        AssistantItem(key: key, text: text, at: at, phase: phase);
+    List<String> folds(List<Item> items) => [
+      for (final fold in workFolds(items))
+        '${fold.key} ${items.sublist(fold.start, fold.end).map((item) => item.key).join(',')}'
+            '${fold.ms == null ? '' : ' ${fold.ms}'}',
+    ];
+
+    test('帶工具的長報告＋一句收尾：報告留在外面，前後的步驟各自收成一段，key 是後面那一項', () {
+      expect(
+        folds([
+          user('q', 0),
+          steps('s1', 1000),
+          say('report', report, at: 20000, phase: 'commentary'),
+          steps('s2', 21000),
+          say('done', '已完成。', at: 50000, phase: 'final'),
+          TurnItem(key: 'end', ms: 50000),
+        ]),
+        ['work:report s1 20000', 'work:done s2 30000'],
+      );
+    });
+
+    test('報告後面沒有別的步驟：只有前面一段，用時照整輪的', () {
+      expect(
+        folds([
+          user('q', 0),
+          steps('s1', 1000),
+          say('report', report, at: 20000, phase: 'commentary'),
+          say('done', '已完成。', at: 50000, phase: 'final'),
+          TurnItem(key: 'end', ms: 50000),
+        ]),
+        ['work:report s1 50000'],
+      );
+    });
+
+    test('短的過程說明照舊收起，跟階段無關；思考再長也照舊收起', () {
+      expect(
+        folds([
+          user('q'),
+          ThoughtItem(key: 'h', text: long, ms: 1000),
+          steps('s1'),
+          say('c', '接下来运行测试。', phase: 'commentary'),
+          steps('s2'),
+          say('n', '测试通过，整理结果。'),
+          steps('s3'),
+          say('a', '已完成。'),
+          TurnItem(key: 'end', ms: 9000),
+        ]),
+        ['work:a h,s1,c,s2,n,s3 9000'],
+      );
+    });
+
+    test('兩段報告之間只剩一則短說明時照舊收成一列；只剩壓縮、暫停的標示時不收，不出現空的一列', () {
+      expect(
+        folds([
+          user('q'),
+          say('r1', report, phase: 'commentary'),
+          say('c', '继续检查。', phase: 'commentary'),
+          say('r2', report, phase: 'commentary'),
+          CompactItem(key: 'z'),
+          say('r3', report, phase: 'commentary'),
+          steps('s'),
+          say('a', '已完成。'),
+        ]),
+        ['work:r2 c', 'work:a s'],
+      );
+    });
+
+    test('頁首落在一輪中間：開頭到報告之間也照樣收，往前讀進更多時 key 不變', () {
+      final page = [steps('s2', 9000), say('report', report, at: 12000), steps('s3', 13000), say('a', '完成', at: 15000)];
+      expect(folds(page), ['work:report s2', 'work:a s3 3000']);
+      expect(folds([user('q', 0), steps('s1', 1000), ...page]), ['work:report s1,s2 12000', 'work:a s3 3000']);
+    });
+
+    test('複製這一輪的回覆：帶工具寫的報告一起複製，短的旁白不算', () {
+      final events = [
+        UserEvent(uuid: 'u', at: 1000, text: '整理结果'),
+        AssistantEvent(uuid: 'c', at: 1500, text: '我先看看代码', phase: 'commentary'),
+        ToolEvent(uuid: 't1', at: 1600, id: 't1', name: 'Read', summary: 'a.dart'),
+        ResultEvent(uuid: 'r1', at: 1700, id: 't1', ok: true),
+        AssistantEvent(uuid: 'w', at: 1800, text: report, phase: 'commentary'),
+        ToolEvent(uuid: 't2', at: 1900, id: 't2', name: 'Bash', summary: 'npm test'),
+        ResultEvent(uuid: 'r2', at: 2000, id: 't2', ok: true),
+        AssistantEvent(uuid: 'a', at: 2100, text: '已完成。', phase: 'final'),
+      ];
+      final closed = buildTimeline([...events, TurnEvent(at: 2200, ms: 1200)]).items.whereType<TurnItem>().single;
+      expect(closed.text, '$report\n\n已完成。');
+      expect((closeLastRound(buildTimeline(events).items).last as TurnItem).text, '$report\n\n已完成。');
     });
   });
 
@@ -926,6 +1068,11 @@ void main() {
       }
       if (round % 3 == 0) items.add(ThoughtItem(key: 'h-$round', ms: 900));
       items.add(StepsItem(key: 's-$round', steps: [], at: round * 10));
+      if (round % 9 == 4) {
+        // 帶工具的那一步寫了完整的報告，前後各有步驟：它留在外面，把過程分成兩段。
+        items.add(AssistantItem(key: 'w-$round', text: '## 报告\n\n- 甲\n- 乙', phase: 'commentary'));
+        items.add(StepsItem(key: 's3-$round', steps: [], at: round * 10 + 2));
+      }
       if (round % 5 == 1) {
         // 工作中插入的訊息：把過程分成兩段。
         items.add(UserItem(key: 'q-$round', text: '插入', queued: true));

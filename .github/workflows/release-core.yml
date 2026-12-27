@@ -9,10 +9,13 @@
 # - 包里的网页版沿用最新已发布的客户端，不等待同时推送的客户端标签；没有可以沿用的才在这里构建。
 # - 发布的是汇总时列出的那一份文件清单：发布之前重新计算并比对，不同就停止。
 # - 公开之前失败会删除草稿，标签保留，可以重新执行（Re-run）；公开之后不再自动删除，重新执行时补做下载核对与最后一步。
-# - 内容与上一版相同时停止。确实需要重发：用附注标签，信息里单独一行写 Release-Force: true。
+# - 内容与上一版相同时停止（开发版只提醒）。确实需要重发：用附注标签，信息里单独一行写 Release-Force: true。
 # - 工作流默认只读，只有 publish 与 public_files 可以写入，两者都不运行构建产物。
 # - 构建机器默认使用 GitHub 标准机器；仓库变量 RELEASE_RUNNER_LINUX、RELEASE_RUNNER_MACOS、RELEASE_RUNNER_WINDOWS
-#   可以改用其他机器，值为 JSON 字符串或标签数组，例如 ["self-hosted","linux"]。
+#   可以改用其他机器，值为 JSON 字符串或标签数组，例如 ["self-hosted","linux"]。构建 Linux 后端、网页版的机器还可以
+#   另由 RELEASE_RUNNER_BACKEND、RELEASE_RUNNER_APP 指定，没有设置就跟 RELEASE_RUNNER_LINUX 相同。
+# - 自架机器：RELEASE_CONTAINER_LINUX 设为容器（例如 "ubuntu:24.04"，要有 apt-get）时，除网页版以外的 Linux 任务都在用完即丢的
+#   容器里执行；网页版直接在机器上构建，要有 git、curl、python3、tar 与 xz。
 # - 分不到机器时由 release-retry.yml 自动重跑失败的任务，最多 3 次；之后在这次运行的页面选择「Re-run failed jobs」。已完成的不会重做。
 # - 不使用缓存：构建内容只来自这个提交与固定版本的工具（scripts/public-release/versions.env）。
 name: Release Core
@@ -45,6 +48,7 @@ jobs:
   prepare:
     name: Plan
     runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_LINUX || '"ubuntu-24.04"') }}
+    container: ${{ fromJSON(vars.RELEASE_CONTAINER_LINUX || '""') }}
     timeout-minutes: 15
     outputs:
       commit: ${{ steps.plan.outputs.commit }}
@@ -61,6 +65,19 @@ jobs:
       web_version: ${{ steps.plan.outputs.web_version }}
       since: ${{ steps.plan.outputs.since }}
     steps:
+      - &container_tools
+        name: Prepare the container
+        if: vars.RELEASE_CONTAINER_LINUX != ''
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          set -euo pipefail
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ca-certificates curl git openssh-client python3 unzip >/dev/null
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          # 自架机器沿用上一个任务的工作目录：只取出部分文件的任务会留下设置，不清除时这次的完整取出会缺少文件。
+          git -C "$GITHUB_WORKSPACE" config --local --unset-all core.sparseCheckout || true
+          rm -f "$GITHUB_WORKSPACE/.git/info/sparse-checkout"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -79,14 +96,23 @@ jobs:
         run: |
           set -euo pipefail
           scripts/public-release/prepare.sh | tee -a "$GITHUB_OUTPUT"
+      # 容器以 root 执行：把文件还给机器的用户，之后的任务才清理得掉。
+      - &container_done
+        name: Hand the files back
+        if: always() && vars.RELEASE_CONTAINER_LINUX != ''
+        run: chown -R "$(stat -c %u:%g "$RUNNER_TEMP")" "$RUNNER_TEMP" "$GITHUB_WORKSPACE"
 
   # 只在没有可以沿用的已发布网页版时执行。
   web:
     name: Web client
     needs: prepare
     if: needs.prepare.outputs.build_web == 'true'
-    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_LINUX || '"ubuntu-24.04"') }}
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_APP || vars.RELEASE_RUNNER_LINUX || '"ubuntu-24.04"') }}
     timeout-minutes: 60
+    env:
+      BUILD_DIR: /var/tmp/tap-code-build/web-${{ github.run_id }}
+      # 网页版由执行内核提供更新，不必知道私有仓库：留空就用默认的公开仓库。
+      TAP_CODE_REPO: ${{ !github.event.repository.private && github.repository || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -106,10 +132,10 @@ jobs:
         run: |
           set -euo pipefail
           # 在中性的路径构建，产物里不留 runner 的工作目录。
-          rm -rf /var/tmp/tap-code-build/web
+          rm -rf "$BUILD_DIR"
           git worktree prune
-          git worktree add --detach /var/tmp/tap-code-build/web HEAD
-          cd /var/tmp/tap-code-build/web
+          git worktree add --detach "$BUILD_DIR" HEAD
+          cd "$BUILD_DIR"
           npm ci --no-audit --no-fund
           npm run build
           test -f bridge/dist/tap-bridge.js
@@ -121,19 +147,27 @@ jobs:
           path: ${{ runner.temp }}/web-build.tar
           if-no-files-found: error
           overwrite: true
-          retention-days: 3
+          retention-days: ${{ github.event.repository.private && 1 || 3 }}
+      - name: Remove the build directory
+        if: always()
+        run: rm -rf "$BUILD_DIR"
 
   backend_linux:
     name: Core (Linux)
     needs: prepare
     if: needs.prepare.outputs.publish_core == 'true'
-    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_LINUX || '"ubuntu-24.04"') }}
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_BACKEND || vars.RELEASE_RUNNER_LINUX || '"ubuntu-24.04"') }}
+    container: ${{ fromJSON(vars.RELEASE_CONTAINER_LINUX || '""') }}
     timeout-minutes: 60
     steps:
+      - *container_tools
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.commit }}
           persist-credentials: false
+      - name: Install a C toolchain
+        if: vars.RELEASE_CONTAINER_LINUX != ''
+        run: apt-get install -y -qq --no-install-recommends build-essential pkg-config >/dev/null
       - name: Install Rust
         run: scripts/public-release/toolchain.sh /var/tmp/tap-code-tools rust
       - name: Build
@@ -145,6 +179,7 @@ jobs:
           export CARGO_ENCODED_RUSTFLAGS
           cargo build --release --locked --manifest-path server/Cargo.toml
           [[ $(server/target/release/tap-code-server --version) == "tap-code-server $TAP_CODE_SERVER_VERSION" ]]
+          scripts/public-release/check-glibc.sh server/target/release/tap-code-server 2.39
           tar -C server/target/release -cf "$RUNNER_TEMP/backend.tar" tap-code-server
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -152,7 +187,8 @@ jobs:
           path: ${{ runner.temp }}/backend.tar
           if-no-files-found: error
           overwrite: true
-          retention-days: 3
+          retention-days: ${{ github.event.repository.private && 1 || 3 }}
+      - *container_done
 
   backend_macos:
     name: Core (macOS)
@@ -187,7 +223,7 @@ jobs:
           path: ${{ runner.temp }}/backend.tar
           if-no-files-found: error
           overwrite: true
-          retention-days: 3
+          retention-days: ${{ github.event.repository.private && 1 || 3 }}
 
   backend_windows:
     name: Core (Windows)
@@ -221,7 +257,7 @@ jobs:
           path: ${{ runner.temp }}/backend.tar
           if-no-files-found: error
           overwrite: true
-          retention-days: 3
+          retention-days: ${{ github.event.repository.private && 1 || 3 }}
 
   core:
     name: Package core
@@ -234,8 +270,10 @@ jobs:
       needs.backend_windows.result == 'success' &&
       (needs.web.result == 'success' || needs.prepare.outputs.core_web_source != 'current')
     runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_LINUX || '"ubuntu-24.04"') }}
+    container: ${{ fromJSON(vars.RELEASE_CONTAINER_LINUX || '""') }}
     timeout-minutes: 30
     steps:
+      - *container_tools
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.commit }}
@@ -284,8 +322,6 @@ jobs:
           scripts/package-release.sh "${web[@]}" "$RUNNER_TEMP/linux"
           scripts/core-bundle-check.sh "$TAP_CODE_CORE_FORMAT" "$RUNNER_TEMP"/linux/*-linux-x64.tar.gz
           scripts/public-release/audit.sh "$RUNNER_TEMP"/linux/*.tar.gz
-          RELEASE_AUDIT_EXTRA_DENY=$(scripts/release-committers.sh)
-          export RELEASE_AUDIT_EXTRA_DENY
           scripts/public-release/assemble-core.sh "$RUNNER_TEMP/linux" "$RUNNER_TEMP/macos/tap-code-server" \
             "$RUNNER_TEMP/windows/tap-code-server.exe" "$RUNNER_TEMP/out"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -295,17 +331,20 @@ jobs:
           if-no-files-found: error
           overwrite: true
           compression-level: 0
-          retention-days: 7
+          retention-days: ${{ github.event.repository.private && 1 || 7 }}
+      - *container_done
 
   review:
     name: Review
     needs: [prepare, core]
     if: "!cancelled() && needs.core.result == 'success'"
     runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_LINUX || '"ubuntu-24.04"') }}
+    container: ${{ fromJSON(vars.RELEASE_CONTAINER_LINUX || '""') }}
     timeout-minutes: 15
     outputs:
       core_digest: ${{ steps.review.outputs.core_digest }}
     steps:
+      - *container_tools
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.commit }}
@@ -323,6 +362,7 @@ jobs:
           CORE_FORMAT: ${{ needs.prepare.outputs.core_format }}
           SERVER_VERSION: ${{ needs.prepare.outputs.server_version }}
         run: scripts/public-release/review.sh "$RUNNER_TEMP/build"
+      - *container_done
 
   publish:
     name: Publish
@@ -332,10 +372,12 @@ jobs:
       github.event_name == 'push' &&
       needs.review.result == 'success'
     runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_LINUX || '"ubuntu-24.04"') }}
+    container: ${{ fromJSON(vars.RELEASE_CONTAINER_LINUX || '""') }}
     timeout-minutes: 45
     permissions:
       contents: write
     steps:
+      - *container_tools
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.commit }}
@@ -359,6 +401,36 @@ jobs:
           FILES_DIGEST: ${{ needs.review.outputs.core_digest }}
           CORE_FORMAT: ${{ needs.prepare.outputs.core_format }}
         run: scripts/public-release/publish.sh core "$RUNNER_TEMP/release"
+      - *container_done
+
+  # 私有仓库的构建产物占用账号的存储额度，发布完成后就删除；没有发布成功的照保留天数过期。
+  drop_artifacts:
+    name: Remove build artifacts
+    needs: publish
+    if: >-
+      !cancelled() &&
+      github.event_name == 'push' &&
+      github.event.repository.private &&
+      needs.publish.result == 'success'
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_LINUX || '"ubuntu-24.04"') }}
+    container: ${{ fromJSON(vars.RELEASE_CONTAINER_LINUX || '""') }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - *container_tools
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /scripts/public-release/drop-artifacts.py
+      - name: Remove the artifacts of this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/public-release/drop-artifacts.py
+      - *container_done
 
   # 只有公开仓库需要：附件都能匿名下载之后，才更新根目录的说明、安装与卸载脚本、配图。客户端的发布可能同时写入 main，
   # 脚本会重新读取再写。
@@ -373,10 +445,12 @@ jobs:
       needs.prepare.result == 'success' &&
       (needs.publish.result == 'success' || needs.prepare.outputs.publish_core == 'false')
     runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_LINUX || '"ubuntu-24.04"') }}
+    container: ${{ fromJSON(vars.RELEASE_CONTAINER_LINUX || '""') }}
     timeout-minutes: 20
     permissions:
       contents: write
     steps:
+      - *container_tools
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.commit }}
@@ -401,3 +475,4 @@ jobs:
         run: >-
           scripts/sync-install-script.sh --verify-release "core-$VERSION" --release-version "$VERSION"
           --source-commit "$RELEASE_COMMIT" "$GITHUB_REPOSITORY"
+      - *container_done

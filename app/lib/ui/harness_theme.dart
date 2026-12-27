@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 
 import '../cli/index.dart' show cliOf;
 import '../theme/theme.dart';
+import 'notch_frame.dart' show NotchScope, notchColors;
 
 class HarnessTheme extends StatelessWidget {
   const HarnessTheme({super.key, required this.agent, required this.child});
@@ -20,6 +21,7 @@ class HarnessTheme extends StatelessWidget {
     final look = theme.look;
     if (look == null) return theme.copyWith(child: child);
     final own = look.harnessed(cliOf(agent)?.id);
-    return theme.copyWith(colors: own.colors, shadows: own.shadows, child: child);
+    // 會話欄的底由外框畫時，照它畫的狀態點外圈跟著換（notch_frame.dart）。
+    return theme.copyWith(colors: notchColors(own.colors, NotchScope.of(context)), shadows: own.shadows, child: child);
   }
 }

@@ -65,6 +65,7 @@ mod stream_control;
 mod stream_sizes;
 mod team_dashboard;
 mod team_flow;
+mod team_timeline;
 mod teams;
 mod transcript_rounds;
 // 「全部更新」：假的部署腳本用 flock，只在 Linux 測。

@@ -21,6 +21,7 @@ import 'package:tap_code/logic/team.dart';
 import 'package:tap_code/logic/team_pending.dart';
 import 'package:tap_code/logic/transcript.dart';
 import 'package:tap_code/pages/new_session.dart';
+import 'package:tap_code/pages/session/turn_outcome.dart' show TrailingWrap;
 import 'package:tap_code/pages/session/conversation.dart';
 import 'package:tap_code/pages/team/team_member_options.dart' show clearTeamModelCaches;
 import 'package:tap_code/state/servers.dart';
@@ -358,32 +359,39 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.text('09:41'), findsOneWidget);
-        expect(find.text('12s'), findsOneWidget);
+        // 提問的時間也是 09:41（寫在泡泡左邊）：只看收尾列裡的。
+        final footer = find.byType(TrailingWrap);
+        final finished = find.descendant(of: footer, matching: find.text('09:41'));
+        expect(finished, findsOneWidget);
+        // 步驟那一行也寫整輪的用時，這裡同樣只看收尾列裡的。
+        final spent = find.descendant(of: footer, matching: find.text('12s'));
+        expect(spent, findsOneWidget);
         expect(find.text(r'$0.08'), findsOneWidget);
         // 輸出速度留給點開後的統計小框，不直接出現在手機收尾列。
         expect(find.textContaining('tok/s'), findsNothing);
 
         final changesBtn = find.bySemanticsLabel('这一轮新增 18 行、删除 5 行，查看改动');
         expect(changesBtn, findsOneWidget);
-        final addedFinder = find.descendant(of: changesBtn, matching: find.text('+18'));
-        final removedFinder = find.descendant(of: changesBtn, matching: find.text('−5'));
-        expect(addedFinder, findsOneWidget);
-        expect(removedFinder, findsOneWidget);
+        final files = find.descendant(of: footer, matching: find.text('+18 −5', findRichText: true));
+        expect(files, findsOneWidget);
 
-        // 確認順序：完成時刻 -> 用時 -> 花費
-        final timeLeft = tester.getRect(find.text('09:41')).left;
-        final msLeft = tester.getRect(find.text('12s')).left;
+        // 確認順序：花費 -> 用時 -> 完成時刻
+        final timeLeft = tester.getRect(finished).left;
+        final msLeft = tester.getRect(spent).left;
         final costLeft = tester.getRect(find.text(r'$0.08')).left;
-        expect(timeLeft, lessThan(msLeft));
-        expect(msLeft, lessThan(costLeft));
+        expect(costLeft, lessThan(msLeft));
+        expect(msLeft, lessThan(timeLeft));
 
         // 確認改動行數配色（新增成功綠、刪除危險紅）與無障礙點擊
-        final c = TapTheme.colorsOf(tester.element(addedFinder));
-        expect(tester.widget<Text>(addedFinder).style?.color, c.success);
-        expect(tester.widget<Text>(removedFinder).style?.color, c.destructive);
+        final c = TapTheme.colorsOf(tester.element(files));
+        final colors = <String, Color?>{};
+        tester.widget<RichText>(files).text.visitChildren((span) {
+          if (span is TextSpan && span.text != null) colors[span.text!] = span.style?.color;
+          return true;
+        });
+        expect((colors['+18'], colors['−5']), (c.success, c.destructive));
 
-        expect(tester.getRect(changesBtn).height, greaterThanOrEqualTo(40));
+        expect(tester.getRect(changesBtn).height, greaterThanOrEqualTo(42));
         await tester.tap(changesBtn);
         await tester.pumpAndSettle();
         expect(openedChangesPrompt, 'u-u1');
@@ -391,7 +399,7 @@ void main() {
         // 點開統計小框仍可見輸出速度（tok/s）
         final statsBtn = find.bySemanticsLabel(RegExp(r'^这一轮的用量：用时 12s，花费 \$0\.08'));
         expect(statsBtn, findsOneWidget);
-        expect(tester.getRect(statsBtn).height, greaterThanOrEqualTo(40));
+        expect(tester.getRect(statsBtn).height, greaterThanOrEqualTo(42));
         await tester.tap(statsBtn);
         await tester.pumpAndSettle();
         expect(find.textContaining('tok/s'), findsOneWidget);
@@ -399,7 +407,7 @@ void main() {
       });
     });
 
-    testWidgets('320 極窄螢幕與放大字級下自動換行，無溢位且按鈕保持 40px 觸控高度', (tester) async {
+    testWidgets('320 極窄螢幕與放大字級下自動換行，無溢位且按鈕保持 42px 觸控高度', (tester) async {
       tester.view.physicalSize = const Size(320, 640);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
@@ -434,11 +442,15 @@ void main() {
         final statsRect = tester.getRect(find.bySemanticsLabel(RegExp(r'^这一轮的用量：')));
         final changesRect = tester.getRect(find.bySemanticsLabel('这一轮新增 18 行、删除 5 行，查看改动'));
 
-        // 換行後統計／改動區位於操作按鈕下方並貼齊正文左緣，且高度維持 >= 40
-        expect(statsRect.top, greaterThanOrEqualTo(copyRect.bottom - 1));
-        expect(statsRect.left, closeTo(replyLeft, 2.0));
-        expect(statsRect.height, greaterThanOrEqualTo(40));
-        expect(changesRect.height, greaterThanOrEqualTo(40));
+        final filesRect = tester.getRect(find.text('+18 −5', findRichText: true));
+
+        // 折行後每一行都從正文的左緣開始，操作按鈕在最後一行、靠右；每一段都有 42 高可以點。
+        expect(filesRect.left, closeTo(replyLeft, 2.0));
+        expect(copyRect.top, greaterThanOrEqualTo(statsRect.bottom - 1));
+        expect(copyRect.top, greaterThanOrEqualTo(changesRect.bottom - 1));
+        for (final rect in [statsRect, changesRect, copyRect]) {
+          expect(rect.height, greaterThanOrEqualTo(42));
+        }
         expect(changesRect.right, lessThanOrEqualTo(320));
       });
     });

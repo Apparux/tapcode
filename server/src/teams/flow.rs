@@ -171,6 +171,7 @@ pub(super) struct FlowMember {
     /// 對外的角色（當值統筹是 leader）。
     pub role: String,
     pub agent: String,
+    pub color_index: Option<u8>,
     /// 團隊摘要與面板共用的即時狀態（`member_live_state`）。
     pub live_state: String,
     pub cli: FlowCli,
@@ -406,6 +407,7 @@ pub(super) struct FlowMemberView {
     pub name: String,
     pub agent: String,
     pub role: String,
+    pub color_index: Option<u8>,
     pub state: String,
     pub live_state: String,
     pub cli: FlowCli,
@@ -2790,6 +2792,7 @@ pub(super) fn project(input: &FlowInput, now_ms: u64) -> FlowSnapshot {
             name: member.name.clone(),
             agent: member.agent.clone(),
             role: member.role.clone(),
+            color_index: member.color_index,
             state,
             live_state: member.live_state.clone(),
             cli: member.cli,
@@ -3641,6 +3644,7 @@ fn flow_members(state: &AppState, team: &TeamRecord) -> Result<Vec<FlowMember>> 
             name: member.display_name,
             role: member.role,
             agent: member.agent,
+            color_index: member.color_index,
             live_state: member.state.live_state,
             turn_task_id: member.turn_task_id,
         })

@@ -13,7 +13,7 @@ import '../../state/workspace.dart' show ServerSpace;
 import '../../theme/color_mix.dart' show MixSpace;
 import '../../theme/theme.dart';
 import '../../ui/controls.dart';
-import '../../ui/form.dart' show Disclosure, RadioDot, cssPx;
+import '../../ui/form.dart' show Disclosure, RadioDot, SegmentItem, Segmented, cssPx;
 import '../../ui/icon.dart';
 import '../../ui/key_focus.dart';
 import '../../ui/metric_cards.dart' show MetricPill, MetricTone;
@@ -21,6 +21,7 @@ import '../../ui/sheet.dart' show showSheet;
 import '../../ui/ui_scale.dart';
 import '../directory_picker.dart';
 import 'parts.dart';
+import 'pool_diff.dart';
 import 'pool_invite.dart';
 import 'pool_parts.dart';
 import 'settings.dart';
@@ -33,6 +34,7 @@ class PoolShareDetailPage extends StatefulWidget {
     this.initialShare,
     this.initialPeers = const [],
     this.initialBanner,
+    this.takeConflict,
     this.onChanged,
   });
 
@@ -40,6 +42,10 @@ class PoolShareDetailPage extends StatefulWidget {
   final PoolShare? initialShare;
   final List<PoolPeer> initialPeers;
   final String? initialBanner;
+
+  /// 點停止寫回的通知進來：第一次讀到共享時問一次，回 true 而且有待處理的寫回衝突就接著打開處理頁。「問過了」由推入這一頁
+  /// 的地方記著：電腦上從處理頁返回時，這一頁會重新建立。
+  final bool Function()? takeConflict;
   final VoidCallback? onChanged;
 
   @override
@@ -162,6 +168,10 @@ class _PoolShareDetailPageState extends State<PoolShareDetailPage> {
         _loading = false;
         _error = null;
       });
+      final share = detail.share;
+      if ((widget.takeConflict?.call() ?? false) && share.isBlocked && share.blockedTx != null) {
+        _openConflict(context, share, share.blockedTx!);
+      }
     } catch (error) {
       if (!mounted) return;
       if (!silent) {
@@ -913,7 +923,7 @@ class _PoolShareDetailPageState extends State<PoolShareDetailPage> {
                 ),
               Padding(
                 padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 10 * k),
-                child: _PoolFold(
+                child: PoolFold(
                   title: '技术信息',
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1899,7 +1909,9 @@ class _PoolConflictPageState extends State<PoolConflictPage> {
   var _loading = true;
   String? _error;
 
-  String? _selectedAction; // retry | apply_b | keep_a | restore
+  String? _selectedAction; // retry | apply_b | keep_a | restore | each（逐個檔案選擇）
+  /// 逐檔選擇：路徑 → 採用對方的版本（false 是保留本機）。
+  final _picks = <String, bool>{};
   var _confirming = false;
   var _confirmingAbandon = false;
   var _submitting = false;
@@ -1912,10 +1924,32 @@ class _PoolConflictPageState extends State<PoolConflictPage> {
   var _confirmClear = false;
   var _copiedIncoming = false;
   Timer? _copyTimer;
+  final _confirmKey = GlobalKey();
 
   ServerSpace? _boundSpace;
   SettingsController? _controller;
   Api? _boundApi;
+
+  /// 打開確認框並捲進畫面：框比按鈕高，手機上「確認」常在畫面外。
+  void _askConfirm() {
+    setState(() {
+      _confirming = true;
+      _confirmingAbandon = false;
+      _submitError = null;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final box = _confirmKey.currentContext;
+      if (!mounted || box == null) return;
+      unawaited(
+        Scrollable.ensureVisible(
+          box,
+          duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : TapMotion.normal,
+          curve: TapMotion.ease,
+          alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+        ),
+      );
+    });
+  }
 
   void _onPoolMessage(Map<String, dynamic> message) {
     final event = PoolEvent.fromMessage(message);
@@ -1962,6 +1996,18 @@ class _PoolConflictPageState extends State<PoolConflictPage> {
       final tx = await _poolApi.getTransaction(widget.shareId, widget.txId);
       if (!mounted) return;
       setState(() {
+        // 看過之後又變了的檔要重新選擇。
+        final before = {for (final item in _tx?.conflictItems ?? const <PoolTxItem>[]) item.path: item};
+        final same = {
+          for (final item in tx.conflictItems)
+            if (item.selectable == true &&
+                before[item.path]?.currentBytes == item.currentBytes &&
+                before[item.path]?.currentModifiedAt == item.currentModifiedAt)
+              item.path,
+        };
+        final picked = _picks.length;
+        _picks.removeWhere((path, _) => !same.contains(path));
+        if (_picks.length != picked) _confirming = false;
         _tx = tx;
         _loading = false;
         _error = null;
@@ -2125,8 +2171,20 @@ class _PoolConflictPageState extends State<PoolConflictPage> {
       _submitError = null;
       _notice = null;
     });
+    final theirs = [
+      if (action == 'each')
+        for (final item in tx.conflictItems)
+          if (_picks[item.path] == true) item.path,
+    ];
     try {
-      final result = await _poolApi.resolveTransaction(widget.shareId, widget.txId, action: action, seen: seen);
+      final result = await _poolApi.resolveTransaction(
+        widget.shareId,
+        widget.txId,
+        // 全部採用對方時就是「采用对方的版本」，不必多一個提交。
+        action: action != 'each' ? action : (theirs.length == tx.conflictItems.length ? 'apply_b' : 'keep_a'),
+        seen: seen,
+        theirs: theirs.length == tx.conflictItems.length ? const [] : theirs,
+      );
       final refreshed = await _poolApi.getTransaction(widget.shareId, widget.txId).catchError((_) => tx);
       if (!mounted) return;
       final banner = action == 'restore' && result.skipped.isNotEmpty
@@ -2363,6 +2421,7 @@ class _PoolConflictPageState extends State<PoolConflictPage> {
     // 已處理完成或已在其他設備處理完
     if (!tx.isRecoveryRequired || _resolved != null) {
       final skipped = _resolved?.skipped ?? tx.skipped;
+      final theirs = _resolved?.theirs ?? tx.theirs;
       final resolution = _resolved?.resolution ?? tx.resolution;
       return wrap(
         SettingsSections(
@@ -2372,11 +2431,22 @@ class _PoolConflictPageState extends State<PoolConflictPage> {
               icon: TapIcon.check,
               title: '该目录的写回冲突已处理完成，同步已恢复',
               body: resolution != null
-                  ? '已采用处理方式：${poolResolutionLabel(resolution, peerName: peerName)}。'
+                  ? '已采用处理方式：${theirs.isNotEmpty ? '逐个文件选择' : poolResolutionLabel(resolution, peerName: peerName)}。'
                   : '共享文件夹已解除封锁。',
             ),
             if (_notice != null) PoolNoticeBanner(tone: _noticeTone, icon: TapIcon.info, body: _notice!),
             if (_submitError != null) FormError(_submitError!),
+            if (theirs.isNotEmpty)
+              SettingsSection(
+                title: '采用「$peerName」版本的文件（${theirs.length} 项）',
+                children: [
+                  for (final path in theirs)
+                    Padding(
+                      padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 8 * k),
+                      child: Text(path, style: TapText.mono(12.0, height: 18.0, color: c.fg)),
+                    ),
+                ],
+              ),
             if (skipped.isNotEmpty)
               SettingsSection(
                 title: '未覆盖的本机文件（${skipped.length} 项）',
@@ -2461,6 +2531,13 @@ class _PoolConflictPageState extends State<PoolConflictPage> {
         mode == PoolRecoveryViewMode.normalConflict ||
         mode == PoolRecoveryViewMode.conflictOrAbandon ||
         (mode == PoolRecoveryViewMode.canContinue && !hasUnfinished && tx.seen != null && tx.seen!.isNotEmpty);
+    // 只有一個衝突時，下面的處理方式就是那一個檔的選擇。
+    final perFile =
+        showFourOptions && _writable && conflicts.length > 1 && conflicts.any((item) => item.selectable == true);
+    final unpicked = [
+      for (final item in conflicts)
+        if (item.selectable == true && !_picks.containsKey(item.path)) item,
+    ];
     final showConflictsSection = (tx.seen != null && tx.seen!.isNotEmpty) || conflicts.isNotEmpty;
     final progressNote = applied.isEmpty ? '整批核对时即已停止，本机目录尚未改动任何文件。' : '已写入前 ${applied.length} 项，随后停止；已写入文件均已保存独立备份。';
     final leftovers = tx.leftovers;
@@ -2492,6 +2569,39 @@ class _PoolConflictPageState extends State<PoolConflictPage> {
         '写回来自「$peerName」${commit.isNotEmpty ? '（提交 $commit）' : ''}的改动时检测到本机文件已被外部修改。'
             '为避免改动被覆盖，已暂停全部同步（包括拉取与推送），处理完成前对方无法连接此文件夹。\n$progressNote',
     };
+
+    // 主操作與確認框：逐個檔案選擇時緊接在檔案後面，選了整批的處理方式時接在那一段後面。
+    final confirmArea = _confirming && _selectedAction != null
+        ? _ResolveConfirmBox(
+            key: _confirmKey,
+            action: _selectedAction!,
+            peerName: peerName,
+            remainingCount: remainingCount,
+            conflictCount: conflicts.length,
+            theirsCount: conflicts.where((item) => _picks[item.path] == true).length,
+            pendingCount: pending.length,
+            appliedCount: applied.length,
+            submitting: _submitting,
+            onCancel: () => setState(() => _confirming = false),
+            onConfirm: _executeResolve,
+          )
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 6 * k,
+            children: [
+              TapButton(
+                label: _submitting ? '正在处理…' : '确认处理并恢复同步',
+                primary: true,
+                block: true,
+                onPressed: _selectedAction == null || _submitting || (_selectedAction == 'each' && unpicked.isNotEmpty)
+                    ? null
+                    : _askConfirm,
+              ),
+              if (_selectedAction == null) Text('请选择一种处理方式。', style: settingsNoteStyle(c)),
+              if (_selectedAction == 'each' && unpicked.isNotEmpty)
+                Text('还有 ${unpicked.length} 个冲突文件未选择版本。', style: settingsNoteStyle(c)),
+            ],
+          );
 
     return wrap(
       SettingsSections(
@@ -2585,75 +2695,47 @@ class _PoolConflictPageState extends State<PoolConflictPage> {
                 if (conflicts.isEmpty)
                   const SettingsEmptyState('未检测到冲突文件', hint: '可尝试重试写回。', icon: TapIcon.circleCheck)
                 else
-                  for (final item in conflicts) _ConflictItemRow(item: item),
-              ],
-            ),
-
-          // 留在共享資料夾裡的暫存檔（leftovers == null 表示讀不到資料夾，絕不寫成「没有」）
-          if (leftovers != null && leftovers.isNotEmpty)
-            SettingsSection(
-              title: '留在文件夹中的暂存文件（${leftovers.length} 项）',
-              children: [
-                for (final item in leftovers)
-                  Padding(
-                    padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 8 * k),
-                    child: Text(item.describe(), style: TapText.sans(12.0714, height: 18.0, color: c.fg)),
-                  ),
-              ],
-            ),
-
-          // 分區 2：本次已寫入的文件（僅 M > 0 時顯示，預設折疊）
-          if (applied.isNotEmpty)
-            SettingsSection(
-              children: [
-                Padding(
-                  padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 10 * k),
-                  child: _PoolFold(
-                    title: '本次已写入的文件（${applied.length} 项 · 已保存独立备份）',
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      spacing: 6 * k,
-                      children: [for (final item in applied) _CompactItemRow(item: item)],
+                  for (final item in conflicts)
+                    _ConflictItemRow(
+                      key: ValueKey('${item.path}@${tx.seen}'),
+                      item: item,
+                      peerName: peerName,
+                      load: _writable && item.selectable != null
+                          ? () => _poolApi.conflictDiff(widget.shareId, widget.txId, item.path)
+                          : null,
+                      theirs: _picks[item.path],
+                      onPick: !perFile
+                          ? null
+                          : (theirs) {
+                              if (_submitting) return;
+                              setState(() {
+                                _picks[item.path] = theirs;
+                                _selectedAction = 'each';
+                                _confirming = false;
+                              });
+                            },
                     ),
-                  ),
-                ),
               ],
             ),
 
-          // 分區 3：尚未寫入的其餘改動（預設折疊）
-          if (pending.isNotEmpty)
-            SettingsSection(
-              children: [
-                Padding(
-                  padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 10 * k),
-                  child: _PoolFold(
-                    title: '尚未写入的其余改动（${pending.length} 项）',
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      spacing: 6 * k,
-                      children: [for (final item in pending) _CompactItemRow(item: item)],
-                    ),
-                  ),
-                ),
-              ],
-            ),
+          if (perFile && _selectedAction == 'each') confirmArea,
 
-          if (tx.artifactsPath != null && tx.artifactsPath!.trim().isNotEmpty)
-            SettingsSection(
-              title: '备份位置',
-              children: [
-                Padding(
-                  padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 10 * k),
-                  child: Text(tx.artifactsPath!.trim(), style: TapText.mono(11.6071, height: 17.5, color: c.fg2)),
-                ),
-              ],
-            ),
-
-          // 分區 4：處理方式（整批四選一；有 unfinished 或等待切換／找不到資料夾／原因阻擋時不顯示）
+          // 分區 2：處理方式（整批四選一；有 unfinished 或等待切換／找不到資料夾／原因阻擋時不顯示）
           if (showFourOptions) ...[
             SettingsSection(
-              title: '处理方式（四选一，套用到剩余全部项目）',
+              title: perFile ? '处理方式（逐个选择，或整批处理）' : '处理方式（四选一，套用到剩余全部项目）',
               children: [
+                if (perFile)
+                  _ResolveOptionCard(
+                    title: '逐个文件选择',
+                    note: '按上方每个冲突文件的选择处理，其余无冲突的改动照常写回，随后生成快照。本机被取代的内容先移到恢复目录，保留 30 天。',
+                    selected: _selectedAction == 'each',
+                    enabled: !_submitting,
+                    onSelect: () => setState(() {
+                      _selectedAction = 'each';
+                      _confirming = false;
+                    }),
+                  ),
                 _ResolveOptionCard(
                   title: '重试写回',
                   note: '已在本机把冲突文件改回原样，或已关闭占用文件的程序时使用。重新核对剩余的全部项目，一致才写回。',
@@ -2685,7 +2767,7 @@ class _PoolConflictPageState extends State<PoolConflictPage> {
                   }),
                   extra: Padding(
                     padding: EdgeInsets.only(top: 6 * k),
-                    child: _PoolFold(
+                    child: PoolFold(
                       title: '要先手动合并？',
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2729,40 +2811,68 @@ class _PoolConflictPageState extends State<PoolConflictPage> {
               ],
             ),
 
-            // 底部主操作與確認框
-            if (_writable)
-              _confirming && _selectedAction != null
-                  ? _ResolveConfirmBox(
-                      action: _selectedAction!,
-                      peerName: peerName,
-                      remainingCount: remainingCount,
-                      conflictCount: conflicts.length,
-                      pendingCount: pending.length,
-                      appliedCount: applied.length,
-                      submitting: _submitting,
-                      onCancel: () => setState(() => _confirming = false),
-                      onConfirm: _executeResolve,
-                    )
-                  : Column(
+            if (_writable && !(perFile && _selectedAction == 'each')) confirmArea,
+          ],
+
+          // 留在共享資料夾裡的暫存檔（leftovers == null 表示讀不到資料夾，絕不寫成「没有」）
+          if (leftovers != null && leftovers.isNotEmpty)
+            SettingsSection(
+              title: '留在文件夹中的暂存文件（${leftovers.length} 项）',
+              children: [
+                for (final item in leftovers)
+                  Padding(
+                    padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 8 * k),
+                    child: Text(item.describe(), style: TapText.sans(12.0714, height: 18.0, color: c.fg)),
+                  ),
+              ],
+            ),
+
+          // 分區 3：本次已寫入的文件（僅 M > 0 時顯示，預設折疊）
+          if (applied.isNotEmpty)
+            SettingsSection(
+              children: [
+                Padding(
+                  padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 10 * k),
+                  child: PoolFold(
+                    title: '本次已写入的文件（${applied.length} 项 · 已保存独立备份）',
+                    child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       spacing: 6 * k,
-                      children: [
-                        TapButton(
-                          label: _submitting ? '正在处理…' : '确认处理并恢复同步',
-                          primary: true,
-                          block: true,
-                          onPressed: _selectedAction == null || _submitting
-                              ? null
-                              : () => setState(() {
-                                  _confirming = true;
-                                  _confirmingAbandon = false;
-                                  _submitError = null;
-                                }),
-                        ),
-                        if (_selectedAction == null) Text('请选择一种处理方式。', style: settingsNoteStyle(c)),
-                      ],
+                      children: [for (final item in applied) _CompactItemRow(item: item)],
                     ),
-          ],
+                  ),
+                ),
+              ],
+            ),
+
+          // 分區 4：尚未寫入的其餘改動（預設折疊）
+          if (pending.isNotEmpty)
+            SettingsSection(
+              children: [
+                Padding(
+                  padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 10 * k),
+                  child: PoolFold(
+                    title: '尚未写入的其余改动（${pending.length} 项）',
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      spacing: 6 * k,
+                      children: [for (final item in pending) _CompactItemRow(item: item)],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+
+          if (tx.artifactsPath != null && tx.artifactsPath!.trim().isNotEmpty)
+            SettingsSection(
+              title: '备份位置',
+              children: [
+                Padding(
+                  padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 10 * k),
+                  child: Text(tx.artifactsPath!.trim(), style: TapText.mono(11.6071, height: 17.5, color: c.fg2)),
+                ),
+              ],
+            ),
         ],
       ),
     );
@@ -2825,13 +2935,36 @@ class _AbandonConfirmBox extends StatelessWidget {
   }
 }
 
-class _ConflictItemRow extends StatelessWidget {
-  const _ConflictItemRow({required this.item});
+class _ConflictItemRow extends StatefulWidget {
+  const _ConflictItemRow({super.key, required this.item, required this.peerName, this.load, this.theirs, this.onPick});
 
   final PoolTxItem item;
+  final String peerName;
+
+  /// 讀取內容對照；null 時（唯讀、舊版執行內核）不提供。
+  final Future<PoolFileDiff> Function()? load;
+
+  /// 這個檔的選擇：true 採用對方、false 保留本機、null 尚未選擇。
+  final bool? theirs;
+  final ValueChanged<bool>? onPick;
+
+  @override
+  State<_ConflictItemRow> createState() => _ConflictItemRowState();
+}
+
+class _ConflictItemRowState extends State<_ConflictItemRow> {
+  var _open = false;
+  late final _diff = PoolDiffLoader(() => widget.load!());
+
+  @override
+  void dispose() {
+    _diff.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
+    final item = widget.item;
     final c = TapTheme.colorsOf(context);
     final k = cssPx(context);
     final details = <String>[
@@ -2863,6 +2996,35 @@ class _ConflictItemRow extends StatelessWidget {
           ),
           if (details.isNotEmpty)
             Text(details.join(' · '), style: TapText.sans(11.1429, height: 16.5, color: c.mutedFg)),
+          if (widget.load != null)
+            Disclosure(
+              summary: '查看差异',
+              open: _open,
+              onToggle: () {
+                setState(() => _open = !_open);
+                if (_open) unawaited(_diff.load());
+              },
+              child: PoolDiffBody(
+                loader: _diff,
+                legend: '− 本机当前内容，＋ 「${widget.peerName}」推送的内容',
+                same: '两边内容相同，仅权限不同或已手动改为一致。',
+              ),
+            ),
+          if (widget.onPick case final onPick?)
+            item.selectable == true
+                ? Padding(
+                    padding: EdgeInsets.only(top: 6 * k),
+                    child: Segmented<bool>(
+                      label: '${item.path} 采用哪一方的版本',
+                      items: const [
+                        SegmentItem(value: false, title: '保留本机'),
+                        SegmentItem(value: true, title: '采用对方'),
+                      ],
+                      value: widget.theirs,
+                      onSelect: onPick,
+                    ),
+                  )
+                : Text('此文件无法单独选择，逐个文件选择时保留本机内容。', style: settingsNoteStyle(c)),
         ],
       ),
     );
@@ -2974,10 +3136,12 @@ class _ResolveOptionCard extends StatelessWidget {
 
 class _ResolveConfirmBox extends StatelessWidget {
   const _ResolveConfirmBox({
+    super.key,
     required this.action,
     required this.peerName,
     required this.remainingCount,
     required this.conflictCount,
+    this.theirsCount = 0,
     required this.pendingCount,
     required this.appliedCount,
     required this.submitting,
@@ -2989,6 +3153,9 @@ class _ResolveConfirmBox extends StatelessWidget {
   final String peerName;
   final int remainingCount;
   final int conflictCount;
+
+  /// 逐檔選擇時採用對方版本的檔數。
+  final int theirsCount;
   final int pendingCount;
   final int appliedCount;
   final bool submitting;
@@ -2999,11 +3166,19 @@ class _ResolveConfirmBox extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = TapTheme.colorsOf(context);
     final k = cssPx(context);
-    final dangerous = action == 'apply_b' || action == 'restore';
+    final dangerous = action == 'apply_b' || action == 'restore' || (action == 'each' && theirsCount > 0);
+    final confirm = '确认${action == 'each' ? '按选择处理' : poolResolutionLabel(action, peerName: peerName)}';
     final summary = switch (action) {
       'retry' => '将重新核对剩余的 $remainingCount 项改动，一致时写回本机目录并解除封锁。',
       'apply_b' => '将用「$peerName」推送的内容覆盖本机的 $remainingCount 个文件；被覆盖的本机内容保留在恢复目录 30 天。',
       'keep_a' => '冲突的 $conflictCount 个文件保留本机内容，其余 $pendingCount 项改动写回本机目录，随后生成快照并解除封锁。',
+      'each' => [
+        '冲突的 $conflictCount 个文件中',
+        if (theirsCount > 0) '，$theirsCount 个采用「$peerName」的版本',
+        if (theirsCount < conflictCount) '，${conflictCount - theirsCount} 个保留本机内容',
+        if (pendingCount > 0) '；其余 $pendingCount 项改动写回本机目录',
+        theirsCount > 0 ? '。被取代的本机内容保留在恢复目录 30 天。' : '。',
+      ].join(),
       'restore' => '将从独立备份还原本次已写入的 $appliedCount 个文件，随后生成快照并解除封锁。',
       _ => '',
     };
@@ -3029,13 +3204,10 @@ class _ResolveConfirmBox extends StatelessWidget {
             children: [
               TapButton(label: '取消', onPressed: submitting ? null : onCancel),
               if (dangerous)
-                ArmedDangerButton(
-                  label: submitting ? '正在处理…' : '确认${poolResolutionLabel(action, peerName: peerName)}',
-                  onPressed: submitting ? null : onConfirm,
-                )
+                ArmedDangerButton(label: submitting ? '正在处理…' : confirm, onPressed: submitting ? null : onConfirm)
               else
                 TapButton(
-                  label: submitting ? '正在处理…' : '确认${poolResolutionLabel(action, peerName: peerName)}',
+                  label: submitting ? '正在处理…' : confirm,
                   primary: true,
                   onPressed: submitting ? null : onConfirm,
                 ),
@@ -3045,26 +3217,4 @@ class _ResolveConfirmBox extends StatelessWidget {
       ),
     );
   }
-}
-
-class _PoolFold extends StatefulWidget {
-  const _PoolFold({required this.title, required this.child});
-
-  final String title;
-  final Widget child;
-
-  @override
-  State<_PoolFold> createState() => _PoolFoldState();
-}
-
-class _PoolFoldState extends State<_PoolFold> {
-  var _open = false;
-
-  @override
-  Widget build(BuildContext context) => Disclosure(
-    summary: widget.title,
-    open: _open,
-    onToggle: () => setState(() => _open = !_open),
-    child: widget.child,
-  );
 }

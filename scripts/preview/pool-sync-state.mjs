@@ -23,7 +23,8 @@ import {
 const A_NAME = 'dev-linux';
 const B_NAME = '笔记本';
 const INTERVAL = 4;
-const GRANT = `授权 ${A_NAME} 远程执行此项目`;
+/// 從新會話選了未授權的遠端：面板底部的主按鈕，停用時左邊寫明原因。
+const GRANT = '授权并继续';
 const ACK = '已确认上述疑似敏感文件可纳入远程同步';
 const STALE = '排除规则已更改，上方的文件数与安全检查结果已失效。重新扫描后才能授权。';
 const chip = (status) => `共享同步状态：${status}，点击查看详情`;
@@ -34,12 +35,12 @@ const has = (page, target, match = {}) =>
     () => false,
   );
 
-/// 電腦版授權對話框自己捲動、下緣有「完成」那一列：把節點捲到那一列上方（kit 的 reveal 只看視窗，會點到被裁切的位置）。
+/// 電腦版授權對話框自己捲動、下緣有「授权并继续」那一列：把節點捲到那一列上方（kit 的 reveal 只看視窗，會點到被裁切的位置）。
 async function inSheet(page, view, target, match = {}) {
   if (view.mobile) return reveal(page, view, target, match);
   for (let i = 0; i < 16; i++) {
     const node = await find(page, target, match);
-    const footer = await find(page, '完成', { role: 'button', exact: true });
+    const footer = await find(page, GRANT, { role: 'button', exact: true });
     if (node.bottom <= footer.top - 16 && node.top >= 200) return node;
     await page.mouse.move(view.width / 2, view.height / 2);
     await page.mouse.wheel(0, node.bottom > footer.top - 16 ? 200 : -200);
@@ -139,6 +140,7 @@ await run(
             '有疑似敏感文件、未確認時授權停用',
             (await find(page, GRANT, { role: 'button' })).disabled === true,
           );
+          check('按鈕旁寫明要先確認敏感文件', await has(page, '请先确认疑似敏感文件。', { exact: true }));
           await click(page, view, ACK);
           check('確認後可以授權', (await find(page, GRANT, { role: 'button' })).disabled !== true);
           await shoot('01-sensitive-confirmed');
@@ -161,6 +163,7 @@ await run(
             '改了規則後授權停用',
             (await find(page, GRANT, { role: 'button' })).disabled === true,
           );
+          check('按鈕旁寫明要重新掃描', await has(page, '排除规则已更改，请重新扫描。', { exact: true }));
           await inSheet(page, view, STALE);
           await shoot('02-rules-changed');
 

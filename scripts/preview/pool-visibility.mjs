@@ -7,7 +7,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { find, nodes, openApp, openSettings, run, startBackend, until, waitText } from './kit.mjs';
+import { click, enableSemantics, fill, find, nodes, openApp, openSettings, replicaRow, run, startBackend, until, waitText } from './kit.mjs';
 
 const A_NAME = 'dev-linux';
 const B_NAME = '笔记本';
@@ -414,6 +414,27 @@ await run(
           report.shots.push(file);
         };
 
+        /// 送一句話給 B 上的會話。上一種畫面打開過會話之後，輸入權保留給那一頁，介面送字會被拒：改由 B 的頁面切換過來再送。
+        const sendOnB = async (view, id, text) => {
+          if (view === wantedViews[0]) {
+            await b.api('POST', `/sessions/${id}/queue`, { text });
+            return;
+          }
+          const page = await openApp(browser, b, view, { hash: `#/s/${id}` });
+          try {
+            // 按「切换到这台」之後輸入框會自動取得焦點；讀屏模式下這時打的字只進瀏覽器的欄位、App 收不到，重新整理一次再填。
+            await page.reload();
+            await page.waitForSelector('flutter-view', { timeout: 30000 });
+            await page.waitForTimeout(1200);
+            await enableSemantics(page);
+            await fill(page, view, view.mobile ? '下一步要做什么' : '会话输入', text);
+            await click(page, view, '发送', { role: 'button', exact: true });
+            await page.waitForTimeout(1500);
+          } finally {
+            await page.close();
+          }
+        };
+
         // 每個視圖開始前清空前一次測試改動檔，確保開頁時是乾淨狀態，再由假 CLI 做完一輪觸發自動更新。
         fs.rmSync(path.join(bRepA.path, 'b-change.txt'), { force: true });
         fs.rmSync(path.join(repBCloned.path, 'b-local-edit.txt'), { force: true });
@@ -434,7 +455,7 @@ await run(
           }
 
           // 由假 Claude 做完一輪改檔（busy -> idle），側欄不靠 /fetch 自動查 GET /pool/replicas?id=… 更新為「未写回」。
-          await b.api('POST', `/sessions/${remoteSessId}/queue`, { text: 'FAKE_WRITE_FILE:b-change.txt' });
+          await sendOnB(view, remoteSessId, 'FAKE_WRITE_FILE:b-change.txt');
           await waitText(pageA, '改动尚未写回本机', { timeout: 25000 });
           check(
             'A 側欄遠端會話完成一輪後自動顯示「未写回」（未呼叫 /fetch）',
@@ -478,7 +499,7 @@ await run(
             await snap(pageB, '05-b-sidebar-normal');
           }
 
-          await b.api('POST', `/sessions/${bSess1.id}/queue`, { text: 'FAKE_WRITE_FILE:b-local-edit.txt' });
+          await sendOnB(view, bSess1.id, 'FAKE_WRITE_FILE:b-local-edit.txt');
           await waitText(pageB, 'vis-b，来自「dev-linux」的共享文件夹 · 分支 main · 改动尚未推送', { timeout: 25000 });
           check(
             'B 側欄副本會話完成一輪後自動顯示「未推送」（未呼叫 /fetch）',
@@ -489,9 +510,9 @@ await run(
           if (!unpushedOnly) {
             await openSettings(pageB, view);
             await tap(pageB, view, '共享文件夹', { role: 'button', timeout: 20000 });
-            await waitText(pageB, '查看 vis-b 的同步状态', { timeout: 15000 });
+            await find(pageB, replicaRow('vis-b'), { timeout: 15000 });
             await snap(pageB, '06a-b1-overview');
-            await tap(pageB, view, '查看 vis-b 的同步状态', { role: 'button' });
+            await tap(pageB, view, replicaRow('vis-b'));
             await waitText(pageB, '关联会话（2）', { timeout: 15000 });
             check(
               'B2 詳情顯示「关联会话（2）」與會話項目',

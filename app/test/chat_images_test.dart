@@ -14,6 +14,7 @@ import 'package:tap_code/logic/chat_images.dart';
 import 'package:tap_code/logic/subagents.dart';
 import 'package:tap_code/logic/transcript.dart';
 import 'package:tap_code/pages/session/conversation.dart';
+import 'package:tap_code/pages/session/turn_trace.dart' show TraceHead;
 import 'package:tap_code/platform/photo_album.dart' show debugSaveImageOverride;
 import 'package:tap_code/state/transcript_feed.dart';
 import 'package:tap_code/theme/theme.dart';
@@ -165,10 +166,19 @@ void main() {
     String size(Rect rect) => '${rect.width.toStringAsFixed(1)}×${rect.height.toStringAsFixed(1)}';
     // 你的訊息：一般、很長；步驟：一般、很扁（手機上第三張要往右滑才看得到，照樣在排裡）、很長。
     expect(thumbs.map(size), ['249.6×141.3', '58.0×141.3', '249.6×141.3', '315.6×80.4', '58.0×141.3']);
-    // 靠右：你的訊息那一排的最後一張貼著對話區右邊的留白（12）。
-    expect(thumbs[1].right, closeTo(402 - 12, 0.5));
-    // 步驟那一排從左邊的留白開始。
-    expect(thumbs[2].left, closeTo(12, 0.5));
+    // 靠右：你的訊息那一排的最後一張跟泡泡同一條右緣（對話區右邊的留白 22，泡泡往外多出 12）。
+    expect(thumbs[1].right, closeTo(402 - 22 + 12, 0.5));
+    // 附圖不受「最寬 84%」限制：兩張並排時都完整露出，右邊那一張不會被切掉。
+    final strips = [
+      for (final scroll in find.byType(SingleChildScrollView).evaluate()) tester.getRect(find.byWidget(scroll.widget)),
+    ];
+    expect(
+      strips.where((strip) => strip.left <= thumbs[0].left + 0.5 && strip.right >= thumbs[1].right - 0.5),
+      isNotEmpty,
+      reason: '縮圖 ${thumbs.take(2)}，各排 $strips',
+    );
+    // 步驟那一排從正文的左緣開始。
+    expect(thumbs[2].left, closeTo(22, 0.5));
   });
 
   testWidgets('讀不到的圖不顯示；點了打開看圖', (tester) async {
@@ -210,7 +220,7 @@ void main() {
     // 跟對話裡其他縮圖一樣大（網頁端量到 249.6×141.3、315.5×80.4）；同一段放不下兩張時換行，上下各有外距 4，
     // 第二張的上緣在第一張下面 141.3 + 8（measure.mjs 的 pictures 情境；Flutter 的行框量不到小數以下，差半像素以內）。
     expect([size(shot), size(banner)], ['249.6×141.3', '315.6×80.4']);
-    expect([shot.left, banner.left], [12, 12]);
+    expect([shot.left, banner.left], [22, 22]);
     expect(banner.top - shot.top, closeTo(149.3, 0.5));
     expect(find.text('流程图'), findsOneWidget);
     feed.asked.clear();
@@ -275,7 +285,8 @@ void main() {
     expect(chart.left, closeTo(photo.right + 6, 0.1));
     expect(find.bySemanticsLabel('查看图片：chart.svg'), findsOneWidget);
     feed.asked.clear();
-    await tester.tap(find.bySemanticsLabel('查看图片：chart.svg'));
+    // 右邊那一張超出畫面（橫向捲動）：點看得到的左邊。
+    await tester.tapAt(chart.centerLeft + const Offset(30, 0));
     await _settle(tester, images: 1);
     expect(
       find.byWidgetPredicate((widget) => widget is Semantics && widget.properties.label == 'chart.svg'),
@@ -283,12 +294,11 @@ void main() {
     );
   });
 
-  testWidgets('做完收起的過程：裡面工具讀到的圖照樣顯示在「工作了」那一列下面', (tester) async {
+  testWidgets('做完收起的過程：裡面工具讀到的圖照樣顯示在步驟那一行下面', (tester) async {
     await phone(tester);
     await tester.pumpWidget(wrap(_view(_Feed(_events(done: true)), []), Brightness.light));
     await _settle(tester);
-    expect(find.textContaining('工作了'), findsOneWidget);
-    expect(find.text('3 个步骤'), findsNothing);
+    expect(tester.widget<TraceHead>(find.byType(TraceHead)).open, isFalse);
     expect(_thumbs(tester).length, 5);
   });
 
@@ -307,14 +317,13 @@ void main() {
     expect((decoration.borderRadius! as BorderRadius).topLeft.x, closeTo(TapSizes.radiusMd * desktopPx, 0.001));
   });
 
-  // 核對縮圖列的縱向位置。網頁端量的（402×874，手機版清單的間距 10）：「工作了」那一列 214.8 起 20.4 高
-  // （上下外距 −5），縮圖列（`.chat-fold-images`，上下內距 2 4）240.2 起、縮圖 242.2；縮圖列下面隔 10 接回答。
-  testWidgets('做完收起的過程：「工作了」那一列下面隔 5 接縮圖列，縮圖列下面隔 10 接回答', (tester) async {
+  // 核對縮圖列的縱向位置：步驟那一行 28 高（上下外距 −5），縮圖列上下內距 2 4，下面隔 10 接回答。
+  testWidgets('做完收起的過程：步驟那一行下面隔 5 接縮圖列，縮圖列下面隔 10 接回答', (tester) async {
     await phone(tester);
     await tester.pumpWidget(wrap(_view(_Feed(_events(done: true)), []), Brightness.light));
     await _settle(tester);
-    final fold = tester.getRect(find.bySemanticsLabel(RegExp('工作了')));
-    expect(fold.height, closeTo(20.4, 0.05));
+    final fold = tester.getRect(find.bySemanticsLabel(RegExp('^步骤：')));
+    expect(fold.height, closeTo(28, 0.05));
     final strip = [
       for (final thumb in _thumbs(tester))
         if (thumb.top > fold.bottom) thumb,

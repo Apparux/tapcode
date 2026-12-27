@@ -438,6 +438,8 @@ pub enum Event {
     /// 額度用到 80%、95% 與重置（quota.rs）。
     Quota,
     MemoryGuard,
+    /// 共享資料夾的寫回停下、推送被拒絕，或排著的推送有了結果（pool/notices.rs）。
+    SharedFolder,
     /// 設定裡按的「发送测试通知」。
     Test,
 }
@@ -449,6 +451,7 @@ impl Event {
             Self::Finished => "finished",
             Self::Quota => "quota",
             Self::MemoryGuard => "memory_guard",
+            Self::SharedFolder => "shared_folder",
             Self::Test => "test",
         }
     }
@@ -459,6 +462,7 @@ impl Event {
             Self::Finished,
             Self::Quota,
             Self::MemoryGuard,
+            Self::SharedFolder,
             Self::Test,
         ]
         .into_iter()
@@ -469,7 +473,7 @@ impl Event {
     pub fn for_channels(self) -> bool {
         matches!(
             self,
-            Self::NeedsYou | Self::Finished | Self::Quota | Self::MemoryGuard
+            Self::NeedsYou | Self::Finished | Self::Quota | Self::MemoryGuard | Self::SharedFolder
         )
     }
 }
@@ -480,6 +484,52 @@ pub struct SessionRef {
     pub id: String,
     pub name: String,
     pub cli: String,
+}
+
+/// 通知說的共享資料夾：來源那台的共享，或取得它的那台的副本。點了直接打開它的詳情。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderRef {
+    /// 副本（`false` 是共享）。
+    pub replica: bool,
+    pub id: String,
+    /// 它所在的那台（backendId）。會話 ID 各台不會撞；共享要知道在哪一台才打得開，轉給其他伺服器時照原樣帶著。
+    pub backend: String,
+}
+
+impl FolderRef {
+    pub(crate) fn kind(&self) -> &'static str {
+        if self.replica {
+            "replica"
+        } else {
+            "share"
+        }
+    }
+
+    /// 頁面的網址（`/#/pool/<share|replica>/<ID>?server=<backendId>`，見 app/lib/logic/page_route.dart）。
+    fn url(&self) -> String {
+        format!(
+            "/#/pool/{}/{}?server={}",
+            self.kind(),
+            self.id,
+            self.backend
+        )
+    }
+
+    fn parse(url: &str) -> Option<Self> {
+        let (kind, rest) = url.strip_prefix("/#/pool/")?.split_once('/')?;
+        let (id, backend) = rest.split_once("?server=")?;
+        let valid = |text: &str| {
+            !text.is_empty()
+                && text
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        };
+        (matches!(kind, "share" | "replica") && valid(id) && valid(backend)).then(|| Self {
+            replica: kind == "replica",
+            id: id.into(),
+            backend: backend.into(),
+        })
+    }
 }
 
 /// 從連上的其他伺服器轉來的通知是哪一台的（見 servers.rs）：本機給它的 ID 與名稱，加上那台的 backendId（連上時問
@@ -507,6 +557,7 @@ pub struct Message {
     relayed: bool,
     pub(crate) event: Event,
     pub(crate) session: Option<SessionRef>,
+    pub(crate) folder: Option<FolderRef>,
     /// 轉來的通知是哪一台的；本機的是 None。
     pub(crate) server: Option<ServerRef>,
 }
@@ -559,6 +610,7 @@ impl Message {
                 name: short(&session.name, TITLE_CHARS),
                 ..session
             }),
+            folder: None,
             server: None,
         }
     }
@@ -611,6 +663,7 @@ impl Message {
             relayed: true,
             event,
             session,
+            folder: FolderRef::parse(text("url")),
             server: Some(server),
         }
     }
@@ -629,6 +682,7 @@ impl Message {
             relayed: false,
             event: Event::Quota,
             session: None,
+            folder: None,
             server: None,
         }
     }
@@ -656,6 +710,36 @@ impl Message {
             relayed: false,
             event: Event::MemoryGuard,
             session,
+            folder: None,
+            server: None,
+        }
+    }
+
+    /// 共享資料夾（見 pool/notices.rs）：同一個共享、同一個副本用同一個 tag，新的取代舊的。
+    pub(crate) fn folder(
+        folder: FolderRef,
+        title: &str,
+        body: &str,
+        urgent: bool,
+        at: u64,
+    ) -> Self {
+        Self {
+            title: short(title, TITLE_CHARS),
+            body: short(body, DETAIL_CHARS),
+            tag: format!("pool-{}-{}", folder.kind(), folder.id),
+            url: folder.url(),
+            badge: None,
+            at,
+            urgency: if urgent {
+                Urgency::High
+            } else {
+                Urgency::Normal
+            },
+            ttl: TTL,
+            relayed: false,
+            event: Event::SharedFolder,
+            session: None,
+            folder: Some(folder),
             server: None,
         }
     }
@@ -678,6 +762,7 @@ impl Message {
             relayed: false,
             event: Event::NeedsYou,
             session: None,
+            folder: None,
             server: None,
         }
     }
@@ -695,6 +780,7 @@ impl Message {
             relayed: false,
             event: Event::Test,
             session: None,
+            folder: None,
             server: None,
         }
     }
@@ -710,21 +796,26 @@ impl Message {
     /// 點通知要打開的 App 網址（Tap-Code 客户端登記的 `tapcode://`，見 app/lib/logic/app_link.dart）：
     /// `tapcode://session/<會話>?server=<backendId>`。`server` 是發出通知的這一台（`backend`，渠道設在這台）；從連上的
     /// 其他伺服器轉來的另帶 `origin`（會話所在那台的 backendId，記著的話），App 沒有記住這一台、直接連接了那台時照它
-    /// 打開。App 照網址找出記住的那台伺服器，必要時切換過去，再打開會話。沒有會話的（額度提醒、測試通知）沒有網址。
+    /// 打開。App 照網址找出記住的那台伺服器，必要時切換過去，再打開會話。共享資料夾的是
+    /// `tapcode://pool/<share|replica>/<ID>?…`，`origin` 照它自己記著的那台。兩者都沒有的（額度提醒、測試通知）沒有網址。
     pub fn app_link(&self, backend: &str) -> Option<String> {
-        let session = self.session.as_ref()?;
-        let mut url = reqwest::Url::parse("tapcode://session/").ok()?;
-        url.path_segments_mut()
-            .ok()?
-            .pop_if_empty()
-            .push(&session.id);
+        let (host, path) = match (&self.session, &self.folder) {
+            (Some(session), _) => ("session", vec![session.id.as_str()]),
+            (None, Some(folder)) => ("pool", vec![folder.kind(), folder.id.as_str()]),
+            (None, None) => return None,
+        };
+        let mut url = reqwest::Url::parse(&format!("tapcode://{host}/")).ok()?;
+        url.path_segments_mut().ok()?.pop_if_empty().extend(path);
         {
             let mut query = url.query_pairs_mut();
             query.append_pair("server", backend);
-            let origin = self
-                .server
-                .as_ref()
-                .and_then(|server| server.backend.as_deref());
+            let origin = match &self.folder {
+                Some(folder) => Some(folder.backend.as_str()),
+                None => self
+                    .server
+                    .as_ref()
+                    .and_then(|server| server.backend.as_deref()),
+            };
             if let Some(origin) = origin.filter(|origin| *origin != backend) {
                 query.append_pair("origin", origin);
             }
@@ -904,6 +995,11 @@ impl Push {
     /// 有沒有本機的 App 連著通知串流。
     pub fn listening(&self) -> bool {
         self.local.receiver_count() > 0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn subscribe(&self) -> broadcast::Receiver<Arc<str>> {
+        self.local.subscribe()
     }
 
     /// 交給連著通知串流的本機 App（沒有就不做）。
@@ -1872,6 +1968,49 @@ pub(crate) mod tests {
         assert_eq!(second["event"], "finished");
         drop(app);
         assert!(!push.listening());
+    }
+
+    #[test]
+    fn shared_folder_notices_open_the_folder_on_the_server_that_owns_it() {
+        let folder = FolderRef {
+            replica: false,
+            id: "f1".into(),
+            backend: "nas".into(),
+        };
+        let message = Message::folder(folder.clone(), "共享文件夹「web」已停止写回", "", true, 7);
+        assert!(message.event.for_channels());
+        assert_eq!(message.tag, "pool-share-f1");
+        assert_eq!(message.url, "/#/pool/share/f1?server=nas");
+        assert_eq!(
+            message.app_link("nas").as_deref(),
+            Some("tapcode://pool/share/f1?server=nas")
+        );
+        // 轉到另一台：網址照樣寫著共享所在的那台，本機沒有記下它的 backendId 也打得開。
+        let payload = serde_json::from_slice::<Value>(&message.payload()).unwrap();
+        let server = ServerRef {
+            id: "srv".into(),
+            name: "NAS".into(),
+            backend: None,
+        };
+        let relayed = Message::relayed(server.clone(), &payload, 0, 7);
+        assert_eq!(relayed.event, Event::SharedFolder);
+        assert_eq!(relayed.folder, Some(folder));
+        assert_eq!(relayed.url, message.url);
+        assert_eq!(
+            relayed.app_link("mac").as_deref(),
+            Some("tapcode://pool/share/f1?server=mac&origin=nas")
+        );
+        for url in [
+            "/",
+            "/#/s/s1",
+            "/#/pool/other/f1?server=nas",
+            "/#/pool/share/f1",
+            "/#/pool/share/?server=nas",
+            "/#/pool/share/f1?server=",
+            "/#/pool/replica/a/b?server=nas",
+        ] {
+            assert_eq!(FolderRef::parse(url), None, "{url}");
+        }
     }
 
     #[test]

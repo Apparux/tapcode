@@ -508,7 +508,7 @@ prepare_file() {
 # - 無法判斷（commits API 失敗、本機找不到提交、git 拒絕讀取、或兩分支分叉互不為祖先）：明確失敗標紅並提示恢復方法。
 check_source_ordering() {
   local remote_path=$1 prev_src=''
-  local hint='To recover without rebuilding or re-uploading release assets, run the release-public-sync workflow with allow_unordered=true (or rerun sync-install-script.sh with --allow-unordered) after verifying this ref is intentional.'
+  local hint='To recover without rebuilding or re-uploading release assets, rerun sync-install-script.sh with --allow-unordered after verifying this ref is intentional.'
   if [[ $ALLOW_UNORDERED == 1 ]]; then
     echo "Warning: --allow-unordered enabled; skipping source commit ordering check for $REPO/$remote_path" >&2
     return 1
@@ -585,7 +585,10 @@ sync_one() {
         const remote = JSON.parse(fs.readFileSync(process.argv[1], "utf8") || "{}");
         const want = fs.readFileSync(process.argv[2]);
         const have = Buffer.from((remote.content || "").replace(/\s+/g, ""), "base64");
-        console.log(Buffer.compare(have, want) === 0 ? "1" : "0");
+        // 超過 1 MB 的檔案不回傳內容（encoding 為 none），改以 git blob 的 sha 比對，否則每次都會多一筆沒有改動的提交。
+        const blob = require("crypto").createHash("sha1").update("blob " + want.length + "\0").update(want).digest("hex");
+        const same = Buffer.compare(have, want) === 0 || (remote.encoding === "none" && remote.sha === blob);
+        console.log(same ? "1" : "0");
         if (remote.sha) process.stderr.write(remote.sha);
       ' "$RESPONSE" "$rendered" 2>"$WORK/sha")
       existing_sha=$(cat "$WORK/sha")

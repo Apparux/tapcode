@@ -1,374 +1,107 @@
-// 一輪做完的成果（「这一轮的成果」）：有改檔案或跑過測試的那一輪，在最後的回覆下面放一張輕量的摘要——標題是測試結論
-// （跟交付卡同一套：照測試命令分套，有一套沒過就是未通過），下面一行改了幾個檔案（+行 −行）。點了打開交付卡，
-// 「改动」直接看這一輪的 diff。資料來自 logic/turn_result.dart 的 roundOutcome。
-// 對應 web/src/TurnOutcome.tsx 與 styles.css 的 .turn-outcome：手機（觸控或窄螢幕，touch 為 true，含 .is-touch 的覆寫）與
-// 滑鼠的排法（右邊的「›」、單行標題、「查看改动」32 高、滑過時框與光暈深一點）。字級照觸控的數寫（標題 13、統計 11.6071、
-// 「改动」12.0714），固定的 CSS 像素在滑鼠操作時乘 desktopPx。
-//
-// 跟網頁端的差別：手機上不做 hover（iOS 點過以後 :hover 會一直留著，網頁端的觸控覆寫只把框線改回去，陰影還是 hover 的那組），
-// 那是瀏覽器的行為，不是設計；這裡按下時只照 :active 淡一下（卡片 0.7、「改动」換深一點的底）。
+// 一輪做完的那一行（「改了 2 个文件　+59 −161　测试 24 项通过　$0.21　查看改动」）用到的零件：測試結論的寫法、行內的文字按鈕、
+// 把最後一組推到右緣的排版。資料來自 logic/turn_result.dart 的 roundOutcome（跟交付卡同一套：照測試命令分套，有一套沒過就是
+// 未通過）；整行在 conversation.dart 的 _TurnFooter 組起來。
 import 'dart:math' as math;
-import 'dart:ui' as ui;
 
+import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
 import '../../logic/turn_result.dart';
-import '../../theme/color_mix.dart' show MixSpace;
 import '../../theme/theme.dart';
-import '../../ui/controls.dart' show mix;
-import '../../ui/icon.dart';
+import '../../ui/form.dart' show cssPx;
 import '../../ui/key_focus.dart';
 import '../../ui/no_select_tap.dart';
+import '../../ui/title_tip.dart';
 import '../../ui/ui_scale.dart';
 
-/// 測試那一段怎麼寫：只有一套時寫個數，好幾套時寫套數；沒跑測試寫未驗證。
+/// 測試那一段怎麼寫：只有一套時寫項數，好幾套時寫套數；沒有跑測試時照實寫。
 String outcomeTests(RoundOutcome outcome) {
   final RoundOutcome(:tests, :suites, :failing, :counts) = outcome;
-  if (tests == TestStatus.pass) {
-    return (counts?.passed ?? 0) != 0
-        ? '${counts!.passed} 个测试通过'
-        : suites > 1
-        ? '$suites 套测试通过'
-        : '测试通过';
-  }
-  if (tests == TestStatus.fail) {
-    return suites > 1
-        ? '$failing/$suites 套测试未通过'
-        : (counts?.failed ?? 0) != 0
-        ? '${counts!.failed} 个测试未通过'
-        : '测试未通过';
-  }
-  if (tests == TestStatus.running) return '测试没有跑完';
-  return '未验证（没有跑测试）';
+  return switch (tests) {
+    TestStatus.pass when (counts?.passed ?? 0) != 0 => '测试 ${counts!.passed} 项通过',
+    TestStatus.pass => suites > 1 ? '$suites 套测试通过' : '测试通过',
+    TestStatus.fail when suites > 1 => '$failing/$suites 套测试未通过',
+    TestStatus.fail => (counts?.failed ?? 0) != 0 ? '测试 ${counts!.failed} 项未通过' : '测试未通过',
+    TestStatus.running => '测试尚未结束',
+    _ => '未运行测试',
+  };
 }
 
-/// 卡片的色調（`.turn-outcome.is-<tone>`）：照測試的結論。
-enum _Tone { pass, fail, running, plain }
-
-class TurnOutcome extends StatefulWidget {
-  const TurnOutcome({super.key, required this.outcome, required this.onOpen, this.onChanges, this.touch = true});
-
-  final RoundOutcome outcome;
-
-  /// 點卡片：打開這一輪的交付卡。
-  final VoidCallback onOpen;
-
-  /// 「改动」：看這一輪的 diff；沒改檔案（或看不了改動）時不給，就沒有這顆按鈕。
-  final VoidCallback? onChanges;
-
-  /// 手機（觸控或窄螢幕，`.turn-outcome.is-touch`）的排法；滑鼠操作時是 false。
-  final bool touch;
-
-  @override
-  State<TurnOutcome> createState() => _TurnOutcomeState();
+/// 輪末那一行與「下一个待处理」的小字：說明灰，數字等寬。
+TextStyle codaText(BuildContext context, {Color? color}) {
+  final k = cssPx(context);
+  return TapText.sans(
+    12.5 * k,
+    height: 20 * k,
+    color: color ?? TapTheme.colorsOf(context).mutedFg,
+  ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]);
 }
 
-class _TurnOutcomeState extends State<TurnOutcome> {
-  var _down = false;
+/// 那一行裡可以點的文字：平常跟旁邊的字一樣大小，滑過才有淡灰底。左右各往外多出 6，字的位置跟不能點的一樣。
+class CodaLink extends StatefulWidget {
+  const CodaLink({
+    super.key,
+    required this.label,
+    required this.onTap,
+    required this.builder,
+    this.color,
+    this.on = false,
+    this.tip = '',
+  });
 
-  /// 滑鼠停在卡片上（`.turn-outcome:has(.turn-outcome-main:hover)`）：框與光暈深一點，右箭頭亮起來往右挪 2。
-  var _hover = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = TapTheme.of(context);
-    final c = theme.colors;
-    final outcome = widget.outcome;
-    final touch = widget.touch;
-    // 固定的 CSS 像素在滑鼠操作時乘 desktopPx（字級跟著介面大小，照觸控的數寫）。
-    final px = touch ? 1.0 : desktopPx;
-    final hover = _hover && !touch;
-    final tone = switch (outcome.tests) {
-      TestStatus.fail => _Tone.fail,
-      TestStatus.pass => _Tone.pass,
-      TestStatus.running => _Tone.running,
-      TestStatus.none => _Tone.plain,
-    };
-    final color = switch (tone) {
-      _Tone.pass => c.success,
-      _Tone.fail => c.destructive,
-      _ => c.mutedFg,
-    };
-    // 未驗證、沒跑完：中性的灰，不假裝有結論（實心的淡灰底、只有第一層陰影，徽章是白底灰框）。
-    final neutral = tone == _Tone.plain || tone == _Tone.running;
-    final tests = outcomeTests(outcome);
-    final files = outcome.files > 0 ? '${outcome.files} 个文件 +${outcome.added} −${outcome.removed}' : '';
-    final badge = Container(
-      width: 36 * px,
-      height: 36 * px,
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        color: neutral ? c.bg : mix(color, 0.14, c.bg, space: MixSpace.oklab),
-        // 網頁端是 inset 的 1px 陰影：畫在底色上面、框的裡面，跟往內畫的框一樣。
-        border: Border.all(
-          color: neutral ? c.border : mix(color, 0.2, _clear, space: MixSpace.oklab),
-          width: px,
-        ),
-        borderRadius: BorderRadius.circular(TapSizes.radiusMd * 1.2 * px),
-      ),
-      child: switch (tone) {
-        _Tone.pass => TapIconView(TapIcon.circleCheck, size: 18 * px, stroke: 2, color: color),
-        _Tone.fail => TapIconView(TapIcon.circleX, size: 18 * px, stroke: 2, color: color),
-        _Tone.running => _Spin(
-          child: TapIconView(TapIcon.loaderCircle, size: 18 * px, stroke: 2, color: color),
-        ),
-        _Tone.plain => TapIconView(TapIcon.circleDashed, size: 18 * px, color: color),
-      },
-    );
-    final stats = TapText.sans(
-      11.6071,
-      height: 16.25,
-      color: c.mutedFg,
-    ).copyWith(leadingDistribution: TextLeadingDistribution.even, fontFeatures: const [FontFeature.tabularFigures()]);
-    final text = Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        // 標題是結論，手機上卡片窄時最多兩行（電腦一行，放不下時截斷）；只跑了測試、沒改檔案時只有這一行。
-        Text(
-          tests,
-          maxLines: touch ? 2 : 1,
-          softWrap: touch,
-          overflow: TextOverflow.ellipsis,
-          style: TapText.sans(
-            13,
-            height: 16.9,
-            weight: FontWeight.w600,
-            color: c.fg,
-            letterSpacing: -0.065,
-          ).copyWith(leadingDistribution: TextLeadingDistribution.even),
-        ),
-        if (outcome.files > 0) ...[
-          SizedBox(height: 4 * px),
-          Wrap(
-            spacing: 5 * px,
-            runSpacing: 2 * px,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Opacity(
-                    opacity: 0.8,
-                    child: TapIconView(TapIcon.filePen, size: 13 * px, color: c.mutedFg),
-                  ),
-                  SizedBox(width: 5 * px),
-                  Text('${outcome.files} 个文件', style: stats),
-                ],
-              ),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    '+${outcome.added}',
-                    style: stats.copyWith(color: c.success, fontWeight: tapWeight(FontWeight.w500)),
-                  ),
-                  SizedBox(width: 4 * px),
-                  Text(
-                    '−${outcome.removed}',
-                    style: stats.copyWith(color: c.destructive, fontWeight: tapWeight(FontWeight.w500)),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ],
-      ],
-    );
-    final main = FocusTap(
-      onTap: widget.onOpen,
-      radius: TapSizes.radiusLg * 1.1 * px,
-      unit: px,
-      ring: RingStyle(offset: 1, color: c.ring),
-      child: Semantics(
-        button: true,
-        label: '打开交付卡：${[tests, files].where((part) => part.isNotEmpty).join('，')}',
-        excludeSemantics: true,
-        child: MouseRegion(
-          onEnter: touch ? null : (_) => setState(() => _hover = true),
-          onExit: touch ? null : (_) => setState(() => _hover = false),
-          child: NoSelectTap(
-            behavior: HitTestBehavior.opaque,
-            onTapDown: touch ? (_) => setState(() => _down = true) : null,
-            onTapCancel: touch ? () => setState(() => _down = false) : null,
-            onTapUp: touch ? (_) => setState(() => _down = false) : null,
-            onTap: widget.onOpen,
-            // 手機上按下時淡一下，不留底色（`.turn-outcome.is-touch .turn-outcome-main:active`，沒有過渡）。
-            child: Opacity(
-              opacity: _down && touch ? 0.7 : 1,
-              child: ConstrainedBox(
-                // 手機上至少 56 高（`.turn-outcome.is-touch .turn-outcome-main`）；電腦照內容（徽章 36 加上下 8，52）。
-                constraints: BoxConstraints(minHeight: touch ? 56 : 0),
-                child: Padding(
-                  padding: EdgeInsets.fromLTRB(8 * px, 8 * px, 6 * px, 8 * px),
-                  child: Row(
-                    children: [
-                      badge,
-                      SizedBox(width: 12 * px),
-                      Expanded(child: text),
-                      // 電腦上右邊一個「›」（手機藏起來）：平常淡一點，滑過時亮起來、往右挪 2。
-                      if (!touch) ...[
-                        SizedBox(width: 12 * px),
-                        AnimatedSlide(
-                          offset: Offset(hover ? 2 / 16 : 0, 0),
-                          duration: TapMotion.normal,
-                          curve: tapEase,
-                          child: AnimatedOpacity(
-                            opacity: hover ? 1 : 0.7,
-                            duration: TapMotion.fast,
-                            child: TapIconView(TapIcon.chevronRight, size: 16 * px, color: c.mutedFg),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-    return Semantics(
-      container: true,
-      explicitChildNodes: true,
-      label: '这一轮的成果',
-      child: AnimatedContainer(
-        duration: TapMotion.normal,
-        curve: tapEase,
-        // 框線 1 加內距 4 6 4 4（Container 會把框線的寬度算進內距，跟 CSS 一樣）。
-        padding: EdgeInsets.fromLTRB(4 * px, 4 * px, 6 * px, 4 * px),
-        decoration: BoxDecoration(
-          color: neutral ? mix(c.muted, 0.45, c.bg, space: MixSpace.oklab) : null,
-          gradient: neutral
-              ? null
-              : _CssGradient.of(120, [
-                  (mix(color, 0.09, c.bg, space: MixSpace.oklab), 0),
-                  (mix(color, 0.03, c.bg, space: MixSpace.oklab), 0.45),
-                  (c.bg, 1),
-                ], inset: px),
-          border: Border.all(
-            color: mix(color, hover ? 0.38 : 0.22, c.border, space: MixSpace.oklab),
-            width: px,
-          ),
-          borderRadius: BorderRadius.circular(TapSizes.radiusLg * 1.3 * px),
-          boxShadow: hover
-              ? [
-                  ...scaledShadows(theme.shadows.shadowFloat, px),
-                  BoxShadow(
-                    color: mix(color, 0.65, _clear, space: MixSpace.oklab),
-                    offset: Offset(0, 12 * px),
-                    blurRadius: 21.65 * px,
-                    spreadRadius: -14 * px,
-                  ),
-                ]
-              : [
-                  if (theme.shadows.shadowFloat.isNotEmpty) theme.shadows.shadowFloat.first.scale(px),
-                  if (!neutral)
-                    BoxShadow(
-                      color: mix(color, 0.55, _clear, space: MixSpace.oklab),
-                      offset: Offset(0, 8 * px),
-                      blurRadius: 16.45 * px,
-                      spreadRadius: -14 * px,
-                    ),
-                ],
-        ),
-        child: Row(
-          children: [
-            Expanded(child: main),
-            if (widget.onChanges != null) ...[
-              SizedBox(width: 4 * px),
-              _ChangesButton(onTap: widget.onChanges!, touch: touch),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-const _clear = Color(0x00000000);
-
-/// 「改动」（`.turn-outcome-diff`）：品牌色的膠囊鍵，跟卡片本身（打開交付卡）分開。手機上 40 高、寫短一點（「改动」，
-/// 卡片窄）；電腦 32 高、寫「查看改动」，滑過時底色與框深一點。
-class _ChangesButton extends StatefulWidget {
-  const _ChangesButton({required this.onTap, required this.touch});
-
+  /// 讀屏讀的整句。
+  final String label;
+  final String tip;
   final VoidCallback onTap;
-  final bool touch;
+
+  /// 平常的字色；沒給時是次要文字的顏色。滑過、或它的小框開著（[on]）時是正文色。
+  final Color? color;
+  final bool on;
+  final Widget Function(BuildContext context, Color color) builder;
 
   @override
-  State<_ChangesButton> createState() => _ChangesButtonState();
+  State<CodaLink> createState() => _CodaLinkState();
 }
 
-class _ChangesButtonState extends State<_ChangesButton> {
-  var _down = false;
+class _CodaLinkState extends State<CodaLink> {
   var _hover = false;
 
   @override
   Widget build(BuildContext context) {
     final c = TapTheme.colorsOf(context);
-    final touch = widget.touch;
-    final px = touch ? 1.0 : desktopPx;
-    final hover = _hover && !touch;
-    return FocusTap(
-      onTap: widget.onTap,
-      radius: TapSizes.radiusPill,
-      unit: px,
-      ring: RingStyle(offset: 1, color: c.ring),
-      onPress: touch ? (down) => setState(() => _down = down) : null,
-      child: Semantics(
-        button: true,
-        label: '查看改动',
-        excludeSemantics: true,
-        child: MouseRegion(
-          onEnter: touch ? null : (_) => setState(() => _hover = true),
-          onExit: touch ? null : (_) => setState(() => _hover = false),
-          child: NoSelectTap(
-            behavior: HitTestBehavior.opaque,
-            onTapDown: touch ? (_) => setState(() => _down = true) : null,
-            onTapCancel: touch ? () => setState(() => _down = false) : null,
-            onTapUp: touch ? (_) => setState(() => _down = false) : null,
-            onTap: widget.onTap,
-            // 按下時（手機）、滑過時（電腦）底色深一點（10% → 18%、16%），150ms 過渡。
-            child: AnimatedContainer(
-              duration: TapMotion.fast,
-              height: (touch ? 40 : 32) * px,
-              // 網頁端左右留 12（電腦是左 11 右 13），外框是 inset 的陰影、不佔位置；這裡的框線佔 1（Container 算進內距），
-              // 所以各少 1。
-              padding: touch ? const EdgeInsets.symmetric(horizontal: 11) : EdgeInsets.fromLTRB(10 * px, 0, 12 * px, 0),
-              decoration: BoxDecoration(
-                color: mix(
-                  c.brand,
-                  _down
-                      ? 0.18
-                      : hover
-                      ? 0.16
-                      : 0.10,
-                  c.bg,
-                  space: MixSpace.oklab,
-                ),
-                border: Border.all(
-                  color: mix(c.brand, hover ? 0.26 : 0.16, _clear, space: MixSpace.oklab),
-                  width: px,
-                ),
-                borderRadius: BorderRadius.circular(TapSizes.radiusPill),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  TapIconView(TapIcon.fileDiff, size: (touch ? 16 : 15) * px, color: c.brand),
-                  SizedBox(width: 6 * px),
-                  Text(
-                    touch ? '改动' : '查看改动',
-                    style: TapText.sans(
-                      12.0714,
-                      height: 18.1071,
-                      weight: FontWeight.w500,
-                      color: c.brand,
-                    ).copyWith(leadingDistribution: TextLeadingDistribution.even),
-                  ),
-                ],
+    final k = cssPx(context);
+    final touch = UiScale.touchOf(context);
+    final lit = widget.on || (_hover && !touch);
+    final radius = TapSizes.radiusXs * k;
+    // 指定了顏色的（測試沒過的紅）滑過時不改色，只加淡灰底。
+    final color = widget.color ?? (lit ? c.fg : c.fg2);
+    return TitleTip(
+      message: widget.tip,
+      child: FocusTap(
+        onTap: widget.onTap,
+        radius: radius,
+        unit: k,
+        child: Semantics(
+          button: true,
+          container: true,
+          label: widget.label,
+          onTap: widget.onTap,
+          excludeSemantics: true,
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            onEnter: (_) => setState(() => _hover = true),
+            onExit: (_) => setState(() => _hover = false),
+            child: NoSelectTap(
+              behavior: HitTestBehavior.opaque,
+              onTap: widget.onTap,
+              child: Container(
+                height: (touch ? 32 : 24) * k,
+                // 手機一整行 42 高都點得到（淡灰底仍是 32）：往外擴的命中範圍會被外層擋住，所以真的佔這麼高。
+                margin: EdgeInsets.symmetric(vertical: touch ? 5 : 0),
+                padding: EdgeInsets.symmetric(horizontal: 6 * k),
+                decoration: lit ? BoxDecoration(color: c.muted, borderRadius: BorderRadius.circular(radius)) : null,
+                // 只有字那麼寬：Container 的 alignment 會撐滿一整行，每一段就各佔一行了。
+                child: Align(widthFactor: 1, child: widget.builder(context, color)),
               ),
             ),
           ),
@@ -378,71 +111,123 @@ class _ChangesButtonState extends State<_ChangesButton> {
   }
 }
 
-/// 沒跑完時徽章裡的圖示一直轉（`animation: spin 1s linear infinite`）。
-class _Spin extends StatefulWidget {
-  const _Spin({required this.child});
+/// 一行小字放不下就折行，最後一個孩子貼著它那一行的右緣（CSS 的 `flex-wrap: wrap` 加最後一項 `margin-left: auto`）：寬的
+/// 畫面上文字在左、按鈕在右，手機上折成兩行時按鈕仍在右邊。
+class TrailingWrap extends MultiChildRenderObjectWidget {
+  const TrailingWrap({super.key, required this.spacing, this.runSpacing = 0, required super.children});
 
-  final Widget child;
+  final double spacing;
+  final double runSpacing;
 
   @override
-  State<_Spin> createState() => _SpinState();
+  RenderTrailingWrap createRenderObject(BuildContext context) => RenderTrailingWrap(spacing, runSpacing);
+
+  @override
+  void updateRenderObject(BuildContext context, RenderTrailingWrap renderObject) => renderObject
+    ..spacing = spacing
+    ..runSpacing = runSpacing;
 }
 
-class _SpinState extends State<_Spin> with SingleTickerProviderStateMixin {
-  late final _turn = AnimationController(vsync: this, duration: const Duration(seconds: 1))..repeat();
+class _TrailingData extends ContainerBoxParentData<RenderBox> {}
 
-  @override
-  void dispose() {
-    _turn.dispose();
-    super.dispose();
+class RenderTrailingWrap extends RenderBox
+    with
+        ContainerRenderObjectMixin<RenderBox, _TrailingData>,
+        RenderBoxContainerDefaultsMixin<RenderBox, _TrailingData> {
+  RenderTrailingWrap(this._spacing, this._runSpacing);
+
+  double _spacing;
+  set spacing(double value) {
+    if (value == _spacing) return;
+    _spacing = value;
+    markNeedsLayout();
+  }
+
+  double _runSpacing;
+  set runSpacing(double value) {
+    if (value == _runSpacing) return;
+    _runSpacing = value;
+    markNeedsLayout();
   }
 
   @override
-  Widget build(BuildContext context) => RotationTransition(turns: _turn, child: widget.child);
-}
+  void setupParentData(RenderBox child) {
+    if (child.parentData is! _TrailingData) child.parentData = _TrailingData();
+  }
 
-/// CSS 的 `linear-gradient(<角度>, …)`：Flutter 的 LinearGradient 照方框的比例對應起點與終點，長方形上的角度會跑掉；
-/// 這裡照 CSS 的算法，漸層線穿過中心、長度是 |w·sin θ| + |h·cos θ|。
-/// - 網頁端的顏色停駐點有 oklab 的顏色（color-mix 的結果），瀏覽器照 CSS Color 4 在 Oklab 裡內插；Flutter 只會在 sRGB
-///   裡內插，所以每一段再切成幾個小段，各點的顏色用 mix() 在 Oklab 裡算。
-/// - 背景的大小照 padding box（background-origin 的預設），所以 `inset` 傳框線的寬度。
-class _CssGradient extends LinearGradient {
-  const _CssGradient._({required this.angle, required this.inset, required super.colors, required super.stops});
-
-  factory _CssGradient.of(double angle, List<(Color, double)> points, {double inset = 0}) {
-    const steps = 8;
-    final colors = <Color>[];
-    final stops = <double>[];
-    for (var index = 0; index < points.length - 1; index++) {
-      final (from, start) = points[index];
-      final (to, end) = points[index + 1];
-      for (var step = 0; step < steps; step++) {
-        final t = step / steps;
-        colors.add(mix(to, t, from, space: MixSpace.oklab));
-        stops.add(start + (end - start) * t);
+  Size _arrange(BoxConstraints box, Size Function(RenderBox child, BoxConstraints box) size, {required bool place}) {
+    final width = box.maxWidth;
+    final inner = BoxConstraints(maxWidth: width);
+    var y = 0.0, x = 0.0, tall = 0.0;
+    var run = <(RenderBox, Size, double)>[];
+    void close() {
+      if (place) {
+        for (final (child, size, left) in run) {
+          (child.parentData! as _TrailingData).offset = Offset(left, y + (tall - size.height) / 2);
+        }
       }
+      y += tall;
+      run = [];
+      x = tall = 0;
     }
-    colors.add(points.last.$1);
-    stops.add(points.last.$2);
-    return _CssGradient._(angle: angle, inset: inset, colors: colors, stops: stops);
+
+    for (var child = firstChild; child != null; child = childAfter(child)) {
+      final own = size(child, inner);
+      if (own.isEmpty) {
+        if (place) (child.parentData! as _TrailingData).offset = Offset(x, y);
+        continue;
+      }
+      if (run.isNotEmpty && x + _spacing + own.width > width + 0.01) {
+        close();
+        y += _runSpacing;
+      }
+      final left = run.isEmpty ? 0.0 : x + _spacing;
+      run.add((child, own, child == lastChild && width.isFinite ? math.max(left, width - own.width) : left));
+      x = left + own.width;
+      tall = math.max(tall, own.height);
+    }
+    close();
+    return box.constrain(Size(width.isFinite ? width : x, y));
   }
 
-  final double angle;
-  final double inset;
+  @override
+  Size computeDryLayout(BoxConstraints constraints) =>
+      _arrange(constraints, (child, box) => child.getDryLayout(box), place: false);
 
   @override
-  Shader createShader(Rect rect, {TextDirection? textDirection}) {
-    final box = rect.deflate(inset);
-    final radians = angle * math.pi / 180;
-    final direction = Offset(math.sin(radians), -math.cos(radians));
-    final half = (box.width * math.sin(radians).abs() + box.height * math.cos(radians).abs()) / 2;
-    return ui.Gradient.linear(box.center - direction * half, box.center + direction * half, colors, stops);
+  void performLayout() => size = _arrange(constraints, (child, box) {
+    child.layout(box, parentUsesSize: true);
+    return child.size;
+  }, place: true);
+
+  @override
+  double computeMinIntrinsicWidth(double height) {
+    var width = 0.0;
+    for (var child = firstChild; child != null; child = childAfter(child)) {
+      width = math.max(width, child.getMinIntrinsicWidth(double.infinity));
+    }
+    return width;
   }
 
   @override
-  bool operator ==(Object other) =>
-      other is _CssGradient && other.angle == angle && other.inset == inset && super == other;
+  double computeMaxIntrinsicWidth(double height) {
+    var width = 0.0;
+    for (var child = firstChild; child != null; child = childAfter(child)) {
+      width += child.getMaxIntrinsicWidth(double.infinity) + (child == firstChild ? 0 : _spacing);
+    }
+    return width;
+  }
 
   @override
-  int get hashCode => Object.hash(angle, inset, super.hashCode);
+  double computeMinIntrinsicHeight(double width) => getDryLayout(BoxConstraints(maxWidth: width)).height;
+
+  @override
+  double computeMaxIntrinsicHeight(double width) => getDryLayout(BoxConstraints(maxWidth: width)).height;
+
+  @override
+  void paint(PaintingContext context, Offset offset) => defaultPaint(context, offset);
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) =>
+      defaultHitTestChildren(result, position: position);
 }

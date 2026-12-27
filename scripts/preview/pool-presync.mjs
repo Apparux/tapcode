@@ -144,7 +144,8 @@ await run(async ({ backend: b, report, opts, eachView }) => {
           await click(
             page,
             view,
-            (node) => node.role === 'button' && node.label.startsWith(`${name}，`),
+            // 左側欄也有同名的資料夾，選單的項目寫「来自 <來源> · 」。
+            (node) => node.role === 'button' && node.label.startsWith(`${name}，来自 ${A_NAME} · `),
           );
           await sleep(300);
           await waitText(page, `项目目录：${name}`);

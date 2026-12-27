@@ -12,7 +12,6 @@ import 'package:flutter/widgets.dart';
 import '../../logic/team.dart';
 import '../../logic/team_session.dart';
 import '../../theme/theme.dart';
-import '../../ui/agent_icon.dart';
 import '../../ui/controls.dart' show TouchHitPad, mix;
 import '../../ui/form.dart' show cssPx;
 import '../../ui/icon.dart';
@@ -24,6 +23,7 @@ import 'team_bubble.dart' show memberStateColor;
 import 'team_inspector.dart' show TeamInspectorTab;
 import 'team_lead.dart';
 import 'team_member_detail.dart' show debugVacationNowLocal, debugVacationUtcOffset;
+import 'team_member_avatar.dart';
 import 'team_member_status.dart';
 import 'team_tap.dart';
 import 'team_watchdog.dart';
@@ -556,7 +556,7 @@ class _MemberRow extends StatelessWidget {
                       padding: EdgeInsets.only(top: 1 * px),
                       child: Opacity(
                         opacity: onVacation || primaryActiveLeave ? 0.55 : 1.0,
-                        child: AgentIcon(member.agent, size: 18 * px),
+                        child: TeamMemberAvatar(member: member, team: team, size: 22 * px, surface: c.panelBg),
                       ),
                     ),
                     Expanded(

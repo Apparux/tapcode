@@ -33,6 +33,7 @@ import '../../logic/file_preview.dart';
 import '../../logic/files.dart';
 import '../../logic/format.dart' show clock;
 import '../../logic/inspector.dart';
+import '../../logic/md_preview.dart';
 import '../../platform/file_download.dart';
 import '../../platform/open_url.dart';
 import '../../platform/platform.dart' show isWebApp;
@@ -57,6 +58,7 @@ import '../../ui/ui_scale.dart';
 import '../../ui/web_frame.dart';
 import '../../platform/text_input.dart';
 import 'inspector_parts.dart';
+import 'md_preview_image.dart' show MdPreviewImage, MdPreviewImagePool, markMdPreviewImagesStale;
 
 /// 一次最多畫出幾列（展開很大的目錄、搜尋結果）；更多的用搜尋找。
 const _rowLimit = 300;
@@ -64,9 +66,14 @@ const _rowLimit = 300;
 /// 超過這個行數的文字檔改用 SliverList.builder 虛擬化渲染，避免超大檔卡頓。
 const _sliverLineThreshold = 1200;
 
-/// 檔案預覽與內嵌編輯狀態的控制柄（供右側欄分層返回與離開確認使用）。
+/// 檔案預覽與內嵌編輯狀態的控制柄（供右側欄分層返回、標題同步與離開確認使用）。
 class FilePreviewController extends ChangeNotifier {
   _FilePreviewState? _state;
+  bool Function()? _canPopExternal;
+  VoidCallback? _popExternal;
+
+  /// 目前預覽的檔案路徑（可能因文件內連結跳轉而不同於初始路徑）。
+  String? get currentPath => _state?._resolvedPath;
 
   /// 目前是否處於檔案編輯模式。
   bool get editing => _state?._editing ?? false;
@@ -74,11 +81,49 @@ class FilePreviewController extends ChangeNotifier {
   /// 編輯模式下是否有尚未保存的變更。
   bool get dirty => _state?._editorController.isDirty ?? false;
 
+  /// 是否有可返回的預覽跳轉歷史（含從計畫頁跳出的返回）。
+  bool get canPop => (_state?._canPop ?? false) || (_canPopExternal?.call() ?? false);
+
   /// 若編輯器有未保存變更則彈出離開確認；無未保存變更或使用者選擇捨棄時傳回 true。
   Future<bool> confirmLeave() => _state?._confirmLeave() ?? Future.value(true);
 
   /// 結束編輯模式回到預覽（有未保存變更時先確認）。已離開時傳回 true。
   Future<bool> exitEditing() => _state?._exitEditing() ?? Future.value(true);
+
+  /// 返回上一層預覽檔案（或回到原計畫頁）；沒有可返回歷史時傳回 false。
+  Future<bool> popHistory() async {
+    final state = _state;
+    if (state != null && state._canPop) {
+      return state._popHistory();
+    }
+    if (_canPopExternal?.call() ?? false) {
+      if (state != null && !await state._confirmLeave()) return false;
+      _popExternal?.call();
+      return true;
+    }
+    return false;
+  }
+
+  /// 依序分層返回：編輯模式 → 預覽歷史；均不適用時傳回 false 交由外層處理。
+  Future<bool> stepBack() async {
+    if (editing) {
+      await exitEditing();
+      return true;
+    }
+    if (canPop) {
+      await popHistory();
+      return true;
+    }
+    return false;
+  }
+
+  /// 在背景重讀目前 Markdown 預覽裡的本機圖片（不重建 Markdown、不退回佔位；連續變動合併）。
+  void revalidateImages({bool immediate = false}) => _state?._revalidateImages(immediate: immediate);
+
+  void _setExternalPop(bool Function()? canPop, VoidCallback? onPop) {
+    _canPopExternal = canPop;
+    _popExternal = onPop;
+  }
 
   void _attach(_FilePreviewState state) {
     _state = state;
@@ -89,6 +134,69 @@ class FilePreviewController extends ChangeNotifier {
   }
 
   void _notify() => notifyListeners();
+}
+
+sealed class _PreviewProbeResult {
+  const _PreviewProbeResult();
+}
+
+class _ProbeFile extends _PreviewProbeResult {
+  const _ProbeFile(this.path, this.link);
+
+  final String path;
+  final Json link;
+}
+
+class _ProbeFileTooLarge extends _PreviewProbeResult {
+  const _ProbeFileTooLarge(this.path, this.message);
+
+  final String path;
+  final String message;
+}
+
+class _ProbeDirectory extends _PreviewProbeResult {
+  const _ProbeDirectory(this.path);
+
+  final String path;
+}
+
+class _ProbeNotFound extends _PreviewProbeResult {
+  const _ProbeNotFound();
+}
+
+class _ProbeError extends _PreviewProbeResult {
+  const _ProbeError(this.message);
+
+  final String message;
+}
+
+Future<_PreviewProbeResult> _probePreviewLink(ServerSpace space, String session, List<String> candidates) async {
+  if (session.isEmpty) return const _ProbeError('请先启动团队成员后再预览文件内容');
+  Object? lastError;
+  var allNotFound = true;
+  for (final candidate in candidates) {
+    try {
+      final link = await space.api.post<Json>('/sessions/${Uri.encodeComponent(session)}/preview', {'path': candidate});
+      return _ProbeFile(candidate, link);
+    } catch (error) {
+      if (isPreviewDirectoryError(error)) {
+        return _ProbeDirectory(candidate);
+      }
+      if (error is ApiError && error.status == 413) {
+        return _ProbeFileTooLarge(candidate, error.message);
+      }
+      if (isPreviewNotFoundError(error)) {
+        lastError = error;
+        continue;
+      }
+      allNotFound = false;
+      lastError = error;
+      break;
+    }
+  }
+  if (allNotFound && lastError != null) return const _ProbeNotFound();
+  final message = lastError is TransportError && lastError.code.isNotEmpty ? lastError.message : '$lastError';
+  return _ProbeError(message);
 }
 
 /// 統一解析檔案路徑與目標行號區間：優先採用明確傳入的 [initialLine]/[endLine]，未提供時再嘗試解析路徑尾端的 `:line` / `#Lline`。
@@ -208,6 +316,11 @@ class _FilesPanelState extends State<FilesPanel> {
   var _loading = false;
   var _loadSeq = 0;
   int? _gitRevision;
+  String? _highlightedFolder;
+  GlobalKey? _highlightKey;
+  ({String planKey, double scrollOffset})? _planBack;
+  ({String path, int? line, int? endLine, String? anchor, Json? preloaded})? _planJump;
+  double? _pendingPlanScroll;
 
   String get _key => '${widget.projectId}\n${widget.session}';
   FilePreviewController get _preview => widget.previewController ?? _localPreview;
@@ -220,6 +333,7 @@ class _FilesPanelState extends State<FilesPanel> {
       if (_scroll.hasClients && widget.view.file == null) rememberScroll(widget.session, 'files', _scroll.offset);
     });
     _preview.addListener(_onPreviewChanged);
+    _preview._setExternalPop(() => _planBack != null, _returnToPlan);
     _attachGit(widget.git);
     _load();
   }
@@ -228,8 +342,11 @@ class _FilesPanelState extends State<FilesPanel> {
   void didUpdateWidget(FilesPanel old) {
     super.didUpdateWidget(old);
     if (old.previewController != widget.previewController) {
-      (old.previewController ?? _localPreview).removeListener(_onPreviewChanged);
+      final prev = old.previewController ?? _localPreview;
+      prev.removeListener(_onPreviewChanged);
+      prev._setExternalPop(null, null);
       _preview.addListener(_onPreviewChanged);
+      _preview._setExternalPop(() => _planBack != null, _returnToPlan);
     }
     if (old.git != widget.git) {
       _detachGit(old.git);
@@ -237,6 +354,13 @@ class _FilesPanelState extends State<FilesPanel> {
     }
     if (old.projectId != widget.projectId || old.session != widget.session) {
       unawaited(_load());
+    }
+    if (old.view.file != widget.view.file) {
+      final file = widget.view.file;
+      if (file == null || file.isPlan || (_planJump != null && file.path != _planJump!.path)) {
+        _planBack = null;
+        _planJump = null;
+      }
     }
     if (old.view.query != widget.view.query && _query.text != widget.view.query) {
       _query.value = TextEditingValue(
@@ -267,12 +391,15 @@ class _FilesPanelState extends State<FilesPanel> {
     final rev = widget.git?.revision;
     if (rev == null || rev == _gitRevision) return;
     _gitRevision = rev;
+    markMdPreviewImagesStale(widget.space, widget.session);
+    _preview.revalidateImages();
     unawaited(_load(force: true));
   }
 
   @override
   void dispose() {
     _detachGit(widget.git);
+    _preview._setExternalPop(null, null);
     _preview.removeListener(_onPreviewChanged);
     _localPreview.dispose();
     _query.dispose();
@@ -315,7 +442,97 @@ class _FilesPanelState extends State<FilesPanel> {
     }
   }
 
-  void _open(String path) => widget.onView((view) => view.patch(file: FileTarget.file(path)));
+  void _open(String path) {
+    _highlightedFolder = null;
+    _highlightKey = null;
+    widget.onView((view) => view.patch(file: FileTarget.file(path)));
+  }
+
+  void _openFromPlan(
+    String planKey, {
+    required String path,
+    int? line,
+    int? endLine,
+    String? anchor,
+    Json? preloaded,
+    required double planScroll,
+  }) {
+    setState(() {
+      _planBack = (planKey: planKey, scrollOffset: planScroll);
+      _planJump = (path: path, line: line, endLine: endLine, anchor: anchor, preloaded: preloaded);
+    });
+    _preview._notify();
+    widget.onView((view) => view.patch(file: FileTarget.file(path)));
+  }
+
+  void _returnToPlan() {
+    final back = _planBack;
+    if (back == null) return;
+    setState(() {
+      _planBack = null;
+      _planJump = null;
+      _pendingPlanScroll = back.scrollOffset;
+    });
+    _preview._notify();
+    widget.onView((view) => view.patch(file: FileTarget.plan(back.planKey)));
+  }
+
+  void _openFolder(String rawPath) {
+    var normalized = rawPath.trim().replaceAll('\\', '/');
+    while (normalized.startsWith('./')) {
+      normalized = normalized.substring(2);
+    }
+    while (normalized.length > 1 && normalized.endsWith('/')) {
+      normalized = normalized.substring(0, normalized.length - 1);
+    }
+    if (normalized.isEmpty || normalized == '.') {
+      setState(() {
+        _planBack = null;
+        _planJump = null;
+        _highlightedFolder = null;
+        _highlightKey = null;
+      });
+      widget.onView((view) => view.patch(file: null, query: ''));
+      return;
+    }
+    final listing = _listing;
+    if (listing != null) {
+      final prefix = '$normalized/';
+      final existsInTree = listing.files.any((f) => f.startsWith(prefix));
+      if (!existsInTree) {
+        showToast(context, '这是文件夹', note: normalized, close: '关闭提示');
+        return;
+      }
+    }
+    final ancestors = ancestorFolderPaths(normalized);
+    final key = GlobalKey(debugLabel: 'folder-$normalized');
+    setState(() {
+      _planBack = null;
+      _planJump = null;
+      _highlightedFolder = normalized;
+      _highlightKey = key;
+    });
+    widget.onView((view) {
+      final nextOpen = <String>[
+        ...view.open,
+        for (final folder in ancestors)
+          if (!view.open.contains(folder)) folder,
+      ];
+      return view.patch(file: null, query: '', open: nextOpen);
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final ctx = key.currentContext;
+      if (ctx != null) {
+        Scrollable.ensureVisible(
+          ctx,
+          alignment: 0.25,
+          duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 220),
+          curve: tapEase,
+        );
+      }
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -326,13 +543,16 @@ class _FilesPanelState extends State<FilesPanel> {
     if (target != null) {
       final plan = target.isPlan ? session?.plans.where((item) => item.key == target.key).firstOrNull : null;
       final resolved = target.isPlan ? null : _resolveFileTarget(target.path!, widget.initialLine, widget.endLine);
+      final jump = !target.isPlan && _planJump?.path == resolved?.path ? _planJump : null;
+      final activePath = target.isPlan ? null : (_preview.currentPath ?? resolved!.path);
       final shown = target.isPlan
           ? (
               name: plan?.title.isNotEmpty == true ? plan!.title : '计划',
               dir: '计划${plan?.at != null ? ' · ${clock(plan!.at!)}' : ''}',
             )
-          : splitPath(resolved!.path);
+          : splitPath(activePath!);
       final editing = !target.isPlan && _preview.editing;
+      final canPop = !target.isPlan && _preview.canPop;
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -352,12 +572,14 @@ class _FilesPanelState extends State<FilesPanel> {
                     minHeight: 36,
                     child: InspIconButton(
                       icon: TapIcon.arrowLeft,
-                      label: editing ? '回到预览' : (widget.backLabel ?? '回到文件列表'),
+                      label: editing ? '回到预览' : (canPop ? '返回上一页' : (widget.backLabel ?? '回到文件列表')),
                       small: true,
                       size: 16,
                       onTap: () {
                         if (editing) {
                           unawaited(_preview.exitEditing());
+                        } else if (canPop) {
+                          unawaited(_preview.popHistory());
                         } else if (widget.onBack != null) {
                           widget.onBack!();
                         } else {
@@ -375,11 +597,23 @@ class _FilesPanelState extends State<FilesPanel> {
             ),
           Expanded(
             child: target.isPlan
-                ? _PreviewSelectionHost(
-                    child: SingleChildScrollView(
-                      padding: EdgeInsets.fromLTRB(14 * k, 12 * k, 14 * k, 16 * k),
-                      child: plan == null ? const SizedBox() : MarkdownView(plan.text),
+                ? _PlanPreview(
+                    key: ValueKey(target.key),
+                    space: widget.space,
+                    session: widget.session,
+                    text: plan?.text ?? '',
+                    restoreScrollOffset: _pendingPlanScroll,
+                    onRestoredScroll: () => _pendingPlanScroll = null,
+                    onOpenFile: (path, {line, endLine, anchor, preloaded, required scrollOffset}) => _openFromPlan(
+                      target.key!,
+                      path: path,
+                      line: line,
+                      endLine: endLine,
+                      anchor: anchor,
+                      preloaded: preloaded,
+                      planScroll: scrollOffset,
                     ),
+                    onOpenFolder: _openFolder,
                   )
                 : FilePreview(
                     key: ValueKey(resolved!.path),
@@ -387,10 +621,13 @@ class _FilesPanelState extends State<FilesPanel> {
                     session: widget.session,
                     path: resolved.path,
                     folder: widget.sheet,
-                    initialLine: resolved.line,
-                    endLine: resolved.endLine,
+                    initialLine: jump?.line ?? resolved.line,
+                    endLine: jump?.endLine ?? resolved.endLine,
+                    initialAnchor: jump?.anchor,
+                    preloadedLink: jump?.preloaded,
                     controller: _preview,
                     onAnnotate: widget.onAnnotate,
+                    onOpenFolder: _openFolder,
                   ),
           ),
         ],
@@ -454,7 +691,10 @@ class _FilesPanelState extends State<FilesPanel> {
               label: '刷新文件列表',
               small: true,
               busy: _loading,
-              onTap: () => unawaited(_load(force: true)),
+              onTap: () {
+                markMdPreviewImagesStale(widget.space, widget.session);
+                unawaited(_load(force: true));
+              },
             ),
           ),
         ),
@@ -502,22 +742,33 @@ class _FilesPanelState extends State<FilesPanel> {
     final open = widget.view.open;
     for (final child in dir.dirs) {
       final expanded = open.contains(child.path);
+      final highlighted = _highlightedFolder == child.path;
       rows.add(
         _TreeRow(
+          key: highlighted ? _highlightKey : null,
           name: child.name,
           depth: depth,
           dir: true,
           expanded: expanded,
-          onTap: () => widget.onView(
-            (view) => view.patch(
-              open: view.open.contains(child.path)
-                  ? [
-                      for (final item in view.open)
-                        if (item != child.path) item,
-                    ]
-                  : [...view.open, child.path],
-            ),
-          ),
+          highlighted: highlighted,
+          onTap: () {
+            if (_highlightedFolder != null) {
+              setState(() {
+                _highlightedFolder = null;
+                _highlightKey = null;
+              });
+            }
+            widget.onView(
+              (view) => view.patch(
+                open: view.open.contains(child.path)
+                    ? [
+                        for (final item in view.open)
+                          if (item != child.path) item,
+                      ]
+                    : [...view.open, child.path],
+              ),
+            );
+          },
         ),
       );
       if (expanded) _treeRows(rows, child, depth + 1);
@@ -756,12 +1007,14 @@ class _FileRow extends StatelessWidget {
 /// 檔案樹的一列（`.tree-row`）：依深度縮排 14，目錄有可以轉的箭頭與資料夾圖示。
 class _TreeRow extends StatelessWidget {
   const _TreeRow({
+    super.key,
     required this.name,
     required this.depth,
     required this.onTap,
     this.path,
     this.dir = false,
     this.expanded = false,
+    this.highlighted = false,
   });
 
   final String name;
@@ -769,6 +1022,7 @@ class _TreeRow extends StatelessWidget {
   final int depth;
   final bool dir;
   final bool expanded;
+  final bool highlighted;
   final VoidCallback onTap;
 
   @override
@@ -776,6 +1030,7 @@ class _TreeRow extends StatelessWidget {
     final c = TapTheme.colorsOf(context);
     final k = cssPx(context);
     final touch = UiScale.touchOf(context);
+    final radius = TapSizes.radiusXs * 6 / 5 * k;
     return Semantics(
       container: true,
       button: true,
@@ -784,11 +1039,17 @@ class _TreeRow extends StatelessWidget {
       onTap: onTap,
       excludeSemantics: true,
       child: _Pressable(
-        radius: TapSizes.radiusXs * 6 / 5 * k,
+        radius: radius,
         onTap: onTap,
         child: Container(
           constraints: BoxConstraints(minHeight: touch ? 34 * 13 / 14 : 30 * k),
           padding: EdgeInsets.fromLTRB((6 + depth * 14) * k, 0, 8 * k, 0),
+          decoration: highlighted
+              ? BoxDecoration(
+                  color: mix(c.brand, 0.14, const Color(0x00000000)),
+                  borderRadius: BorderRadius.circular(radius),
+                )
+              : null,
           child: Row(
             children: [
               SizedBox(
@@ -882,6 +1143,191 @@ String formatSize(int bytes) {
   return '${value < 10 ? value.toStringAsFixed(1) : value.round()} ${units[unit]}';
 }
 
+/// 計畫預覽：與檔案預覽共用 Markdown 圖片與連結解析，沒有自身路徑時以會話工作目錄為基準，跳轉後返回還原捲動位置。
+class _PlanPreview extends StatefulWidget {
+  const _PlanPreview({
+    super.key,
+    required this.space,
+    required this.session,
+    required this.text,
+    this.restoreScrollOffset,
+    this.onRestoredScroll,
+    required this.onOpenFile,
+    required this.onOpenFolder,
+  });
+
+  final ServerSpace space;
+  final String session;
+  final String text;
+  final double? restoreScrollOffset;
+  final VoidCallback? onRestoredScroll;
+  final void Function(
+    String path, {
+    int? line,
+    int? endLine,
+    String? anchor,
+    Json? preloaded,
+    required double scrollOffset,
+  })
+  onOpenFile;
+  final ValueChanged<String> onOpenFolder;
+
+  @override
+  State<_PlanPreview> createState() => _PlanPreviewState();
+}
+
+class _PlanPreviewState extends State<_PlanPreview> {
+  final _scroll = ScrollController();
+  final _anchors = MarkdownAnchorController();
+  late MdPreviewImagePool _imagePool = MdPreviewImagePool();
+  var _probeSeq = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _scheduleRestoreIfNeeded();
+  }
+
+  @override
+  void didUpdateWidget(_PlanPreview old) {
+    super.didUpdateWidget(old);
+    if (old.session != widget.session) {
+      _imagePool.dispose();
+      _imagePool = MdPreviewImagePool();
+    }
+    if (widget.restoreScrollOffset != null && widget.restoreScrollOffset != old.restoreScrollOffset) {
+      _scheduleRestoreIfNeeded();
+    }
+  }
+
+  void _scheduleRestoreIfNeeded() {
+    final offset = widget.restoreScrollOffset;
+    if (offset == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_scroll.hasClients) {
+        _scroll.jumpTo(offset.clamp(0.0, _scroll.position.maxScrollExtent));
+      }
+      widget.onRestoredScroll?.call();
+    });
+  }
+
+  @override
+  void dispose() {
+    _imagePool.dispose();
+    _anchors.clear();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  Future<void> _openLocalTarget(ResolvedMarkdownLink resolved) async {
+    final seq = ++_probeSeq;
+    final result = await _probePreviewLink(widget.space, widget.session, resolved.candidates);
+    if (!mounted || seq != _probeSeq) return;
+    switch (result) {
+      case _ProbeFile(:final path, :final link):
+        widget.onOpenFile(
+          path,
+          line: resolved.line,
+          endLine: resolved.endLine,
+          anchor: resolved.anchor,
+          preloaded: link,
+          scrollOffset: _scroll.hasClients ? _scroll.offset : 0.0,
+        );
+      case _ProbeFileTooLarge(:final path):
+        widget.onOpenFile(path, scrollOffset: _scroll.hasClients ? _scroll.offset : 0.0);
+      case _ProbeDirectory(:final path):
+        widget.onOpenFolder(path);
+      case _ProbeNotFound():
+        showToast(context, '找不到文件：${resolved.displayPath}', close: '关闭提示');
+      case _ProbeError(:final message):
+        showToast(context, '无法打开文件：$message', close: '关闭提示');
+    }
+  }
+
+  void _handleLink(String rawHref) {
+    final resolved = resolveMarkdownLink(rawHref, baseFilePath: null);
+    switch (resolved.kind) {
+      case MarkdownLinkKind.invalid:
+        return;
+      case MarkdownLinkKind.external:
+        if (resolved.url != null) openUrl(context, resolved.url!);
+      case MarkdownLinkKind.anchor:
+        if (resolved.anchor != null) {
+          _anchors.scrollTo(resolved.anchor!, animate: !MediaQuery.disableAnimationsOf(context));
+        }
+      case MarkdownLinkKind.localPath:
+        unawaited(_openLocalTarget(resolved));
+    }
+  }
+
+  void _handleInlineFile(String rawPath, int? line, int? endLine) {
+    final resolved = resolveMarkdownLink(rawPath, baseFilePath: null, allowProjectRootFallback: true);
+    if (resolved.kind != MarkdownLinkKind.localPath) return;
+    final merged = ResolvedMarkdownLink.localPath(
+      candidates: resolved.candidates,
+      displayPath: resolved.displayPath,
+      line: line ?? resolved.line,
+      endLine: endLine ?? resolved.endLine,
+      anchor: resolved.anchor,
+      trailingSlash: resolved.trailingSlash,
+    );
+    unawaited(_openLocalTarget(merged));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final k = cssPx(context);
+    return _PreviewSelectionHost(
+      child: SingleChildScrollView(
+        controller: _scroll,
+        padding: EdgeInsets.fromLTRB(14 * k, 12 * k, 14 * k, 16 * k),
+        child: widget.text.isEmpty
+            ? const SizedBox()
+            : MarkdownView(
+                widget.text,
+                richPreview: true,
+                anchors: _anchors,
+                onLink: _handleLink,
+                onFileAt: _handleInlineFile,
+                richImage: (request) => MdPreviewImage(
+                  space: widget.space,
+                  session: widget.session,
+                  baseFilePath: null,
+                  pool: _imagePool,
+                  src: request.src,
+                  darkSrc: request.darkSrc,
+                  lightSrc: request.lightSrc,
+                  alt: request.alt,
+                  widthPx: request.widthPx,
+                  widthFraction: request.widthFraction,
+                  inLink: request.inLink,
+                  onLinkTap: request.onLinkTap,
+                ),
+              ),
+      ),
+    );
+  }
+}
+
+class _FilePreviewSheetHost extends StatelessWidget {
+  const _FilePreviewSheetHost({required this.controller, required this.child});
+
+  final FilePreviewController controller;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: controller,
+    builder: (context, _) => RouteBackScope(
+      active: controller.editing || controller.canPop,
+      allPlatforms: true,
+      onPop: () => unawaited(controller.stepBack()),
+      child: child,
+    ),
+  );
+}
+
 /// 手機上在對話裡點了檔案打開的那一頁（網頁端 SessionView.tsx 的 openFile 在手機上打開 Preview.tsx 的 PreviewSheet）：從右
 /// 推入，標題是檔名，下面跟右側欄「文件」同一份預覽（所在的目錄、大小、在新窗口打开、编辑、网页的标注），左右留 20
 /// （`.sheet-body`）。電腦上改在右側欄「文件」裡打開。[onAnnotate] 收到這一頁的 context（先收起這一頁再打開標注）。
@@ -897,21 +1343,39 @@ Future<void> showFilePreviewSheet(
   void Function(BuildContext sheet, String path)? onAnnotate,
 }) {
   final resolved = _resolveFileTarget(path, initialLine, endLine);
+  final controller = FilePreviewController();
+  final liveTitle = ValueNotifier<String>(splitPath(resolved.path).name);
+  void syncTitle() {
+    final current = controller.currentPath ?? resolved.path;
+    final name = splitPath(current).name;
+    if (liveTitle.value != name) liveTitle.value = name;
+  }
+
+  controller.addListener(syncTitle);
   return showPageSheet<void>(
     context,
     title: splitPath(resolved.path).name,
+    liveTitle: liveTitle,
     back: back,
     onClose: onClose,
-    builder: (context) => FilePreview(
-      space: space,
-      session: session,
-      path: resolved.path,
-      initialLine: resolved.line,
-      endLine: resolved.endLine,
-      inset: 20,
-      onAnnotate: onAnnotate == null ? null : (path) => onAnnotate(context, path),
+    builder: (context) => _FilePreviewSheetHost(
+      controller: controller,
+      child: FilePreview(
+        space: space,
+        session: session,
+        path: resolved.path,
+        initialLine: resolved.line,
+        endLine: resolved.endLine,
+        inset: 20,
+        controller: controller,
+        onAnnotate: onAnnotate == null ? null : (path) => onAnnotate(context, path),
+      ),
     ),
-  );
+  ).whenComplete(() {
+    controller.removeListener(syncTitle);
+    controller.dispose();
+    liveTitle.dispose();
+  });
 }
 
 /// 一個檔案的預覽：上面一列寫所在的目錄與大小，下面是內容（圖、Markdown、文字、網頁與 PDF 的框）；不能在這裡看的寫明。
@@ -925,8 +1389,11 @@ class FilePreview extends StatefulWidget {
     this.inset = 14,
     this.initialLine,
     this.endLine,
+    this.initialAnchor,
+    this.preloadedLink,
     this.controller,
     this.onAnnotate,
+    this.onOpenFolder,
   });
 
   final ServerSpace space;
@@ -937,6 +1404,9 @@ class FilePreview extends StatefulWidget {
 
   /// 網頁可以標注：上面一列的「标注」打開全屏的標注（網頁端 PreviewBody 的 onAnnotate）。
   final ValueChanged<String>? onAnnotate;
+
+  /// 點了資料夾連結時交給外層檔案樹展開並高亮；沒有檔案樹（如手機單頁）時傳 null，改顯示輕提示。
+  final ValueChanged<String>? onOpenFolder;
 
   /// 上面一列寫所在的目錄（手機；電腦上目錄在標題列）。
   final bool folder;
@@ -951,16 +1421,30 @@ class FilePreview extends StatefulWidget {
   /// 與 [initialLine] 搭配使用的結束行（1-based，包含）；未提供時只高亮單行。
   final int? endLine;
 
-  /// 外層用來查詢與控制編輯模式狀態的控制柄（例如右側欄的分層返回與未保存確認）。
+  /// 打開 Markdown 後要捲動到的標題錨點（例如 `guide.md#进阶配置`）；可選。
+  final String? initialAnchor;
+
+  /// 外層探測時已拿到的預覽回應，避免重複請求。
+  final Json? preloadedLink;
+
+  /// 外層用來查詢與控制編輯模式狀態、跳轉歷史與標題的控制柄（例如右側欄或手機單頁的分層返回與未保存確認）。
   final FilePreviewController? controller;
 
   @override
   State<FilePreview> createState() => _FilePreviewState();
 }
 
+typedef _PreviewNavEntry = ({String path, int? line, int? endLine, String? anchor, double scrollOffset, bool source});
+
 class _FilePreviewState extends State<FilePreview> {
   final _scroll = ScrollController();
   final _editorController = ConfigEditorController();
+  final _anchors = MarkdownAnchorController();
+  final _history = <_PreviewNavEntry>[];
+  _PreviewNavEntry? _override;
+  late MdPreviewImagePool _imagePool = MdPreviewImagePool();
+  var _loadSeq = 0;
+  var _probeSeq = 0;
   Json? _link;
   String? _error;
   Uint8List? _bytes;
@@ -1010,11 +1494,22 @@ class _FilePreviewState extends State<FilePreview> {
   GlobalKey? _anchorKey;
   int? _scrolledLine;
 
-  ({String path, int? line, int? endLine}) get _target =>
+  ({String path, int? line, int? endLine}) get _widgetTarget =>
       _resolveFileTarget(widget.path, widget.initialLine, widget.endLine);
-  String get _resolvedPath => _target.path;
-  int? get _targetLine => _target.line;
-  int? get _targetEndLine => _target.endLine;
+  String get _resolvedPath => _override?.path ?? _widgetTarget.path;
+  int? get _targetLine => _override != null ? _override!.line : _widgetTarget.line;
+  int? get _targetEndLine => _override != null ? _override!.endLine : _widgetTarget.endLine;
+  String? get _targetAnchor => _override != null ? _override!.anchor : widget.initialAnchor;
+  bool get _canPop => _history.isNotEmpty;
+
+  void _resetImagePool() {
+    _imagePool.dispose();
+    _imagePool = MdPreviewImagePool();
+  }
+
+  void _revalidateImages({bool immediate = false}) {
+    _imagePool.requestRevalidate(immediate: immediate);
+  }
 
   @override
   void initState() {
@@ -1024,7 +1519,7 @@ class _FilePreviewState extends State<FilePreview> {
     _editorController.addListener(_onEditorChanged);
     // 插件開關「代码高亮」：照新的畫法重畫。
     markdownPlugins.addListener(_pluginsChanged);
-    unawaited(_load(notify: false));
+    unawaited(_load(notify: false, preloadedLink: widget.preloadedLink, scrollAnchor: widget.initialAnchor));
   }
 
   @override
@@ -1035,18 +1530,25 @@ class _FilePreviewState extends State<FilePreview> {
       widget.controller?._attach(this);
     }
     final before = _resolveFileTarget(old.path, old.initialLine, old.endLine);
-    final after = _target;
+    final after = _widgetTarget;
     if (before.path != after.path || old.session != widget.session) {
+      _history.clear();
+      _override = null;
+      _probeSeq++;
       _editing = false;
       _readonly = false;
       _scrolledLine = null;
       _anchorKey = null;
       _source = after.line != null;
-      unawaited(_load(notify: false));
-    } else if (before.line != after.line || before.endLine != after.endLine) {
+      unawaited(_load(notify: false, preloadedLink: widget.preloadedLink, scrollAnchor: widget.initialAnchor));
+    } else if (_override == null &&
+        (before.line != after.line || before.endLine != after.endLine || old.initialAnchor != widget.initialAnchor)) {
       _scrolledLine = null;
       _anchorKey = null;
       if (after.line != null) _source = true;
+      if (widget.initialAnchor != null && !_source && _text != null) {
+        _scheduleScrollToAnchor(widget.initialAnchor!);
+      }
     }
   }
 
@@ -1071,8 +1573,142 @@ class _FilePreviewState extends State<FilePreview> {
     final ok = await _editorController.confirmLeave();
     if (!ok || !mounted) return false;
     _setEditing(false);
-    if (saved) unawaited(_load());
+    if (saved) unawaited(_load(evictImages: true));
     return true;
+  }
+
+  Future<bool> _popHistory() async {
+    if (_history.isEmpty) return false;
+    if (!await _confirmLeave()) return false;
+    if (!mounted || _history.isEmpty) return false;
+    _probeSeq++;
+    final prev = _history.removeLast();
+    final root = _widgetTarget;
+    final isRoot =
+        _history.isEmpty &&
+        prev.path == root.path &&
+        prev.line == root.line &&
+        prev.endLine == root.endLine &&
+        prev.anchor == widget.initialAnchor;
+    _override = isRoot ? null : prev;
+    _editing = false;
+    _readonly = false;
+    _source = prev.source;
+    widget.controller?._notify();
+    await _load(restoreOffset: prev.scrollOffset);
+    return true;
+  }
+
+  Future<void> _openLocalTarget(ResolvedMarkdownLink resolved) async {
+    if (!await _confirmLeave()) return;
+    if (!mounted) return;
+    final probeSeq = ++_probeSeq;
+    final result = await _probePreviewLink(widget.space, widget.session, resolved.candidates);
+    if (!mounted || probeSeq != _probeSeq) return;
+    switch (result) {
+      case _ProbeFile(:final path, :final link):
+        final currentOffset = _scroll.hasClients ? _scroll.offset : 0.0;
+        _history.add((
+          path: _resolvedPath,
+          line: _targetLine,
+          endLine: _targetEndLine,
+          anchor: _targetAnchor,
+          scrollOffset: currentOffset,
+          source: _source,
+        ));
+        _override = (
+          path: path,
+          line: resolved.line,
+          endLine: resolved.endLine,
+          anchor: resolved.anchor,
+          scrollOffset: 0.0,
+          source: resolved.line != null,
+        );
+        _editing = false;
+        _readonly = false;
+        _source = resolved.line != null;
+        widget.controller?._notify();
+        await _load(preloadedLink: link, scrollAnchor: resolved.anchor);
+      case _ProbeFileTooLarge(:final path, :final message):
+        final currentOffset = _scroll.hasClients ? _scroll.offset : 0.0;
+        _history.add((
+          path: _resolvedPath,
+          line: _targetLine,
+          endLine: _targetEndLine,
+          anchor: _targetAnchor,
+          scrollOffset: currentOffset,
+          source: _source,
+        ));
+        _override = (path: path, line: null, endLine: null, anchor: null, scrollOffset: 0.0, source: false);
+        _editing = false;
+        _readonly = false;
+        _source = false;
+        _loadSeq++;
+        _resetImagePool();
+        _anchors.clear();
+        setState(() {
+          _link = null;
+          _bytes = null;
+          _text = null;
+          _error = message;
+          _tooLarge = true;
+        });
+        widget.controller?._notify();
+      case _ProbeDirectory(:final path):
+        if (widget.onOpenFolder != null) {
+          widget.onOpenFolder!(path);
+        } else {
+          showToast(context, '这是文件夹', close: '关闭提示');
+        }
+      case _ProbeNotFound():
+        showToast(context, '找不到文件：${resolved.displayPath}', close: '关闭提示');
+      case _ProbeError(:final message):
+        showToast(context, '无法打开文件：$message', close: '关闭提示');
+    }
+  }
+
+  void _handleMarkdownLink(String rawHref) {
+    final resolved = resolveMarkdownLink(rawHref, baseFilePath: _resolvedPath);
+    switch (resolved.kind) {
+      case MarkdownLinkKind.invalid:
+        return;
+      case MarkdownLinkKind.external:
+        if (resolved.url != null) openUrl(context, resolved.url!);
+      case MarkdownLinkKind.anchor:
+        if (resolved.anchor != null) {
+          _anchors.scrollTo(resolved.anchor!, animate: !MediaQuery.disableAnimationsOf(context));
+        }
+      case MarkdownLinkKind.localPath:
+        unawaited(_openLocalTarget(resolved));
+    }
+  }
+
+  void _handleInlineFile(String rawPath, int? line, int? endLine) {
+    final resolved = resolveMarkdownLink(rawPath, baseFilePath: _resolvedPath, allowProjectRootFallback: true);
+    if (resolved.kind != MarkdownLinkKind.localPath) return;
+    final merged = ResolvedMarkdownLink.localPath(
+      candidates: resolved.candidates,
+      displayPath: resolved.displayPath,
+      line: line ?? resolved.line,
+      endLine: endLine ?? resolved.endLine,
+      anchor: resolved.anchor,
+      trailingSlash: resolved.trailingSlash,
+    );
+    unawaited(_openLocalTarget(merged));
+  }
+
+  void _scheduleRestoreOffset(double offset) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients) return;
+      _scroll.jumpTo(offset.clamp(0.0, _scroll.position.maxScrollExtent));
+    });
+  }
+
+  void _scheduleScrollToAnchor(String anchor) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _anchors.scrollTo(anchor, animate: false);
+    });
   }
 
   void _copyPath({bool toast = false}) {
@@ -1109,6 +1745,8 @@ class _FilePreviewState extends State<FilePreview> {
   @override
   void dispose() {
     widget.controller?._detach(this);
+    _imagePool.dispose();
+    _anchors.clear();
     _editorController.removeListener(_onEditorChanged);
     _editorController.dispose();
     _scroll.dispose();
@@ -1187,10 +1825,22 @@ class _FilePreviewState extends State<FilePreview> {
   }
 
   /// 向後端換一個預覽網址（打開、重试、存過了都重新換），圖與文字接著讀內容；網頁與 PDF 交給框去載入。
-  Future<void> _load({bool notify = true}) async {
+  Future<void> _load({
+    bool notify = true,
+    Json? preloadedLink,
+    bool evictImages = false,
+    double? restoreOffset,
+    String? scrollAnchor,
+  }) async {
+    final seq = ++_loadSeq;
     final path = _resolvedPath;
+    if (evictImages) {
+      markMdPreviewImagesStale(widget.space, widget.session);
+    }
+    _resetImagePool();
+    _anchors.clear();
     void reset() {
-      _link = null;
+      _link = preloadedLink;
       _error = null;
       _bytes = null;
       _text = null;
@@ -1224,13 +1874,20 @@ class _FilePreviewState extends State<FilePreview> {
       return;
     }
     try {
-      final link = await widget.space.api.post<Json>('/sessions/${Uri.encodeComponent(widget.session)}/preview', {
-        'path': path,
-      });
-      if (!mounted || _resolvedPath != path) return;
-      setState(() => _link = link);
+      final link =
+          preloadedLink ??
+          await widget.space.api.post<Json>('/sessions/${Uri.encodeComponent(widget.session)}/preview', {'path': path});
+      if (!mounted || seq != _loadSeq) return;
+      if (preloadedLink == null) setState(() => _link = link);
       final kind = link['kind'];
-      if (kind != 'image' && kind != 'text') return;
+      if (kind != 'image' && kind != 'text') {
+        if (restoreOffset != null) {
+          _scheduleRestoreOffset(restoreOffset);
+        } else if (_scroll.hasClients) {
+          _scroll.jumpTo(0);
+        }
+        return;
+      }
       // 經這台的連線層讀（預設實作跟 http.get 一樣：開一條 client、讀完關掉）。
       final client = widget.space.transport.client();
       final http.Response response;
@@ -1239,7 +1896,7 @@ class _FilePreviewState extends State<FilePreview> {
       } finally {
         client.close();
       }
-      if (!mounted || _resolvedPath != path) return;
+      if (!mounted || seq != _loadSeq) return;
       if (response.statusCode >= 300) throw Exception('读不到文件（${response.statusCode}）');
       final bytes = response.bodyBytes;
       // 文字檔：壓成一行的 JSON 排版後再顯示，上面那一列在大小後面寫幾行（網頁端 TextView 的 prettify、onFacts）；讀到時算一次。
@@ -1260,7 +1917,7 @@ class _FilePreviewState extends State<FilePreview> {
         } catch (_) {
           failed = vector;
         }
-        if (!mounted || _resolvedPath != path) return;
+        if (!mounted || seq != _loadSeq) return;
       }
       setState(() {
         _bytes = kind == 'text' ? null : bytes;
@@ -1269,8 +1926,15 @@ class _FilePreviewState extends State<FilePreview> {
         _svg = svg;
         if (failed) _imageFailed = true;
       });
+      if (restoreOffset != null) {
+        _scheduleRestoreOffset(restoreOffset);
+      } else if (scrollAnchor != null && !_source && fileKind(path) == FileKind.markdown) {
+        _scheduleScrollToAnchor(scrollAnchor);
+      } else if (_targetLine == null && _scroll.hasClients) {
+        _scroll.jumpTo(0);
+      }
     } catch (error) {
-      if (mounted && _resolvedPath == path) {
+      if (mounted && seq == _loadSeq) {
         setState(() {
           // 連線層帶代碼的錯誤（指紋不符、要登入 Tailscale…）照第 6 節的文案，不併成連不上。
           _error = error is TransportError && error.code.isNotEmpty ? error.message : '$error';
@@ -1350,10 +2014,10 @@ class _FilePreviewState extends State<FilePreview> {
           });
           return result['etag'] is String ? result['etag'] as String : '';
         },
-        // 存過了：預覽重新讀。
+        // 存過了：預覽重新讀並清除圖片快取。
         onClose: (saved) {
           _setEditing(false);
-          if (saved) unawaited(_load());
+          if (saved) unawaited(_load(evictImages: true));
         },
       );
       if (widget.controller != null) return editor;
@@ -1388,7 +2052,7 @@ class _FilePreviewState extends State<FilePreview> {
     final fills = fillsHeight(path, kind, frames: frames, pdf: pdf);
     final markdown = fileKind(path) == FileKind.markdown;
     final bottom = UiScale.mobileOf(context) ? MediaQuery.viewPaddingOf(context).bottom : 0.0;
-    final retry = _RetryButton(onPressed: _load);
+    final retry = _RetryButton(onPressed: () => unawaited(_load(evictImages: true)));
     Widget? sliverCode;
     Widget? sliverTools;
     Widget body = const SizedBox.shrink();
@@ -1564,7 +2228,30 @@ class _FilePreviewState extends State<FilePreview> {
               _PreviewSelectionHost(
                 child: Padding(
                   padding: EdgeInsets.only(top: 2 * k, bottom: 4 * k),
-                  child: MarkdownView(shown, fontSize: 13, lineHeight: 1.65),
+                  child: MarkdownView(
+                    shown,
+                    key: ValueKey(path),
+                    fontSize: 13,
+                    lineHeight: 1.65,
+                    richPreview: true,
+                    anchors: _anchors,
+                    onLink: _handleMarkdownLink,
+                    onFileAt: _handleInlineFile,
+                    richImage: (request) => MdPreviewImage(
+                      space: widget.space,
+                      session: widget.session,
+                      baseFilePath: path,
+                      pool: _imagePool,
+                      src: request.src,
+                      darkSrc: request.darkSrc,
+                      lightSrc: request.lightSrc,
+                      alt: request.alt,
+                      widthPx: request.widthPx,
+                      widthFraction: request.widthFraction,
+                      inLink: request.inLink,
+                      onLinkTap: request.onLinkTap,
+                    ),
+                  ),
                 ),
               ),
             ],
@@ -1794,7 +2481,7 @@ class _FilePreviewState extends State<FilePreview> {
     }
     // 右鍵（網頁端 Preview.tsx 的 onContextMenu）：網頁、PDF 在框裡，右鍵交給框；還沒準備好預覽時沒有。
     final framed = inline && framedKind(kind);
-    return BrowserContextMenuGuard(
+    final content = BrowserContextMenuGuard(
       enabled: link != null && !framed,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
@@ -1803,6 +2490,10 @@ class _FilePreviewState extends State<FilePreview> {
         child: view,
       ),
     );
+    if (widget.controller == null && _canPop) {
+      return RouteBackScope(active: true, allPlatforms: true, onPop: () => unawaited(_popHistory()), child: content);
+    }
+    return content;
   }
 
   /// 預覽的右鍵選單（「文件的操作」）：文字檔可以「编辑」（跟上面那一列的「编辑」一樣），都可以「复制路径」（放進剪貼簿，
@@ -1837,6 +2528,15 @@ class _FilePreviewState extends State<FilePreview> {
     final touch = UiScale.touchOf(context);
     final height = touch ? 31.6 : 32 * k;
     final buttons = [
+      if (widget.controller == null && _canPop)
+        TapTextButton(
+          label: '返回',
+          icon: TapIcon.arrowLeft,
+          iconSize: 14 * k,
+          gap: 6 * k,
+          height: height,
+          onPressed: () => unawaited(_popHistory()),
+        ),
       if (open)
         TapTextButton(
           label: '在新窗口打开',

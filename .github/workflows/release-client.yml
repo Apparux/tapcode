@@ -9,11 +9,13 @@
 # - 签名密钥只存在于 release 环境，只有 sign 任务读得到；它不构建，也不运行 npm、Gradle 或 Cargo。
 # - 核准的是一份文件清单：签名与发布之前都重新计算并比对，不同就停止。
 # - 公开之前失败会删除草稿，标签保留，可以重新执行（Re-run）；公开之后不再自动删除，重新执行时补做下载核对与最后一步。
-# - 内容与上一版相同时停止。确实需要重发：用附注标签，信息里单独一行写 Release-Force: true。
+# - 内容与上一版相同时停止（开发版只提醒）。确实需要重发：用附注标签，信息里单独一行写 Release-Force: true。
 # - 工作流默认只读，只有 publish 与 public_files 可以写入，两者都不运行构建产物，也拿不到签名密钥。
 # - 构建机器默认使用 GitHub 标准机器；仓库变量 RELEASE_RUNNER_LINUX、RELEASE_RUNNER_MACOS、RELEASE_RUNNER_IOS、RELEASE_RUNNER_WINDOWS
-#   可以改用其他机器，值为 JSON 字符串或标签数组，例如 ["self-hosted","linux"]。签名任务另由 RELEASE_RUNNER_SIGN 指定，
-#   应使用一次性的机器。
+#   可以改用其他机器，值为 JSON 字符串或标签数组，例如 ["self-hosted","linux"]。构建网页版与 Android 的机器还可以另由
+#   RELEASE_RUNNER_APP 指定，没有设置就跟 RELEASE_RUNNER_LINUX 相同。签名任务由 RELEASE_RUNNER_SIGN 指定，应使用一次性的机器或容器。
+# - 自架机器：RELEASE_CONTAINER_LINUX 设为容器（例如 "ubuntu:24.04"，要有 apt-get）时，除网页版与 Android 以外的 Linux 任务都在
+#   用完即丢的容器里执行；这两个直接在机器上构建，要有 git、curl、python3、tar、xz 与 unzip。
 # - 分不到机器时由 release-retry.yml 自动重跑失败的任务，最多 3 次；之后在这次运行的页面选择「Re-run failed jobs」。已完成的不会重做。
 # - 不使用缓存：构建内容只来自这个提交与固定版本的工具（scripts/public-release/versions.env）。
 name: Release Client
@@ -46,6 +48,7 @@ jobs:
   prepare:
     name: Plan
     runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_LINUX || '"ubuntu-24.04"') }}
+    container: ${{ fromJSON(vars.RELEASE_CONTAINER_LINUX || '""') }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -63,6 +66,19 @@ jobs:
       web_version: ${{ steps.plan.outputs.web_version }}
       since: ${{ steps.plan.outputs.since }}
     steps:
+      - &container_tools
+        name: Prepare the container
+        if: vars.RELEASE_CONTAINER_LINUX != ''
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          set -euo pipefail
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ca-certificates curl git openssh-client python3 unzip >/dev/null
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          # 自架机器沿用上一个任务的工作目录：只取出部分文件的任务会留下设置，不清除时这次的完整取出会缺少文件。
+          git -C "$GITHUB_WORKSPACE" config --local --unset-all core.sparseCheckout || true
+          rm -f "$GITHUB_WORKSPACE/.git/info/sparse-checkout"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -81,13 +97,22 @@ jobs:
         run: |
           set -euo pipefail
           scripts/public-release/prepare.sh | tee -a "$GITHUB_OUTPUT"
+      # 容器以 root 执行：把文件还给机器的用户，之后的任务才清理得掉。
+      - &container_done
+        name: Hand the files back
+        if: always() && vars.RELEASE_CONTAINER_LINUX != ''
+        run: chown -R "$(stat -c %u:%g "$RUNNER_TEMP")" "$RUNNER_TEMP" "$GITHUB_WORKSPACE"
 
   web:
     name: Web client
     needs: prepare
     if: needs.prepare.outputs.build_web == 'true'
-    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_LINUX || '"ubuntu-24.04"') }}
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_APP || vars.RELEASE_RUNNER_LINUX || '"ubuntu-24.04"') }}
     timeout-minutes: 60
+    env:
+      BUILD_DIR: /var/tmp/tap-code-build/web-${{ github.run_id }}
+      # 网页版由执行内核提供更新，不必知道私有仓库：留空就用默认的公开仓库。
+      TAP_CODE_REPO: ${{ !github.event.repository.private && github.repository || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -107,10 +132,10 @@ jobs:
         run: |
           set -euo pipefail
           # 在中性的路径构建，产物里不留 runner 的工作目录。
-          rm -rf /var/tmp/tap-code-build/web
+          rm -rf "$BUILD_DIR"
           git worktree prune
-          git worktree add --detach /var/tmp/tap-code-build/web HEAD
-          cd /var/tmp/tap-code-build/web
+          git worktree add --detach "$BUILD_DIR" HEAD
+          cd "$BUILD_DIR"
           npm ci --no-audit --no-fund
           npm run build
           test -f bridge/dist/tap-bridge.js
@@ -123,7 +148,7 @@ jobs:
           TAP_CODE_APP_MIN_CORE: ${{ needs.prepare.outputs.app_min_core }}
         run: |
           set -euo pipefail
-          cd /var/tmp/tap-code-build/web
+          cd "$BUILD_DIR"
           scripts/package-release.sh --web "$RUNNER_TEMP/out"
           scripts/public-release/audit.sh "$RUNNER_TEMP"/out/*.tar.gz
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -133,7 +158,10 @@ jobs:
           if-no-files-found: error
           overwrite: true
           compression-level: 0
-          retention-days: 7
+          retention-days: ${{ github.event.repository.private && 1 || 7 }}
+      - name: Remove the build directory
+        if: always()
+        run: rm -rf "$BUILD_DIR"
 
   ios_app:
     name: Client (iOS)
@@ -170,7 +198,7 @@ jobs:
           if-no-files-found: error
           overwrite: true
           compression-level: 0
-          retention-days: 7
+          retention-days: ${{ github.event.repository.private && 1 || 7 }}
 
   macos_app:
     name: Client (macOS)
@@ -187,6 +215,10 @@ jobs:
         with:
           name: app-web
           path: ${{ runner.temp }}/web
+      # 扫描要解压安装包内网页版的 .br 文件；自架机器上不一定有 node。
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.1
       - name: Free disk space
         run: scripts/public-release/free-disk.sh
       - name: Install Flutter
@@ -214,13 +246,13 @@ jobs:
           if-no-files-found: error
           overwrite: true
           compression-level: 0
-          retention-days: 7
+          retention-days: ${{ github.event.repository.private && 1 || 7 }}
 
   android_app:
     name: Client (Android)
     needs: prepare
     if: needs.prepare.outputs.publish_app == 'true'
-    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_LINUX || '"ubuntu-24.04"') }}
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_APP || vars.RELEASE_RUNNER_LINUX || '"ubuntu-24.04"') }}
     timeout-minutes: 90
     env:
       GRADLE_USER_HOME: /var/tmp/tap-code-tools/gradle
@@ -255,7 +287,7 @@ jobs:
           if-no-files-found: error
           overwrite: true
           compression-level: 0
-          retention-days: 7
+          retention-days: ${{ github.event.repository.private && 1 || 7 }}
 
   windows_app:
     name: Client (Windows)
@@ -278,6 +310,8 @@ jobs:
         run: scripts/public-release/toolchain.sh /c/tap-code-tools flutter
       - name: Build and scan
         env:
+          # 安装脚本默认从这里下载执行内核；私有仓库要登录，留空就用默认的公开仓库。
+          TAP_CODE_REPO: ${{ !github.event.repository.private && github.repository || '' }}
           TAP_CODE_CLIENT_VERSION: ${{ needs.prepare.outputs.app_version }}
           TAP_CODE_BUILD_NAME: ${{ needs.prepare.outputs.app_build_name }}
           TAP_CODE_WINDOWS_BUILD: ${{ needs.prepare.outputs.app_build }}
@@ -293,7 +327,7 @@ jobs:
           if-no-files-found: error
           overwrite: true
           compression-level: 0
-          retention-days: 7
+          retention-days: ${{ github.event.repository.private && 1 || 7 }}
 
   # 逐个要求成功：分不到机器的任务，结果不一定是 failure 或 cancelled，只排除这两种会漏掉它。文件是否齐全另由 review.sh 核对。
   review:
@@ -307,10 +341,12 @@ jobs:
       needs.android_app.result == 'success' &&
       needs.windows_app.result == 'success'
     runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_LINUX || '"ubuntu-24.04"') }}
+    container: ${{ fromJSON(vars.RELEASE_CONTAINER_LINUX || '""') }}
     timeout-minutes: 15
     outputs:
       app_digest: ${{ steps.review.outputs.app_digest }}
     steps:
+      - *container_tools
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.commit }}
@@ -328,6 +364,7 @@ jobs:
           APP_BUILD: ${{ needs.prepare.outputs.app_build }}
           APP_MIN_CORE: ${{ needs.prepare.outputs.app_min_core }}
         run: scripts/public-release/review.sh "$RUNNER_TEMP/build"
+      - *container_done
 
   # 唯一读得到签名密钥的任务，核准也只在这里。只取出签名脚本、公钥与证书指纹，不取出其余源代码。
   sign:
@@ -336,11 +373,13 @@ jobs:
     if: github.event_name == 'push' && needs.review.result == 'success'
     # 不跟构建共用机器：RELEASE_RUNNER_LINUX 不影响这里。
     runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_SIGN || '"ubuntu-24.04"') }}
+    container: ${{ fromJSON(vars.RELEASE_CONTAINER_LINUX || '""') }}
     timeout-minutes: 20
     environment: release
     outputs:
       digest: ${{ steps.sign.outputs.digest }}
     steps:
+      - *container_tools
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.commit }}
@@ -378,19 +417,22 @@ jobs:
           if-no-files-found: error
           overwrite: true
           compression-level: 0
-          retention-days: 7
+          retention-days: ${{ github.event.repository.private && 1 || 7 }}
+      - *container_done
 
   publish:
     name: Publish
     needs: [prepare, sign]
     if: github.event_name == 'push' && needs.sign.result == 'success'
     runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_LINUX || '"ubuntu-24.04"') }}
+    container: ${{ fromJSON(vars.RELEASE_CONTAINER_LINUX || '""') }}
     # 客户端最多等待执行内核 60 分钟。
     timeout-minutes: 120
     permissions:
       contents: write
       actions: read
     steps:
+      - *container_tools
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.commit }}
@@ -415,6 +457,36 @@ jobs:
           APP_BUILD: ${{ needs.prepare.outputs.app_build }}
           APP_MIN_CORE: ${{ needs.prepare.outputs.app_min_core }}
         run: scripts/public-release/publish.sh app "$RUNNER_TEMP/release"
+      - *container_done
+
+  # 私有仓库的构建产物占用账号的存储额度，发布完成后就删除；没有发布成功的照保留天数过期。
+  drop_artifacts:
+    name: Remove build artifacts
+    needs: publish
+    if: >-
+      !cancelled() &&
+      github.event_name == 'push' &&
+      github.event.repository.private &&
+      needs.publish.result == 'success'
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_LINUX || '"ubuntu-24.04"') }}
+    container: ${{ fromJSON(vars.RELEASE_CONTAINER_LINUX || '""') }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - *container_tools
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /scripts/public-release/drop-artifacts.py
+      - name: Remove the artifacts of this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/public-release/drop-artifacts.py
+      - *container_done
 
   # 只有公开仓库需要：附件都能匿名下载之后，才更新根目录的 iOS 订阅源。执行内核的发布可能同时写入 main，脚本会重新读取再写。
   public_files:
@@ -428,10 +500,12 @@ jobs:
       needs.prepare.result == 'success' &&
       (needs.publish.result == 'success' || needs.prepare.outputs.publish_app == 'false')
     runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_LINUX || '"ubuntu-24.04"') }}
+    container: ${{ fromJSON(vars.RELEASE_CONTAINER_LINUX || '""') }}
     timeout-minutes: 20
     permissions:
       contents: write
     steps:
+      - *container_tools
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.commit }}
@@ -457,3 +531,4 @@ jobs:
           RELEASE_AUDIT_EXTRA_DENY=$(scripts/release-committers.sh)
           export RELEASE_AUDIT_EXTRA_DENY
           scripts/ios-source.sh sync --channel "$CHANNEL" --verify-tag "app-$VERSION" "$GITHUB_REPOSITORY"
+      - *container_done

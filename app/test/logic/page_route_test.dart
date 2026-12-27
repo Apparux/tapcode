@@ -24,6 +24,21 @@ void main() {
     expect(notificationRoute('/#/s/s1'), const SessionRoute('s1'));
     expect(notificationRoute('https://tap.example.com/#/s/s1?result'), const SessionRoute('s1', result: true));
     expect(notificationRoute('/'), isNull);
+    expect(notificationRoute('/#/pool/share/f1?server=nas'), isNull);
+    expect(notificationPool('/#/pool/share/f1?server=nas'), const PoolRoute('f1', server: 'nas'));
+    expect(
+      notificationPool('https://tap.example.com/#/pool/replica/r1?server=nas'),
+      const PoolRoute('r1', server: 'nas', replica: true),
+    );
+    for (final url in [
+      '/',
+      '/#/s/s1',
+      '/#/pool/share/f1',
+      '/#/pool/other/f1?server=nas',
+      '/#/pool/share/a/b?server=n',
+    ]) {
+      expect(notificationPool(url), isNull, reason: url);
+    }
     expect(sessionFragment('s1'), '/s/s1');
     expect(sessionFragment(null), '/');
   });

@@ -6,7 +6,7 @@ import 'package:tap_code/pages/session/conversation.dart';
 import 'package:tap_code/ui/markdown.dart';
 
 import 'composer_test.dart' show phone;
-import 'conversation_test.dart' show Fixed;
+import 'conversation_test.dart' show Fixed, traceButton;
 import 'login_test.dart' show wrap;
 
 void main() {
@@ -50,15 +50,10 @@ void main() {
     ]);
     addTearDown(feed.dispose);
     await tester.pumpWidget(
-      wrap(
-        Conversation(feed: feed, agent: 'agy', live: false, onMissing: (_) {}, search: false),
-        Brightness.light,
-      ),
+      wrap(Conversation(feed: feed, agent: 'agy', live: false, onMissing: (_) {}, search: false), Brightness.light),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('工作了 2s'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('1 个步骤'));
+    await tester.tap(traceButton());
     await tester.pumpAndSettle();
     await tester.tap(find.text('搜索网页'));
     await tester.pumpAndSettle();

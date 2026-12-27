@@ -84,9 +84,9 @@ impl Lab {
             format!("if [ -f {flag} ]; then\n  : > {seen}\n  n=0\n  while [ -f {flag} ] && [ \"$n\" -lt 1200 ]; do sleep .025; n=$((n+1)); done\nfi\n",
                 flag=quote(&path), seen=quote(&path.with_extension("seen")))
         };
-        fs::write(&observer, format!("#!/bin/sh\nservice() {{ while [ \"$1\" = -c ]; do shift 2; done; printf %s \"$1\"; }}\ncase \"$(service \"$@\")\" in\nupload-pack) echo $$ >> {groups}; env >> {env} ;;\nreceive-pack)\n  echo $$ >> {groups}\n  {before}\n  if [ -f {after_flag} ]; then\n    {git} \"$@\"\n    rc=$?\n    {after}\n    exit \"$rc\"\n  fi ;;\nesac\nexec {git} \"$@\"\n",
+        fs::write(&observer, format!("#!/bin/sh\nservice() {{ while [ \"$1\" = -c ]; do shift 2; done; printf %s \"$1\"; }}\ncase \"$(service \"$@\")\" in\nupload-pack) echo $$ >> {groups}; env >> {env}\n  {upload}\n  ;;\nreceive-pack)\n  echo $$ >> {groups}\n  {before}\n  if [ -f {after_flag} ]; then\n    {git} \"$@\"\n    rc=$?\n    {after}\n    exit \"$rc\"\n  fi ;;\nesac\nexec {git} \"$@\"\n",
             groups=quote(&root.path().join("groups")), env=quote(&root.path().join("service-env")), git=quote(&real_git),
-            before=gate("before"), after=gate("after"), after_flag=quote(&root.path().join("receive-after")))).unwrap();
+            upload=gate("upload"), before=gate("before"), after=gate("after"), after_flag=quote(&root.path().join("receive-after")))).unwrap();
         fs::set_permissions(&observer, fs::Permissions::from_mode(0o700)).unwrap();
         let config = |cmd: &mut Command| {
             cmd.env("TAP_CODE_POOL", "1")

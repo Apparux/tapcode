@@ -506,8 +506,8 @@ void main() {
       final conflict = resolvePoolSessionSync(rReady, effectiveState: 'blocked');
       expect(conflict.kind, PoolSessionSyncKind.conflict);
       expect(conflict.isConflict, isTrue);
-      expect(conflict.desktopLabel, '共享 · A 端冲突');
-      expect(conflict.mobileLabel, 'A 端冲突');
+      expect(conflict.desktopLabel, '共享 · 来源有冲突');
+      expect(conflict.mobileLabel, '来源有冲突');
 
       final disconnected = resolvePoolSessionSync(rClonedOffline);
       expect(disconnected.kind, PoolSessionSyncKind.disconnected);
@@ -516,26 +516,50 @@ void main() {
       expect(disconnected.detail, contains('仍可在此会话的本地副本中'));
       expect(disconnected.detail, isNot(contains('你')));
 
+      // 離線時已記下推送：寫明等待；舊後端沒有這個欄位時不給這個做法。
+      PoolReplica offline(Map<String, dynamic> extra) => PoolReplica.fromJson({
+        'id': 'r',
+        'serverName': 'dev-linux',
+        'state': 'disconnected',
+        'clonedAt': 1,
+        'head': 'c1',
+        'sourceChanged': false,
+        'local': {'dirty': 0, 'ahead': 1, 'behind': 0, 'canFastForward': false},
+        ...extra,
+      });
+      expect(poolCanQueuePush(offline(const {})), isFalse);
+      expect(poolCanQueuePush(offline(const {'queuedPush': null})), isTrue);
+      expect(poolCanQueuePush(offline(const {'queuedPush': null, 'hasUpdate': true})), isFalse);
+      const waiting = {
+        'queuedPush': {'commit': 'c1', 'branch': 'main', 'createdAt': 1, 'error': null},
+      };
+      expect(poolCanQueuePush(offline(waiting)), isFalse);
+      expect(poolCanQueuePush(offline({...waiting, 'head': 'c2'})), isTrue);
+      expect(resolvePoolSessionSync(offline(waiting)).mobileLabel, '等待推送');
+
       final rejected = resolvePoolSessionSync(
         rReady,
         pushes: const [PoolPush(stream: 's3', replicaId: 'r1', state: 'not_received', message: '不允许符号链接：evil-link')],
       );
       expect(rejected.kind, PoolSessionSyncKind.rejected);
       expect(rejected.detail, contains('不允许符号链接：evil-link'));
-      expect(rejected.detail, contains('A 端目录与提交未改动'));
+      expect(rejected.detail, contains('来源目录与提交未改动'));
     });
 
     test('副本與推送文案、A 端衝突原因轉寫與相對時間「前」字正確', () {
       expect(poolReplicaStateLabel('not_cloned'), '尚未取得');
       expect(poolReplicaStateLabel('ready'), '已取得');
-      expect(poolReplicaStateLabel('blocked'), 'A 端有待处理的冲突');
+      expect(poolReplicaStateLabel('blocked'), '来源有待处理的冲突');
       expect(poolReplicaStateLabel('disconnected'), '连接已断开');
       expect(poolReplicaStateLabel('revoked'), '已撤销访问');
       expect(poolReplicaStateLabel('rebuilt'), '共享历史已重建');
 
       expect(poolPushStateLabel('synced'), '已写回');
       expect(poolPushStateLabel('unknown'), '结果待确认');
-      expect(poolPushStateLabel('resolved', serverName: 'dev-linux', resolution: 'keep_a'), '「dev-linux」保留了自己的版本');
+      expect(
+        poolPushStateLabel('resolved', serverName: 'dev-linux', resolution: 'keep_a'),
+        '「dev-linux」已处理冲突，有文件保留了自己的版本',
+      );
       expect(poolPushStateLabel('resolved', serverName: 'dev-linux', resolution: 'restore'), '「dev-linux」撤销了这次推送');
 
       // A 端衝突原因：不露出自身名稱與給推送方的「请拉取后再推送」，預設保留檔名、includePath:false 只留短原因
@@ -774,7 +798,7 @@ void main() {
       final rejected = poolPushOutcome(pushed('not_received', message: '包含符号链接 link.txt'), serverName: 'dev-linux');
       expect(rejected.tone, PoolOutcomeTone.error);
       expect(rejected.title, '「dev-linux」未收下这次推送');
-      expect(rejected.text, '包含符号链接 link.txt。A 端目录与提交未改动。');
+      expect(rejected.text, '包含符号链接 link.txt。来源目录与提交未改动。');
       expect(poolPushOutcome(pushed('unknown'), serverName: 'dev-linux').title, '结果待确认');
       expect(poolPushOutcome(const PoolPushResult(), serverName: 'dev-linux').title, '结果待确认');
 
@@ -1941,6 +1965,73 @@ void main() {
       ], (s) => s.projectId == 'p-rep' ? '/data/pool/replicas/rep-1' : null);
       expect(list.map((s) => s.id).toList(), ['s-run', 's-end-new']);
       expect(poolLocalProjectSession('p-a', [sRemote, sLocal])?.id, 's-local');
+
+      // 恢復接續合併：四筆依序接續只剩最新一筆，不同對話、執行中舊筆、隱藏最新筆與無 agentSessionId 終端皆符合 visibleSessions 規則。
+      Session mkSession(
+        String id, {
+        required int createdAt,
+        String status = 'exited',
+        String agent = 'claude',
+        String projectId = 'p-rep',
+        String? replicaId = 'rep-1',
+        String? replaces,
+        String? agentSessionId,
+        int? hiddenAt,
+      }) => Session.fromJson({
+        'id': id,
+        'projectId': projectId,
+        'agent': agent,
+        'status': status,
+        'title': id,
+        'createdAt': createdAt,
+        'poolReplicaId': ?replicaId,
+        'replaces': ?replaces,
+        'agentSessionId': ?agentSessionId,
+        'hiddenAt': ?hiddenAt,
+      });
+
+      final chain = [
+        mkSession('c1', createdAt: 10, agentSessionId: 'cli-1'),
+        mkSession('c2', createdAt: 20, replaces: 'c1', agentSessionId: 'cli-1'),
+        mkSession('c3', createdAt: 30, replaces: 'c2', agentSessionId: 'cli-1'),
+        mkSession('c4', createdAt: 40, replaces: 'c3', agentSessionId: 'cli-1'),
+      ];
+      expect(poolReplicaSessions(rep, chain, (_) => null).map((s) => s.id).toList(), ['c4']);
+      expect(poolReplicaSession(rep, chain, (_) => null)?.id, 'c4');
+      expect(poolLocalProjectSession('p-rep', chain)?.id, 'c4');
+
+      // 兩個不同的對話仍是兩筆。
+      final twoConvs = [...chain, mkSession('d1', createdAt: 25, agentSessionId: 'cli-2')];
+      expect(poolReplicaSessions(rep, twoConvs, (_) => null).map((s) => s.id).toList(), ['c4', 'd1']);
+
+      // 同一對話較舊的那筆仍在執行時兩筆都留，且執行中的排在前。
+      final olderRunning = [
+        mkSession('r1', createdAt: 10, status: 'running', agentSessionId: 'cli-run'),
+        mkSession('r2', createdAt: 20, status: 'exited', replaces: 'r1', agentSessionId: 'cli-run'),
+      ];
+      expect(poolReplicaSessions(rep, olderRunning, (_) => null).map((s) => s.id).toList(), ['r1', 'r2']);
+
+      // 最新一筆已隱藏時，舊的不冒出來（且先在全部會話上合併，即使最新一筆不在該副本內也不會讓舊筆冒出）。
+      final hiddenLatest = [
+        mkSession('h1', createdAt: 10, agentSessionId: 'cli-hid'),
+        mkSession('h2', createdAt: 20, replaces: 'h1', agentSessionId: 'cli-hid', hiddenAt: 25),
+      ];
+      expect(poolReplicaSessions(rep, hiddenLatest, (_) => null), isEmpty);
+      expect(poolReplicaSession(rep, hiddenLatest, (_) => null), isNull);
+      expect(poolLocalProjectSession('p-rep', hiddenLatest), isNull);
+
+      final hiddenElsewhere = [
+        mkSession('e1', createdAt: 10, agentSessionId: 'cli-else'),
+        mkSession('e2', createdAt: 20, replicaId: null, replaces: 'e1', agentSessionId: 'cli-else', hiddenAt: 25),
+      ];
+      expect(poolReplicaSessions(rep, hiddenElsewhere, (_) => null), isEmpty);
+
+      // 沒有 agentSessionId 的終端會話不互相合併。
+      final terminals = [
+        mkSession('t1', createdAt: 10, agent: 'terminal'),
+        mkSession('t2', createdAt: 20, agent: 'terminal'),
+      ];
+      expect(poolReplicaSessions(rep, terminals, (_) => null).map((s) => s.id).toList(), ['t2', 't1']);
 
       expect(PoolLocalGitSummary.tryParse(null), isNull);
       expect(poolLocalGitDirtyText(PoolLocalGitSummary.tryParse(const {'repo': false})), isNull);

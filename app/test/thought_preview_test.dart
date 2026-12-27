@@ -2,9 +2,10 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tap_code/logic/transcript.dart';
+import 'package:tap_code/pages/session/turn_trace.dart' show TraceHead;
 import 'package:tap_code/ui/markdown.dart';
 
-import 'conversation_test.dart' show Fixed, view;
+import 'conversation_test.dart' show Fixed, traceButton, traceHead, view;
 import 'login_test.dart' show wrap;
 
 void main() {
@@ -111,11 +112,16 @@ void main() {
       ToolEvent(uuid: 't', id: 'read', name: 'Read', summary: 'file.txt'),
     ]);
     feed.timeline.items.whereType<StepsItem>().single.steps.add(
-      ThinkingStep(key: 'reasoning', text: '第一段\n\n第二段\n\n第三段\n\n第四段\n\n第五段\n\n第六段末尾'),
+      ThinkingStep(key: 'reasoning', text: [for (var i = 1; i <= 24; i++) '第 $i 段'].join('\n\n')),
     );
     await tester.pumpWidget(wrap(view(feed, live: true), Brightness.light));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
+    // 進行中的一輪先收成一行；展開後直接看得到思考的內容。
+    await tester.tap(traceButton());
+    await tester.pump(const Duration(milliseconds: 200));
+    // 量過高度才知道有沒有寫不下，「展开」在下一格出現。
+    await tester.pump();
     final beforeHeight = tester.getSize(find.byType(MarkdownView)).height;
     await tester.tap(find.text('展开'));
     await tester.pump(const Duration(milliseconds: 200));
@@ -185,6 +191,8 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await tester.tap(traceButton());
+    await tester.pumpAndSettle();
     await tester.tap(find.text('读取'));
     await tester.pumpAndSettle();
     // 400 字單段說明與 11 行輸出（上限 10 行 + 1 行寬限）均不應被折疊。
@@ -215,6 +223,10 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    if (!tester.widget<TraceHead>(traceHead()).open) {
+      await tester.tap(traceButton());
+      await tester.pumpAndSettle();
+    }
     await tester.tap(find.text('b.dart', findRichText: true));
     await tester.pumpAndSettle();
     expect(find.text('展开'), findsOneWidget);

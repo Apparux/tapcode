@@ -1,21 +1,158 @@
 {
   "version": 1,
-  "syncId": "2026-12-24.1",
-  "appBuild": 888,
-  "serverVersion": 656,
+  "syncId": "2026-12-26.1",
+  "appBuild": 908,
+  "serverVersion": 668,
   "notes": [
     {
-      "zh": "修复多个项目同时工作时，会话栏的项目顺序来回跳动（感谢 rikkely 的贡献）。",
-      "en": "Fixed projects jumping back and forth in the session list while several were working at once (thanks to rikkely).",
+      "zh": "对话页、标签页与侧边栏采用新版面：一条轮廓线连接当前会话，回复更突出，步骤与结果各收为一行。",
+      "en": "New layout for conversations, tabs and the sidebar: a single outline links the current session, replies stand out, and steps and results each fold into one line.",
       "lines": [
         "app"
       ]
     },
     {
-      "zh": "分支菜单新增标签管理：可查看标签与远程是否一致，并新建、推送、签出或删除标签。",
-      "en": "Added tag management to the branch menu: see how tags compare with the remote, and create, push, check out, or delete them.",
+      "zh": "新增标签页总览，可查看各会话的最后一问一答，并直接批准请求、排序与分组。",
+      "en": "New tab overview showing the last exchange of every session, with inline approvals, reordering and grouping.",
+      "lines": [
+        "app"
+      ]
+    },
+    {
+      "zh": "阅读长回复时，对应的问题停留在页顶；右侧的对话缩影可点击跳转或按住拖动。",
+      "en": "While reading a long reply, its question stays at the top of the page, and a minimap on the right lets you jump or drag through the conversation.",
+      "lines": [
+        "app"
+      ]
+    },
+    {
+      "zh": "修复在电脑的触控屏幕上滑动对话时误选文字的问题。",
+      "en": "Fixed text being selected by accident when scrolling a conversation on a computer with a touch screen.",
+      "lines": [
+        "app"
+      ]
+    },
+    {
+      "zh": "修正额度百分比来回跳动：手动重置、切换账号或重启执行内核之后，不再被其他会话的旧数字盖回去。",
+      "en": "Fixed usage percentages jumping back and forth: after a manual reset, an account switch or a server restart, stale numbers from other sessions no longer overwrite the current ones.",
       "lines": [
         "core",
+        "app"
+      ]
+    },
+    {
+      "zh": "识别 Claude Code 恢复会话时沿用的定时任务记录，对话解析体检不再将它列为未识别的内容。",
+      "en": "Scheduled-task records that Claude Code carries over when a session resumes are now recognized, so the conversation parser checkup no longer reports them as unknown.",
+      "lines": [
+        "core"
+      ]
+    },
+    {
+      "zh": "共享文件夹的页面更直接：状态与操作排在最前面；授权一步完成；推送前可以查看每个文件的差异并填写提交说明；点击冲突通知直达处理页。",
+      "en": "Shared folder pages are more direct: status and actions come first, granting access takes one step, you can review each file's changes and add a message before pushing, and conflict notifications open the resolve page.",
+      "lines": [
+        "app"
+      ]
+    },
+    {
+      "zh": "同一台来源同时以两种方式连接时，添加共享文件夹会沿用已有的本地副本，不再重复取得。",
+      "en": "When the same source is connected in two ways, adding a shared folder now reuses the existing local copy instead of fetching it twice.",
+      "lines": [
+        "core"
+      ]
+    },
+    {
+      "zh": "处理共享文件夹的写回冲突时，可以展开每个文件的差异，并逐个选择保留本机或采用对方的版本。",
+      "en": "When resolving shared folder conflicts, you can now view the differences in each file and choose which version to keep, file by file.",
+      "lines": [
+        "core",
+        "app"
+      ]
+    },
+    {
+      "zh": "保存项目的电脑离线时，可以先记录共享文件夹的推送，恢复连接后自动送出并通知结果，等待期间可以取消。",
+      "en": "If the computer that holds a shared folder is offline, you can now queue a push. It is sent automatically when the computer reconnects, you are notified of the result, and you can cancel it while it waits.",
+      "lines": [
+        "core",
+        "app"
+      ]
+    },
+    {
+      "zh": "取得共享文件夹的副本时显示进度与已接收大小，可以取消；较大的文件夹或较慢的网络不再因超过两分钟而中止。",
+      "en": "Getting a copy of a shared folder now shows progress and the amount received, and can be cancelled. Large folders and slow networks are no longer cut off after two minutes.",
+      "lines": [
+        "core",
+        "app"
+      ]
+    },
+    {
+      "zh": "共享文件夹的写回因冲突停止、或推送未被接收时会发送通知，点击直达对应页面。",
+      "en": "You are now notified when a shared folder stops writing back because of a conflict, or when a push is not accepted. Tap the notification to go straight to the page.",
+      "lines": [
+        "core",
+        "app"
+      ]
+    },
+    {
+      "zh": "「团队动态」改为群聊样式：派工、汇报与待处理事项按时间排在一起，审批与提问可直接在消息里处理；同一件事只计一次，各处「待处理」数字保持一致。",
+      "en": "Team activity is now a single group-chat timeline: assignments, reports and pending items appear in order, approvals and questions can be handled in place, and each issue is counted once everywhere.",
+      "lines": [
+        "app"
+      ]
+    },
+    {
+      "zh": "查看较早的团队动态时，新内容不再推动画面；拒绝权限请求后暂停的任务会列为异常，可直接重试或转派。",
+      "en": "New team activity no longer shifts the view while you read older messages, and tasks paused by a denied permission request now appear as issues you can retry or reassign.",
+      "lines": [
+        "app"
+      ]
+    },
+    {
+      "zh": "团队流程「按时间」显示为一块布：每位成员一束纱线，每项任务一段织纹，可点击展开、放大与重播；对话中也可以把每一轮工作显示为一条织带（设置 → 外观 → 织线，默认关闭）。",
+      "en": "The team \"By time\" view is now drawn as a cloth, with a strand of yarn per member and a patch of weave per task that you can expand, zoom and replay. Conversations can also show each round of work as a woven ribbon (Settings → Appearance → 织线, off by default).",
+      "lines": [
+        "app"
+      ]
+    },
+    {
+      "zh": "修正没有额度数据时，状态栏的「整体状况」只显示一个圆点的问题。",
+      "en": "Fixed the \"Overview\" button in the status bar showing only a dot when no quota data is available.",
+      "lines": [
+        "app"
+      ]
+    },
+    {
+      "zh": "团队「流程」分页新增「按时间」视图，按等待处理、正在进行与分时段完成记录呈现成员任务、多轮过程、批次合入与验证结果。",
+      "en": "Added a \"By Time\" view to the Team Flow tab, presenting pending decisions, active tasks, and time-grouped completions, milestones, and verification results.",
+      "lines": [
+        "app"
+      ]
+    },
+    {
+      "zh": "左侧栏的团队成员改为聊天列表样式：显示带颜色的头像、状态、最新动态、未读与上下文用量，成员颜色在团队各页保持一致。",
+      "en": "Team members in the sidebar now use a chat-list layout with colored avatars, status, latest activity, unread marks and context usage, and each member keeps the same color across team pages.",
+      "lines": [
+        "app"
+      ]
+    },
+    {
+      "zh": "文件预览中的 Markdown 可以显示图片，文件链接可以直接跳转并返回。",
+      "en": "Markdown previews now show images, and file links open in place with a way back.",
+      "lines": [
+        "app"
+      ]
+    },
+    {
+      "zh": "更新日志中感谢的贡献者可以点击，前往其 GitHub 主页。",
+      "en": "Contributors thanked in the release notes now link to their GitHub profiles.",
+      "lines": [
+        "app"
+      ]
+    },
+    {
+      "zh": "修复共享文件夹详情中同一个会话恢复后重复显示的问题。",
+      "en": "Fixed resumed sessions appearing more than once in a shared folder's details.",
+      "lines": [
         "app"
       ]
     }

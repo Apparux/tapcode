@@ -11,7 +11,6 @@ import '../../logic/anchor_place.dart';
 import '../../logic/team.dart';
 import '../../theme/theme.dart';
 import '../../theme/theme_paint.dart';
-import '../../ui/agent_icon.dart';
 import '../../ui/controls.dart' show TouchHitPad, mix;
 import '../../ui/float_portal.dart';
 import '../../ui/form.dart' show cssPx;
@@ -23,6 +22,7 @@ import '../../ui/theme_part.dart';
 import '../../ui/theme_surface.dart';
 import '../../ui/ui_scale.dart';
 import '../../ui/view_prefs.dart';
+import 'team_member_avatar.dart';
 
 /// 成員名稱旁（或手機／檢查器名稱下一行）的一行即時進度，點擊浮出完整 Markdown 內容。
 class TeamMemberProgressInline extends StatefulWidget {
@@ -283,7 +283,7 @@ class _TeamMemberProgressInlineState extends State<TeamMemberProgressInline> wit
                         Row(
                           spacing: 6 * k,
                           children: [
-                            AgentIcon(widget.member.agent, size: 14),
+                            TeamMemberAvatar(member: widget.member, size: 18 * k, surface: c.panelBg),
                             Expanded(
                               child: Row(
                                 spacing: 6 * k,

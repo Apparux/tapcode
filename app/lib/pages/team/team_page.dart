@@ -38,8 +38,10 @@ import '../../ui/controls.dart';
 import '../../ui/drop_menu.dart';
 import '../../ui/form.dart' show cssPx;
 import '../../ui/icon.dart';
+import '../../ui/notch_frame.dart' show NotchPage;
 import '../../ui/jump_button.dart';
 import '../../ui/keyboard_bar.dart' show KeyboardLift;
+import '../../ui/member_avatar.dart' show MemberColorDot;
 import '../../ui/sheet.dart';
 import '../../ui/status_popover.dart';
 import '../../ui/toast.dart';
@@ -60,6 +62,7 @@ import 'team_ops.dart';
 import 'team_sheets.dart';
 import 'team_verify.dart';
 import 'team_watchdog.dart';
+import 'team_member_avatar.dart';
 import 'team_member_status.dart';
 import 'team_tap.dart';
 
@@ -1140,8 +1143,8 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
         );
       }
     }
-    // 「待处理」的數目照清單的規則算；還沒讀到時間線時先用摘要的數字。
-    final alerts = _controller.loaded
+    // 「待处理」的數目用後端算好的；舊版執行內核沒有時照清單的規則算，還沒讀到時間線時用摘要的數字。
+    final alerts = _controller.loaded && summary.stats.pendingItems == null
         ? teamPendingCount(_controller.events, taskById, summary: summary, watchdogEnabled: canWatchdog)
         : summary.alertCountFor(watchdogEnabled: canWatchdog);
     final nowMs = clock.now().millisecondsSinceEpoch;
@@ -1384,7 +1387,7 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
                                     hint: primaryOff ? '休假中' : (member.isOnVacation ? '休假' : memberStateLabel(member)),
                                     leading: Opacity(
                                       opacity: dimmed ? 0.55 : 1.0,
-                                      child: AgentIcon(member.agent, size: 15),
+                                      child: TeamMemberAvatar(member: member, team: summary, size: 18 * cssPx(context)),
                                     ),
                                     afterTitle: TeamMemberStatusInline(
                                       member: member,
@@ -1432,7 +1435,8 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
       );
     }
 
-    final screen = ColoredBox(
+    final screen = NotchPage(
+      bar: !mobile && widget.tabs != null ? 46 * k : 0,
       color: c.sessionBg,
       child: Padding(
         padding: EdgeInsets.only(bottom: keyboard),
@@ -1749,7 +1753,7 @@ class _TeamFilterBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = TapTheme.colorsOf(context);
     final k = cssPx(context);
-    Widget pill(String label, TeamFeedFilter filter, {bool warn = false, String? agent}) {
+    Widget pill(String label, TeamFeedFilter filter, {bool warn = false, TeamMember? member}) {
       final selected = active == filter;
       return TeamTap(
         label: label,
@@ -1778,7 +1782,11 @@ class _TeamFilterBar extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             spacing: 5 * k,
             children: [
-              if (agent != null) AgentIcon(agent, size: 12),
+              // 14 以下放不下頭像方塊：CLI 圖示照舊，名稱前加成員色圓點。
+              if (member != null) ...[
+                AgentIcon(member.agent, size: 12),
+                MemberColorDot(size: 6 * k, color: teamMemberColor(context, member, summary)),
+              ],
               Text(
                 label,
                 style: TapText.sans(
@@ -1822,7 +1830,7 @@ class _TeamFilterBar extends StatelessWidget {
             color: c.border,
           ),
           for (final member in summary.activeMembers) ...[
-            pill(member.displayName, TeamFeedFilter.member(member.sessionId), agent: member.agent),
+            pill(member.displayName, TeamFeedFilter.member(member.sessionId), member: member),
             SizedBox(width: 6 * k),
           ],
         ],

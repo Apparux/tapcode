@@ -104,14 +104,39 @@ String stepText(SessionStep step) {
   return step.text.isNotEmpty ? '$label ${step.text}' : label;
 }
 
-/// 等你在頁面上決定的權限請求：提問寫題目，其他寫要你批准哪一步。
-String _approvalText(Approval approval) {
+/// 等你在頁面上決定的事由：提問寫題目，其他寫要你批准哪一步。
+String _approvalReason(Approval approval) {
   final question = approval.questions.firstOrNull;
-  if (question != null) {
-    final header = question.header;
-    return '等你回答 · ${header != null && header.isNotEmpty ? header : question.question}';
-  }
-  return '等你批准 · ${stepText(SessionStep(tool: approval.tool, text: approval.summary))}';
+  if (question == null) return stepText(SessionStep(tool: approval.tool, text: approval.summary));
+  final header = question.header;
+  return header != null && header.isNotEmpty ? header : question.question;
+}
+
+String _approvalText(Approval approval) =>
+    '${approval.questions.isNotEmpty ? '等你回答' : '等你批准'} · ${_approvalReason(approval)}';
+
+/// CLI 送出的提醒裡寫的事（只寫「在等你輸入」這類通用說法的不算）。
+String? _attentionDetail(Attention attention) => [
+  attention.message,
+  attention.title,
+].where((text) => text != null && text.isNotEmpty && !_generic.hasMatch(text)).firstOrNull;
+
+/// CLI 啟動時停在哪一種確認。
+String? _promptReason(String? prompt) => switch (prompt) {
+  'trust' => '确认信任这个文件夹',
+  'hooks' => '确认信任新的 hook',
+  'choice' => '启动时的选择',
+  _ => null,
+};
+
+/// 會話在等你處理的事由，不帶「等你批准」這類前綴（給自己有「待你处理」標記的清單用）；沒在等你，或看不出事由時是 null。
+/// 判斷的先後與 [rowStatus] 的第二行相同。
+String? waitingReason(Session session) {
+  if (!needsYou(session)) return null;
+  final approval = session.approval;
+  if (approval != null) return _approvalReason(approval);
+  final attention = session.activity?.attention;
+  return (attention == null ? null : _attentionDetail(attention)) ?? _promptReason(session.cli?.prompt);
 }
 
 RowStatus? _activity(Session session, int now, bool unread) {
@@ -145,23 +170,13 @@ RowStatus? _activity(Session session, int now, bool unread) {
   // CLI 送出的提醒（寫的是要你做什麼）；沒有提醒、CLI 自己說在等你的在下面。
   final attention = session.activity?.attention;
   if (attention != null && needsYou(session)) {
-    final detail = [
-      attention.message,
-      attention.title,
-    ].where((text) => text != null && text.isNotEmpty && !_generic.hasMatch(text)).firstOrNull;
+    final detail = _attentionDetail(attention);
     return (tone: RowTone.attention, text: detail != null ? '等你 · $detail' : '等你回应');
   }
   final cli = session.cli;
   if (cli != null && cli.state == 'waiting') {
-    return (
-      tone: RowTone.attention,
-      text: switch (cli.prompt) {
-        'trust' => '等你 · 确认信任这个文件夹',
-        'hooks' => '等你 · 确认信任新的 hook',
-        'choice' => '等你 · 启动时的选择',
-        _ => '等你回应',
-      },
-    );
+    final reason = _promptReason(cli.prompt);
+    return (tone: RowTone.attention, text: reason != null ? '等你 · $reason' : '等你回应');
   }
   if (failed.isNotEmpty) return (tone: RowTone.attention, text: failed);
   // 用時是這一段工作一共做了多久（中間等子代理、等你確認、排著的下一則開了新的一輪、它自己接著做

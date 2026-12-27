@@ -259,7 +259,9 @@ function runPermissionHook(command, payload, done) {
 
 async function handle(text) {
   log(text);
-  const slow = text.includes('慢写');
+  // 情境的關鍵字只看使用者的話：團隊說明的長文裡也有「等你」這類字。
+  const cue = text.split('以下是用户的消息：').at(-1);
+  const slow = cue.includes('慢写');
   if (kind === 'claude') {
     const cmdLine = text.split('\n').find((line) => line.includes('FAKE_TEAM_CMD:'));
     if (cmdLine) {
@@ -271,8 +273,11 @@ async function handle(text) {
         const bin = process.env.TAP_CODE_SERVER;
         const dataDir = process.env.TAP_CODE_DATA_DIR;
         if (bin && Array.isArray(cmdArgs)) {
-          const full = [...(dataDir ? ['--data-dir', dataDir] : []), 'team', ...cmdArgs];
-          execFileSync(bin, full, { stdio: 'pipe', encoding: 'utf8' });
+          // 給一串命令（陣列的陣列）時在同一輪裡依序執行。
+          for (const one of Array.isArray(cmdArgs[0]) ? cmdArgs : [cmdArgs]) {
+            const full = [...(dataDir ? ['--data-dir', dataDir] : []), 'team', ...one];
+            execFileSync(bin, full, { stdio: 'pipe', encoding: 'utf8' });
+          }
         }
         say('已执行团队命令。');
       } catch (err) {
@@ -282,7 +287,7 @@ async function handle(text) {
       endTurn();
       return;
     }
-    if (text.includes('开多背景子代理')) {
+    if (cue.includes('开多背景子代理')) {
       user(text);
       registry('busy');
       const subDir = claudeSubagentDir();
@@ -324,7 +329,7 @@ async function handle(text) {
       endTurn();
       return;
     }
-    if (text.includes('开背景子代理')) {
+    if (cue.includes('开背景子代理')) {
       user(text);
       registry('busy');
       const subDir = claudeSubagentDir();
@@ -370,7 +375,7 @@ async function handle(text) {
       endTurn();
       return;
     }
-    if (text.includes('完成子代理')) {
+    if (cue.includes('完成子代理')) {
       const subDir = claudeSubagentDir();
       if (subDir) {
         const nowIso = new Date().toISOString();
@@ -382,14 +387,14 @@ async function handle(text) {
       }
       return;
     }
-    if (text.includes('结束工作')) {
+    if (cue.includes('结束工作')) {
       user([{ type: 'tool_result', tool_use_id: 'forever', content: 'done' }]);
       user(text);
       say('当前工作已完成。');
       endTurn();
       return;
     }
-    if (text.includes('FAKE_INIT_SESSION')) {
+    if (cue.includes('FAKE_INIT_SESSION')) {
       user(text);
       endTurn();
       return;
@@ -397,7 +402,7 @@ async function handle(text) {
     if (slow) await sleep(2200);
     user(text);
     registry('busy');
-    if (text.includes('一直工作')) {
+    if (cue.includes('一直工作')) {
       // 照真實 Claude Code 的格式（testdata/2.1.321.jsonl L2-L3、2.1.347.jsonl L20-L21）：同一則訊息的每個區塊
       // 各寫一行、共用 message.id，stop_reason 都是 tool_use。先寫一句旁白，再寫 tool_use；後端不把工具前的旁白
       // 當成這一輪的結論。
@@ -409,7 +414,7 @@ async function handle(text) {
       });
       return;
     }
-    if (text.includes('背景通知')) {
+    if (cue.includes('背景通知')) {
       // 一輪做完之後才到背景命令的通知（照 2.1.347 的寫法：turn_duration 之後一則 <task-notification> 的 user），
       // CLI 被叫醒接著做一步、再回覆一次。訊息裡帶「背景通知 N」時，通知在回覆之後 N 秒才到（預設 2 秒）。
       const delay = Number(/背景通知\s*(\d+)/.exec(text)?.[1] ?? 2) * 1000;
@@ -431,7 +436,7 @@ async function handle(text) {
       return;
     }
     const askLine = text.split('\n').find((line) => line.includes('FAKE_ASK_QUESTION:'));
-    if (askLine || text.includes('提问卡')) {
+    if (askLine || cue.includes('提问卡')) {
       let input = {
         questions: [
           {
@@ -475,8 +480,13 @@ async function handle(text) {
       );
       return;
     }
-    if (text.includes('等你')) {
-      const input = { command: 'scripts/release.sh --dry-run', description: '执行发布脚本（试运行）' };
+    if (cue.includes('等你')) {
+      const cmdMatch = /FAKE_BASH_COMMAND:([^\r\n]+)/.exec(text);
+      const customCmd = cmdMatch ? cmdMatch[1].trim() : '';
+      const input = {
+        command: customCmd || 'scripts/release.sh --dry-run',
+        description: customCmd ? '执行完整回归与产物审计命令' : '执行发布脚本（试运行）',
+      };
       const waitMsgId = `msg_${randomUUID().slice(0, 12)}`;
       say('需要执行发布脚本。', { id: waitMsgId, stopReason: 'tool_use' });
       assistant([{ type: 'tool_use', id: 'ask', name: 'Bash', input }], { id: waitMsgId, stopReason: 'tool_use' });
@@ -519,7 +529,7 @@ async function handle(text) {
   }
 
   if (kind === 'codex') {
-    if (text.includes('FAKE_INIT_SESSION')) {
+    if (cue.includes('FAKE_INIT_SESSION')) {
       ensureCodexRollout();
       const turnId = `turn-${++codexTurnSeq}`;
       codexWrite('event_msg', { type: 'task_started', turn_id: turnId });
@@ -544,12 +554,30 @@ async function handle(text) {
       content: [{ type: 'input_text', text }],
     });
     codexSignal('working');
-    if (text.includes('一直工作')) {
+    if (cue.includes('一直工作')) {
       process.stdout.write('\r\n• Working (sleep 3600)\r\n');
       return;
     }
-    if (text.includes('等你')) {
-      const input = { command: 'scripts/release.sh --dry-run', description: '执行发布脚本（试运行）' };
+    if (cue.includes('额度用完')) {
+      // 照真實 rollout 的 token_count：主要時間窗用到 100%，三小時後重設；這一輪停在這裡，沒有結論。
+      codexWrite('event_msg', {
+        type: 'token_count',
+        rate_limits: {
+          limit_id: 'codex',
+          primary: { used_percent: 100, window_minutes: 300, resets_at: Math.floor(Date.now() / 1000) + 3 * 3600 },
+        },
+      });
+      codexWrite('event_msg', { type: 'task_complete', turn_id: turnId });
+      codexSignal('done');
+      return;
+    }
+    if (cue.includes('等你')) {
+      const cmdMatch = /FAKE_BASH_COMMAND:([^\r\n]+)/.exec(text);
+      const customCmd = cmdMatch ? cmdMatch[1].trim() : '';
+      const input = {
+        command: customCmd || 'scripts/release.sh --dry-run',
+        description: customCmd ? '执行完整回归与产物审计命令' : '执行发布脚本（试运行）',
+      };
       codexSignal('blocked', ':kind=permission');
       process.stdout.write('\r\nApprove running scripts/release.sh --dry-run?\r\n');
       runPermissionHook(
@@ -593,18 +621,18 @@ async function handle(text) {
   }
 
   if (kind === 'agy') {
-    if (text.includes('FAKE_INIT_SESSION')) {
+    if (cue.includes('FAKE_INIT_SESSION')) {
       agyWrite({ source: 'USER_EXPLICIT', type: 'USER_INPUT', content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>` });
       status('idle');
       return;
     }
-    if (text.includes('一直工作')) {
+    if (cue.includes('一直工作')) {
       agyWrite({ source: 'USER_EXPLICIT', type: 'USER_INPUT', content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>` });
       status('tool_use');
       process.stdout.write('\r\n● Running sleep 3600\r\n');
       return;
     }
-    if (text.includes('等你')) {
+    if (cue.includes('等你')) {
       status('tool_use', { tool_confirmation_pending: true });
       process.stdout.write('\r\nRun this command?\r\n> 1. Yes\r\n  2. No\r\n');
       return;

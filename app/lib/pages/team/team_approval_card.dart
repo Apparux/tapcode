@@ -1,5 +1,5 @@
-// 團隊群聊內嵌的就地審批卡片：左側強調邊、命令與內容的預覽框（一鍵複製、長的可以展開），按鈕、「拒绝并说明…」與提問的作答
-// 跟會話頁的等你卡片（pages/session/approval.dart）用同一套零件與文字：
+// 團隊群聊內嵌的就地審批卡片：外框、標題列、按鈕、「拒绝并说明…」與提問的作答跟會話頁的等你卡片
+// （pages/session/approval.dart）用同一套零件與文字，另有命令與內容的預覽框（一鍵複製、長的可以展開）：
 // - 權限請求：允许、本会话都允许、拒绝、拒绝并说明…，「在终端里选」放最後；送出時被按的那一顆轉圈。
 // - Claude Code 的提問（AskUserQuestion）：照會話頁的 [QuestionForm] 選答案、提交回答、不回答、在终端里答。
 // - 在終端裡替你選的提問（Codex，`drive`）：要讀那個會話的終端畫面才選得了，卡片列出題目，給「进入会话回答」。
@@ -17,6 +17,7 @@ import '../../logic/approval_flow.dart' show ApprovalDecide, Decision, optionDec
 import '../../logic/team.dart';
 import '../../theme/color_mix.dart' show MixSpace;
 import '../../theme/theme.dart';
+import '../../ui/code_tones.dart' show codeTones;
 import '../../ui/controls.dart';
 import '../../ui/form.dart' show cssPx;
 import '../../ui/icon.dart';
@@ -33,6 +34,8 @@ import '../session/approval.dart'
         ApprovalRule,
         DenyNote,
         QuestionForm,
+        WaitingFrame,
+        WaitingTitle,
         persistNotice,
         screenDetailHint,
         sessionRuleTail;
@@ -51,6 +54,7 @@ class TeamApprovalCard extends StatefulWidget {
     required this.onOpenSession,
     this.fieldAddons,
     this.screenAnswerable = true,
+    this.embedded = false,
   });
 
   final TeamEvent event;
@@ -72,6 +76,10 @@ class TeamApprovalCard extends StatefulWidget {
 
   /// 這一頁能不能直接作答終端畫面審批（agy）：要帶統籌會話的輸入權，獨立的團隊頁沒有統籌會話的串流，改成進入會話處理。
   final bool screenAnswerable;
+
+  /// 放在群聊的琥珀底泡泡裡：不另畫外框與陰影，也不重複寫「等待批准」（泡泡的標頭
+  /// 已經寫了一次）；內容與操作不變。
+  final bool embedded;
 
   @override
   State<TeamApprovalCard> createState() => _TeamApprovalCardState();
@@ -165,7 +173,6 @@ class _TeamApprovalCardState extends State<TeamApprovalCard> {
       return _buildResolved(c, k, dark, tool, summary, asking);
     }
 
-    final accent = asking ? c.brand : c.warning;
     final name = agentName(widget.agent);
 
     // 終端畫面審批但這一頁帶不了輸入權：列出內容，給「进入会话处理」，不直接作答。
@@ -216,109 +223,61 @@ class _TeamApprovalCardState extends State<TeamApprovalCard> {
       ],
     ];
 
-    // 對齊核心審批卡（pages/session/approval.dart）：包 ThemeProtected 阻擋 theme.css，
-    // 採 panelBg 浮卡、中性細框、左側 3.5px 語意豎條（Stack + ClipRRect）與主題浮層陰影。
-    final outerRadius = TapSizes.radiusLg * k;
-    return ThemeProtected(
-      child: Semantics(
-        container: true,
-        liveRegion: true,
-        explicitChildNodes: true,
-        child: Container(
-          decoration: BoxDecoration(
-            color: c.panelBg,
-            border: Border.all(color: c.border, width: k),
-            borderRadius: BorderRadius.circular(outerRadius),
-            boxShadow: scaledShadows(theme.shadows.shadowFloat, k),
-          ).withInset(scaledShadows(theme.shadows.floatInset, k)),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(innerRadius(outerRadius, k)),
-            child: Stack(
-              fit: StackFit.passthrough,
-              children: [
-                Padding(
-                  padding: EdgeInsets.fromLTRB(16 * k, 12 * k, 14 * k, 13 * k),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    mainAxisSize: MainAxisSize.min,
-                    spacing: 10 * k,
-                    children: [_header(c, k, dark, accent, name, tool, summary, asking), ...children],
-                  ),
-                ),
-                Positioned(
-                  left: 0,
-                  top: 0,
-                  bottom: 0,
-                  width: 3.5 * k,
-                  child: IgnorePointer(
-                    child: DecoratedBox(decoration: BoxDecoration(color: accent)),
-                  ),
-                ),
-              ],
-            ),
+    if (widget.embedded) {
+      return ThemeProtected(
+        child: Semantics(
+          container: true,
+          liveRegion: true,
+          explicitChildNodes: true,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            spacing: 10 * k,
+            // 泡泡的標頭寫過「等待批准」了；提問的標題就是問題本身，不另放標頭。
+            children: [if (!asking) _tool(c, k, dark, tool, summary), ...children],
           ),
         ),
+      );
+    }
+    final title = asking ? '等待回答' : '等待批准';
+    return WaitingFrame(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        spacing: 10 * k,
+        children: [
+          WaitingTitle(title: title, label: '$name $title', reason: asking ? null : _reason(tool, summary)),
+          ...children,
+        ],
       ),
     );
   }
 
-  /// 標題列：左側圓角微底圖示＋標題與工具摘要，右側精簡狀態微膠囊（待批准／需回答）。
-  Widget _header(
-    TapColors c,
-    double k,
-    bool dark,
-    Color accent,
-    String name,
-    String tool,
-    String summary,
-    bool asking,
-  ) {
-    final command = _isCommand();
-    final iconBg = mix(accent, dark ? 0.18 : 0.12, c.surface, space: MixSpace.oklab);
-    return Row(
-      spacing: 8 * k,
-      children: [
-        Container(
-          width: 24 * k,
-          height: 24 * k,
-          decoration: BoxDecoration(color: iconBg, borderRadius: BorderRadius.circular(TapSizes.radiusSm * k)),
-          alignment: Alignment.center,
-          child: TapIconView(
-            asking ? TapIcon.messageCircleQuestion : _toolIcon(tool, command),
-            size: 14 * k,
-            color: accent,
-          ),
-        ),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            spacing: 1 * k,
-            children: [
-              Text(
-                asking ? '$name 在问你' : '$name 在等你批准',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TapText.sans(12.2, height: 16.5, weight: FontWeight.w700, color: c.fg),
-              ),
-              // 摘要照原文完整換行，不省略截斷。
-              if (!asking)
-                Text(
-                  summary.isEmpty ? tool : '$tool · $summary',
-                  style: TapText.mono(10.8, height: 15.0, color: c.fg2),
-                ),
-            ],
-          ),
-        ),
-        ExcludeSemantics(
-          child: MetricPill(
-            text: asking ? '需回答' : '待批准',
-            tone: asking ? MetricTone.brand : MetricTone.warning,
-            compact: true,
-          ),
-        ),
-      ],
-    );
+  /// 標題列右邊寫什麼：工具與摘要，照原文完整換行；摘要就是下面預覽框的內容時只寫工具。
+  String _reason(String tool, String summary) {
+    final detail = (widget.event.approvalDetail ?? '').trim();
+    return summary.isEmpty || detail.isEmpty || detail == summary ? tool : '$tool · $summary';
   }
+
+  /// 泡泡裡的標頭：圖示、工具與摘要（照原文完整換行，不省略截斷）。
+  Widget _tool(TapColors c, double k, bool dark, String tool, String summary) => Row(
+    spacing: 8 * k,
+    children: [
+      Container(
+        width: 24 * k,
+        height: 24 * k,
+        decoration: BoxDecoration(
+          color: mix(c.warning, dark ? 0.18 : 0.12, c.surface, space: MixSpace.oklab),
+          borderRadius: BorderRadius.circular(TapSizes.radiusSm * k),
+        ),
+        alignment: Alignment.center,
+        child: TapIconView(_toolIcon(tool, _isCommand()), size: 14 * k, color: c.warning),
+      ),
+      Expanded(
+        child: Text(summary.isEmpty ? tool : '$tool · $summary', style: TapText.mono(10.8, height: 15.0, color: c.fg2)),
+      ),
+    ],
+  );
 
   /// 命令（照語法上色、終端的底）：後端帶了 detailKind 時照它，舊的事件照工具名稱猜。
   bool _isCommand() {
@@ -336,10 +295,11 @@ class _TeamApprovalCardState extends State<TeamApprovalCard> {
     final command = _isCommand();
     final kind = widget.event.approvalDetailKind;
     final dark = TapTheme.of(context).dark;
-    // 命令預覽框改用主題的暖色程式碼區塊變數（--code-bg / --code-border / --code-fg），其餘內容採次級底色與外卡區隔。
-    final bg = command ? c.codeBg : (dark ? c.bg : c.surface);
-    final border = command ? c.codeBorder : c.border;
-    final fg = command ? c.codeFg : c.fg2;
+    // 命令的底色、細邊與上色跟對話裡的代碼同一套，其餘內容採次級底色與外卡區隔。
+    final code = codeTones(c, dark: dark);
+    final bg = command ? code.codeBg : (dark ? c.bg : c.surface);
+    final border = command ? code.codeBorder : c.border;
+    final fg = command ? code.codeFg : c.fg2;
     final barBg = mix(fg, 0.06, bg);
     final barFg = mix(fg, 0.6, bg);
     final style = TapText.mono(11.4, height: 17.5, color: fg);
@@ -347,7 +307,7 @@ class _TeamApprovalCardState extends State<TeamApprovalCard> {
     if (command) {
       content = Text.rich(
         // 照會話頁的命令區塊（approval.dart 的 _Detail），前面不加「$ 」。
-        TextSpan(children: shellSpans(text, c, code: true)),
+        TextSpan(children: shellSpans(text, code, code: true)),
         style: style,
       );
     } else if (kind == 'diff') {

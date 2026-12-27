@@ -2,13 +2,13 @@
 // 「本地项目，远程执行」端到端四视图（desktop-light/dark、phone-light/dark）验收脚本：
 // 启动两套真实 tap-code-server（本机主导内核 A + 远程执行内核 B，B 未配置任何指向 A 的服务器）：
 // 1. 在 A 上仅添加 B 一次；打开新会话页，选择「执行位置：远程 Linux」，自动弹出远程执行授权面板；
-// 2. 在授权面板一键授权当前本地项目给「远程 Linux」，点击「完成并继续」回到新会话页；
+// 2. 在授权面板点击「授权并继续」，授权成功后直接回到新会话页；
 // 3. 全程不切换主内核，直接发送首条任务，A 通过反向同步通道在 B 上自动建立独立副本并启动会话；
-// 4. B 上任务完成后产生未推送改动，会话页清晰提示「尚未推送写回本机」；点击「推送并写回本机」后核对文件自动落盘至 A 的原本地目录。
+// 4. B 上任务完成后产生未推送改动，会话页清晰提示「尚未推送写回本机」；点击「推送并写回本机」，核对改动并填写提交说明后推送，文件自动落盘至 A 的原本地目录。
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { click, fill, run, sleep, startBackend, until, waitText } from './kit.mjs';
+import { click, fill, find, run, sleep, startBackend, until, waitText } from './kit.mjs';
 
 await run(async ({ backend, opts, report, eachView }) => {
   let remoteB = null;
@@ -51,12 +51,10 @@ await run(async ({ backend, opts, report, eachView }) => {
         check('选择未授权远程执行位置时自动弹出本地项目授权面板', true);
         await shoot('01-authorize-sheet');
 
-        await click(page, view, '授权 远程 Linux 远程执行此项目', { role: 'button' });
-        await waitText(page, '已授权');
+        await click(page, view, '授权并继续', { role: 'button', exact: true, timeout: 20000 });
+        await waitText(page, '授权并继续', { gone: true });
+        await waitText(page, '已授权「远程 Linux」执行此项目');
         await shoot('02-authorized');
-
-        await click(page, view, '完成并继续', { role: 'button' });
-        await waitText(page, '完成并继续', { gone: true });
         await sleep(350);
         await waitText(page, '执行位置：远程 Linux');
         check('完成授权后回到新会话页且执行位置保持为「远程 Linux」', true);
@@ -103,6 +101,13 @@ await run(async ({ backend, opts, report, eachView }) => {
 
         // 在本机界面直接点击「推送并写回本机」，经反向通道自动写回本机原目录。
         await click(page, view, '推送并写回本机', { role: 'button' });
+        await find(page, '提交全部修改并推送', { role: 'button', exact: true, timeout: 20000 });
+        await fill(page, view, '提交说明（可留空）', '整理远程结果');
+        await click(page, view, '新增：remote-result.txt，查看差异', { role: 'button' });
+        await waitText(page, `written-on-remote-${view.id}`, { timeout: 15000 });
+        check('推送前就地展开要提交的文件差异', true);
+        await shoot('04b-push-confirm');
+        await click(page, view, '提交全部修改并推送', { role: 'button', exact: true });
         await until(
           '远端推送自动写回本机原目录',
           async () =>
@@ -112,6 +117,8 @@ await run(async ({ backend, opts, report, eachView }) => {
         );
         await waitText(page, '已写回本机', { timeout: 15000 });
         check('点击推送后改动经反向通道自动写回本机原目录并显示「已写回本机」', true);
+        const message = execFileSync('git', ['-C', bReplicas.path, 'log', '-1', '--format=%s'], { encoding: 'utf8' }).trim();
+        check('远端副本的提交使用填写的说明', message === '整理远程结果', message);
         await shoot('05-session-synced');
       },
       {

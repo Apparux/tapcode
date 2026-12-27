@@ -437,7 +437,7 @@ class PoolQuickStepThumb extends StatelessWidget {
                 ],
               ),
             ),
-            TapButton(label: '授权', icon: TapIcon.shieldCheck, primary: true, small: true, onPressed: () {}),
+            TapButton(label: '授权并继续', icon: TapIcon.shieldCheck, primary: true, small: true, onPressed: () {}),
           ],
         );
       case PoolQuickStepKind.pushWriteback:

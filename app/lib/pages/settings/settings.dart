@@ -311,7 +311,9 @@ class SettingsController extends ChangeNotifier {
   final _remoteError = <String, String>{};
 
   BackendInfo? get scopedInfo => infoFor(viewed);
-  BackendInfo? infoFor(String? server) => server == null ? localInfo : _remote[server];
+
+  /// 設定自己還沒問到時沿用工作區讀到的：剛打開就能照功能旗標直接進指定的那一類（手機上第一格就推入，不等 `/info`）。
+  BackendInfo? infoFor(String? server) => (server == null ? localInfo : _remote[server]) ?? spaceFor(server)?.info;
 
   /// 那台的工作區（本機或經本機轉的那台）。
   ServerSpace? spaceFor(String? server) => server == null
@@ -339,10 +341,11 @@ class SettingsController extends ChangeNotifier {
     return id;
   }
 
-  ({String id, String name})? _pendingPoolShare;
+  ({String id, String name, bool conflict})? _pendingPoolShare;
 
-  /// 一次性取出待展開的 A 端共享詳情（由 A 端遠端會話同步浮層「共享详情」帶入）。
-  ({String id, String name})? takePendingPoolShare() {
+  /// 一次性取出待展開的 A 端共享詳情（由 A 端遠端會話同步浮層「共享详情」或通知帶入）；`conflict` 時有待處理的寫回衝突就
+  /// 接著打開處理頁。
+  ({String id, String name, bool conflict})? takePendingPoolShare() {
     final share = _pendingPoolShare;
     _pendingPoolShare = null;
     return share;
@@ -491,6 +494,8 @@ class SettingsController extends ChangeNotifier {
     DraftPref.enterSends => prefs.enterSends(touch: touch),
     DraftPref.keybar => prefs.keybar(touch: touch),
     DraftPref.mascots => prefs.mascots,
+    DraftPref.weave => prefs.weave,
+    DraftPref.weaveCloth => prefs.weaveCloth,
   };
 
   /// 頁面上顯示的值。
@@ -528,6 +533,10 @@ class SettingsController extends ChangeNotifier {
         prefs.keybarValue = value as bool;
       case DraftPref.mascots:
         prefs.mascots = value as bool;
+      case DraftPref.weave:
+        prefs.weave = value as bool;
+      case DraftPref.weaveCloth:
+        prefs.weaveCloth = value as bool;
     }
   }
 
@@ -853,7 +862,7 @@ class _SettingAnchorState extends State<SettingAnchor> {
 }
 
 /// 打開設定（會話欄的「设置」）。[section] 直接打開某一類；[server] 是「服务器」裡直接打開的那一台（會話欄那台一組
-/// 的「管理服务器…」）；[parser] 是「对话解析」裡直接打開的那個 CLI（會話欄底部「有未识别的记录」那一行）。
+/// 的「管理服务器…」）；[viewed] 是最上面先選好的那台中轉；[parser] 是「对话解析」裡直接打開的那個 CLI（會話欄底部「有未识别的记录」那一行）。
 Future<void> showSettings(
   BuildContext context, {
   required Workspace workspace,
@@ -863,8 +872,9 @@ Future<void> showSettings(
   String? targetId,
   String? server,
   String? parser,
+  String? viewed,
   String? poolReplicaId,
-  ({String id, String name})? poolShare,
+  ({String id, String name, bool conflict})? poolShare,
   void Function(Session session)? onOpenSession,
   void Function(PoolReplica replica)? onNewReplicaSession,
   ValueChanged<SettingsController>? onReady,
@@ -907,6 +917,7 @@ Future<void> showSettings(
         ..onNewReplicaSession = onNewReplicaSession
         .._pendingPoolReplicaId = poolReplicaId
         .._pendingPoolShare = poolShare;
+  if (viewed != null) controller.pick(viewed);
   String? initialPlugin;
   if (section == SectionId.plugins && highlightItemId != null) {
     initialPlugin = pluginForSettingItem(controller, highlightItemId);

@@ -127,6 +127,9 @@ pub const KINDS: Kinds = Kinds {
         "attachment / invoked_skills",
         // 給模型的內部關鍵系統提醒（例如 <pasted_content> 內容說明、資源不足提醒等），不在對話中顯示。
         "attachment / critical_system_reminder",
+        // 會話恢復或接續時沿用的會話級定時任務快照（tasks 含 id、cron、prompt、recurring、createdAt、maxAgeMs）；
+        // 任務建立照 CronCreate 工具呼叫讀，實際到點觸發照 system / scheduled_task_fire 與後續訊息顯示，此快照不重複顯示。
+        "attachment / session_cron_carry",
     ],
 };
 
@@ -382,13 +385,48 @@ mod tests {
             "toolUseId": "toolu_010000000000000000000002",
             "type": "call-started"
         });
+        let session_cron_carry = json!({
+            "attachment": {
+                "tasks": [
+                    {
+                        "createdAt": 1_700_000_000_000u64,
+                        "cron": "*/15 * * * *",
+                        "id": "c1a2b3d4",
+                        "maxAgeMs": 2_592_000_000u64,
+                        "prompt": "檢查建置狀態並回報摘要",
+                        "recurring": true
+                    }
+                ],
+                "type": "session_cron_carry"
+            },
+            "cwd": "/workspace/demo",
+            "entrypoint": "cli",
+            "gitBranch": "main",
+            "isSidechain": false,
+            "parentUuid": "00000000-0000-4000-8000-000000000003",
+            "sessionId": "00000000-0000-4000-8000-000000000001",
+            "session_id": "00000000-0000-4000-8000-000000000001",
+            "slug": "demo-cron-carry-check",
+            "timestamp": "2026-01-01T00:00:00.000Z",
+            "type": "attachment",
+            "userType": "external",
+            "uuid": "00000000-0000-4000-8000-000000000012",
+            "version": "2.1.354"
+        });
         census(&bash_call_started, &mut version, &mut |kind| {
+            found.push(kind)
+        });
+        census(&session_cron_carry, &mut version, &mut |kind| {
             found.push(kind)
         });
 
         assert_eq!(version.as_deref(), Some("2.1.354"));
         assert!(found.iter().any(|kind| kind == "call-started"));
+        assert!(found
+            .iter()
+            .any(|kind| kind == "attachment / session_cron_carry"));
         assert!(KINDS.skipped.contains(&"call-started"));
+        assert!(KINDS.skipped.contains(&"attachment / session_cron_carry"));
         for kind in &found {
             assert!(
                 KINDS.read.contains(&kind.as_str()) || KINDS.skipped.contains(&kind.as_str()),
@@ -400,17 +438,38 @@ mod tests {
         let claude = super::super::Claude::new(dir.path());
         let folder = claude.projects_dir().join("-workspace-demo");
         std::fs::create_dir_all(&folder).unwrap();
+        let transcript_path = folder.join("00000000-0000-4000-8000-000000000001.jsonl");
+        let base_fixture = include_str!("testdata/2.1.354.jsonl");
+        let base_path = folder.join("00000000-0000-4000-8000-000000000002.jsonl");
+        std::fs::write(&base_path, base_fixture).unwrap();
         std::fs::write(
-            folder.join("00000000-0000-4000-8000-000000000001.jsonl"),
-            format!(
-                "{}{bash_call_started}\n",
-                include_str!("testdata/2.1.354.jsonl")
-            ),
+            &transcript_path,
+            format!("{base_fixture}{bash_call_started}\n{session_cron_carry}\n"),
         )
         .unwrap();
         let report = crate::checkup::census(&claude, 100);
         assert!(report.unknown_in("2.1.354").is_empty());
         assert_eq!(crate::checkup::verdict(&report, "2.1.354"), None);
+
+        use crate::harness::Harness;
+        use crate::transcript::{Limits, Window};
+        let base_page = claude
+            .read(
+                &base_path,
+                Window::Tail,
+                &Limits::default(),
+                Some("/workspace/demo"),
+            )
+            .unwrap();
+        let with_extra_page = claude
+            .read(
+                &transcript_path,
+                Window::Tail,
+                &Limits::default(),
+                Some("/workspace/demo"),
+            )
+            .unwrap();
+        assert_eq!(with_extra_page.events, base_page.events);
     }
 
     #[test]

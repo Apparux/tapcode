@@ -32,6 +32,13 @@ void main() {
     });
   });
 
+  test('團隊成員的標籤只寫成員名稱；改過名字或只有團隊名稱時不動', () {
+    expect(memberTitle('读书笔记开发组-移动端开发', '读书笔记开发组'), '移动端开发');
+    expect(memberTitle('夜间模式配色', '读书笔记开发组'), null);
+    expect(memberTitle('读书笔记开发组-', '读书笔记开发组'), null);
+    expect(memberTitle('读书笔记开发组-移动端开发', null), null);
+  });
+
   group('CLI 的种类', () {
     test('加进来的 CLI 跟终端一样照终端标题', () {
       const session = {'id': 's', 'agent': 'gemini', 'title': 'web · Gemini CLI', 'terminalTitle': '✦ Gemini - ~/web'};

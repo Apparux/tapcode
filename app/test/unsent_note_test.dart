@@ -291,6 +291,8 @@ void main() {
         // 輸入框失焦（框色過場走完），截圖跟網頁端一樣。
         FocusManager.instance.primaryFocus?.unfocus();
         await tester.pump(const Duration(milliseconds: 300));
+        // 縮影與膠囊的位置在上一格畫完才更新：再走一格才是最後的樣子。
+        await tester.pump();
         await expectLater(find.byType(SessionScreen), matchesGoldenFile('goldens/unsent_note_$name.png'));
         await _finish(tester, server);
       });

@@ -4,6 +4,8 @@
 //   收著時有在等你的會話，右上角寫幾個。⌘B（其他系統 Ctrl+B）也能切換。
 // - 開著沒有、寬度記在這台裝置（Prefs 的 sidebar、sidebarWidth），下次打開照舊。
 // - 收起、展開一次到位，不做動畫（網頁端 10-xx 改過：動畫的那段時間每一格都要重排整個會話區）。
+// - 會話欄、標籤列與正文之間只有一條線：它圍出正在看的那一列、目前的標籤與正文頁（ui/notch_frame.dart）。主題自己畫會話欄或
+//   標籤列時照各自的底與接縫畫。
 // 還沒做的：會話的分頁列（網頁端電腦版在會話上方）、右側欄。
 import 'dart:math' as math;
 
@@ -17,6 +19,7 @@ import '../theme/theme.dart';
 import '../theme/theme_paint.dart';
 import '../ui/context_menu.dart' show BrowserContextMenuGuard;
 import '../ui/icon.dart';
+import '../ui/notch_frame.dart';
 import '../ui/pixel_seam.dart';
 import '../ui/resize_handle.dart';
 import '../ui/theme_part.dart';
@@ -34,6 +37,8 @@ class DesktopShell extends StatefulWidget {
     required this.sidebar,
     required this.rail,
     required this.child,
+    this.active,
+    this.lifted = false,
     this.hasMainTabBar = true,
   });
 
@@ -44,6 +49,12 @@ class DesktopShell extends StatefulWidget {
   final Widget sidebar;
   final Widget rail;
   final Widget child;
+
+  /// 正在看的是哪一個（會話、團隊、新会话頁）：換了的時候輪廓線的兩處突出滑過去。
+  final Object? active;
+
+  /// 標籤頁總覽開著：頁面不在原位，輪廓線收起來（見 [NotchFrame.lifted]）。
+  final bool lifted;
 
   /// 主區頂端是否有帶底線的 46 高頂列（[TabRow] 或電腦版會話頂欄）；離線頁或未帶 [TabRow] 的頁面為 false，窄側欄上方不畫底線。
   final bool hasMainTabBar;
@@ -91,6 +102,7 @@ class _DesktopShellState extends State<DesktopShell> {
     return ListenableBuilder(
       listenable: widget.prefs,
       builder: (context, _) {
+        final tone = notchToneOf(context);
         final open = widget.prefs.sidebar;
         final width = (_dragging ?? widget.prefs.sidebarWidth) * desktopPx;
         final chromeLeading = WindowChrome.leadingOf(context);
@@ -104,60 +116,70 @@ class _DesktopShellState extends State<DesktopShell> {
           order: NumericFocusOrder(order),
           child: FocusTraversalGroup(child: child),
         );
+        const clear = Color(0x00000000);
+        Widget grounded(Widget child) => TapTheme.of(context).copyWith(colors: notchColors(c, tone), child: child);
         return FocusTraversalGroup(
           policy: OrderedTraversalPolicy(),
           child: Stack(
             children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (open)
-                    block(
-                      1,
-                      SizedBox(
-                        width: width,
-                        // Container 會讓出邊線的寬度（右邊那條 1px 的線不壓在內容上，跟網頁端一樣）。
-                        // 主題的掛勾樣式（`[data-part="sidebar"]`）：底、框、陰影。
-                        child: ThemePart(
-                          part: 'sidebar',
-                          effects: false,
-                          // `.sidebar` 的 --sidebar-bg（主題包可以是漸層或圖檔）；右緣的接縫對齊實體像素畫。
-                          builder: (context, part) => pixelSeamed(
-                            context,
-                            PartSurface(
-                              part,
-                              paint: ThemePaints.of(context).sidebar,
-                              color: c.sidebarBg,
-                              border: Border(right: BorderSide(color: c.sidebarBorder)),
-                              current: c.fg,
-                              scale: desktopPx,
+              NotchFrame(
+                tone: tone,
+                side: open ? width : railWidth,
+                active: widget.active,
+                lifted: widget.lifted,
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (open)
+                      block(
+                        1,
+                        SizedBox(
+                          width: width,
+                          // Container 會讓出邊線的寬度（右邊那條 1px 的線不壓在內容上，跟網頁端一樣）。
+                          // 主題的掛勾樣式（`[data-part="sidebar"]`）：底、框、陰影。
+                          child: ThemePart(
+                            part: 'sidebar',
+                            effects: false,
+                            // `.sidebar` 的 --sidebar-bg（主題包可以是漸層或圖檔）；右緣的接縫對齊實體像素畫。
+                            builder: (context, part) => pixelSeamed(
+                              context,
+                              PartSurface(
+                                part,
+                                paint: ThemePaints.of(context).sidebar,
+                                color: tone == null ? c.sidebarBg : clear,
+                                border: Border(right: BorderSide(color: tone == null ? c.sidebarBorder : clear)),
+                                current: c.fg,
+                                scale: desktopPx,
+                              ),
+                              (decoration) => Container(decoration: decoration, child: grounded(widget.sidebar)),
                             ),
-                            (decoration) => Container(decoration: decoration, child: widget.sidebar),
                           ),
                         ),
-                      ),
-                    )
-                  else if (hasTraffic)
-                    block(
-                      1,
-                      SizedBox(
-                        width: railWidth,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            // 側欄收起且有紅黃綠時，紅黃綠橫跨左端與標籤列：上方 46 與標籤列共用同一底色與底線，不畫右邊線切過按鈕。
-                            _railTopCap(c),
-                            Expanded(child: widget.rail),
-                          ],
+                      )
+                    else if (hasTraffic)
+                      block(
+                        1,
+                        SizedBox(
+                          width: railWidth,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              // 側欄收起且有紅黃綠時，紅黃綠橫跨左端與標籤列：上方 46 與標籤列共用同一底色與底線，不畫右邊線切過按鈕。
+                              tone == null
+                                  ? _railTopCap(c)
+                                  : const SizedBox(height: 46 * desktopPx, child: WindowDragSurface()),
+                              Expanded(child: grounded(widget.rail)),
+                            ],
+                          ),
                         ),
-                      ),
-                    )
-                  else
-                    block(1, widget.rail),
-                  Expanded(
-                    child: MainTopBarInset(leading: mainTopLeading, child: block(4, widget.child)),
-                  ),
-                ],
+                      )
+                    else
+                      block(1, grounded(widget.rail)),
+                    Expanded(
+                      child: MainTopBarInset(leading: mainTopLeading, child: block(4, widget.child)),
+                    ),
+                  ],
+                ),
               ),
               if (open)
                 Positioned(

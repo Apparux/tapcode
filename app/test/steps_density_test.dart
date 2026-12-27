@@ -116,7 +116,7 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 200));
 
-    final headFinder = find.bySemanticsLabel(RegExp(r'5 个步骤'));
+    final headFinder = find.bySemanticsLabel(RegExp(r'步骤：读 2、改 1、运行 2'));
     expect(headFinder, findsOneWidget);
     if (find.text('运行了 2 条命令').evaluate().isEmpty) {
       await tester.tap(headFinder);
@@ -218,7 +218,7 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 200));
 
-    final headFinder = find.bySemanticsLabel(RegExp(r'1 个步骤'));
+    final headFinder = find.bySemanticsLabel(RegExp(r'步骤：读 1'));
     expect(headFinder, findsOneWidget);
     if (find.bySemanticsLabel(RegExp(r'^思考\n')).evaluate().isEmpty) {
       await tester.tap(headFinder);
@@ -257,7 +257,7 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 200));
 
-    final headFinder = find.bySemanticsLabel(RegExp(r'5 个步骤'));
+    final headFinder = find.bySemanticsLabel(RegExp(r'步骤：读 2、改 1、运行 2'));
     expect(headFinder, findsOneWidget);
     // 電腦端在 UiScale(touch: false) 縮放（14/13）下，22*13/14 維持原 22px、按鈕 24*13/14 維持原 24px（遠小於觸控 28/26）
     expect(tester.getRect(headFinder).height, closeTo(22.0, 1.0));

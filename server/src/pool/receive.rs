@@ -1341,6 +1341,7 @@ fn prepare_locked(
         resolution: None,
         resolved_head: None,
         skipped: Vec::new(),
+        theirs: Vec::new(),
         completed: Vec::new(),
         received: false,
         check_ms: started.elapsed().as_millis() as u64,

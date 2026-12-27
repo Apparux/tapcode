@@ -1080,7 +1080,7 @@ List<Item> closeLastRound(List<Item> items) {
   final last = items.lastOrNull;
   if (start < 0 || last is! AssistantItem || last.phase == 'commentary') return items;
   final asked = items[start];
-  // 複製的是最後一則你的訊息（含工作中插入的）之後的非旁白回答，跟一般的收尾列一樣。
+  // 複製的是最後一則你的訊息（含工作中插入的）之後的非旁白回答與有份量的說明，跟一般的收尾列一樣。
   var from = start;
   for (var index = items.length - 1; index > start; index--) {
     if (items[index] is UserItem) {
@@ -1090,7 +1090,7 @@ List<Item> closeLastRound(List<Item> items) {
   }
   final replies = [
     for (final item in items.skip(from + 1))
-      if (item is AssistantItem && item.phase != 'commentary') item.text,
+      if (item is AssistantItem && (item.phase != 'commentary' || item.standalone)) item.text,
   ];
   var added = 0;
   var removed = 0;
@@ -1155,6 +1155,64 @@ FoldState workFoldsFrom(FoldState? previous, List<Item> items, bool live) {
   return FoldState(items: items, live: live, folds: [...kept, ...tail]);
 }
 
+/// 判斷 [standsAlone] 時最多看開頭多少字：夠看出有沒有標題、清單與表格，很長的報告不必整份掃過。
+const _standaloneScan = 4000;
+
+/// 沒有標題、清單這類結構時，多長才算一段完整的說明：中日韓字算 2、其他字元算 1（約 140 個中文字，或四、五句英文）。
+const _standaloneWeight = 280;
+
+final _heading = RegExp(r'^ {0,3}#{1,6}\s+\S');
+final _listItem = RegExp(r'^\s*(?:(?:[-*+•]|\d{1,3}[.)])\s+|\d{1,3}、\s*)\S');
+final _tableRule = RegExp(r'^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?\s*$');
+final _fence = RegExp(r'^\s{0,3}(`{3,}|~{3,})');
+
+/// 中日韓字（含全形標點）：一個字的資訊量約等於兩個拉丁字母。
+bool _wide(int unit) =>
+    (unit >= 0x2e80 && unit <= 0x9fff) ||
+    (unit >= 0xac00 && unit <= 0xd7af) ||
+    (unit >= 0xf900 && unit <= 0xfaff) ||
+    (unit >= 0xff00 && unit <= 0xffef);
+
+/// 工作途中說的這段話是不是有份量、該留在摺疊外面：有標題（下面還有內容）、表格、兩項以上的清單、三行以上的代碼，或長到
+/// 不是一兩句過程說明。Antigravity 常在帶工具的那一步寫完整的報告，最後只補一句「已完成」；照階段收起的話，留在外面的那句
+/// 就看不懂了。
+///
+/// 只看文字本身，三個 CLI 同一條規則，不看階段，也不跟最後的回答比長短：同一段話不會因為後面又多了內容而忽然收起或露出來。
+bool standsAlone(String text) {
+  final head = text.length > _standaloneScan ? text.substring(0, _standaloneScan) : text;
+  var weight = 0;
+  var listed = 0;
+  var headed = false;
+  String? fence;
+  var coded = 0;
+  var before = '';
+  for (final line in head.split('\n')) {
+    final body = line.trim();
+    final mark = _fence.firstMatch(line)?.group(1);
+    if (fence != null) {
+      if (mark != null && mark.startsWith(fence) && body == mark) {
+        fence = null;
+        coded = 0;
+      } else if (body.isNotEmpty && ++coded >= 3) {
+        return true;
+      }
+    } else if (mark != null) {
+      fence = mark;
+    } else if (body.isNotEmpty) {
+      if (headed) return true;
+      if (_heading.hasMatch(line)) headed = true;
+      if (_listItem.hasMatch(line) && ++listed >= 2) return true;
+      if (before.contains('|') && _tableRule.hasMatch(line)) return true;
+    }
+    for (final unit in body.codeUnits) {
+      weight += _wide(unit) ? 2 : 1;
+    }
+    if (weight >= _standaloneWeight) return true;
+    before = line;
+  }
+  return false;
+}
+
 /// 摺疊過程時於輪末略過的項目：除了一般收尾、通知、壓縮、回退外，亦包含暫停標記（`pause`），
 /// 避免背景任務尚未回報前整輪過程無法收起。
 const _foldTail = {ItemType.turn, ItemType.notice, ItemType.compact, ItemType.fallback, ItemType.pause};
@@ -1190,6 +1248,7 @@ int _answerStart(List<Item> items, int start, int tail) {
 /// - 最後的回答是這一輪最後連續的幾則非過程旁白（`phase != 'commentary'`）回覆文字（後面的通知、
 ///   收尾列、暫停標記不算）。三個 CLI 明確標記 `commentary` 的過渡話一律歸入過程；明確標記 `final`
 ///   的主結果即使後面僅接 `PauseItem` 與簡短收尾確認，亦保留在結果區。
+/// - 工作途中有份量的回覆（[standsAlone]，不論標記成什麼階段）留在外面、照原本的順序，把過程分成前後兩段。
 /// - 沒有回答（中斷、斜杠命令的輸出）就不收。中途插入的訊息把過程分段，各段各自收起，
 ///   你說的話留在外面。
 /// - 長對話先只讀最後一頁，頁首可能落在某一輪中間：開頭到第一則提問之間也算一輪。
@@ -1211,13 +1270,15 @@ List<WorkFold> workFolds(List<Item> items, [bool live = false]) {
     }
     final answer = _answerStart(items, start, tail);
     if (answer == tail || answer == start) continue;
-    // 中途插入的訊息、模型回退與錯誤／限額通知把過程分段：各段各自收起，它們自己留在外面讓使用者直接看到。
+    // 中途插入的訊息、模型回退、錯誤／限額通知與有份量的回覆把過程分段：各段各自收起，它們自己留在外面讓使用者直接看到。
     const splits = {ItemType.user, ItemType.fallback, ItemType.error};
+    bool stays(Item item) => splits.contains(item.type) || (item is AssistantItem && item.standalone);
     final chunks = <(int, int)>[];
     var from = start;
     for (var index = start; index <= answer; index++) {
-      if (index < answer && !splits.contains(items[index].type)) continue;
-      if (index > from) chunks.add((from, index));
+      if (index < answer && !stays(items[index])) continue;
+      // 只剩暫停、壓縮、通知這類一行標示的小段沒有東西可收，照樣列出，不換成一列空的摺疊。
+      if (items.sublist(from, index).any((item) => !_foldTail.contains(item.type))) chunks.add((from, index));
       from = index + 1;
     }
     for (final (from, to) in chunks) {
@@ -1385,6 +1446,9 @@ class AssistantItem extends Item {
 
   /// 回覆階段：`commentary` 為過程旁白，`final` 為正式結果；未標記時為 null。
   final String? phase;
+
+  /// 自己就是一段完整的內容（見 [standsAlone]）：摺疊時留在外面。同一則不重複判斷。
+  late final bool standalone = standsAlone(text);
 }
 
 class ThoughtItem extends Item {
@@ -1880,20 +1944,20 @@ TimelineCache? _build(List<TranscriptEvent> events, int length, TimelineCache? c
         items.add(OutputItem(key: key('o', event.uuid), at: event.at, text: event.text, ansi: event.ansi));
       case AssistantEvent():
         close();
-        if (event.phase != 'commentary') reply.add(event.text);
-        items.add(
-          AssistantItem(
-            key: key('a', event.uuid),
-            uuid: event.uuid,
-            cwd: event.cwd,
-            at: event.at,
-            text: event.text,
-            model: event.model ?? timeline.status?.model,
-            effort: timeline.status?.effort,
-            fast: event.fast == true ? true : null,
-            phase: event.phase,
-          ),
+        final said = AssistantItem(
+          key: key('a', event.uuid),
+          uuid: event.uuid,
+          cwd: event.cwd,
+          at: event.at,
+          text: event.text,
+          model: event.model ?? timeline.status?.model,
+          effort: timeline.status?.effort,
+          fast: event.fast == true ? true : null,
+          phase: event.phase,
         );
+        items.add(said);
+        // 複製的跟留在摺疊外面的一樣：旁白不算，有份量的說明算。
+        if (event.phase != 'commentary' || said.standalone) reply.add(event.text);
       case ThinkingEvent():
         // 思考跟工具同一級（跟終端裡一樣一條一條排下來）：工具之間有內容的思考自成一行，把步驟分成
         // 前後兩組。Claude Code 預設不存思考內容、只留下思考時間：工具之間沒有內容的不列出（不然

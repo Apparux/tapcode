@@ -417,7 +417,8 @@ class _NewSessionState extends State<NewSession> {
     }
   }
 
-  Future<void> _openAuthorize(Project project, {String? focusServerId}) async {
+  /// 打開授權面板；關閉後 [focusServerId] 那一台已授權時回 true。
+  Future<bool> _openAuthorize(Project project, {String? focusServerId}) async {
     final updated = await showPoolAuthorizeSheet(
       context,
       workspace: _workspace,
@@ -425,7 +426,7 @@ class _NewSessionState extends State<NewSession> {
       focusServerId: focusServerId,
       onChanged: () => unawaited(_loadLocalPoolInfo()),
     );
-    if (!mounted) return;
+    if (!mounted) return false;
     if (updated != null) {
       setState(() {
         final idx = _localShares.indexWhere((s) => s.id == updated.id);
@@ -435,6 +436,12 @@ class _NewSessionState extends State<NewSession> {
       });
     }
     unawaited(_loadLocalPoolInfo());
+    return isServerAuthorizedOnShare(
+      updated,
+      serverId: focusServerId,
+      backendId: focusServerId == null ? null : _workspace.spaceForServer(focusServerId)?.remote?.backendId,
+      peers: _localPeers,
+    );
   }
 
   /// 打開獨立的「添加项目」分步頁：點「完成」維持原選擇（若打開前尚無已選專案則自動選中，不聚焦提交鈕）；
@@ -508,10 +515,9 @@ class _NewSessionState extends State<NewSession> {
           backendId: execSpace.remote?.backendId,
           peers: _localPeers,
         );
-        if (!authorized) {
-          await _openAuthorize(project, focusServerId: execServerId);
-          return;
-        }
+        // 按了開始才發現還沒授權：授權好就接著開始，取消時留在這裡。
+        if (!authorized && !await _openAuthorize(project, focusServerId: execServerId)) return;
+        if (!mounted) return;
       }
     }
     setState(() {

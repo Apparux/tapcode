@@ -212,6 +212,7 @@ impl Lab {
             resolution: None,
             resolved_head: None,
             skipped: vec![],
+            theirs: Vec::new(),
             completed: vec![],
             message: None,
             created_at: 1,
@@ -246,6 +247,7 @@ impl Lab {
         let input = resolve::Input {
             action,
             seen: self.detail(tx)["seen"].as_str().map(Into::into),
+            theirs: Vec::new(),
         };
         resolve::resolve_with_hook(&self.state, &self.id, tx, input, |point, _| {
             reached(&format!("{point:?}"));
@@ -420,6 +422,52 @@ fn portable_a_changed_file_is_never_overwritten() {
         assert_eq!(lab.row().state, "active");
         lab.assert_unlocked();
     }
+}
+
+/// 衝突檔案對照得出兩邊的內容；單獨改為採用對方的版本時，本機被取代的內容仍留著。
+#[test]
+fn portable_a_conflict_is_compared_and_replaced_alone() {
+    let lab = Lab::new();
+    let tx = lab.waiting(0);
+    fs::write(lab.repo.join("a.txt"), "mine a\n").unwrap();
+    fs::write(lab.repo.join("nested/b.txt"), "mine b\n").unwrap();
+    lab.head_to("feature-a");
+    lab.resolve(&tx, Action::Retry).unwrap_err();
+    let compare = |path: &str| {
+        let query = super::compare::Query { path: path.into() };
+        serde_json::json!(super::compare::diff(&lab.state, &lab.id, &tx, &query).unwrap())
+    };
+    let both = compare("nested/b.txt");
+    let text = both["diff"].as_str().unwrap();
+    assert!(
+        text.contains("\n-mine b\n") && text.contains("\n+new b\n"),
+        "{both}"
+    );
+    let added = compare("z.txt");
+    assert!(
+        added["diff"].as_str().unwrap().contains("\n+new z\n"),
+        "{added}"
+    );
+    let input = resolve::Input {
+        action: Action::KeepA,
+        seen: lab.detail(&tx)["seen"].as_str().map(Into::into),
+        theirs: vec!["nested/b.txt".into()],
+    };
+    resolve::resolve(&lab.state, &lab.id, &tx, input).unwrap();
+    let files = lab.files();
+    assert_eq!(files["a.txt"], b"mine a\n");
+    assert_eq!(files["nested/b.txt"], b"new b");
+    let kept = fs::read_dir(lab.artifacts(&tx).root.join("replaced"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        fs::read(kept.path().join("nested/b.txt")).unwrap(),
+        b"mine b\n"
+    );
+    assert_eq!(lab.row().state, "active");
+    lab.assert_unlocked();
 }
 
 /// 放棄的每一個寫入點中止：重啟兩次都是已放棄，來源不動；未完成的計畫已封存，暫存檔逐一列得出原本的路徑。

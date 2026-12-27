@@ -7,7 +7,7 @@ use super::{
     tree_io, PoolError,
 };
 use crate::{storage::now, AppState};
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
@@ -106,6 +106,9 @@ pub(super) struct Journal {
     pub resolved_head: Option<String>,
     #[serde(default)]
     pub skipped: Vec<String>,
+    /// 「保留本机的版本」時，逐個改為採用對方版本的項目。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub theirs: Vec<String>,
     #[serde(default)]
     pub completed: Vec<String>,
     pub message: Option<String>,
@@ -326,7 +329,17 @@ impl Journal {
                 params![self.share, self.epoch, self.branch_name(), head],
             ).map_err(PoolError::internal)?;
         }
+        let mut newly_blocked = false;
         if self.phase == Phase::RecoveryRequired {
+            newly_blocked = tx
+                .query_row(
+                    "SELECT state<>'blocked' FROM pool_shares WHERE id=?1",
+                    [&self.share],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(PoolError::internal)?
+                .unwrap_or(false);
             tx.execute(
                 "UPDATE pool_shares SET state='blocked', updated_at=?2 WHERE id=?1",
                 params![self.share, self.updated_at],
@@ -354,6 +367,11 @@ impl Journal {
             .map_err(PoolError::internal)?;
         }
         tx.commit().map_err(PoolError::internal)?;
+        // 送通知要讀共享的名稱：先放開資料庫。
+        drop(conn);
+        if newly_blocked {
+            super::notices::blocked(state, &self.share);
+        }
         state
             .pool_flows
             .transaction(&self.share, &self.id, self.phase.name());

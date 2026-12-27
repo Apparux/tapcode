@@ -2,8 +2,7 @@
 // 加深加長。長度照整段對話：前面還沒讀進來的幾輪畫成虛線；比對話區的六成還長時這一排自己捲動，跟著讀到的那一輪走。
 // 手機上整排是一個按鈕：點擊打開「跳到某一轮」那一頁，列出每一輪（兩行字、第幾輪與時刻），點了跳過去；長按在刻度左邊
 // 浮出清單，手指上下滑選一輪、停住看詳情、放開跳過去（turn_pick.dart）。
-// 電腦上（[DeskTurnRail]）每一條刻度是一顆按鈕：滑鼠移上來時在左邊浮出提問清單，滑到某一輪浮出它的詳情，點刻度或清單
-// 都跳過去；對話欄右邊的留白不足時減少刻度左側空白（網頁端的 is-tight）。
+// 電腦上（[DeskTurnRail]）是整段對話的縮影（chat_minimap.dart），提問清單與某一輪的詳情由它打開。
 // 讀到哪一輪、跳過去在對話視圖（conversation.dart）。
 import 'dart:async';
 import 'dart:math' as math;
@@ -28,6 +27,7 @@ import '../../ui/key_focus.dart';
 import '../../ui/theme_surface.dart';
 import '../../ui/ui_scale.dart';
 import '../../platform/text_input.dart';
+import 'chat_minimap.dart';
 import 'turn_pick.dart' show TurnPickHandle;
 
 /// 行動端輪次大綱每輪的濃縮摘要資訊（復用 [RailDetail]，補齊測試狀態與報錯標記）。
@@ -347,46 +347,41 @@ class _TickLine extends StatelessWidget {
   }
 }
 
-/// 虛線的刻度（還沒讀進來的那幾輪）：2 實 2 空（[unit] 是一個 CSS 像素在這裡多大，電腦上是 desktopPx）。
+/// 虛線的刻度（還沒讀進來的那幾輪）：2 實 2 空。
 class _Dash extends StatelessWidget {
-  const _Dash({required this.width, required this.color, this.unit = 1});
+  const _Dash({required this.width, required this.color});
 
   final double width;
   final Color color;
-  final double unit;
 
   @override
-  Widget build(BuildContext context) => CustomPaint(size: Size(width, 2 * unit), painter: _DashPainter(color, unit));
+  Widget build(BuildContext context) => CustomPaint(size: Size(width, 2), painter: _DashPainter(color));
 }
 
 class _DashPainter extends CustomPainter {
-  _DashPainter(this.color, this.unit);
+  _DashPainter(this.color);
 
   final Color color;
-  final double unit;
 
   @override
   void paint(Canvas canvas, Size size) {
     final paint = Paint()..color = color;
-    for (var x = 0.0; x < size.width; x += 4 * unit) {
-      canvas.drawRect(Rect.fromLTWH(x, 0, math.min(2 * unit, size.width - x), size.height), paint);
+    for (var x = 0.0; x < size.width; x += 4) {
+      canvas.drawRect(Rect.fromLTWH(x, 0, math.min(2, size.width - x), size.height), paint);
     }
   }
 
   @override
-  bool shouldRepaint(_DashPainter old) => old.color != color || old.unit != unit;
+  bool shouldRepaint(_DashPainter old) => old.color != color;
 }
 
 /// 捲動的刻度上下還有沒露出來的：那一邊淡出（28）。
 class _Fade extends StatefulWidget {
-  const _Fade({required this.scroll, required this.child, this.enabled = true, this.unit = 1});
+  const _Fade({required this.scroll, required this.child, this.enabled = true});
 
   final ScrollController scroll;
   final Widget child;
   final bool enabled;
-
-  /// 一個 CSS 像素在這裡多大（淡出的那一段是 28 個 CSS 像素）。
-  final double unit;
 
   @override
   State<_Fade> createState() => _FadeState();
@@ -424,7 +419,7 @@ class _FadeState extends State<_Fade> {
     return ShaderMask(
       blendMode: BlendMode.dstIn,
       shaderCallback: (bounds) {
-        final edge = 28 * widget.unit / math.max(1, bounds.height);
+        final edge = 28 / math.max(1, bounds.height);
         return LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
@@ -1642,35 +1637,24 @@ class _HoverBoxState extends State<_HoverBox> {
   }
 }
 
-/// 電腦上的跳轉點（`.turn-rail`，不在手機時）：貼著對話區右緣 6、上下置中，一輪一條刻度（26×8，橫線 10 寬、靠右留 4；讀到的
-/// 16 寬、顏色深；滑過的 16 寬）。滑鼠移上來（或用 Tab 移到刻度上）時在左邊浮出提問清單（[TurnList] 的 floating），兩塊都
-/// 移開 160 毫秒後收起；滑到清單的某一列或某一條刻度時，清單左邊浮出那一輪的詳情。點刻度或清單的一列跳過去；鍵盤的上下鍵在
-/// 刻度間移動、Enter 跳過去。刻度那一排比對話區的六成長時自己捲動（跟著讀到的那一條，上下還有的那一邊淡出），在上面滾
-/// 滾輪慢慢捲（0.35 倍）；捲不動時滾輪打開清單並捲動它。觸控的寬螢幕（平板）照網頁端 `(pointer: coarse)` 的刻度大小，點刻度
-/// 直接跳（沒有滑過，不浮出清單）。留白不足時由外面指定緊湊版，保留刻度與清單。
+/// 電腦上的對話縮影：整段對話縮成一條，貼著對話區右緣、上下置中（畫法與操作在 chat_minimap.dart）。滑過時寫出那一輪什麼時候、
+/// 問了什麼；點了跳到那裡；按住拖動翻頁；在上面滾滾輪照樣捲動對話。滑過時下面出現「提问清单」按鈕，打開的清單（[TurnList] 的
+/// floating）與某一輪的詳情在縮影左邊；用 Tab 移到縮影時直接打開清單，上下鍵選一輪、Enter 跳過去、Esc 收起。
 class DeskTurnRail extends StatefulWidget {
   const DeskTurnRail({
     super.key,
-    required this.model,
-    this.compact = false,
-    required this.maxHeight,
-    required this.onReach,
+    required this.source,
+    required this.room,
     required this.onJump,
     required this.onJumpTo,
     required this.onOlder,
     required this.detail,
   });
 
-  final RailModel model;
+  final MinimapSource source;
 
-  /// 只減少刻度左側的空白，不縮小刻度或改變跳轉行為。
-  final bool compact;
-
-  /// 刻度那一排最高多高（對話區的六成）。
-  final double maxHeight;
-
-  /// 點刻度：跳到整段對話的第幾輪（從 0 算；還沒讀進來的先往前讀到它）。
-  final ValueChanged<int> onReach;
+  /// 對話欄右邊的留白多寬：接得到指標的範圍與滑過時加長的線都留在裡面，不蓋住對話。
+  final double room;
 
   /// 點清單的第幾列；點中途插入的那一則。
   final ValueChanged<int> onJump;
@@ -1687,36 +1671,30 @@ class DeskTurnRail extends StatefulWidget {
 }
 
 class _DeskTurnRailState extends State<DeskTurnRail> {
-  final _ticksScroll = ScrollController();
-  final _focus = FocusNode(debugLabel: '跳转点');
+  final _focus = FocusNode(debugLabel: '对话缩影');
   final _list = GlobalKey<TurnListState>();
   final _rows = <int, GlobalKey>{};
   final _card = GlobalKey(debugLabel: 'turn-detail');
+  late var _scene = MinimapScene(widget.source);
 
-  /// 滑鼠在清單的第幾列（-1：滑到還沒讀進來的刻度）；清單收起時清掉。
+  /// 縮影上滑過的高度（線加長、提示照它）：滑鼠指著的地方，或清單裡滑到的那一輪。
+  final _lens = ValueNotifier<double?>(null);
+
+  /// 清單的第幾列（-1：還沒列出來的那幾輪）；清單收起時清掉。
   final _hover = ValueNotifier<int?>(null);
 
   var _open = false;
   Timer? _closing;
 
-  /// 滑鼠在刻度那一排、在清單上（兩塊都離開才收起）。
-  var _inTicks = false;
+  /// 滑鼠在縮影上、在清單上（兩塊都離開才收起）。
+  var _inMap = false;
   var _inList = false;
 
-  /// 滑鼠指著的那一條刻度（`:hover`）；鍵盤移到的那一條（`:focus-visible`）。
-  int? _mouseTick;
-  int? _keyTick;
+  /// 按住拖動中。
+  var _dragging = false;
 
-  /// 這一次畫的刻度與它們的位置（點、滑過時照它找是哪一條）。
-  List<int> _ticks = const [];
-  var _padTop = 0.0;
-  var _padLeft = 0.0;
-  var _lead = 0.0;
-  var _tickHeight = 8.0;
-
-  /// 跟著捲的那一條、捲過了沒有。
-  int? _followTick;
-  var _followed = false;
+  /// 鍵盤選到整段對話的第幾輪。
+  int? _keyTurn;
 
   /// 詳情卡的上緣（這一層的座標）與它對著哪一列；還沒量到時先藏著。
   double? _cardTop;
@@ -1725,35 +1703,39 @@ class _DeskTurnRailState extends State<DeskTurnRail> {
   /// 正在往前讀到某一輪（點了還沒讀進來的那一輪）：讀到了、跳過去之後收起清單。
   int? _reaching;
 
+  RailModel get _model => widget.source.model;
+
   @override
   void initState() {
     super.initState();
-    widget.model.addListener(_modelChanged);
+    _model.addListener(_modelChanged);
     _focus.addListener(_focusChanged);
+    _hover.addListener(_hoverChanged);
   }
 
   @override
   void didUpdateWidget(DeskTurnRail old) {
     super.didUpdateWidget(old);
-    if (old.model != widget.model) {
-      old.model.removeListener(_modelChanged);
-      widget.model.addListener(_modelChanged);
+    if (old.source != widget.source) {
+      old.source.model.removeListener(_modelChanged);
+      _model.addListener(_modelChanged);
+      _scene = MinimapScene(widget.source);
     }
   }
 
   @override
   void dispose() {
-    widget.model.removeListener(_modelChanged);
+    _model.removeListener(_modelChanged);
     _focus.removeListener(_focusChanged);
     _focus.dispose();
-    _ticksScroll.dispose();
+    _lens.dispose();
     _hover.dispose();
     _closing?.cancel();
     super.dispose();
   }
 
   void _modelChanged() {
-    final reaching = widget.model.reaching;
+    final reaching = _model.reaching;
     // 往前讀到了那一輪、跳過去了（或讀不到、放棄了）：跟跳到讀進來的一樣收起清單。
     if (_reaching != null && reaching == null) _hide(now: true);
     _reaching = reaching;
@@ -1765,7 +1747,7 @@ class _DeskTurnRailState extends State<DeskTurnRail> {
     if (!_open) setState(() => _open = true);
   }
 
-  /// 收起（網頁端的 hide：160 毫秒後，滑回來就不收）；跳過去了直接收起。
+  /// 收起（160 毫秒後，滑回來就不收）；跳過去了直接收起。
   void _hide({bool now = false}) {
     _closing?.cancel();
     void close() {
@@ -1787,55 +1769,49 @@ class _DeskTurnRailState extends State<DeskTurnRail> {
   }
 
   void _left() {
-    if (!_inTicks && !_inList && !_focus.hasFocus) _hide();
-  }
-
-  void _syncKeyHover(int tick) {
-    final model = widget.model;
-    if (tick < 0 || tick >= _ticks.length) return;
-    final at = tickAt(_ticks, tick, model.total, model.base);
-    _hover.value = at.listed ? at.target - model.base : -1;
+    if (_open && !_inMap && !_inList && !_focus.hasFocus) _hide();
   }
 
   void _focusChanged() {
     if (_focus.hasFocus) {
-      final model = widget.model;
-      _keyTick ??= readingAt(_ticks, model.base + model.reading);
+      _keyTurn ??= _model.base + _model.reading;
       _show();
-      if (_keyTick != null) _syncKeyHover(_keyTick!);
+      _syncKey();
     } else {
-      _keyTick = null;
+      _keyTurn = null;
       _left();
     }
     setState(() {});
   }
 
-  /// 刻度那一排裡的高度是第幾條刻度（不在刻度上時是 null）。
-  int? _tickAt(Offset local) {
-    if (_ticks.isEmpty || local.dx < _padLeft) return null;
-    final y = local.dy + (_ticksScroll.hasClients ? _ticksScroll.offset : 0) - _padTop - _lead;
-    if (y < 0) return null;
-    final index = (y / _tickHeight).floor();
-    return index < _ticks.length ? index : null;
+  void _syncKey() {
+    final turn = _keyTurn;
+    if (turn != null) _hover.value = turn >= _model.base ? turn - _model.base : -1;
   }
 
-  void _hoverTicks(Offset local) {
-    final tick = _tickAt(local);
-    if (tick == _mouseTick) return;
-    setState(() => _mouseTick = tick);
-    if (tick == null) return;
-    // 滑到一條刻度：清單裡那一輪跟著亮（還沒列出來的，最上面「读取更早的对话」那一列跟著亮），浮出它的詳情。
-    final model = widget.model;
-    final at = tickAt(_ticks, tick, model.total, model.base);
-    _hover.value = at.listed ? at.target - model.base : -1;
+  /// 清單裡滑到（鍵盤選到）某一輪：縮影上那一輪的線加長。
+  void _hoverChanged() {
+    if (_inMap) return;
+    final hover = _hover.value;
+    _lens.value = hover == null
+        ? null
+        : hover < 0
+        ? (_keyTurn == null ? null : _scene.turnY(_keyTurn!))
+        : _scene.turnY(_model.base + hover);
   }
 
-  /// 點了某一條刻度：跳到它那一輪（還沒讀進來的先往前讀到它，讀到了才跳、才收起）。
-  void _pick(int tick) {
-    final model = widget.model;
-    final target = tickAt(_ticks, tick, model.total, model.base).target;
-    widget.onReach(target);
-    if (target >= model.before) _hide(now: true);
+  void _point(Offset local) {
+    final y = local.dy;
+    _lens.value = _scene.covers(y) ? y : null;
+    if (!_open) return;
+    // 清單開著：滑到縮影的某一處，清單裡那一輪跟著亮、浮出它的詳情。
+    final turn = _lens.value == null ? null : _scene.turnAt(y);
+    if (turn != null) _hover.value = turn >= _model.base ? turn - _model.base : -1;
+  }
+
+  void _jump(VoidCallback jump) {
+    jump();
+    if (_model.reaching == null) _hide(now: true);
   }
 
   KeyEventResult _key(FocusNode node, KeyEvent event) {
@@ -1846,18 +1822,18 @@ class _DeskTurnRailState extends State<DeskTurnRail> {
       _focus.unfocus();
       return KeyEventResult.handled;
     }
-    final current = _keyTick;
-    if (current == null || _ticks.isEmpty) return KeyEventResult.ignored;
+    final current = _keyTurn;
+    if (current == null || _model.total == 0) return KeyEventResult.ignored;
     if (key == LogicalKeyboardKey.arrowUp || key == LogicalKeyboardKey.arrowDown) {
-      final next = (current + (key == LogicalKeyboardKey.arrowUp ? -1 : 1)).clamp(0, _ticks.length - 1);
-      setState(() => _keyTick = next);
-      _follow(next, instant: true);
-      _syncKeyHover(next);
+      _show();
+      _keyTurn = (current + (key == LogicalKeyboardKey.arrowUp ? -1 : 1)).clamp(0, _model.total - 1);
+      _syncKey();
+      _hoverChanged();
       return KeyEventResult.handled;
     }
     if (event is KeyDownEvent &&
         (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter || key == LogicalKeyboardKey.space)) {
-      _pick(current);
+      _jump(() => widget.source.onReach(current));
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
@@ -1870,46 +1846,28 @@ class _DeskTurnRailState extends State<DeskTurnRail> {
     return (box.localToGlobal(const Offset(100, 0)) - box.localToGlobal(Offset.zero)).dx / 100;
   }
 
-  /// 滾輪：刻度那一排捲得動時慢慢捲它（不打開清單）；捲不動時打開清單並捲動清單（在頂端往上滾就多列一批）。
+  /// 滾輪照樣捲動對話（清單是反過來排的：往下滾是位置變小）。
   void _wheel(PointerSignalEvent event) {
     if (event is! PointerScrollEvent) return;
     GestureBinding.instance.pointerSignalResolver.register(event, (event) {
-      final dy = (event as PointerScrollEvent).scrollDelta.dy / _scale;
-      if (_ticksScroll.hasClients && _ticksScroll.position.maxScrollExtent > 0) {
-        final position = _ticksScroll.position;
-        _ticksScroll.jumpTo((position.pixels + dy * railWheelRate).clamp(0.0, position.maxScrollExtent));
-        return;
-      }
-      _show();
-      _list.currentState?.wheel(dy);
+      final scroll = widget.source.scroll;
+      if (scroll.hasClients) scroll.position.pointerScroll(-(event as PointerScrollEvent).scrollDelta.dy / _scale);
     });
   }
 
-  /// 讀到的那一條（鍵盤移到的那一條）留在看得到的地方、離上下緣至少三條；第一次與鍵盤移動時直接捲到，其他時候平滑地捲。
-  void _follow(int tick, {bool instant = false}) {
-    if (!_ticksScroll.hasClients) return;
-    final position = _ticksScroll.position;
-    if (position.maxScrollExtent <= 0) return;
-    final margin = _tickHeight * railFollowMargin;
-    final top = _padTop + _lead + tick * _tickHeight;
-    final view = position.pixels;
-    final upper = top - margin;
-    final lower = top + _tickHeight + margin - position.viewportDimension;
-    final target = upper < view
-        ? upper
-        : lower > view
-        ? lower
-        : view;
-    final clamped = target.clamp(0.0, position.maxScrollExtent);
-    if ((clamped - view).abs() < 0.5) return;
-    if (_followed && !instant) {
-      _ticksScroll.animateTo(clamped, duration: const Duration(milliseconds: 220), curve: tapEase);
-    } else {
-      _ticksScroll.jumpTo(clamped);
-    }
+  void _drag(double y) {
+    _lens.value = y.clamp(_scene.top, _scene.top + _scene.height);
+    _scene.drag(y);
   }
 
-  /// 詳情卡對齊滑到的那一列（上緣往上 6），整張留在視窗裡（上下至少 8）；那一列在清單外面（從刻度滑過來的）時先捲進來。
+  void _dragEnd(double? y) {
+    if (!_dragging) return;
+    setState(() => _dragging = false);
+    _scene.release(y);
+    if (!_inMap) _lens.value = null;
+  }
+
+  /// 詳情卡對齊滑到的那一列（上緣往上 6），整張留在視窗裡（上下至少 8）；那一列在清單外面（從縮影滑過來的）時先捲進來。
   void _placeCard({bool scroll = true}) {
     if (!mounted) return;
     final hover = _hover.value;
@@ -1920,7 +1878,7 @@ class _DeskTurnRailState extends State<DeskTurnRail> {
     final self = context.findRenderObject();
     if (row is! RenderBox || card is! RenderBox || self is! RenderBox) return;
     if (!row.attached || !card.hasSize || !self.hasSize) return;
-    final px = UiScale.touchOf(context) ? 1.0 : desktopPx;
+    const px = desktopPx;
     final view = View.of(context);
     final windowHeight = view.physicalSize.height / view.devicePixelRatio;
     final rowTop = self.globalToLocal(row.localToGlobal(Offset.zero)).dy;
@@ -1936,133 +1894,96 @@ class _DeskTurnRailState extends State<DeskTurnRail> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([widget.model, _hover]),
+    listenable: Listenable.merge([_model, _hover]),
     builder: (context, _) {
       final c = TapTheme.colorsOf(context);
-      final touch = UiScale.touchOf(context);
-      final px = touch ? 1.0 : desktopPx;
+      const px = desktopPx;
       final media = MediaQuery.sizeOf(context);
-      final model = widget.model;
-      final total = model.total;
+      final model = _model;
       final base = model.base;
-      final ticks = _ticks = buckets(total, railMaxTicks);
-      final active = readingAt(ticks, base + model.reading);
       final hover = _hover.value;
-      final hoverTick = hover != null && hover >= 0 ? readingAt(ticks, base + hover) : null;
-      // 刻度那一排（`.turn-ticks`）：電腦上 8 0 8 12 的內距、一條 26×8；觸控 10 3 10 14、一條 7 高（`(pointer: coarse)`）。
-      _padTop = (touch ? 10 : 8) * px;
-      _padLeft = (touch ? 14 : (widget.compact ? 0 : 12)) * px;
-      _tickHeight = (touch ? 7 : 8) * px;
-      // 不知道前面還有幾輪（舊的快取）：最上面一小段虛線（2 高、下面隔 6）。
-      final unknown = model.more && model.earlier == null;
-      final lead = _lead = unknown ? 8 * px : 0.0;
-      final width = _padLeft + (touch ? 15 : 26 * px);
-      final height = _padTop * 2 + lead + ticks.length * _tickHeight;
-      final shown = math.min(height, widget.maxHeight);
-      final focusTick = _focus.hasFocus ? _keyTick : null;
-      final follow = focusTick ?? active;
-      if (follow != _followTick) {
-        _followTick = follow;
-        final instant = focusTick != null;
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted) return;
-          _follow(follow, instant: instant);
-          _followed = true;
-        });
-      }
-      final column = Padding(
-        padding: EdgeInsets.fromLTRB(_padLeft, _padTop, (touch ? 3 : 0) * px, _padTop),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (unknown)
-              Padding(
-                padding: EdgeInsets.fromLTRB(0, 0, 4 * px, 6 * px),
-                child: _Dash(width: 10 * px, unit: px, color: c.fg.withValues(alpha: 0.22)),
-              ),
-            for (final (index, round) in ticks.indexed)
-              _DeskTick(
-                key: ValueKey(round),
-                touch: touch,
-                listed: tickAt(ticks, index, total, base).listed,
-                active: index == active,
-                mouse: index == _mouseTick,
-                lit: index == hoverTick,
-                focused: index == focusTick,
-              ),
-          ],
-        ),
-      );
-      final overflow = height > widget.maxHeight;
-      final ticksBox = SizedBox(
-        width: width,
-        height: shown,
-        child: overflow
-            ? _Fade(
-                scroll: _ticksScroll,
-                unit: px,
-                child: SingleChildScrollView(
-                  controller: _ticksScroll,
-                  physics: const NeverScrollableScrollPhysics(),
-                  child: column,
-                ),
-              )
-            : column,
-      );
-      // 每一條刻度的名稱（網頁端每一條是一顆按鈕）：第幾輪、提問的開頭；還沒讀進來的寫明點了會先讀進來。
-      String tickLabel(int index) {
-        final at = tickAt(ticks, index, total, base);
-        if (!at.listed) return '第 ${at.target + 1} 轮（还没读进来，点一下读取并跳过去）';
-        final text = model.prompts[at.target - base].text;
-        final head = text.length > 60 ? text.substring(0, 60) : text;
-        return at.target < model.before ? '第 ${at.target + 1} 轮：$head（还没读进来，点一下读取并跳过去）' : '第 ${at.target + 1} 轮：$head';
-      }
-
-      // 外層不掛名稱（iOS 把有名稱的容器當成一個元素，裡面的刻度點不到）；每一條刻度各有名稱。
-      final rail = Semantics(
+      final width = math.min(44 * px, widget.room);
+      // 線最長 19、離右緣 10：滑過時加長的部分不超出留白。
+      final stretch = (widget.room - 32 * px).clamp(4 * px, 18 * px);
+      final below = 34 * px;
+      final still = MediaQuery.disableAnimationsOf(context);
+      final button = _open || _inMap || _focus.hasFocus;
+      final map = Semantics(
         container: true,
         explicitChildNodes: true,
         child: Focus(
           focusNode: _focus,
           onKeyEvent: _key,
-          child: MouseRegion(
-            cursor: _mouseTick != null ? SystemMouseCursors.click : MouseCursor.defer,
-            onEnter: (event) {
-              _inTicks = true;
-              if (!touch) _show();
-              _hoverTicks(event.localPosition);
-            },
-            onHover: (event) => _hoverTicks(event.localPosition),
-            onExit: (_) {
-              _inTicks = false;
-              if (_mouseTick != null) setState(() => _mouseTick = null);
-              _left();
-            },
-            child: Listener(
-              onPointerSignal: touch ? null : _wheel,
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                excludeFromSemantics: true,
-                onTapUp: (details) {
-                  final tick = _tickAt(details.localPosition);
-                  if (tick != null) _pick(tick);
-                },
-                child: Stack(
-                  children: [
-                    ticksBox,
-                    // 無障礙：每一條刻度一個節點（照位置疊在刻度上，畫的是底下那一排；節點本身不接指標）。
-                    Positioned.fill(
-                      child: _TickNodes(
-                        count: ticks.length,
-                        top: _padTop + lead,
-                        height: _tickHeight,
-                        scroll: overflow ? _ticksScroll : null,
-                        label: tickLabel,
-                        onTap: _pick,
+          child: MinimapRegion(
+            scene: _scene,
+            below: below,
+            child: MouseRegion(
+              onEnter: (event) {
+                setState(() => _inMap = true);
+                _closing?.cancel();
+                _point(event.localPosition);
+              },
+              onHover: (event) => _point(event.localPosition),
+              onExit: (_) {
+                if (!mounted) return;
+                setState(() => _inMap = false);
+                if (!_dragging) _lens.value = null;
+                _left();
+              },
+              child: Listener(
+                onPointerSignal: _wheel,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  excludeFromSemantics: true,
+                  dragStartBehavior: DragStartBehavior.down,
+                  onTapUp: (details) {
+                    if (_scene.covers(details.localPosition.dy)) _jump(() => _scene.tap(details.localPosition.dy));
+                  },
+                  onVerticalDragStart: (details) {
+                    if (!_scene.covers(details.localPosition.dy)) return;
+                    setState(() => _dragging = true);
+                    _hide(now: true);
+                    _scene.hold(details.localPosition.dy);
+                  },
+                  onVerticalDragUpdate: (details) {
+                    if (_dragging) _drag(details.localPosition.dy);
+                  },
+                  onVerticalDragEnd: (details) => _dragEnd(details.localPosition.dy),
+                  onVerticalDragCancel: () => _dragEnd(null),
+                  child: Stack(
+                    children: [
+                      Positioned.fill(
+                        child: CustomPaint(
+                          painter: MinimapPainter(
+                            scene: _scene,
+                            lens: _lens,
+                            unit: px,
+                            touch: false,
+                            stretch: stretch,
+                            colors: minimapColors(context),
+                            label: (turn) => minimapTurnLabel(model, turn),
+                            onTurn: widget.source.onReach,
+                          ),
+                        ),
                       ),
-                    ),
-                  ],
+                      Positioned.fill(
+                        child: CustomSingleChildLayout(
+                          delegate: _BelowMap(
+                            _scene,
+                            Listenable.merge([widget.source.changed, widget.source.scroll]),
+                            px,
+                          ),
+                          child: AnimatedOpacity(
+                            opacity: button ? 1 : 0,
+                            duration: still ? Duration.zero : TapMotion.fast,
+                            curve: tapEase,
+                            alwaysIncludeSemantics: true,
+                            child: _ListButton(open: _open, onTap: () => _open ? _hide(now: true) : _show()),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -2074,7 +1995,7 @@ class _DeskTurnRailState extends State<DeskTurnRail> {
           // 依實際可用寬度計算清單與詳情卡寬度，防止窄窗或三欄並排時向左溢出。
           final avail = box.maxWidth.isFinite ? box.maxWidth : media.width;
           final edge = 8 * px;
-          final listRight = (touch ? 0 : 6 * px) + width - 4 * px;
+          final listRight = 40 * px;
           final maxList = math.max(160 * px, avail - listRight - edge);
           final listWidth = math.min(320 * px, math.min(avail * 0.56, maxList));
           final detailRight = listRight + listWidth + 8 * px;
@@ -2082,16 +2003,27 @@ class _DeskTurnRailState extends State<DeskTurnRail> {
           final showDetail = detailRoom >= 180 * px;
           final detailWidth = math.min(340 * px, detailRoom);
           final children = <Widget>[
-            Positioned(
-              right: touch ? 0 : 6 * px,
-              top: 0,
-              bottom: 0,
-              child: Center(child: rail),
-            ),
+            Positioned(right: 0, top: 0, bottom: 0, width: width, child: map),
+            if (!_open)
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: ValueListenableBuilder(
+                    valueListenable: _lens,
+                    builder: (context, y, _) {
+                      final turn = y == null ? null : _scene.turnAt(y);
+                      if (y == null || turn == null) return const SizedBox.shrink();
+                      return MinimapTipAt(
+                        y: y,
+                        right: 62 * px,
+                        child: MinimapTip(model: model, turn: turn, unit: px, width: 300 * px),
+                      );
+                    },
+                  ),
+                ),
+              ),
           ];
-          if (_open && !touch) {
-            // 提問清單（`.turn-list`）：刻度左邊（右緣疊進刻度那一排 4），上下對著刻度的中間；
-            // 出現時從右邊 6 淡入（140ms）。
+          if (_open) {
+            // 提問清單（`.turn-list`）：縮影左邊，上下置中；出現時從右邊 6 淡入（150ms）。
             children.add(
               Positioned(
                 right: listRight,
@@ -2108,7 +2040,7 @@ class _DeskTurnRailState extends State<DeskTurnRail> {
                       _left();
                     },
                     child: TweenAnimationBuilder<double>(
-                      tween: Tween(begin: 0, end: 1),
+                      tween: Tween(begin: still ? 1 : 0, end: 1),
                       duration: TapMotion.fast,
                       curve: tapEase,
                       // 主題寫了 --panel-backdrop 時清單後面是毛玻璃（`.turn-list`），淡入改在毛玻璃裡面（見 PanelBackdrop）。
@@ -2192,111 +2124,62 @@ class _DeskTurnRailState extends State<DeskTurnRail> {
   );
 }
 
-/// 電腦上的一條刻度（`.turn-tick::after`）：讀進來的是 2 高的實線，還沒列出來的是虛線；讀到的那條 16 寬、78% 的字色，滑過的
-/// 16 寬、55%（讀到的又滑過是 100%），鍵盤移到的 16 寬、品牌色；其他 10 寬、20%。寬度與顏色 160ms 變過去。觸控（寬螢幕）
-/// 照 `(pointer: coarse)`：7 高、橫線 7 寬，讀到的 12 寬。
-class _DeskTick extends StatelessWidget {
-  const _DeskTick({
-    super.key,
-    required this.touch,
-    required this.listed,
-    required this.active,
-    required this.mouse,
-    required this.lit,
-    required this.focused,
-  });
+/// 提問清單的按鈕放在縮影下面 8：縮影多長照這一刻的內容，跟著一起排。
+class _BelowMap extends SingleChildLayoutDelegate {
+  _BelowMap(this.scene, Listenable changed, this.unit) : super(relayout: changed);
 
-  final bool touch;
-  final bool listed;
-  final bool active;
+  final MinimapScene scene;
+  final double unit;
 
-  /// 滑鼠指著這一條（`:hover`）；清單裡滑到它那一輪（`.is-hover`）；鍵盤移到這一條（`:focus-visible`）。
-  final bool mouse;
-  final bool lit;
-  final bool focused;
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) => constraints.loosen();
+
+  @override
+  Offset getPositionForChild(Size size, Size child) {
+    scene.layout(size, unit);
+    return Offset(size.width - child.width - 6 * unit, scene.top + scene.height + 8 * unit);
+  }
+
+  @override
+  bool shouldRelayout(_BelowMap old) => old.scene != scene || old.unit != unit;
+}
+
+/// 「提问清单」：打開縮影左邊的清單。
+class _ListButton extends StatelessWidget {
+  const _ListButton({required this.open, required this.onTap});
+
+  final bool open;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final c = TapTheme.colorsOf(context);
-    final px = touch ? 1.0 : desktopPx;
-    final hovered = mouse || lit;
-    final double width = touch ? (active ? 12 : 7) : (active || hovered || focused ? 16 : 10) * px;
-    final Color color = focused
-        ? c.brandFill
-        : !listed
-        ? c.fg.withValues(alpha: hovered ? 0.55 : 0.24)
-        : active && hovered
-        ? c.fg
-        : hovered
-        ? c.fg.withValues(alpha: 0.55)
-        : c.fg.withValues(alpha: active ? 0.78 : 0.2);
-    final line = listed || focused
-        ? AnimatedContainer(
-            duration: TapMotion.fast,
-            curve: tapEase,
-            width: width,
-            height: 2 * px,
-            decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(px)),
-          )
-        : TweenAnimationBuilder<double>(
-            tween: Tween(end: width),
-            duration: TapMotion.fast,
-            curve: tapEase,
-            builder: (context, width, _) => _Dash(width: width, unit: px, color: color),
-          );
-    return SizedBox(
-      width: touch ? null : 26 * px,
-      height: (touch ? 7 : 8) * px,
-      child: Padding(
-        padding: EdgeInsets.only(right: touch ? 0 : 4 * px),
-        child: Align(alignment: Alignment.centerRight, widthFactor: touch ? 1 : null, child: line),
+    const px = desktopPx;
+    return Semantics(
+      container: true,
+      button: true,
+      expanded: open,
+      label: '提问清单',
+      onTap: onTap,
+      excludeSemantics: true,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: Container(
+            width: 24 * px,
+            height: 24 * px,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: open ? c.muted : null,
+              borderRadius: BorderRadius.circular(TapSizes.radiusSm * px),
+            ),
+            child: TapIconView(TapIcon.textQuote, size: 14 * px, color: open ? c.fg : c.mutedFg),
+          ),
+        ),
       ),
     );
-  }
-}
-
-/// 刻度的無障礙節點：每一條一個按鈕（名稱寫第幾輪與提問的開頭），疊在刻度上。刻度那一排捲動時跟著捲。
-class _TickNodes extends StatelessWidget {
-  const _TickNodes({
-    required this.count,
-    required this.top,
-    required this.height,
-    required this.scroll,
-    required this.label,
-    required this.onTap,
-  });
-
-  final int count;
-  final double top;
-  final double height;
-  final ScrollController? scroll;
-  final String Function(int index) label;
-  final ValueChanged<int> onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    Widget nodes(double offset) => Stack(
-      clipBehavior: Clip.hardEdge,
-      children: [
-        for (var index = 0; index < count; index++)
-          Positioned(
-            left: 0,
-            right: 0,
-            top: top + index * height - offset,
-            height: height,
-            child: Semantics(
-              container: true,
-              button: true,
-              label: label(index),
-              onTap: () => onTap(index),
-              child: const SizedBox.expand(),
-            ),
-          ),
-      ],
-    );
-    final scroll = this.scroll;
-    if (scroll == null) return nodes(0);
-    return ListenableBuilder(listenable: scroll, builder: (context, _) => nodes(scroll.hasClients ? scroll.offset : 0));
   }
 }
 

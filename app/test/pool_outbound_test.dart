@@ -1263,6 +1263,192 @@ void main() {
       expect(resolved, 1);
     });
 
+    testWidgets('PoolUnpushedNoticeBar 直接在執行端打開的會話：寫推送到來源，不寫写回本机；改動有變化時給重新确认', (tester) async {
+      var pushed = 0;
+      Future<void> show(PoolUnpushedNoticeBar bar) => tester.pumpWidget(_wrap(desktop: true, child: bar));
+      PoolUnpushedNoticeBar bar({bool pushing = false, bool preparing = false, PoolActionOutcome? outcome}) =>
+          PoolUnpushedNoticeBar(
+            dirty: 2,
+            ahead: 1,
+            source: '笔记本',
+            pushing: pushing,
+            preparing: preparing,
+            outcome: outcome,
+            onPush: () => pushed++,
+            onClose: () {},
+          );
+      await show(bar());
+      expect(find.text('任务已暂停或完成，共 2 项改动与 1 个提交尚未推送到「笔记本」'), findsOneWidget);
+      expect(find.textContaining('写回本机'), findsNothing);
+      await tester.tap(find.text('推送本地改动'));
+      expect(pushed, 1);
+
+      // 還在讀要推送的改動：不寫「正在推送」。
+      await show(bar(pushing: true, preparing: true));
+      expect(find.text('正在读取要推送的改动…'), findsOneWidget);
+      await show(bar(pushing: true));
+      expect(find.text('正在推送改动到「笔记本」…'), findsOneWidget);
+
+      await show(
+        bar(outcome: poolPushErrorOutcome(const ApiError('要提交的改动在确认后有变化，请重新确认后再推送', 409, {'code': 'changed'}))),
+      );
+      await tester.tap(find.text('重新确认'));
+      expect(pushed, 2);
+      await show(bar(outcome: poolPushErrorOutcome(const ApiError('连接超时', 504))));
+      expect(find.text('重新确认'), findsNothing);
+    });
+
+    for (final desktop in [true, false]) {
+      testWidgets('新會話選了未授權的遠端（${desktop ? '電腦' : '手機'}）：底部「授权并继续」一步授權；按送出時授權後接著送出，取消則留著草稿', (tester) async {
+        tester.view.physicalSize = desktop ? const Size(1280, 860) : const Size(390, 844);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        final executes = <Object?>[];
+        final grants = <Object?>[];
+        Map<String, Object?> share(List<String> peers) => {
+          'id': 'share-1',
+          'name': 'local-app',
+          'path': '/home/dev/local-app',
+          'state': 'active',
+          'useGitignore': true,
+          'peers': peers,
+        };
+        var peers = <String>[];
+        final localApi = _StubApi((method, path, body) {
+          final uri = Uri.parse(path);
+          switch ((method, uri.path)) {
+            case ('GET', '/pool/replicas'):
+              return {'writable': true, 'servers': <Object>[], 'replicas': <Object>[]};
+            case ('GET', '/pool/shares'):
+              return {
+                'writable': true,
+                'shares': peers.isEmpty ? <Object>[] : [share(peers)],
+              };
+            case ('GET', '/pool/peers'):
+              return {'peers': <Object>[]};
+            case ('GET', '/servers'):
+              return [
+                {
+                  'id': 'srv-b1',
+                  'name': 'build-01',
+                  'url': 'https://build.example.com',
+                  'backendId': 'backend-b1',
+                  'state': 'online',
+                  'kernelPool': true,
+                  'kernelPoolReverse': true,
+                },
+              ];
+            case ('POST', '/pool/shares/preview'):
+              return {
+                'files': 3,
+                'bytes': 1024,
+                'excluded': 0,
+                'gitignoreExcluded': 0,
+                'tooLarge': 0,
+                'unsupported': 0,
+                'sensitive': ['.env'],
+                'entries': <Object>[],
+              };
+            case ('POST', '/pool/shares/authorize'):
+              grants.add(body);
+              peers = ['backend-b1'];
+              return share(peers);
+            case ('POST', '/pool/execute'):
+              executes.add(body);
+              throw const ApiError('远程同步通道握手超时', 504);
+          }
+          return const <String, Object?>{};
+        });
+        final remoteApi = _StubApi((_, _, _) => const <String, Object?>{}, base: '/api/v1/servers/srv-b1/api');
+        final localSpace = _TestSpace(localApi)
+          ..capabilities = {'kernelPool': true, 'kernelPoolReverse': true}
+          ..projects = const [Project(id: 'p1', name: 'local-app', path: '/home/dev/local-app')]
+          ..agents = const [
+            {'id': 'claude', 'name': 'Claude Code', 'available': true},
+          ];
+        final remote =
+            _TestSpace(
+                remoteApi,
+                id: 'srv-b1',
+                name: 'build-01',
+                relay: 'srv-b1',
+                remoteInfo: const RemoteServer(
+                  id: 'srv-b1',
+                  name: 'build-01',
+                  url: 'https://build.example.com',
+                  backendId: 'backend-b1',
+                  state: 'online',
+                  kernelPool: true,
+                  kernelPoolReverse: true,
+                ),
+              )
+              ..capabilities = {'kernelPool': true, 'kernelPoolReverse': true}
+              ..agents = const [
+                {'id': 'claude', 'name': 'Claude Code', 'available': true},
+              ];
+        final text = TextEditingController(text: '跑一遍测试');
+        addTearDown(text.dispose);
+        await tester.pumpWidget(
+          _wrap(
+            desktop: desktop,
+            child: NewDraft(
+              workspace: _TestWorkspace(localSpace: localSpace, relaySpaces: [remote]),
+              config: DraftConfig(),
+              text: text,
+              agent: 'claude',
+              projectId: 'p1',
+              waiting: 0,
+              hello: '下午好',
+              plugins: const [],
+              onMenu: null,
+              onCreated: (_) {},
+              onMissing: (_) {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.bySemanticsLabel('执行位置：本机'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('build-01'));
+        await tester.pumpAndSettle();
+
+        // 授權面板：那一列不另放「授权」，底部只有取消與「授权并继续」；疑似敏感檔確認前不能按。
+        expect(find.byType(PoolAuthorizeSheet), findsOneWidget);
+        expect(find.bySemanticsLabel('授权 build-01 远程执行此项目'), findsNothing);
+        expect(find.text('请先确认疑似敏感文件。'), findsOneWidget);
+        expect(find.bySemanticsLabel('请先确认疑似敏感文件。'), findsOneWidget);
+        await tester.tap(find.text('授权并继续'));
+        await tester.pumpAndSettle();
+        expect(grants, isEmpty);
+        await tester.tap(find.text('取消'));
+        await tester.pumpAndSettle();
+        expect(find.byType(PoolAuthorizeSheet), findsNothing);
+        expect(find.bySemanticsLabel('执行位置：build-01'), findsOneWidget);
+        expect(executes, isEmpty);
+
+        // 按送出：同一個面板，授權成功就接著送出那一句。
+        await tester.tap(find.bySemanticsLabel('发送并开始会话'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.bySemanticsLabel('已确认上述疑似敏感文件可纳入远程同步'));
+        await tester.pumpAndSettle();
+        expect(find.text('请先确认疑似敏感文件。'), findsNothing);
+        await tester.tap(find.text('授权并继续'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(find.text('已授权「build-01」执行此项目'), findsOneWidget);
+        await tester.pumpAndSettle();
+        expect(find.byType(PoolAuthorizeSheet), findsNothing);
+        expect(grants, hasLength(1));
+        expect(executes, hasLength(1));
+        expect((executes.single! as Map)['serverId'], 'srv-b1');
+        // 這次沒送成（模擬逾時）：草稿還在。
+        expect(text.text, '跑一遍测试');
+        await tester.pump(const Duration(seconds: 7));
+        expect(tester.takeException(), isNull);
+      });
+    }
+
     testWidgets('PoolAuthorizeSheet 尚未连接远程内核时直接内嵌外连表单，连接后当场授权', (tester) async {
       var servers = <Map<String, Object?>>[];
       var peers = <Map<String, Object?>>[];

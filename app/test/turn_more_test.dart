@@ -174,7 +174,7 @@ CliMenu actions() => parseMenu([
 
 void main() {
   group('「更多」', () {
-    testWidgets('電腦：最新一則回覆列出从这里分叉、回到这一轮之前（右邊淡色小字）；從「⋯」左緣、下面 4 拉出，一列 32', (tester) async {
+    testWidgets('電腦：最新一則回覆列出从这里分叉、回到这一轮之前（右邊淡色小字）；從「⋯」下面 4 拉出、不超出視窗，一列 32', (tester) async {
       await desktop(tester);
       final forked = <int>[];
       await withClock(Clock.fixed(today), () async {
@@ -198,8 +198,9 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       final fork = tester.getRect(row('从这里分叉'));
       final rewind = tester.getRect(row('回到这一轮之前'));
-      // 選單的外框 1、內距 3.5：第一列在按鈕左緣往右 4.5、按鈕下面 4 再往下 4.5。
-      expect(fork.left - button.left, closeTo(4.5, 0.1));
+      // 「⋯」在收尾列的右端：選單從它的左緣拉出會超出視窗，改為離右邊 8。外框 1、內距 3.5，第一列在按鈕下面 4 再往下 4.5。
+      expect(button.left + 192, greaterThan(1280 - 8));
+      expect(fork.right + 4.5, closeTo(1280 - 8, 0.1));
       expect(fork.top - button.bottom, closeTo(4 + 4.5, 0.1));
       expect(fork.height, closeTo(30, 0.1));
       expect(rewind.top, closeTo(fork.bottom, 0.1));
@@ -246,7 +247,7 @@ void main() {
       final prompt = tester.getRect(row('回到提问'));
       final fork = tester.getRect(row('从这里分叉'));
       final rewind = tester.getRect(row('回到这一轮之前'));
-      expect(prompt.left - button.left, closeTo(4.5, 0.1));
+      expect(prompt.right + 4.5, closeTo(402 - 8, 0.1));
       expect(prompt.top - button.bottom, closeTo(4 + 4.5, 0.1));
       expect(prompt.height, closeTo(42, 0.1));
       expect(prompt.width, closeTo(178.95, 0.5));
@@ -293,7 +294,8 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      final asked = find.text('跑一下测试，看看哪里有问题');
+      // 停在頁頂的那一份不算。
+      final asked = find.descendant(of: find.byType(CustomScrollView), matching: find.text('跑一下测试，看看哪里有问题'));
       expect(asked.hitTestable(), findsNothing);
       await tester.tap(label('更多操作：回到提问').first);
       await tester.pump();
@@ -416,7 +418,7 @@ void main() {
       expect(find.byType(TurnStatsBox), findsNothing);
     });
 
-    testWidgets('手機：260 寬、不超出畫面（右邊留 8）；再點一次收起', (tester) async {
+    testWidgets('手機：260 寬，從用量的左緣拉出、不超出畫面；再點一次收起', (tester) async {
       await phone(tester);
       await withClock(Clock.fixed(today), () async {
         await tester.pumpWidget(app(chat(Fixed(priced(from: at(17, 32, 41))), desk: false), desk: false));
@@ -433,7 +435,8 @@ void main() {
       });
       final box = tester.getRect(find.byType(TurnStatsBox));
       expect(box.width, closeTo(250 * 13 / 14, 0.1));
-      expect(box.right, closeTo(402 - 8, 0.1));
+      expect(box.left, closeTo(button.left, 0.1));
+      expect(box.right, lessThanOrEqualTo(402 - 8));
       expect(box.bottom, closeTo(button.top - 6, 0.1));
       await tester.tap(stats);
       await tester.pump();

@@ -14,21 +14,22 @@ import 'answered_wait.dart' show AnsweredWait;
 import 'context_detail.dart' show ContextDetail, contextDetailFor;
 import 'format.dart' show retryText;
 import 'limits.dart' show Limit, Pace, StatusRing, sessionQuotaLimits, statusRing;
+import 'member_color.dart' show memberColorIndicesOf;
 import 'transcript.dart' show CliStatus, PlanLimit, effortLabels, modelLabel;
-import 'team_pending.dart' show teamMemberSessionWaitings;
+import 'team_pending.dart' show TeamPendingItem, teamMemberSessionWaitings;
 import 'team_session.dart' show teamActiveCount;
 
 T? _as<T>(Object? value) => value is T ? value : null;
 int _int(Object? value) => value is num ? value.toInt() : 0;
 
-/// 成員這一輪最新一則助理回覆（後端約定：`progress: { text, at }`）。
+/// 成員的一則助理回覆與時間（後端約定：`latestReply`、`progress` 都是 `{ text, at }`）。
 class TeamMemberProgress {
   const TeamMemberProgress({required this.text, required this.at});
 
   factory TeamMemberProgress.fromJson(Map<String, dynamic> json) =>
       TeamMemberProgress(text: _as<String>(json['text']) ?? '', at: _int(json['at']));
 
-  /// 這一輪最新一則助理回覆原文（最多 2000 字，可能含 Markdown）。
+  /// 助理回覆原文，可能含 Markdown；後端會截短（`latestReply` 是前 400 字，`progress` 最多 2000 字）。
   final String text;
 
   /// 回覆時間（毫秒）。
@@ -1153,6 +1154,7 @@ class TeamMember {
     this.contextWindow,
     this.cliStatus,
     this.progress,
+    this.latestReply,
     this.activity,
     this.quota,
     this.reportsActivity = false,
@@ -1171,6 +1173,7 @@ class TeamMember {
     this.leadershipSeatArchived = false,
     this.hasEffectiveLeaderField = false,
     this.isEffectiveLeaderRaw,
+    this.colorIndex,
   });
 
   factory TeamMember.fromJson(Map<String, dynamic> json) => TeamMember(
@@ -1199,6 +1202,9 @@ class TeamMember {
     cliStatus: json['cliStatus'] is Map ? CliStatus.fromJson((json['cliStatus'] as Map).cast<String, dynamic>()) : null,
     progress: json['progress'] is Map
         ? TeamMemberProgress.fromJson((json['progress'] as Map).cast<String, dynamic>())
+        : null,
+    latestReply: json['latestReply'] is Map
+        ? TeamMemberProgress.fromJson((json['latestReply'] as Map).cast<String, dynamic>())
         : null,
     activity: json['activity'] is Map
         ? TeamMemberActivity.fromJson((json['activity'] as Map).cast<String, dynamic>())
@@ -1229,6 +1235,7 @@ class TeamMember {
     leadershipSeatArchived: json['leadershipSeatArchived'] == true,
     hasEffectiveLeaderField: json.containsKey('isEffectiveLeader'),
     isEffectiveLeaderRaw: json.containsKey('isEffectiveLeader') ? json['isEffectiveLeader'] == true : null,
+    colorIndex: json['colorIndex'] is num ? (json['colorIndex'] as num).toInt() : null,
   );
 
   final String sessionId;
@@ -1260,6 +1267,9 @@ class TeamMember {
 
   /// 這一輪最新一則助理回覆與時間（新一輪開始時清掉；舊摘要沒有時為 null）。
   final TeamMemberProgress? progress;
+
+  /// 最近一則助理回覆的開頭與時間，停下來之後仍保留；左側欄成員列的第二行用（舊後端沒有時為 null）。
+  final TeamMemberProgress? latestReply;
 
   /// 這一輪最近一次執行的命令或工具（新一輪開始或空閒時是 null）。
   final TeamMemberActivity? activity;
@@ -1315,6 +1325,9 @@ class TeamMember {
 
   /// 後端回傳的 `isEffectiveLeader` 原始布林值（舊後端未帶此欄時為 null）。
   final bool? isEffectiveLeaderRaw;
+
+  /// 固定顏色的編號（0–7；統籌席位與舊後端為 null）。取顏色用 [TeamSummary.colorIndexOf]，它會替舊後端照清單先後補號。
+  final int? colorIndex;
 
   /// 是否為原統籌席位（保留組織身分，休假代理期間仍為 true）。
   bool get isPrimaryLeader =>
@@ -1379,6 +1392,7 @@ class TeamMember {
       _sameStrings(other.args, args) &&
       _sameCliStatus(other.cliStatus, cliStatus) &&
       other.progress == progress &&
+      other.latestReply == latestReply &&
       other.activity == activity &&
       other.quota == quota &&
       other.reportsActivity == reportsActivity &&
@@ -1396,7 +1410,8 @@ class TeamMember {
       other.leadershipSeat == leadershipSeat &&
       other.leadershipSeatArchived == leadershipSeatArchived &&
       other.hasEffectiveLeaderField == hasEffectiveLeaderField &&
-      other.isEffectiveLeaderRaw == isEffectiveLeaderRaw;
+      other.isEffectiveLeaderRaw == isEffectiveLeaderRaw &&
+      other.colorIndex == colorIndex;
 
   @override
   int get hashCode => Object.hash(
@@ -1418,6 +1433,7 @@ class TeamMember {
     Object.hashAll(args),
     _cliStatusHash(cliStatus),
     progress,
+    latestReply,
     Object.hash(
       activity,
       quota,
@@ -1437,6 +1453,7 @@ class TeamMember {
       leadershipSeatArchived,
       hasEffectiveLeaderField,
       isEffectiveLeaderRaw,
+      colorIndex,
     ),
   );
 }
@@ -1520,6 +1537,7 @@ class TeamStats {
     this.unmergedBranches = 0,
     this.verifyRunning = 0,
     this.verifyQueued = 0,
+    this.pendingItems,
   });
 
   factory TeamStats.fromJson(Map<String, dynamic> json) => TeamStats(
@@ -1532,6 +1550,7 @@ class TeamStats {
     unmergedBranches: _int(json['unmergedBranches']),
     verifyRunning: _int(json['verifyRunning']),
     verifyQueued: _int(json['verifyQueued']),
+    pendingItems: json['pendingItems'] is num ? (json['pendingItems'] as num).toInt() : null,
   );
 
   final int totalTasks;
@@ -1550,6 +1569,9 @@ class TeamStats {
   final int verifyRunning;
   final int verifyQueued;
 
+  /// 後端照 [teamPendingCount] 同一條規則算好的「待处理」：需要使用者或統籌採取行動的事，同一件只算一次。舊的後端沒有，是 null。
+  final int? pendingItems;
+
   int get alertCount => waitingApprovals + blockedTasks;
   bool get allDone => totalTasks > 0 && doneTasks == totalTasks;
 
@@ -1564,7 +1586,8 @@ class TeamStats {
       other.attentionTasks == attentionTasks &&
       other.unmergedBranches == unmergedBranches &&
       other.verifyRunning == verifyRunning &&
-      other.verifyQueued == verifyQueued;
+      other.verifyQueued == verifyQueued &&
+      other.pendingItems == pendingItems;
 
   @override
   int get hashCode => Object.hash(
@@ -1577,6 +1600,7 @@ class TeamStats {
     unmergedBranches,
     verifyRunning,
     verifyQueued,
+    pendingItems,
   );
 }
 
@@ -1800,6 +1824,14 @@ class TeamSummary {
       if (!member.leadershipSeatArchived) member,
   ];
 
+  /// 成員固定顏色的編號；統籌席位（含已卸任的代理）是 null，固定用品牌色。舊後端沒有編號時照名冊先後補號。
+  int? colorIndexOf(String sessionId) => memberColorIndicesOf(
+    members,
+    idOf: (member) => member.sessionId,
+    isLeaderOf: (member) => member.isAnyLeadershipSeat,
+    colorIndexOf: (member) => member.colorIndex,
+  )[sessionId];
+
   /// 排除原統籌、臨時統籌與已封存歷史代理席位後的普通成員清單。
   List<TeamMember> get regularMembers => [
     for (final member in members)
@@ -1824,8 +1856,9 @@ class TeamSummary {
     final approvals = stats.waitingApprovals;
     final blocked = stats.blockedTasks;
     final attTasks = stats.attentionTasks;
-    final overlapApprovals = members.where((m) => m.attention?.kind == 'awaitingApproval').length;
-    final overlapBlocked = members.where((m) => m.isBlocked && m.attention?.kind == 'roundLimit').length;
+    final overlapApprovals = members.where((m) => m.attention?.isWaiting ?? false).length;
+    // 達到輪次上限的任務一定已暫停。會話結束而暫停的，摘要沒有寫是哪一項任務受阻，無法去重。
+    final overlapBlocked = members.where((m) => m.attention?.kind == 'roundLimit').length;
     final taskAlerts = math.max<int>(
       approvals + blocked,
       attTasks + math.max<int>(0, approvals - overlapApprovals) + math.max<int>(0, blocked - overlapBlocked),
@@ -1833,8 +1866,9 @@ class TeamSummary {
     return taskAlerts + ((watchdog?.isLeaderUnavailable ?? false) ? 1 : 0);
   }
 
-  /// 依後端是否宣告 `teamWatchdog` 回傳摘要待處理數（舊後端只計審批與暫停）。
-  int alertCountFor({required bool watchdogEnabled}) => watchdogEnabled ? summaryAlertCount : stats.alertCount;
+  /// 只有摘要時的「待处理」數：後端算好了就用；沒有時依後端是否宣告 `teamWatchdog` 自行估算（舊後端只計審批與暫停）。
+  int alertCountFor({required bool watchdogEnabled}) =>
+      stats.pendingItems ?? (watchdogEnabled ? summaryAlertCount : stats.alertCount);
 
   TeamMember? memberBySession(String sessionId) {
     for (final member in members) {
@@ -2655,11 +2689,7 @@ List<TeamEvent> applyApprovalResolutions(List<TeamEvent> events) {
 const maxTeamEvents = 2000;
 
 /// 併入新讀到的事件（增量讀取或往前翻的一頁）：照序號排、同一筆只留新讀到的那份，再套上審批的結果。
-List<TeamEvent> mergeTeamEvents(
-  List<TeamEvent> current,
-  List<TeamEvent> incoming, {
-  int limit = maxTeamEvents,
-}) {
+List<TeamEvent> mergeTeamEvents(List<TeamEvent> current, List<TeamEvent> incoming, {int limit = maxTeamEvents}) {
   if (incoming.isEmpty) return current;
   final pagingOlder = current.isNotEmpty && incoming.every((event) => event.seq < current.first.seq);
   final bySeq = <int, TeamEvent>{for (final event in current) event.seq: event};
@@ -2973,10 +3003,6 @@ bool taskShowsLatestProgress(TeamTask? task) {
   return true;
 }
 
-/// 任務工作卡是否顯示交接檔列：與進度列一致，已完成與已取消的任務不顯示。
-bool taskShowsHandoff(TeamTask? task) =>
-    task != null && task.handoff != null && task.status != 'done' && task.status != 'cancelled';
-
 /// 將多行進度或摘要壓成單行空白分隔，供卡片與成員詳情精簡呈現。
 String singleLineTaskSummary(String text) => text.replaceAll(RegExp(r'\s+'), ' ').trim();
 
@@ -3055,73 +3081,98 @@ bool isPauseCoveredByWatchdog({
 /// 「不再处理」的提示（後端的時間線另寫「已取消任务 T04，不再处理」）。
 String taskCancelledToast(TeamTask? task) => task == null || task.code.isEmpty ? '已取消该任务' : '已取消任务 ${task.code}';
 
-/// 「待处理」裡現在要你處理的卡片序號（納入未解決的 `team_watchdog` 並與審批／暫停去重）：
-/// - 還沒決定的審批卡；
-/// - 每個任務只算最後一張恢復卡（`recovery`）或暫停卡（`task_blocked`），而且那個任務此刻仍是已暫停：已重試、
-///   已轉派、已完成、已取消的任務不列；若同一任務已有未解決的 `team_watchdog` 卡則由看守卡呈現，不重複計算。
-/// 頁頂與篩選膠囊的數字見 [teamPendingCount]／[teamActionCount]。
-Set<int> teamActionCards(List<TeamEvent> events, Map<String, TeamTask> tasks, {bool watchdogEnabled = false}) {
-  final lastPause = <String, ({int seq, String? incidentId})>{};
-  final unassignedPauses = <({int seq, String? incidentId})>[];
-  final openApprovalIds = <String>{};
-  final cards = <int>{};
+/// 還沒解除的看守異常，以及任務現在仍因它而暫停的卡片（序號），已去掉說同一件事的：
+/// - 看守的「等待批准」「等待回答」對應的審批（`approvalId` 相同）已經在時間線上、或在 [approvalIds] 裡：只算審批那一件。
+///   審批已處理而看守還沒來得及解除時也不算；
+/// - 每個任務只看最後一張恢復卡（`recovery`）或暫停卡（`task_blocked`），而且那個任務此刻仍是已暫停；看守已展示的見
+///   [isPauseCoveredByWatchdog]；
+/// - 同一項任務既已暫停、又有看守異常（會話結束時兩者一起出現）：重試或轉派一次就都解決，照任務只算一件，與後端的
+///   `stats.pendingItems` 相同。會話結束的暫停（`recovery`）在看守那一則能重新發送時留看守的；其餘留暫停的，成員寫的原因
+///   與重試、轉派、不再處理都在那裡；
+/// - 時間線上沒有恢復卡或暫停卡、任務卻已暫停（例如拒絕權限請求時，進行中與排隊中的任務一起暫停）：放在 `tasks`，
+///   後端同樣算一件，也要能重試、轉派。
+({List<TeamAttention> attentions, Set<int> pauses, List<TeamTask> tasks}) teamOpenIssues(
+  List<TeamEvent> events,
+  Map<String, TeamTask> tasks, {
+  bool watchdogEnabled = false,
+  Set<String> approvalIds = const {},
+}) {
+  final known = <String>{
+    ...approvalIds,
+    for (final event in events)
+      if (event.kind == 'approval') ?event.approvalId,
+  };
+  final attentions = [
+    for (final att in unresolvedWatchdogAttentions(events, tasks, watchdogEnabled: watchdogEnabled))
+      if (!(att.isWaiting && known.contains(att.approvalId))) att,
+  ];
+  final incidents = <String>{
+    for (final att in attentions)
+      if (att.id.isNotEmpty) att.id,
+  };
+  final roundLimitTasks = <String>{
+    for (final att in attentions)
+      if (att.kind == 'roundLimit' && att.taskId.isNotEmpty) att.taskId,
+  };
+  final pauses = <int>{};
+  final shown = <String>{};
+  final lastPause = <String, TeamEvent>{};
   for (final event in events) {
-    if (event.kind == 'approval') {
-      if (!event.approvalResolved) {
-        cards.add(event.seq);
-        if (event.approvalId case final id?) openApprovalIds.add(id);
-      }
-    } else if (event.kind == 'recovery' || event.kind == 'task_blocked') {
-      final taskId = event.taskId;
-      if (taskId == null) {
-        unassignedPauses.add((seq: event.seq, incidentId: event.incidentId));
-      } else {
-        lastPause[taskId] = (seq: event.seq, incidentId: event.incidentId);
-      }
+    if (event.kind != 'recovery' && event.kind != 'task_blocked') continue;
+    if (event.taskId case final taskId?) {
+      lastPause[taskId] = event;
+    } else if (event.incidentId == null || !incidents.contains(event.incidentId)) {
+      pauses.add(event.seq);
     }
   }
-  final watchdogIncidentIds = <String>{};
-  final roundLimitTaskIds = <String>{};
-  if (watchdogEnabled) {
-    for (final task in tasks.values) {
-      final att = task.attention;
-      if (task.status != 'done' && task.status != 'cancelled' && att != null) {
-        if (att.id.isNotEmpty) watchdogIncidentIds.add(att.id);
-        if (att.kind == 'roundLimit') roundLimitTaskIds.add(task.id);
-      }
-    }
-    for (final event in latestWatchdogOnly(events)) {
-      final tid = event.taskId ?? event.watchdogAttention?.taskId;
-      final known = (tid != null && tid.isNotEmpty) ? tasks[tid] : null;
-      final att = resolveWatchdogEventAttention(event, known);
-      if (att == null) continue;
-      if (att.kind == 'awaitingApproval' && openApprovalIds.contains(att.approvalId)) {
-        continue;
-      }
-      final incId = att.id.isNotEmpty ? att.id : event.incidentId;
-      if (incId != null && incId.isNotEmpty) watchdogIncidentIds.add(incId);
-      if (att.kind == 'roundLimit' && tid != null && tid.isNotEmpty) roundLimitTaskIds.add(tid);
-      cards.add(event.seq);
-    }
-  }
-  for (final entry in unassignedPauses) {
-    if (watchdogEnabled && entry.incidentId != null && watchdogIncidentIds.contains(entry.incidentId)) {
-      continue;
-    }
-    cards.add(entry.seq);
-  }
-  for (final MapEntry(key: taskId, value: entry) in lastPause.entries) {
+  for (final MapEntry(key: taskId, value: pause) in lastPause.entries) {
     final status = tasks[taskId]?.status;
+    if (status != null && status != 'blocked') continue;
     if (watchdogEnabled &&
         isPauseCoveredByWatchdog(
-          pauseIncidentId: entry.incidentId,
+          pauseIncidentId: pause.incidentId,
           taskStatus: status,
-          watchdogIncidentIds: watchdogIncidentIds,
-          hasRoundLimitOnTask: roundLimitTaskIds.contains(taskId),
+          watchdogIncidentIds: incidents,
+          hasRoundLimitOnTask: roundLimitTasks.contains(taskId),
         )) {
+      shown.add(taskId);
       continue;
     }
-    if (status == null || status == 'blocked') cards.add(entry.seq);
+    bool sameTask(TeamAttention att) => att.taskId == taskId;
+    if (pause.kind == 'recovery' &&
+        attentions.any((att) => sameTask(att) && att.executableActions.contains('resend'))) {
+      continue;
+    }
+    attentions.removeWhere(sameTask);
+    shown.add(taskId);
+    pauses.add(pause.seq);
+  }
+  shown.addAll(attentions.map((att) => att.taskId));
+  return (
+    attentions: attentions,
+    pauses: pauses,
+    tasks: [
+      for (final task in tasks.values)
+        if (task.status == 'blocked' && !shown.contains(task.id)) task,
+    ],
+  );
+}
+
+/// 「待处理」裡現在要你處理的卡片序號：還沒決定的審批，加上 [teamOpenIssues] 的暫停與看守異常。
+/// 頁頂與篩選膠囊的數字見 [teamPendingCount]／[teamActionCount]。
+Set<int> teamActionCards(List<TeamEvent> events, Map<String, TeamTask> tasks, {bool watchdogEnabled = false}) {
+  final open = teamOpenIssues(events, tasks, watchdogEnabled: watchdogEnabled);
+  final cards = {
+    for (final event in events)
+      if (event.kind == 'approval' && !event.approvalResolved) event.seq,
+    ...open.pauses,
+  };
+  if (open.attentions.isEmpty) return cards;
+  for (final event in latestWatchdogOnly(events)) {
+    if (!event.isWatchdog) continue;
+    final tid = event.taskId ?? event.watchdogAttention?.taskId;
+    final att = resolveWatchdogEventAttention(event, (tid != null && tid.isNotEmpty) ? tasks[tid] : null);
+    if (att != null && open.attentions.contains(att)) cards.add(event.seq);
   }
   return cards;
 }
@@ -3129,7 +3180,7 @@ Set<int> teamActionCards(List<TeamEvent> events, Map<String, TeamTask> tasks, {b
 /// 「待处理」的數目：見 [teamActionCards]。
 int teamActionCount(List<TeamEvent> events, Map<String, TeamTask> tasks) => teamActionCards(events, tasks).length;
 
-/// 團隊完整的「待处理」數目（啟用看守時計入未解決的看守事故與統籌無法接收通知，並照 [isPauseCoveredByWatchdog] 與審批、暫停去重；
+/// 團隊完整的「待处理」數目（啟用看守時計入未解決的看守事故與統籌無法接收通知，照 [teamOpenIssues] 去重；
 /// 傳入 [sessions] 時一併計入成員會話快照的啟動提示、終端等待與未入時間線審批，與置頂提醒及底部待處理卡片同源一致）。
 int teamPendingCount(
   List<TeamEvent> events,
@@ -3144,7 +3195,7 @@ int teamPendingCount(
   Set<String> answeredApprovalIds = const {},
   Map<String, int> localWaitFirstSeenMs = const {},
 }) {
-  final sessionWaitings = summary != null && sessions.isNotEmpty
+  final waitings = summary != null && sessions.isNotEmpty
       ? teamMemberSessionWaitings(
           summary: summary,
           sessions: sessions,
@@ -3157,53 +3208,17 @@ int teamPendingCount(
           answeredWaits: answeredWaits,
           answeredApprovalIds: answeredApprovalIds,
           localWaitFirstSeenMs: localWaitFirstSeenMs,
-        ).length
-      : 0;
-  if (!watchdogEnabled) return teamActionCount(events, tasks) + sessionWaitings;
-  final openApprovalIds = <String>{
-    for (final event in events)
-      if (event.kind == 'approval' && !event.approvalResolved && event.approvalId != null) event.approvalId!,
-  };
-  final attentions = [
-    for (final att in unresolvedWatchdogAttentions(events, tasks, watchdogEnabled: true))
-      if (!(att.kind == 'awaitingApproval' && openApprovalIds.contains(att.approvalId))) att,
-  ];
-  final coveredIncidents = <String>{
-    for (final att in attentions)
-      if (att.id.isNotEmpty) att.id,
-  };
-  final roundLimitTaskIds = <String>{
-    for (final att in attentions)
-      if (att.kind == 'roundLimit' && att.taskId.isNotEmpty) att.taskId,
-  };
-  var legacyCount = 0;
-  final lastPause = <String, String?>{};
-  for (final event in events) {
-    if (event.kind == 'approval') {
-      if (!event.approvalResolved) legacyCount++;
-    } else if (event.kind == 'recovery' || event.kind == 'task_blocked') {
-      final tid = event.taskId;
-      if (tid == null) {
-        if (event.incidentId == null || !coveredIncidents.contains(event.incidentId)) legacyCount++;
-      } else {
-        lastPause[tid] = event.incidentId;
-      }
-    }
-  }
-  for (final MapEntry(key: tid, value: inc) in lastPause.entries) {
-    final status = tasks[tid]?.status;
-    if (isPauseCoveredByWatchdog(
-      pauseIncidentId: inc,
-      taskStatus: status,
-      watchdogIncidentIds: coveredIncidents,
-      hasRoundLimitOnTask: roundLimitTaskIds.contains(tid),
-    )) {
-      continue;
-    }
-    if (status == null || status == 'blocked') legacyCount++;
-  }
-  final leaderBlocked = (summary?.watchdog?.isLeaderUnavailable ?? false) ? 1 : 0;
-  return legacyCount + attentions.length + leaderBlocked + sessionWaitings;
+        )
+      : const <TeamPendingItem>[];
+  final open = teamOpenIssues(
+    events,
+    tasks,
+    watchdogEnabled: watchdogEnabled,
+    approvalIds: {...answeredApprovalIds, for (final item in waitings) ?item.approval?.id},
+  );
+  final approvals = events.where((event) => event.kind == 'approval' && !event.approvalResolved).length;
+  final leaderBlocked = watchdogEnabled && (summary?.watchdog?.isLeaderUnavailable ?? false) ? 1 : 0;
+  return approvals + open.pauses.length + open.tasks.length + open.attentions.length + leaderBlocked + waitings.length;
 }
 
 /// 面板「需要处理」照來源直接分好的三樣：

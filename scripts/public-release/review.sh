@@ -41,8 +41,8 @@ done < <(find "$build" -name '*.sha256' | LC_ALL=C sort)
   fi
   echo
   echo "- 来源提交：\`${RELEASE_COMMIT:?}\`"
-  [[ -z ${CORE_VERSION:-} ]] || echo "- 执行内核：core-$CORE_VERSION（内部版本 ${SERVER_VERSION:-}）"
-  [[ -z ${APP_VERSION:-} ]] || echo "- 客户端：app-$APP_VERSION（构建号 ${APP_BUILD:-}，需要执行内核 ${APP_MIN_CORE:-}）"
+  [[ -z ${CORE_VERSION:-} ]] || echo "- 执行内核：core-${CORE_VERSION}（内部版本 ${SERVER_VERSION:-}）"
+  [[ -z ${APP_VERSION:-} ]] || echo "- 客户端：app-${APP_VERSION}（构建号 ${APP_BUILD:-}，需要执行内核 ${APP_MIN_CORE:-}）"
   [[ -z $core_digest ]] || echo "- 执行内核文件清单的 SHA-256：\`$core_digest\`"
   [[ -z $app_digest ]] || echo "- 客户端待签名文件清单的 SHA-256：\`$app_digest\`"
   echo

@@ -41,14 +41,18 @@ import '../../logic/export_chat.dart' show exportName, exportTurns;
 import '../../logic/format.dart' show waitingFor;
 import '../../logic/format.dart' as format show clock;
 import '../../logic/chat_images.dart';
+import '../../logic/chat_minimap.dart';
 import '../../logic/composer.dart' show pillsOf, withoutRange;
 import '../../logic/paths.dart' show hasPathSeparator, lastSeparatorIndex, pathSeparator;
+import '../../logic/question_pin.dart' show pinGap, pinStick, pinStickMobile, pinText;
 import '../../logic/steer.dart' show PendingSendKind, PendingSteer;
+import '../../logic/session_weave.dart';
 import '../../logic/steps.dart';
 import '../../logic/subagents.dart';
 import '../../logic/transcript.dart';
 import '../../logic/view_prefs.dart' show columnInset;
 import '../../logic/work_dock.dart';
+import '../../logic/yarn.dart' show WeaveDyes;
 import '../../logic/turn_rail.dart';
 import '../../logic/turn_result.dart' show RoundOutcome, TestStatus, roundOutcome, testLabel;
 import '../../logic/usage.dart' show formatUsd;
@@ -60,8 +64,10 @@ import '../../state/transcript_feed.dart';
 import '../../theme/color_mix.dart' show MixSpace;
 import '../../theme/css_value.dart' show cssColorOf;
 import '../../theme/theme.dart';
+import '../../theme/theme_paint.dart' show ThemePaints;
 import '../../ui/code_editor.dart' show CodeEditorState;
 import '../../ui/context_menu.dart' show MenuEntry, contextMenuOpen, overlayRect, showContextMenu;
+import '../../ui/code_tones.dart';
 import '../../ui/controls.dart';
 import '../../ui/float_portal.dart';
 import '../../ui/icon.dart';
@@ -73,15 +79,20 @@ import '../../ui/markdown.dart'
     show FindText, MarkdownImageBuilder, MarkdownView, markdownFindCount, parseMarkdown, previewPath;
 import '../../ui/markdown_plugins.dart' show markdownPlugins;
 import '../../ui/menu_focus.dart' show MenuFocus;
+import '../../ui/weave/yarn_strip.dart';
+import '../../ui/hover_reveal.dart';
 import '../../ui/no_select_tap.dart';
+import '../../ui/outset.dart';
 import '../../ui/pet.dart' show PetPill, PetStage;
 import '../../ui/pull_up.dart';
 import '../../ui/quote.dart';
 import '../../ui/scroll_anchor.dart' show ScrollAnchorBox, ScrollAnchorController, SliverScrollAnchor;
 import '../../ui/scroll_selection.dart';
+import '../../ui/seek_list.dart';
 import '../../ui/shell_text.dart';
 import '../../ui/theme_part.dart';
 import '../../ui/theme_surface.dart' show surfaceDecoration;
+import '../../ui/title_tip.dart';
 import '../../ui/toast.dart' show showToast;
 import '../../ui/form.dart' show cssPx;
 import '../../ui/ui_scale.dart';
@@ -89,9 +100,11 @@ import '../../ui/view_prefs.dart';
 import 'away_card.dart';
 import 'background_pill.dart';
 import 'chat_images.dart';
+import 'chat_minimap.dart';
 import 'chat_search.dart';
 import 'copy_sheet.dart' show showChatCopySheet;
 import 'diff_view.dart' show DiffView;
+import 'question_pin.dart';
 import 'quote_bar.dart';
 import 'share_card.dart' show RenderedImage, renderShareImage;
 import 'share_image_menu.dart';
@@ -100,6 +113,7 @@ import 'composer.dart' show agentName;
 import 'subagent_state.dart';
 import 'turn_outcome.dart';
 import 'turn_stats.dart';
+import 'turn_trace.dart';
 import 'chat_pane.dart';
 import 'work_dock.dart';
 
@@ -119,7 +133,13 @@ typedef _Unit = ({String key, int start, int end, WorkFold? fold, bool open, Ite
 /// 的一項還早、前面還有更早的紀錄沒讀進來時先不放（讀到那裡再放），沒有更早的紀錄時放在最上面。[key] 要穩定（清單照它找回
 /// 位置：卡片展開、打到一半的字跟著它走）。
 class ChatInsert {
-  const ChatInsert({required this.key, required this.at, required this.builder, this.showWhenEmpty = false});
+  const ChatInsert({
+    required this.key,
+    required this.at,
+    required this.builder,
+    this.showWhenEmpty = false,
+    this.gap = 0,
+  });
 
   final String key;
 
@@ -129,6 +149,9 @@ class ChatInsert {
 
   /// 對話尚無任何逐字稿事件時是否仍於空狀態引導下方呈現（僅用於不依賴逐字稿的系統卡片，如記憶體保護）。
   final bool showWhenEmpty;
+
+  /// 跟上一項的距離比一般的間距多多少（CSS 像素；負的是靠近，同一位接著說的下一則用）。
+  final double gap;
 }
 
 /// 你的一則訊息怎麼畫（[Conversation.userItem]）：[text] 換掉泡泡裡的字、[above]／[below] 放在泡泡上面／下面（靠右），
@@ -145,6 +168,7 @@ class Conversation extends StatefulWidget {
     required this.onMissing,
     this.reply,
     this.footer,
+    this.next,
     this.running = true,
     this.pending = false,
     this.compacting = false,
@@ -205,7 +229,15 @@ class Conversation extends StatefulWidget {
     this.startupTrusting = false,
     this.onStartupTerminal,
     this.onStartupTrust,
+    this.weave,
+    this.stepsOpen = false,
   });
+
+  /// 還在進行的步驟先展開：專程打開來看過程的頁面（子代理、團隊成員的過程）用，一般的對話先收成一行。
+  final bool stepsOpen;
+
+  /// 织线開著時的染色：每輪工作多一條織成的帶子；null 是不織。
+  final WeaveDyes? weave;
 
   /// 新建或剛喚醒會話的首條待送達使用者訊息：逐字稿尚未寫入首輪事件時立即在頂部呈現氣泡與啟動進度卡。
   final String? pendingInitialPrompt;
@@ -403,6 +435,9 @@ class Conversation extends StatefulWidget {
   /// 對話最後的「在等你」卡片（`.chat-approval`，跟上面隔 14）。
   final Widget? footer;
 
+  /// 剛處理完這個會話的批准，還有別的會話在等你：對話最後寫一行「下一个待处理：<会话标题>」，點了切過去。
+  final ({String title, VoidCallback open})? next;
+
   @override
   State<Conversation> createState() => _ConversationState();
 }
@@ -502,8 +537,6 @@ class _ConversationState extends State<Conversation> {
   }
 
   /// 有成果摘要的收尾列（改了檔案或跑過測試）：整組不往上縮（`.chat-turn-group`）。
-  bool _summary(RoundOutcome? outcome) => outcome != null && (outcome.files > 0 || outcome.suites > 0);
-
   /// 這一次畫的單位照 key 找位置（findChildIndexCallback 用）。
   final _indexOf = <String, int>{};
 
@@ -533,6 +566,28 @@ class _ConversationState extends State<Conversation> {
 
   /// 捲動中：搜尋圓鈕淡出。
   final _scrolling = ValueNotifier(false);
+
+  /// 停下來讀了一會兒。手機上有一句停在頁頂時，搜尋鈕與輪次膠囊在它下面，正好壓著正文的前兩行：停下 2.5 秒後淡出，
+  /// 手指一動、停下就再出現。
+  final _resting = ValueNotifier(false);
+  Timer? _rest;
+
+  void _restSoon() {
+    _rest?.cancel();
+    _resting.value = false;
+    _rest = Timer(const Duration(milliseconds: 2500), () => _resting.value = true);
+  }
+
+  /// 剛有一句停在頁頂：從這時起算。
+  var _pinHeld = false;
+  void _pinMoved() {
+    final held = _pinBottom.value > 0;
+    if (held && !_pinHeld) _restSoon();
+    _pinHeld = held;
+  }
+
+  /// 手機頁頂浮著的按鈕現在讓開嗎。
+  bool _aside(bool mobile) => _scrolling.value || (mobile && _resting.value && _pinBottom.value > 0);
 
   /// 畫面上的單位（key → 元件），找看得到的範圍與捲過去時用。
   final _shown = <String, BuildContext>{};
@@ -568,6 +623,32 @@ class _ConversationState extends State<Conversation> {
   var _railDirty = true;
   var _reading = 0;
   var _readingQueued = false;
+
+  // ── 右緣的縮影（logic/chat_minimap.dart、chat_minimap.dart）與停在頁頂的那一句（question_pin.dart）。 ──
+  /// 清單每一列多高（量過的、估的）：縮影照它畫，跳到很遠的一項照它直接接著排。
+  final _rows = ChatRows();
+  final _shapes = MiniShapes();
+  final _seekList = SeekListController();
+
+  /// 縮影照著重畫的內容版本（[ChatRows.version]；排版中量到新的高度時，畫完再通知）。
+  final _rowsSeen = ValueNotifier(0);
+  late final _minimap = MinimapSource(
+    rows: _rows,
+    changed: _rowsSeen,
+    scroll: _scroll,
+    anchor: _anchor,
+    model: _rail,
+    onSeek: _seekSpot,
+    onAsk: _jumpTo,
+    onReach: _reach,
+  );
+
+  /// 停在頁頂的那一句的下緣（沒有停著是 0）：頁頂浮著的按鈕照它往下讓。
+  final _pinBottom = ValueNotifier(0.0);
+  PinTurns _pinTurns = PinTurns(turns: const [], units: const {}, ask: (_) => false);
+
+  /// [_pinTurns] 的每一輪是哪一項。
+  List<Item> _pinItems = const [];
 
   /// 跳過去的那一則（閃一下的時刻）。
   ({String key, int at})? _flash;
@@ -606,6 +687,7 @@ class _ConversationState extends State<Conversation> {
     super.initState();
     widget.feed.addListener(_changed);
     _scroll.addListener(_nearTop);
+    _pinBottom.addListener(_pinMoved);
     HardwareKeyboard.instance.addHandler(_shortcut);
     _quoteDelegate.addListener(_selectionMoved);
     searchFolding.addListener(_foldingChanged);
@@ -728,12 +810,17 @@ class _ConversationState extends State<Conversation> {
       ..removeListener(_selectionMoved)
       ..dispose();
     _rail.dispose();
+    _hoverTurn.dispose();
     _anchor.clear();
     _selectionFocus.dispose();
     _scroll.dispose();
     _listFocus.dispose();
+    _rest?.cancel();
+    _resting.dispose();
     _scrolling.dispose();
     _collapseTarget.dispose();
+    _rowsSeen.dispose();
+    _pinBottom.dispose();
     _waitingOffscreen.dispose();
     _away.dispose();
     _findInput.dispose();
@@ -755,12 +842,15 @@ class _ConversationState extends State<Conversation> {
   /// 讀到哪一輪（網頁端 useReading）：最後一則頂端在閱讀線（畫面頂端往下 96，矮的畫面是三成）以上的提問；在最下面
   /// 時是最後一輪。沒畫出來的提問照順序推：比畫面上最早的那一項還早的都在上面。
   void _measureReading() {
+    _rowsSeen.value = _rows.version;
     final prompts = _prompts;
     var reading = prompts.isEmpty ? 0 : prompts.length - 1;
     final view = _viewport();
     final trackReading = prompts.length > 1 && _scroll.hasClients && _scroll.position.pixels > 4;
     final trackCollapse = _parentFold.isNotEmpty || _openStepHeads.isNotEmpty;
     _CollapseTarget? target;
+    // 停在頁頂的那一句底下的內容看不到，從它的下緣算起。
+    final edge = _pinBottom.value;
     if ((trackReading || trackCollapse) && view != null) {
       final shown = <int, double?>{};
       _Unit? first;
@@ -774,13 +864,13 @@ class _ConversationState extends State<Conversation> {
         if (trackCollapse &&
             unit.fold == null &&
             unit.insert == null &&
-            rect.bottom > view.top &&
+            rect.bottom > view.top + edge &&
             rect.top < view.bottom &&
             (first == null || unit.start < first.start)) {
           first = unit;
         }
       }
-      if (first != null && trackCollapse) target = _collapseAt(first, view.top);
+      if (first != null && trackCollapse) target = _collapseAt(first, view.top + edge);
       if (trackReading) {
         final px = UiScale.touchOf(context) ? 1.0 : desktopPx;
         final line = view.top + math.min(railReadingLine * px, view.height * 0.3);
@@ -829,10 +919,26 @@ class _ConversationState extends State<Conversation> {
     return (clearTop ? 46 : 12) * px;
   }
 
+  /// 停在頁頂的那一行離頁頂多遠、大約多高（一行字加泡泡的內距）、跟下一句至少隔多遠：頂端有浮著的
+  /// 按鈕時跳到某一句會停在它們下面，前一句要整個推出去，不能露出一截。
+  double _pinStick(BuildContext context) => (UiScale.mobileOf(context) ? pinStickMobile : pinStick) * _cssPx;
+  double _pinHeight(BuildContext context) =>
+      MediaQuery.textScalerOf(context).scale(ChatText.sizeOf(context)) * _bubbleLine + _bubblePadding(context).vertical;
+  double _pinGap(BuildContext context, double width) => math.max(pinGap * _cssPx, _topInset(context, width));
+
+  /// 跳到第 [unit] 個單位時停在頁頂往下多少：它自己是一輪的開頭時照 [_topInset]，不然停在那一輪的那一句下面。
+  double _topInsetOf(BuildContext context, double width, int unit) {
+    final inset = _topInset(context, width);
+    final turn = readingAt(_pinTurns.turns, unit);
+    final turns = _pinTurns.turns;
+    final pinned = turns.isEmpty || turns[turn] > unit ? _pinTurns.earlier : turns[turn] != unit && _pinTurns.ask(turn);
+    return pinned ? math.max(inset, _pinStick(context) + _pinHeight(context) + 8 * _cssPx) : inset;
+  }
+
   void _collapseAtTop(_CollapseTarget target, {bool all = false}) {
     final view = _viewport();
     if ((!all || target.fold) && view != null && _scroll.hasClients) {
-      final topInset = _topInset(context, view.width);
+      final topInset = _topInsetOf(context, view.width, _indexOf[target.key] ?? 0);
       _anchor.pinTag(target.key, desiredTop: view.top + topInset, index: () => _sliverIndexOf(target.key));
     }
     setState(() {
@@ -848,6 +954,12 @@ class _ConversationState extends State<Conversation> {
     if (!all || target.fold) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _reveal(0, 0, top: true, instant: true, key: target.key));
     }
+  }
+
+  /// 頁面的底是一個顏色時傳回它（停著的那一句背後用它往下淡出）；主題包寫成漸層、圖檔或半透明時是 null。
+  Color? _pageColor(BuildContext context) {
+    final color = TapTheme.colorsOf(context).sessionBg;
+    return ThemePaints.of(context).session == null && color.a == 1 ? color : null;
   }
 
   /// 整段對話有幾輪：讀進來的，加上前面還沒讀進來的（後端數的）。
@@ -1277,7 +1389,9 @@ class _ConversationState extends State<Conversation> {
   /// 捲動中：排版時跳過去（jumpTo）也會送捲動的通知，那時不能重畫，等這一格畫完。
   void _setScrolling(bool scrolling) {
     void apply() {
-      if (mounted) _scrolling.value = scrolling;
+      if (!mounted) return;
+      _scrolling.value = scrolling;
+      _restSoon();
     }
 
     final phase = SchedulerBinding.instance.schedulerPhase;
@@ -1450,8 +1564,9 @@ class _ConversationState extends State<Conversation> {
   List<FindHit> _findHits(List<_Unit> units, List<Item> items) => [
     for (final (index, unit) in units.indexed)
       if (unit.fold == null && unit.insert == null)
-        for (final block in findBlocks(items[unit.start], agentTools: agentTools))
-          for (var nth = 0, count = _blockHits(block); nth < count; nth++) (unit: index, block: block.key, nth: nth),
+        for (var at = unit.start; at < unit.end; at++)
+          for (final block in findBlocks(items[at], agentTools: agentTools))
+            for (var nth = 0, count = _blockHits(block); nth < count; nth++) (unit: index, block: block.key, nth: nth),
   ];
 
   /// 送出後找最近的一處：看得到的範圍最下面那一個單位以上、最近的一處；上面都沒有就取最新的一處。
@@ -1595,13 +1710,13 @@ class _ConversationState extends State<Conversation> {
     final rect = whole || top ? _unitRect(unit) : _targetRect();
     final px = UiScale.touchOf(context) ? 1.0 : desktopPx;
     if (rect != null && top) {
-      final topInset = _topInset(context, view.width);
+      final topInset = _topInsetOf(context, view.width, unit);
       final to = (position.pixels + view.top + topInset - rect.top).clamp(
         position.minScrollExtent,
         position.maxScrollExtent,
       );
       if ((to - position.pixels).abs() > 0.5) {
-        if (instant) {
+        if (instant || MediaQuery.disableAnimationsOf(context)) {
           _scroll.jumpTo(to);
         } else {
           _scroll.animateTo(to, duration: const Duration(milliseconds: 260), curve: tapEase);
@@ -1610,7 +1725,8 @@ class _ConversationState extends State<Conversation> {
       return;
     }
     if (rect != null) {
-      if (rect.top >= view.top + 24 * px && rect.bottom <= view.bottom - 24 * px) return;
+      final edge = math.max(24 * px, _topInsetOf(context, view.width, unit));
+      if (rect.top >= view.top + edge && rect.bottom <= view.bottom - 24 * px) return;
       // 清單是反過來的：捲動位置變大，內容往下移。
       final to = (position.pixels + view.top + view.height / 3 - rect.top).clamp(
         position.minScrollExtent,
@@ -1618,6 +1734,15 @@ class _ConversationState extends State<Conversation> {
       );
       _scroll.animateTo(to, duration: const Duration(milliseconds: 220), curve: tapEase);
       return;
+    }
+    // 還沒建出來：照估的高度直接從它接著排，停在大概的地方，畫好再照真的位置停準。
+    if (tries == 0) {
+      final index = _leadCount + _units.length - 1 - unit;
+      final at = top ? _topInsetOf(context, view.width, unit) : view.height / 3;
+      if (_seekRow(index, 0, at)) {
+        instant = true;
+        return again();
+      }
     }
     final shown = [for (final key in _shown.keys) ?_indexOf[key]];
     if (shown.isEmpty) {
@@ -1785,8 +1910,190 @@ class _ConversationState extends State<Conversation> {
   void _toLatest() {
     if (!_scroll.hasClients) return;
     _away.value = (away: _away.value.away, read: widget.feed.events.contentCursor);
+    // 離得很遠時先跳到附近再捲：一路捲過去要排完中間的每一項。
+    final position = _scroll.position;
+    if (position.pixels > position.viewportDimension * 6 && _seekList.seek(0)) {
+      _scroll.jumpTo(position.viewportDimension * 0.8);
+    }
     _scroll.animateTo(0, duration: const Duration(milliseconds: 280), curve: tapEase);
   }
+
+  /// 把清單的第 [index] 列（由新到舊）的 [share] 處停在頁面往下 [at] 的地方。已經建出來的照真的位置，還沒的照估的高度從它接著
+  /// 排；都只要一格。建不出來時傳回 false。
+  bool _seekRow(int index, double share, double at) {
+    final view = _viewport();
+    if (view == null || !_scroll.hasClients || index < 0 || index >= _rows.rows.length) return false;
+    final position = _scroll.position;
+    final rect = _inList(_shown[_rows.rows[index].key]?.findRenderObject());
+    if (rect != null) {
+      _scroll.jumpTo(
+        (position.pixels + view.top + at - rect.top - rect.height * share).clamp(
+          position.minScrollExtent,
+          position.maxScrollExtent,
+        ),
+      );
+      return true;
+    }
+    if (!_seekList.seek(index)) return false;
+    // 清單是反過來排的：位置從最下面算起。
+    final below = _rows.bottom + _rows.before(index) + _rows.extent(index) * (1 - share);
+    _scroll.jumpTo(math.max(0, below - (view.height - at)));
+    return true;
+  }
+
+  /// 縮影點了、拖到某一處：把那一項的 [share] 處停在頁面中間。
+  void _seekSpot(String key, double share) {
+    final view = _viewport();
+    final index = _rows.indexOf(key);
+    if (view != null && index != null) _seekRow(index, share, view.height / 2);
+  }
+
+  /// 這一次畫的清單每一列多高、第幾輪（給縮影與 [_seekRow]）。
+  void _updateRows(
+    BuildContext context,
+    EdgeInsets padding,
+    double width,
+    int lead,
+    List<_Unit> units,
+    List<Item> items, {
+    required bool older,
+    required bool footer,
+  }) {
+    final px = _cssPx;
+    final metrics = (width: math.max(1.0, width), size: ChatText.sizeOf(context), px: px);
+    _shapes.begin(metrics);
+    final fold = MiniShape(30 * px, const [0.24]);
+    final card = MiniShape(96 * px, const [0.7, 0.5, 0.6]);
+    final rows = <MiniRow>[
+      if (footer)
+        MiniRow(
+          key: 'waiting',
+          shape: MiniShape(120 * px, const [0.8]),
+          gap: 14,
+          kind: MiniKind.wait,
+          turn: _prompts.length - 1,
+        ),
+      if (lead > (footer ? 1 : 0))
+        MiniRow(key: 'pending', shape: MiniShape(44 * px, const [0.4]), turn: _prompts.length - 1),
+    ];
+    var turn = _prompts.length - 1;
+    for (var at = units.length - 1; at >= 0; at--) {
+      final unit = units[at];
+      final item = unit.insert == null && unit.fold == null ? items[unit.start] : null;
+      final asked = item is UserItem;
+      rows.add(
+        MiniRow(
+          key: unit.key,
+          shape: unit.insert != null
+              ? card
+              : item == null
+              ? fold
+              : _shapes.of(item, open: _steps[unit.key] ?? _clamps.contains(unit.key)),
+          gap: (asked ? 26 : 12) * px,
+          kind: asked ? MiniKind.ask : MiniKind.text,
+          turn: turn,
+        ),
+      );
+      if (asked && turn >= 0 && _prompts[turn].key == item.key) turn--;
+    }
+    if (older) rows.add(MiniRow(key: 'older', shape: MiniShape(40 * px, const [])));
+    _rows.update(rows, width: width, top: padding.top, bottom: padding.bottom, unread: _railBefore);
+    // 有粗估的：下一格再補（一次只做幾毫秒，不卡住這一格）。
+    if (_shapes.rough) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) setState(() {});
+      });
+    }
+  }
+
+  /// 每一輪從哪一個單位開始（停在頁頂的那一句照它找）：你的話與斜線命令；中途插入的不算。
+  PinTurns _pinTurnsOf(List<Item> items) {
+    final turns = <int>[];
+    final owners = _pinItems = <Item>[];
+    var prompt = 0;
+    for (final item in items) {
+      final asked = item is UserItem && prompt < _prompts.length && _prompts[prompt].key == item.key;
+      if (asked) prompt++;
+      if (!asked && item is! CommandItem) continue;
+      final unit = _unitOfItem[item.key];
+      if (unit == null || (turns.isNotEmpty && turns.last >= unit)) continue;
+      turns.add(unit);
+      owners.add(item);
+    }
+    return PinTurns(
+      turns: turns,
+      units: _indexOf,
+      ask: (turn) {
+        final item = owners[turn];
+        return item is UserItem && widget.userItem?.call(item)?.replace == null;
+      },
+      earlier: _railBefore > 0 && (_outline?.outline.isNotEmpty ?? false),
+    );
+  }
+
+  /// 停在頁頂的那一句（[turn] 是第幾輪，-1 是讀進來的第一輪再前面那一輪）：跟清單裡的泡泡同一個元件，只留一行。
+  Widget _pinned(BuildContext context, int turn, double width) {
+    final earlier = _outline?.outline;
+    final UserItem item;
+    if (turn < 0) {
+      if (earlier == null || earlier.isEmpty) return const SizedBox.shrink();
+      final last = earlier.last;
+      item = UserItem(
+        key: 'outline:${last.offset}',
+        at: last.at,
+        text: widget.promptText?.call(last.text, last.at) ?? last.text,
+      );
+    } else {
+      if (turn >= _pinItems.length || _pinItems[turn] is! UserItem) return const SizedBox.shrink();
+      item = _pinItems[turn] as UserItem;
+    }
+    final padding = _listPadding(context, width, hasBottomPill: false);
+    return ChatPane(
+      width: width / _cssPx,
+      child: Padding(
+        padding: EdgeInsets.only(left: padding.left, right: padding.right),
+        child: PinnedQuestion(
+          scroll: _scroll,
+          onTap: () => turn < 0 ? _reach(_railBefore - 1) : _jumpTo(item.key),
+          child: _withUserView(
+            item,
+            bare: true,
+            (shown) => _UserBubble(
+              item: shown,
+              images: null,
+              open: false,
+              onToggle: () {},
+              pinned: true,
+              onEditPrompt: turn < 0 ? null : widget.onEditPrompt,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 會話區窄到右上角的按鈕碰得到對話欄（上一次排版時）。
+  var _paneNarrow = false;
+
+  /// 頁頂浮著的按鈕：平常在 [top]，有一句停在頁頂時往下讓到它下面 8。
+  Widget _belowPin({
+    required double top,
+    double? left,
+    double? right,
+    bool onlyNarrow = false,
+    required Widget child,
+  }) => ValueListenableBuilder(
+    valueListenable: _pinBottom,
+    child: child,
+    builder: (context, bottom, child) => AnimatedPositioned(
+      duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : TapMotion.fast,
+      curve: tapEase,
+      top: bottom <= 0 || (onlyNarrow && !_paneNarrow) ? top : math.max(top, bottom + 8 * _cssPx),
+      left: left,
+      right: right,
+      child: child!,
+    ),
+  );
 
   List<_Unit> _unitsOf(List<Item> items, List<WorkFold> folds) {
     final units = <_Unit>[];
@@ -1816,9 +2123,28 @@ class _ConversationState extends State<Conversation> {
           type: null,
           insert: null,
         ));
-        for (; at < fold.end; at++) {
-          if (_openFolds.contains(fold.key) && _query.isEmpty) _parentFold[items[at].key] = fold;
-          single(at);
+        while (at < fold.end) {
+          // 相鄰的步驟與思考合成一塊記錄（中途的說明把它們隔開）：展開後就是一份照順序排的清單，不是一段一段各有標題。
+          // 鍵用最後一項的：往上讀進更早的內容時多出來的在前面。
+          var to = at + 1;
+          if (_inRecord(items[at])) {
+            while (to < fold.end && _inRecord(items[to])) {
+              to++;
+            }
+          }
+          for (var index = at; index < to; index++) {
+            if (_openFolds.contains(fold.key) && _query.isEmpty) _parentFold[items[index].key] = fold;
+          }
+          units.add((
+            key: items[to - 1].key,
+            start: at,
+            end: to,
+            fold: null,
+            open: true,
+            type: _inRecord(items[at]) ? ItemType.steps : items[at].type,
+            insert: null,
+          ));
+          at = to;
         }
       } else {
         units.add((key: fold.key, start: fold.start, end: fold.end, fold: fold, open: false, type: null, insert: null));
@@ -1902,15 +2228,18 @@ class _ConversationState extends State<Conversation> {
     // 純空對話畫面（reserveSearchWhenEmpty: true）則維持既有頂部留白。
     final topButton = (widget.search && !_findOpen && (_items.isNotEmpty || reserveSearchWhenEmpty)) || hasOutlinePill;
     if (mobile) {
-      final side = columnInset(width, ChatColumn.of(context), least: 12);
+      // 泡泡、步驟與代碼往外多出 12，內距留 22：伸出去之後離螢幕邊還有 10。
+      final side = columnInset(width, ChatColumn.of(context), least: 22);
       // AI 空閒且無底部膠囊時將手機下內距從 52px 降至 16px，減少底部空白。
       return EdgeInsets.fromLTRB(side, topButton ? 46 : 14, side, hasBottomPill ? 52 : 16);
     }
     final touch = UiScale.touchOf(context);
     final px = touch ? 1.0 : desktopPx;
-    // 跳轉點不能因右側欄擠窄而消失；窄欄保留刻度所需的兩側留白。
-    final rail = ChatColumn.of(context) != null && _prompts.isNotEmpty && _railTotal >= 2;
-    final side = columnInset(width, ChatColumn.of(context), least: (rail ? 32 : 18) * px);
+    // 縮影不能因右側欄擠窄而消失，也不能蓋住文字：窄欄保留它所需的兩側留白（只有一輪的長回覆也有縮影），輸入區讓出同樣多
+    // （session_screen.dart 的 `_dockSide`）。泡泡、步驟、代碼與批准卡往外多出 16：它們的外緣對齊對話欄（跟輸入卡同寬），
+    // 裡面的字縮進 16。右側欄裡的子代理過程（[Conversation.search] 是 false）沒有輸入區，還沒有提問時不必讓。
+    final rail = ChatColumn.of(context) != null && (widget.search || _prompts.isNotEmpty);
+    final side = columnInset(width, ChatColumn.of(context), least: (rail ? 32 : 18) * px) + chatOutset(context);
     return EdgeInsets.fromLTRB(side, ((touch || _narrow(context, width)) && topButton ? 46 : 14) * px, side, 52 * px);
   }
 
@@ -1940,6 +2269,16 @@ class _ConversationState extends State<Conversation> {
     final padding = _listPadding(context, box.maxWidth, hasBottomPill: hasBottomPill);
     _roomPad = padding.bottom;
     _leadCount = lead;
+    _updateRows(
+      context,
+      padding,
+      box.maxWidth - padding.horizontal,
+      lead,
+      units,
+      items,
+      older: older,
+      footer: footer != null,
+    );
     // 排第一的那一項的負上外距（過程 -5、收尾列 -6／-4，網頁端 `.chat-list` 第一項照樣有）：往上挪進清單上面的留白；上面有
     // 「读取更早的内容」時挪進它下面的 8（那一列在網頁端的清單外面，不跟著挪）。
     final pull = units.isEmpty ? 0.0 : math.min(0.0, _topMargin(units.first, first: true)) * _cssPx;
@@ -1965,9 +2304,12 @@ class _ConversationState extends State<Conversation> {
                 minScrollOffset: 48,
                 controller: _anchor,
                 onCorrected: _onAnchorCorrected,
+                keepTop: widget.insertsOnly,
                 sliver: SliverPadding(
                   padding: older ? padding : padding.copyWith(top: padding.top + pull),
-                  sliver: SliverList(
+                  sliver: SeekSliverList(
+                    controller: _seekList,
+                    extents: _rows,
                     delegate: SliverChildBuilderDelegate(
                       (context, index) {
                         // 等你的卡片在最下面，上面是 ⚡ 送進 CLI、還沒插入的訊息（網頁端的 `.chat-pending` 在清單與卡片之間）。
@@ -2271,10 +2613,17 @@ class _ConversationState extends State<Conversation> {
     });
   }
 
+  /// 縮影不擋住底下的對話，按下時選取區也收到、留下一個單點錨點（滑鼠與電腦系統的觸控螢幕）：拖動縮影前先清掉，不然翻走的
+  /// 內容會被那個錨點拉成一大段選取。按在文字旁邊的空白時狀態仍是「沒有選取」，錨點一樣留著，所以只有真的選好的一段不動。
+  void _dropPoint() {
+    if (_quoteDelegate.value.status == SelectionStatus.uncollapsed) return;
+    _selectionArea.currentState?.selectableRegion.clearSelection();
+  }
+
   // 審批、提問或待插入訊息可能比第一筆對話紀錄更早抵達。兩種清單沿用同一份選字手勢與引用工具列。
   Widget _selectableList(Widget child) => Listener(
     behavior: HitTestBehavior.translucent,
-    onPointerDown: (event) => _quoteDelegate.pointerDown(event.pointer),
+    onPointerDown: (event) => _quoteDelegate.pointerDown(event.pointer, event.kind),
     onPointerUp: (event) => _pointerEnd(event.pointer),
     onPointerCancel: (event) => _pointerEnd(event.pointer),
     child: SelectionArea(
@@ -2422,9 +2771,7 @@ class _ConversationState extends State<Conversation> {
           : null;
       final emptyInBar = showEmptyLivePill || background != null || teamPill != null;
       _hasBottomOverlay = emptyInBar;
-      final dock = showEmptyShared
-          ? workDockOf(timeline, live: sharedLive, pending: widget.pending, turnTasks: _turnTasks)
-          : null;
+      final dock = showEmptyShared ? workDockOf(timeline, live: sharedLive, turnTasks: _turnTasks) : null;
       final barBottom = _barBottomFor(context, hasDock: dock != null);
       final emptyStack = Stack(
         key: _paneKey,
@@ -2591,6 +2938,7 @@ class _ConversationState extends State<Conversation> {
     // 跳轉點：每一輪的提問；畫好之後算讀到哪一輪。正在往前讀到某一輪時，讀進來之後再看讀到了沒有。
     _prompts = railPrompts(items);
     _readingIndex = ReadingIndex(_prompts.map((prompt) => _unitOfItem[prompt.key]!));
+    _pinTurns = _pinTurnsOf(items);
     // 內容或大綱更新時仍同步資料；純捲動只在讀到的輪次改變時通知刻度。
     _railDirty = true;
     _queueReading();
@@ -2618,24 +2966,28 @@ class _ConversationState extends State<Conversation> {
     final inBar = showLivePill || background != null || teamPill != null;
     _hasBottomOverlay = inBar;
     // 氣泡、回覆可以長按選字、拷貝（網頁端的字本來就能選；按鈕的字不選，見各按鈕的 excludeSemantics）。
-    final list = _selectableList(
-      Align(
-        alignment: Alignment.topCenter,
-        child: LayoutBuilder(
-          builder: (context, box) => ChatPane(
-            width: box.maxWidth / (UiScale.touchOf(context) ? 1 : desktopPx),
-            child: _list(
-              context,
-              box,
-              lead,
-              units,
-              older,
-              footer,
-              items,
-              lastStepsIndex,
-              lastAssistantIndex,
-              live,
-              inBar,
+    final list = MouseRegion(
+      opaque: false,
+      onExit: (_) => _hoverTurn.value = null,
+      child: _selectableList(
+        Align(
+          alignment: Alignment.topCenter,
+          child: LayoutBuilder(
+            builder: (context, box) => ChatPane(
+              width: box.maxWidth / (UiScale.touchOf(context) ? 1 : desktopPx),
+              child: _list(
+                context,
+                box,
+                lead,
+                units,
+                older,
+                footer,
+                items,
+                lastStepsIndex,
+                lastAssistantIndex,
+                live,
+                inBar,
+              ),
             ),
           ),
         ),
@@ -2656,45 +3008,23 @@ class _ConversationState extends State<Conversation> {
     final mobile = UiScale.mobileOf(context);
     // 搜尋圓鈕（`.chat-find-open`）：對話區的右上角（見下面有目標那一行時放在哪）。
     final findButton = widget.search && !_findOpen && items.isNotEmpty
-        ? Positioned(
+        ? _belowPin(
             top: touch ? 8 : 10 * desktopPx,
             right: touch ? 10 : 14 * desktopPx,
+            // 會話區夠寬時碰不到對話欄，不必讓開。
+            onlyNarrow: true,
             // Tab 的順序排在目标那一行後面、對話清單前面（網頁端 `.chat-find-anchor` 在 `.chat-list` 前面）。
             child: FocusTraversalOrder(
               order: const NumericFocusOrder(1),
-              child: ValueListenableBuilder<bool>(
-                valueListenable: _scrolling,
-                builder: (context, scrolling, _) => ChatSearchButton(hidden: scrolling, onTap: _openFind),
+              child: ListenableBuilder(
+                listenable: Listenable.merge([_scrolling, _resting, _pinBottom]),
+                builder: (context, _) => ChatSearchButton(hidden: _aside(mobile), onTap: _openFind),
               ),
             ),
           )
         : null;
-    // 輸入卡上方的工作小卡（網頁端的 WorkDock）：這一輪最新的命令、想好的下一步、任務進度；照會話整體狀態計算，兩分頁共用。
-    // 當對話末尾已展開並顯式展開同一條正在執行的工具卡片且畫面位於底部時，省略小卡內重複的命令列。
-    final rawDock = workDockOf(timeline, live: sharedLive, pending: widget.pending, turnTasks: _turnTasks);
-    final tailHasTool =
-        rawDock != null &&
-        rawDock.tool != null &&
-        rawDock.running &&
-        live &&
-        lastStepsIndex >= 0 &&
-        lastStepsIndex == items.length - 1 &&
-        units.isNotEmpty &&
-        units.last.fold == null &&
-        units.last.insert == null &&
-        units.last.start == lastStepsIndex &&
-        (_steps[items[lastStepsIndex].key] ?? true) &&
-        _tools.contains(rawDock.tool!.key) &&
-        (items[lastStepsIndex] as StepsItem).steps.any((step) => step is ToolStep && step.key == rawDock.tool!.key);
-    _dockDedupActive = tailHasTool;
-    final WorkDockData? dock;
-    if (tailHasTool && !_away.value.away) {
-      dock = (rawDock.thought != null || rawDock.tasks.isNotEmpty)
-          ? (tool: null, thought: rawDock.thought, running: rawDock.running, tasks: rawDock.tasks)
-          : null;
-    } else {
-      dock = rawDock;
-    }
+    // 輸入卡上方的工作小卡：任務進度與派出去的工作。正在執行的動作寫在對話最後那一行，這裡不再寫一次。
+    final dock = workDockOf(timeline, live: sharedLive, turnTasks: _turnTasks);
     _reportDockShown(dock != null);
     final px = touch ? 1.0 : desktopPx;
     final barBottom = _barBottomFor(context, hasDock: dock != null);
@@ -2729,31 +3059,50 @@ class _ConversationState extends State<Conversation> {
                   if (notification.depth == 0 && notification is ScrollUpdateNotification) _queueReading();
                   return false;
                 },
-                child: ChatFindScope(find: find, child: list),
+                child: ChatFindScope(
+                  find: find,
+                  child: LayoutBuilder(
+                    builder: (context, box) {
+                      _paneNarrow = touch || _narrow(context, box.maxWidth);
+                      return QuestionPin(
+                        anchor: _anchor,
+                        turns: _pinTurns,
+                        stick: _pinStick(context),
+                        height: _pinHeight(context),
+                        gap: _pinGap(context, box.maxWidth),
+                        unit: px,
+                        color: _pageColor(context),
+                        bottom: _pinBottom,
+                        pin: _pinned,
+                        list: list,
+                      );
+                    },
+                  ),
+                ),
               ),
             ),
           ),
           if (withFind) ?findButton,
           // 行動端隱藏壓住正文右緣的 29px 實心 TurnTicks，改以頂角輕量「轮次大纲」膠囊開啟半屏 BottomSheet。
           if (mobile && widget.showTurnOutlinePill && !_findOpen && _prompts.isNotEmpty && _railTotal >= 2)
-            Positioned(
+            _belowPin(
               top: widget.linkPillShown ? 64 : 8,
               left: 10,
               child: ListenableBuilder(
-                listenable: Listenable.merge([_scrolling, _collapseTarget, _rail]),
+                listenable: Listenable.merge([_scrolling, _resting, _pinBottom, _collapseTarget, _rail]),
                 builder: (context, _) {
                   final total = _rail.total;
                   final current = (_rail.base + _rail.reading + 1).clamp(1, math.max(1, total)).toInt();
                   return _TurnOutlinePill(
                     current: current,
                     total: total,
-                    hidden: _scrolling.value || _collapseTarget.value != null,
+                    hidden: _aside(mobile) || _collapseTarget.value != null,
                     onTap: _openRail,
                   );
                 },
               ),
             ),
-          Positioned(
+          _belowPin(
             top: (widget.linkPillShown ? 64 : 8) * px,
             left: 56 * px,
             right: 56 * px,
@@ -2774,6 +3123,7 @@ class _ConversationState extends State<Conversation> {
             context,
             timeline: timeline,
             sharedLive: showLivePill,
+            told: live,
             teamPill: teamPill,
             background: background,
             barBottom: barBottom,
@@ -2810,25 +3160,24 @@ class _ConversationState extends State<Conversation> {
                       ),
               ),
             ),
-          // 電腦上的跳轉點：離對話區右緣 6、上下置中；留白不足時減少刻度左側的空白，保留跳轉功能。
-          // 清單打開時疊在膠囊與「回到最新」上面（網頁端的 is-open）。
-          if (!mobile && ChatColumn.of(context) != null && _prompts.isNotEmpty && _railTotal >= 2)
+          // 右緣的對話縮影：電腦一直在（滑過看是哪一輪、拖動翻頁、打開提問清單，疊在膠囊與「回到最新」上面），觸控只在捲動時出現。
+          // 對話太短時自己不畫。
+          if (_prompts.isNotEmpty && !touch && ChatColumn.of(context) != null)
             Positioned.fill(
               child: LayoutBuilder(
-                builder: (context, box) {
-                  final px = touch ? 1.0 : desktopPx;
-                  return DeskTurnRail(
-                    compact: columnInset(box.maxWidth, ChatColumn.of(context), least: 18 * px) < 34 * px,
-                    model: _rail,
-                    maxHeight: box.maxHeight * railShare,
-                    onReach: _reach,
-                    onJump: _jumpRow,
-                    onJumpTo: _jumpTo,
-                    onOlder: _listOlder,
-                    detail: _railDetail,
-                  );
-                },
+                builder: (context, box) => DeskTurnRail(
+                  source: _minimap,
+                  room: columnInset(box.maxWidth, ChatColumn.of(context), least: 32 * px),
+                  onJump: _jumpRow,
+                  onJumpTo: _jumpTo,
+                  onOlder: _listOlder,
+                  detail: _railDetail,
+                ),
               ),
+            )
+          else if (_prompts.isNotEmpty && touch)
+            Positioned.fill(
+              child: TouchMinimap(source: _minimap, scrolling: _scrolling, onHold: _dropPoint),
             ),
           // 選字的工具列疊在膠囊、回到最新、像素寵物上面；點了不讓選取區失去焦點（網頁版點選取區外面會取消選取）。
           ?_quoteOverlay(),
@@ -2979,11 +3328,13 @@ class _ConversationState extends State<Conversation> {
         : -8 * px;
   }
 
-  /// 對話區底部的工作膠囊、後台命令膠囊與團隊工作膠囊（空狀態與有內容的對話共用同一份實作）。
+  /// 對話區底部的工作膠囊、後台命令膠囊與團隊工作膠囊（空狀態與有內容的對話共用同一份實作）。[told] 是對話最後那一行已經
+  /// 寫著正在做什麼與用了多久：看得到它時膠囊只寫模型與「工作中」（或「等待中」），往上翻、看不到時才改寫目前的動作與用時。
   List<Widget> _pillOverlays(
     BuildContext context, {
     required Timeline timeline,
     required bool sharedLive,
+    bool told = false,
     required Widget Function(double maxWidth)? teamPill,
     required List<BackgroundTask>? background,
     required double barBottom,
@@ -3001,26 +3352,32 @@ class _ConversationState extends State<Conversation> {
               key: widget.petStage?.barKey,
               child: PetPill(
                 stage: widget.petStage,
-                child: LivePill(
-                  key: widget.livePillKey,
-                  // 同「后台在跑」與團隊工作膠囊：對話區扣掉兩側與「回到最新」圓鈕，避免長文案壓到按鈕。
-                  maxWidth: math.max(0.0, box.maxWidth + 32 - 104),
-                  agent: widget.agent,
-                  // 正在壓縮上下文優先顯示壓縮狀態；其次是停下來等子代理（「等 2 个子代理回来」）。
-                  waiting:
-                      widget.reconnecting ??
-                      (widget.compacting
-                          ? '正在压缩上下文'
-                          : switch (widget.waiting) {
-                              final waiting? => '${waitingFor(waiting.agents, waiting.workflows)}回来',
-                              null => null,
-                            }),
-                  model: model,
-                  effort: status?.effort == null ? null : (effortLabels[status!.effort] ?? status.effort),
-                  fast: status?.speed == 'fast',
-                  since: timeline.lastPromptAt,
-                  elsewhereLabel: widget.liveElsewhereLabel,
-                  onTap: widget.onLiveElsewhere ?? _toLatest,
+                child: ValueListenableBuilder(
+                  valueListenable: _away,
+                  builder: (context, reading, _) {
+                    final quiet = told && !reading.away && widget.liveElsewhereLabel == null;
+                    // 停下來等子代理、壓縮上下文時不寫「工作中」：等什麼寫在對話最後那一行。
+                    final doing = !quiet
+                        ? _doing(timeline).label
+                        : _waitingText == null
+                        ? null
+                        : '等待中';
+                    return LivePill(
+                      key: widget.livePillKey,
+                      // 同「后台在跑」與團隊工作膠囊：對話區扣掉兩側與「回到最新」圓鈕，避免長文案壓到按鈕。
+                      maxWidth: math.max(0.0, box.maxWidth + 32 - 104),
+                      agent: widget.agent,
+                      // 正在壓縮上下文優先顯示壓縮狀態；其次是停下來等子代理（「等 2 个子代理回来」）。
+                      status: doing,
+                      timed: !quiet,
+                      model: model,
+                      effort: status?.effort == null ? null : (effortLabels[status!.effort] ?? status.effort),
+                      fast: status?.speed == 'fast',
+                      since: timeline.lastPromptAt,
+                      elsewhereLabel: widget.liveElsewhereLabel,
+                      onTap: widget.onLiveElsewhere ?? _toLatest,
+                    );
+                  },
                 ),
               ),
             ),
@@ -3091,27 +3448,31 @@ class _ConversationState extends State<Conversation> {
   /// 兩個單位之間的距離：清單的間距（`--list-gap`：手機版 10、電腦版 12），加上前一項的下外距與這一項的上外距（flex 裡的
   /// 外距不合併）。固定的 CSS 像素，滑鼠操作時乘 desktopPx。
   double _spacing(_Unit before, _Unit unit) =>
-      ((UiScale.mobileOf(context) ? 10 : 12) + _bottomMargin(before) + _topMargin(unit)) * _cssPx;
+      math.max(0, (UiScale.mobileOf(context) ? 10 : 12) + _bottomMargin(before) + _topMargin(unit)) * _cssPx;
 
-  /// 一個單位的上外距（CSS 像素）：每一輪從你的訊息開始，跟上一輪多隔 14（排第一的不隔，`:not(:first-child)`）；過程（步驟、
-  /// 思考、「工作了 X」）上下各靠近 5；收尾列往上靠（[_turnTop]）。
+  /// 一個單位的上外距（CSS 像素）：每一輪從你的訊息開始，跟上一輪隔 44（手機 36；排第一的不隔，`:not(:first-child)`）；過程
+  /// （步驟、思考、收起的過程）上下各靠近 5；收尾列往上靠（[_turnTop]）。
   double _topMargin(_Unit unit, {bool first = false}) => unit.insert != null
-      ? 0
+      ? (first ? 0 : unit.insert!.gap)
       : switch (unit.type) {
-          ItemType.user || ItemType.command => first ? 0 : 14,
+          ItemType.user || ItemType.command => first ? 0 : (UiScale.mobileOf(context) ? 26 : 32),
           ItemType.steps || ItemType.thought => -5,
           ItemType.turn => _turnTop(unit),
           null => -5,
           _ => 0,
         };
 
+  /// 下外距：你的話下面多留一段，一輪從哪裡開始才看得出來。
   double _bottomMargin(_Unit unit) => unit.insert != null
       ? 0
       : switch (unit.type) {
+          ItemType.user => 6,
           ItemType.steps || ItemType.thought => -5,
-          // 「工作了 X」那一列（`.chat-work`）下面靠近 5；收起時下面接著縮圖列（`.chat-fold-images`，另一項、沒有外距）時，
-          // 單位的底是縮圖列，跟下一項照清單的間距隔開（以前也靠近 5，縮圖列下面的字差點貼上）。
+          // 收起的過程（`.chat-work`）下面靠近 5；下面接著縮圖列（`.chat-fold-images`，另一項、沒有外距）時，單位的底是縮圖列，
+          // 跟下一項照清單的間距隔開。
           null => _foldImages(unit) ? 0 : -5,
+          // 收尾列的按鈕在手機上 42 高，圖示的淡灰底仍是 36。
+          ItemType.turn when _wideTargets => -3,
           _ => 0,
         };
 
@@ -3124,15 +3485,11 @@ class _ConversationState extends State<Conversation> {
   /// 一個 CSS 像素在這裡多長：觸控照原數，滑鼠操作時乘 desktopPx（放大 14/13 之後剛好）。
   double get _cssPx => UiScale.touchOf(context) ? 1.0 : desktopPx;
 
-  /// 收尾列往上靠多少（`.chat-turn` 的上外距：手機 -6、滑鼠 -4）：有成果摘要時是一組、不往上靠。只有回顧時整組往上縮 4
-  /// （`.chat-turn-group.is-recap`）：組裡滑鼠的收尾列不再往上靠（`.chat-turn-group > .chat-turn`），手機的照樣往上靠 6。
-  double _turnTop(_Unit unit) {
-    final item = _items[unit.start];
-    if (item is! TurnItem || _summary(_outcome(_items, unit.start))) return 0;
-    final touch = UiScale.mobileOf(context) || UiScale.touchOf(context);
-    if (item.recap != null) return touch ? -4 - 6 : -4;
-    return touch ? -6 : -4;
-  }
+  /// 收尾列往上靠多少（`.chat-turn` 的上外距：手機 -10、滑鼠 -4）：小字自己的行高已經帶著留白，手機上每一段還佔滿 42 高。
+  double _turnTop(_Unit unit) => _wideTargets ? -10 : -4;
+
+  /// 收尾列用手機的大按鈕（觸控或窄視窗）。
+  bool get _wideTargets => UiScale.mobileOf(context) || UiScale.touchOf(context);
 
   final _anchor = ScrollAnchorController();
   var _leadCount = 0;
@@ -3430,7 +3787,8 @@ class _ConversationState extends State<Conversation> {
       );
 
   /// 你的一則訊息：[Conversation.userItem] 給了畫法時照它（換掉泡泡裡的字、泡泡上面加一段，或整個換掉）。
-  Widget _withUserView(UserItem item, Widget Function(UserItem item) bubble) {
+  /// [bare]：只要泡泡（停在頁頂的那一句，上下的卡片留在清單裡）。
+  Widget _withUserView(UserItem item, Widget Function(UserItem item) bubble, {bool bare = false}) {
     final view = widget.userItem?.call(item);
     if (view == null) return bubble(item);
     if (view.replace case final replace?) return replace;
@@ -3446,7 +3804,7 @@ class _ConversationState extends State<Conversation> {
           );
     final above = view.above;
     final below = view.below;
-    if (above == null && below == null) return bubble(shown);
+    if (bare || (above == null && below == null)) return bubble(shown);
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.end,
@@ -3455,7 +3813,114 @@ class _ConversationState extends State<Conversation> {
     );
   }
 
+  /// 對話的一項；這一輪還在進行時，最後一項下面接著一行「正在做什麼」。那一項就是步驟時由它自己的那一行寫，不另接。
   Widget _unit(BuildContext context, _Unit unit, List<Item> items, int lastSteps, int lastAssistant, bool live) {
+    final body = _unitBody(context, unit, items, lastSteps, lastAssistant, live);
+    final end = unit.key == _units.last.key;
+    final tail = live && end && !(unit.insert == null && unit.fold == null && items[unit.start] is StepsItem);
+    // 每一項都包著：內容往下長、這一項不再是最後一項時，元件樹的形狀不變，畫好的回覆不必重建。
+    return MouseRegion(
+      opaque: false,
+      onEnter: (_) => _hoverTurn.value = _footerOf(unit),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          body,
+          if (tail)
+            Padding(
+              padding: EdgeInsets.only(top: 8 * _cssPx),
+              child: Builder(
+                builder: (context) {
+                  final doing = _doing(widget.feed.timeline);
+                  return DoingLine(
+                    label: doing.label,
+                    children: [_DoingText(doing), if (doing.since case final since?) _doingElapsed(context, since)],
+                  );
+                },
+              ),
+            ),
+          if (widget.next case final next? when end) NextWaitingLine(title: next.title, onTap: next.open),
+        ],
+      ),
+    );
+  }
+
+  /// 滑鼠停在哪一輪（那一輪收尾列的 key）：收尾列右邊的按鈕照它顯示。離開對話區才清掉，兩項之間的空隙不算離開。
+  final _hoverTurn = ValueNotifier<String?>(null);
+
+  /// 這個單位屬於哪一輪：往下找到的第一個收尾列；中間隔著你的下一句話就沒有（還在進行、或停掉的一輪）。
+  String? _footerOf(_Unit unit) {
+    if (unit.insert != null) return null;
+    for (var at = unit.start; at < _items.length; at++) {
+      final item = _items[at];
+      if (item is TurnItem) return item.key;
+      if (at > unit.start && item is UserItem && !insertedAt(_items, at)) return null;
+    }
+    return null;
+  }
+
+  /// 先停下來等什麼：重新連線、壓縮上下文、等子代理回來；都不是時是 null。
+  String? get _waitingText =>
+      widget.reconnecting ??
+      (widget.compacting
+          ? '正在压缩上下文'
+          : switch (widget.waiting) {
+              final waiting? => '${waitingFor(waiting.agents, waiting.workflows)}回来',
+              null => null,
+            });
+
+  /// 這一刻在做什麼：正在執行的工具優先，其次是想好的下一步（思考的標題），都沒有時只寫「工作中」，不猜。
+  _Doing _doing(Timeline timeline) {
+    final since = timeline.lastPromptAt;
+    _Doing say(String verb, [String object = '']) => (
+      verb: verb,
+      object: object,
+      code: false,
+      shell: false,
+      since: since,
+      label: object.isEmpty ? verb : '$verb $object',
+    );
+    if (_waitingText case final waiting?) return say(waiting);
+    final step = timeline.open;
+    if (step == null) {
+      final thought = shownThought(timeline.items, null)?.trim() ?? '';
+      return thought.isEmpty ? say('工作中') : say('思考', thought);
+    }
+    final verb = _toolVerb(step);
+    final description = step.description ?? '';
+    if (description.isNotEmpty) return say(verb, description);
+    final summary = toolSummary(step).split('\n').first;
+    return (
+      verb: verb,
+      object: summary,
+      code: true,
+      shell: step.name == 'Bash',
+      since: since,
+      label: '$verb $summary'.trim(),
+    );
+  }
+
+  /// 排在展開的過程那一份記錄裡的：步驟與思考。
+  static bool _inRecord(Item item) => item is StepsItem || item is ThoughtItem;
+
+  /// 相鄰的幾段步驟與思考合成一段：思考跟其他動作一樣是記錄裡的一列。
+  static StepsItem _record(List<Item> items) => StepsItem(
+    key: items.last.key,
+    at: items.first.at,
+    steps: [
+      for (final item in items)
+        switch (item) {
+          StepsItem(:final steps) => steps,
+          ThoughtItem(:final key, :final at, :final text, :final ms, :final title) => [
+            ThinkingStep(key: key, at: at, text: text ?? '', ms: ms, title: title),
+          ],
+          _ => const <Step>[],
+        },
+    ].expand((steps) => steps).toList(),
+  );
+
+  Widget _unitBody(BuildContext context, _Unit unit, List<Item> items, int lastSteps, int lastAssistant, bool live) {
     if (unit.insert case final insert?) return Builder(builder: insert.builder);
     final fold = unit.fold;
     if (fold != null) {
@@ -3466,13 +3931,17 @@ class _ConversationState extends State<Conversation> {
         answer: fold.end < items.length ? items[fold.end] : null,
         // 收起來時，裡面工具讀到的圖照樣顯示（圖片不摺疊）；展開後由各步驟自己顯示。
         images: unit.open ? null : _images(foldImages(inside)),
+        weave: widget.weave,
+        past: items.skip(fold.end).any((item) => item is UserItem),
         open: unit.open,
         onToggle: () => _toggle(context, () {
           if (!_openFolds.remove(fold.key)) _openFolds.add(fold.key);
         }, unitKey: unit.key),
       );
     }
-    final item = items[unit.start];
+    // 展開的過程裡（[_unitsOf]）：這一塊是相鄰的幾段步驟與思考合起來的一份記錄，上面已經有整輪的那一行。
+    final record = unit.open && unit.type == ItemType.steps;
+    final item = record ? _record(items.sublist(unit.start, unit.end)) : items[unit.start];
     final last = unit.start == items.length - 1;
     void toggleClamp(String key) => _toggle(context, () {
       if (!_clamps.remove(key)) _clamps.add(key);
@@ -3549,9 +4018,13 @@ class _ConversationState extends State<Conversation> {
         images: _images(stepImages(item.steps)),
         // 搜尋中，步驟裡有符合處就展開。
         open:
-            (_steps[item.key] ?? (unit.start == lastSteps && last)) ||
+            record ||
+            (_steps[item.key] ?? (widget.stepsOpen && live && last)) ||
             (ChatFindScope.of(context) != null && _itemHit(item)),
+        bare: record,
         live: live && last,
+        doing: live && last ? _doing(widget.feed.timeline) : null,
+        weave: widget.weave,
         // 開子代理的那一步照工具呼叫的 ID 對上子代理的清單；對不上時照這一項屬於哪一輪算狀態。
         agents: _agents,
         round: unit.start <= _lastTurn
@@ -3583,6 +4056,7 @@ class _ConversationState extends State<Conversation> {
         recapOpen: _clamps.contains('${item.key}:recap'),
         onRecapToggle: () => toggleClamp('${item.key}:recap'),
         outcome: _outcome(items, unit.start),
+        hovered: _hoverTurn,
         share: _turnShare(),
         onMissing: widget.onMissing,
         onResult: widget.onResult,
@@ -4226,9 +4700,17 @@ class _Toggle extends StatelessWidget {
   }
 }
 
-/// 你的訊息（`.chat-user .bubble`）：靠右，最寬 88%，淡紫底；超過 12 行收起來。中途插入的（`.is-queued`）底下標「插入当前回合」，
-/// ⚡ 送出、插入前這一輪就已結束的底下註明一句（較淡）；⚡ 插入或直接送出、還沒出現在紀錄裡的也照這個畫（[pending]）。
-/// 已落地的文字氣泡下方附輕量操作列（時分、复制、编辑重发）；桌面端亦支援右鍵選單與滑入顯示。
+/// 泡泡的行高（倍數），跟回覆一樣。
+const _bubbleLine = 1.6;
+
+/// 你的話那一塊的內距。停在頁頂的那一行照它算高度。
+EdgeInsets _bubblePadding(BuildContext context) => UiScale.mobileOf(context)
+    ? const EdgeInsets.symmetric(horizontal: 14, vertical: 9)
+    : EdgeInsets.symmetric(horizontal: 16 * cssPx(context), vertical: 10 * cssPx(context));
+
+/// 你的訊息（`.chat-user .bubble`）：靠右，最寬 78%（手機 84%），中性淡灰底；超過 12 行收起來。左側寫時間。中途插入的
+/// （`.is-queued`）底下標「插入当前回合」，⚡ 送出、插入前這一輪就已結束的底下註明一句（較淡）；⚡ 插入或直接送出、還沒出現在
+/// 紀錄裡的也照這個畫（[pending]）。已落地的文字泡泡下方附輕量操作列（复制、编辑重发）；桌面端亦支援右鍵選單與滑入顯示。
 class _UserBubble extends StatefulWidget {
   const _UserBubble({
     required this.item,
@@ -4243,9 +4725,13 @@ class _UserBubble extends StatefulWidget {
     this.pendingIcon = TapIcon.zap,
     this.pendingBrand = true,
     this.onEditPrompt,
+    this.pinned = false,
   });
 
   final UserItem item;
+
+  /// 停在頁頂的那一份（question_pin.dart）：只有一行、放不下就省略，不展開、不浮出操作列。
+  final bool pinned;
 
   /// 中途插入的訊息（SDK 在工具結果後面送進來的一般訊息也算，網頁端 ChatItem 的 inserted）：跟排隊插入的一樣標出來。
   final bool inserted;
@@ -4289,7 +4775,8 @@ class _UserBubbleState extends State<_UserBubble> {
   ScrollPosition? _scroll;
 
   bool get _hover => _bubbleHover || _stripHover;
-  bool get _canAct => widget.pending == null && widget.item.text.trim().isNotEmpty;
+  bool get _hasMenu => widget.pending == null && widget.item.text.trim().isNotEmpty;
+  bool get _canAct => _hasMenu && !widget.pinned;
 
   @override
   void didChangeDependencies() {
@@ -4386,7 +4873,7 @@ class _UserBubbleState extends State<_UserBubble> {
 
   void _openContextMenu(Offset globalPos) {
     final text = widget.item.text;
-    if (!_canAct) return;
+    if (!_hasMenu) return;
     _dismissHover();
     final edit = widget.onEditPrompt;
     showContextMenu(
@@ -4508,15 +4995,6 @@ class _UserBubbleState extends State<_UserBubble> {
             spacing: 6 * k,
             runSpacing: 2 * k,
             children: [
-              if (timeLabel != null)
-                Text(
-                  timeLabel,
-                  style: TapText.sans(
-                    10.2143,
-                    height: 14,
-                    color: c.mutedFg,
-                  ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
-                ),
               if (touch || _hover || _copied) ...[
                 miniAction(
                   icon: _copied ? TapIcon.check : TapIcon.copy,
@@ -4539,117 +5017,150 @@ class _UserBubbleState extends State<_UserBubble> {
 
     return LayoutBuilder(
       builder: (context, box) {
-        final maxWidth = UiScale.mobileOf(context)
-            ? box.maxWidth * 0.88
-            : math.min(box.maxWidth * 0.86, 620 * (touch ? 1.0 : desktopPx));
+        final mobile = UiScale.mobileOf(context);
+        final maxWidth = box.maxWidth * (mobile ? 0.84 : 0.78);
+        final padding = _bubblePadding(context);
+        // 時間寫在泡泡左側、跟第一行對齊，一直看得到：往回找哪一段話是什麼時候說的，不必逐則滑過。
+        final lineHeight = ChatText.sizeOf(context) * _bubbleLine;
+        Widget timed(Widget child, {required double top, double? limit}) => Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (timeLabel != null) ...[
+              Padding(
+                padding: EdgeInsets.only(top: top),
+                child: Text(
+                  timeLabel,
+                  maxLines: 1,
+                  softWrap: false,
+                  style: TapText.sans(
+                    12 * k,
+                    height: lineHeight,
+                    color: c.mutedFg,
+                  ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                ),
+              ),
+              SizedBox(width: (mobile ? 10 : 12) * k),
+            ],
+            Flexible(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: limit ?? maxWidth),
+                child: child,
+              ),
+            ),
+          ],
+        );
+        final hasText = widget.pinned || item.text.isNotEmpty || (item.images == null && widget.images == null);
         final column = Column(
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
-            ?widget.images,
+            if (widget.images case final images?)
+              // 縮圖不受泡泡的最寬限制：兩張並排才放得下，不會有一張只露出一半。
+              hasText ? images : timed(images, top: 0, limit: double.infinity),
             // 只傳了圖（上傳的路徑已經換成上面的縮圖）時沒有文字，不畫空的泡泡。待插入的較淡（`.chat-user.is-pending .bubble`）。
-            if (item.text.isNotEmpty || (item.images == null && widget.images == null))
-              GestureDetector(
-                behavior: HitTestBehavior.translucent,
-                excludeFromSemantics: true,
-                onTap: touch && canAct ? () => setState(() => _showActions = !_showActions) : null,
-                onSecondaryTapUp: touch ? null : (details) => _openContextMenu(details.globalPosition),
-                child: _Faded(
-                  faded: pending != null,
-                  child: _FlashRing(
-                    at: widget.flash,
-                    // 主題的掛勾樣式（`[data-part="bubble-user"]`，插入當前回合的是 queued）：底、框、圓角、陰影、字色；寫在
-                    // 氣泡上的 --selection-bg 是選字的底色（網頁端的 ::selection 照它）。
-                    child: ThemePart(
-                      part: 'bubble-user',
-                      states: {if (isSteer) 'queued'},
-                      effects: false,
-                      builder: (context, part) {
-                        final shadows = TapTheme.of(context).shadows;
-                        // 未覆寫 --radius-lg 的主題（如預設、Stripe）維持 14/14/14/4 尾巴；主題自訂圓角時依
-                        // TapSizes.radiusLg，尾巴角取 min(4, 該圓角)（構成主題全為 0、量測主題照其 --radius-lg）。
-                        final lg = TapSizes.radiusLg;
-                        final bubbleRadius = lg == TapLengths.official.radiusLg ? 14.0 : math.max(0.0, lg);
-                        final radius = part.isEmpty
-                            ? BorderRadius.only(
-                                topLeft: Radius.circular(bubbleRadius),
-                                topRight: Radius.circular(bubbleRadius),
-                                bottomLeft: Radius.circular(bubbleRadius),
-                                bottomRight: Radius.circular(math.min(4.0, bubbleRadius)),
-                              )
-                            : BorderRadius.circular(lg);
-                        final fg = part.textColor(inherited: c.bubbleFg) ?? c.bubbleFg;
-                        final style = PartText.style(part, ChatText.style(context, height: 1.5, color: fg));
-                        final selection = part.custom['--selection-bg'];
-                        final measured = _measureClamped(
-                          text: item.text,
-                          style: style,
-                          maxWidth: math.max(0, maxWidth - 28),
-                          lines: widget.lines,
-                          textDirection: Directionality.of(context),
-                          textScaler: MediaQuery.textScalerOf(context),
-                        );
-                        final long = measured.overflow;
-                        final clamped = long && !widget.open;
-                        final fade = part.isEmpty ? _opaqueFade(c.bubble) : null;
-                        final textWidget = pending != null
-                            ? Text(
-                                item.text,
-                                maxLines: clamped ? widget.lines : null,
-                                overflow: clamped ? TextOverflow.clip : null,
-                                style: style,
-                              )
-                            : _findable(
-                                context,
-                                item.key,
-                                item.text,
-                                style,
-                                Text(
+            if (hasText)
+              timed(
+                top: padding.top,
+                GestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  excludeFromSemantics: true,
+                  onTap: touch && canAct ? () => setState(() => _showActions = !_showActions) : null,
+                  onSecondaryTapUp: touch ? null : (details) => _openContextMenu(details.globalPosition),
+                  child: _Faded(
+                    faded: pending != null,
+                    child: _FlashRing(
+                      at: widget.flash,
+                      // 主題的掛勾樣式（`[data-part="bubble-user"]`，插入當前回合的是 queued）：底、框、圓角、陰影、字色；寫在
+                      // 氣泡上的 --selection-bg 是選字的底色（網頁端的 ::selection 照它）。
+                      child: ThemePart(
+                        part: 'bubble-user',
+                        states: {if (isSteer) 'queued'},
+                        effects: false,
+                        builder: (context, part) {
+                          final shadows = TapTheme.of(context).shadows;
+                          // 四個角一樣圓，照主題的 --radius-lg（官方 12）。
+                          final radius = BorderRadius.circular(math.max(0, TapSizes.radiusLg));
+                          final fg = part.textColor(inherited: c.bubbleFg) ?? c.bubbleFg;
+                          final style = PartText.style(
+                            part,
+                            ChatText.style(context, height: _bubbleLine, weight: FontWeight.w500, color: fg),
+                          );
+                          final selection = part.custom['--selection-bg'];
+                          final measured = _measureClamped(
+                            text: item.text,
+                            style: style,
+                            maxWidth: math.max(0, maxWidth - padding.horizontal),
+                            lines: widget.lines,
+                            textDirection: Directionality.of(context),
+                            textScaler: MediaQuery.textScalerOf(context),
+                          );
+                          final long = measured.overflow && !widget.pinned;
+                          final clamped = long && !widget.open;
+                          final fade = part.isEmpty ? _opaqueFade(c.bubble) : null;
+                          final textWidget = widget.pinned
+                              ? Text(
+                                  item.text.trim().isEmpty ? '附图 ${item.images ?? 1} 张' : pinText(item.text),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: style,
+                                )
+                              : pending != null
+                              ? Text(
                                   item.text,
                                   maxLines: clamped ? widget.lines : null,
                                   overflow: clamped ? TextOverflow.clip : null,
                                   style: style,
-                                ),
-                              );
-                        return DefaultSelectionStyle.merge(
-                          selectionColor: selection == null ? null : cssColorOf(selection, dark: part.dark),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-                            // 陰影照主題（`.bubble` 的 `box-shadow: var(--bubble-shadow)`，官方是 none）。
-                            decoration: part.isEmpty
-                                ? insetBox(
-                                    BoxDecoration(
-                                      color: c.bubble,
-                                      border: Border.all(
-                                        color: mix(c.borderStrong, 0.35, c.border, space: MixSpace.oklab),
+                                )
+                              : _findable(
+                                  context,
+                                  item.key,
+                                  item.text,
+                                  style,
+                                  Text(
+                                    item.text,
+                                    maxLines: clamped ? widget.lines : null,
+                                    overflow: clamped ? TextOverflow.clip : null,
+                                    style: style,
+                                  ),
+                                );
+                          return DefaultSelectionStyle.merge(
+                            selectionColor: selection == null ? null : cssColorOf(selection, dark: part.dark),
+                            child: Container(
+                              padding: padding,
+                              // 陰影照主題（`.bubble` 的 `box-shadow: var(--bubble-shadow)`，官方是 none）。
+                              decoration: part.isEmpty
+                                  ? insetBox(
+                                      BoxDecoration(
+                                        color: c.bubble,
+                                        borderRadius: radius,
+                                        boxShadow: shadows.bubbleShadow.orNull,
                                       ),
-                                      borderRadius: radius,
-                                      boxShadow: shadows.bubbleShadow.orNull,
-                                    ),
-                                    shadows.bubbleInset,
-                                  )
-                                : PartSurface(
-                                    part,
-                                    color: c.bubble,
-                                    radius: radius,
-                                    shadows: shadows.bubbleShadow.orNull,
-                                    inset: shadows.bubbleInset,
-                                    current: fg,
-                                  ).decoration(context),
-                            child: _withExpandToggle(
-                              content: textWidget,
-                              overflow: long,
-                              open: widget.open,
-                              fade: fade,
-                              toggle: _Toggle(
+                                      shadows.bubbleInset,
+                                    )
+                                  : PartSurface(
+                                      part,
+                                      color: c.bubble,
+                                      radius: radius,
+                                      shadows: shadows.bubbleShadow.orNull,
+                                      inset: shadows.bubbleInset,
+                                      current: fg,
+                                    ).decoration(context),
+                              child: _withExpandToggle(
+                                content: textWidget,
+                                overflow: long,
                                 open: widget.open,
-                                color: c.bubbleLink,
-                                onTap: widget.onToggle,
-                                inline: clamped && fade != null,
+                                fade: fade,
+                                toggle: _Toggle(
+                                  open: widget.open,
+                                  color: c.bubbleLink,
+                                  onTap: widget.onToggle,
+                                  inline: clamped && fade != null,
+                                ),
                               ),
                             ),
-                          ),
-                        );
-                      },
+                          );
+                        },
+                      ),
                     ),
                   ),
                 ),
@@ -4663,7 +5174,7 @@ class _UserBubbleState extends State<_UserBubble> {
             if (pending != null) ...[
               SizedBox(height: 4 * k),
               _BubbleMeta(icon: widget.pendingIcon, text: pending, color: widget.pendingBrand ? c.brand : c.mutedFg),
-            ] else if (isSteer || pictures) ...[
+            ] else if ((isSteer || pictures) && !widget.pinned) ...[
               // 還沒寫進紀錄的（排隊中的）沒有縮圖，寫「附图 N 张」；中途插入的寫「插入当前回合」（`.chat-user.is-queued
               // .bubble-meta` 是品牌色，跟「附图」寫在同一行時也是）。
               SizedBox(height: 4 * k),
@@ -4683,11 +5194,11 @@ class _UserBubbleState extends State<_UserBubble> {
           ],
         );
         final hasOverlay = !touch && canAct && Overlay.maybeOf(context) != null;
-        return Align(
-          alignment: Alignment.centerRight,
-          child: ConstrainedBox(
-            // 手機最寬 88%；電腦 min(86%, 620)。
-            constraints: BoxConstraints(maxWidth: maxWidth),
+        // 往右多出泡泡自己的內距：泡泡裡的字跟正文同一條右緣。
+        return Outset(
+          right: chatOutset(context),
+          child: Align(
+            alignment: Alignment.centerRight,
             child: !hasOverlay
                 ? column
                 : FloatPortal.layoutBuilder(
@@ -4882,7 +5393,7 @@ class _OutputBlock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final c = TapTheme.colorsOf(context);
+    final c = codeTones(TapTheme.colorsOf(context), dark: TapTheme.of(context).dark);
     final style = TapText.mono(11.1429, height: 17.2714, color: c.codeFg);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -5126,13 +5637,16 @@ class _Thought extends StatelessWidget {
   }
 }
 
-/// 做完的一輪收起來的過程（`.chat-work`）：「Opus 5.5 工作了 2m 17s」，後面一條細線。
+/// 做完的一輪收起來的過程（`.chat-work`）：一行小字，依固定順序列出做了幾次什麼與整輪用時；模型與思考強度平常放在滑過的
+/// 說明裡，展開後寫在後面。
 class _FoldRow extends StatelessWidget {
   const _FoldRow({
     required this.fold,
     required this.items,
     required this.answer,
     required this.images,
+    required this.weave,
+    required this.past,
     required this.open,
     required this.onToggle,
   });
@@ -5143,142 +5657,154 @@ class _FoldRow extends StatelessWidget {
   /// 收起來之後的第一項（最後的回答）：標上它用的模型。
   final Item? answer;
 
-  /// 收起來時裡面工具讀到的圖（`.chat-fold-images`，網頁端是清單的下一項：隔清單的間距，扣掉「工作了 X」那一列的下外距 5）。
+  /// 收起來時裡面工具讀到的圖（`.chat-fold-images`，網頁端是清單的下一項：隔清單的間距，扣掉那一列的下外距 5）。
   final Widget? images;
+
+  /// 帶子的染色；null 是不織（見 [Conversation.weave]）。
+  final WeaveDyes? weave;
+
+  /// 後面已經有下一句話：织线的帶子轉淡。
+  final bool past;
   final bool open;
   final VoidCallback onToggle;
 
   @override
   Widget build(BuildContext context) {
-    final c = TapTheme.colorsOf(context);
-    final touch = UiScale.touchOf(context);
     final used = _foldModel(answer, items);
     final ms = fold.ms;
-    final summary = open ? null : summarizeFoldItems(items);
-    final style = TapText.sans(10.6786, height: 16.0179, color: c.mutedFg);
-    final numStyle = TapText.sans(
-      10.2143,
-      height: 15.0,
-      weight: FontWeight.w500,
-      color: c.mutedFg,
-    ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]);
-    final row = Row(
+    final summary = summarizeFoldItems(items);
+    final quiet = quietFoldSummary(items);
+    final time = ms != null && ms >= 1000 ? duration(ms) : null;
+    final model = used == null ? null : [used.model, ?used.effort, if (used.fast) 'Fast'].join(' ');
+    final row = TraceHead(
+      open: open,
+      onToggle: onToggle,
+      label: _traceLabel(summary, time: time, model: model, quiet: quiet),
+      tip: _traceTip(summary, model: model),
       children: [
-        Flexible(
-          flex: 0,
-          child: TouchHitPad(
-            minHeight: touch ? 36 : 0,
-            child: FocusTap(
-              onTap: onToggle,
-              radius: TapSizes.radiusXs * 6 / 5,
-              child: Semantics(
-                container: true,
-                button: true,
-                expanded: open,
-                child: NoSelectTap(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: onToggle,
-                  child: Container(
-                    constraints: const BoxConstraints(minHeight: 22 * 13 / 14),
-                    padding: const EdgeInsets.fromLTRB(2, 0, 6, 0),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        AnimatedRotation(
-                          turns: open ? 0.25 : 0,
-                          duration: TapMotion.fast,
-                          curve: tapEase,
-                          child: TapIconView(TapIcon.chevronRight, size: 12, stroke: 2, color: c.mutedFg),
-                        ),
-                        const SizedBox(width: 5),
-                        // 主題的掛勾樣式：模型名稱是 `[data-part="label"]`（`.work-model`），「工作了 X」是 `[data-part="time"]`
-                        // （`.steps-time`）。
-                        if (used != null) ...[
-                          Text.rich(
-                            TextSpan(
-                              children: [
-                                TextSpan(text: PartText.text(_labelPart(context), used.model)),
-                                if (used.effort != null)
-                                  TextSpan(
-                                    text: PartText.text(_labelPart(context), ' ${used.effort}'),
-                                    style: PartText.style(_labelPart(context), TapText.sans(9.2857, color: c.mutedFg)),
-                                  ),
-                                if (used.fast)
-                                  TextSpan(
-                                    text: PartText.text(_labelPart(context), ' Fast'),
-                                    style: PartText.style(
-                                      _labelPart(context),
-                                      TapText.sans(9.2857, weight: FontWeight.w500, color: c.brand),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                            style: PartText.style(_labelPart(context), style),
-                          ),
-                          const SizedBox(width: 3 + 5),
-                        ],
-                        Text(
-                          PartText.text(_timePart(context), ms != null && ms >= 1000 ? '工作了 ${duration(ms)}' : '工作过程'),
-                          style: PartText.style(_timePart(context), style),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
+        ..._traceSummary(context, summary, time: time, quiet: quiet),
+        // 主題的掛勾樣式：模型名稱是 `[data-part="label"]`（`.work-model`）。
+        if (open && model != null)
+          Text(
+            PartText.text(_labelPart(context), model),
+            style: PartText.style(_labelPart(context), traceText(context)),
           ),
-        ),
-        if (summary != null && summary.total > 0) ...[
-          const SizedBox(width: 4),
-          Flexible(
-            child: NoSelectTap(
-              behavior: HitTestBehavior.opaque,
-              onTap: onToggle,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                spacing: 5,
-                children: [
-                  if (summary.actions.isNotEmpty)
-                    Flexible(
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                        decoration: BoxDecoration(
-                          color: c.surface,
-                          border: Border.all(color: c.border),
-                          borderRadius: BorderRadius.circular(TapSizes.radiusPill),
-                        ),
-                        child: Text(summary.actions, maxLines: 1, overflow: TextOverflow.ellipsis, style: numStyle),
-                      ),
-                    ),
-                  if (summary.added > 0 || summary.removed > 0) ...[
-                    if (summary.added > 0) Text('+${summary.added}', style: numStyle.copyWith(color: c.success)),
-                    if (summary.removed > 0)
-                      Text('−${summary.removed}', style: numStyle.copyWith(color: c.destructive)),
-                  ],
-                  if (summary.failed > 0) Text('${summary.failed} 失败', style: numStyle.copyWith(color: c.destructive)),
-                ],
-              ),
-            ),
-          ),
-        ],
-        const SizedBox(width: 8),
-        Expanded(child: Container(height: 1, color: c.border)),
       ],
     );
     final images = this.images;
-    if (images == null) return row;
-    // 清單的間距（手機版 10、電腦版 12）加上「工作了 X」那一列的下外距 −5：手機隔 5、電腦隔 7（CSS 像素），
-    // 讓縮圖列高度與網頁端對齊。
+    final steps = [
+      if (!open && weave != null)
+        for (final item in items)
+          if (item is StepsItem) ...item.steps,
+    ];
+    final woven = steps.length >= _Ribbon.least;
+    if (images == null && !woven) return row;
+    // 清單的間距（手機版 10、電腦版 12）扣掉那一行的下外距，縮圖列跟下面的回答隔得一樣遠。
     final gap = (UiScale.mobileOf(context) ? 10 : 12) - 5;
-    final px = UiScale.touchOf(context) ? 1.0 : desktopPx;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (woven) _Ribbon(steps, dyes: weave!, past: past, onTap: onToggle),
         row,
-        SizedBox(height: gap * px),
-        images,
+        if (images != null) ...[SizedBox(height: gap * cssPx(context)), images],
       ],
+    );
+  }
+}
+
+/// 步驟那一行的字：動作、失敗幾項、用時（`[data-part="time"]`，`.steps-time`）。一步都沒有的過程寫 [quiet]（思考與說明各
+/// 幾段）。
+List<Widget> _traceSummary(BuildContext context, StepSummary summary, {String? time, String quiet = ''}) => [
+  Text(_traceActions(summary, quiet), style: traceText(context)),
+  if (summary.failed > 0) _traceFailed(context, summary.failed),
+  if (time != null)
+    Text(PartText.text(_timePart(context), time), style: PartText.style(_timePart(context), traceText(context))),
+];
+
+/// 收著的時候也看得出有沒有失敗。
+Widget _traceFailed(BuildContext context, int failed) => Text(
+  '$failed 项失败',
+  style: traceText(context, color: TapTheme.colorsOf(context).destructive, weight: FontWeight.w500),
+);
+
+String _traceActions(StepSummary summary, String quiet) => summary.actions.isNotEmpty
+    ? summary.actions
+    : quiet.isNotEmpty
+    ? quiet
+    : '工作过程';
+
+/// 步驟那一行給讀屏的整句。
+String _traceLabel(StepSummary summary, {String? time, String? model, String? doing, String quiet = ''}) => [
+  ?doing,
+  '${summary.actions.isEmpty ? '工作过程' : '步骤'}'
+      '${summary.actions.isEmpty && quiet.isEmpty ? '' : '：${_traceActions(summary, quiet).replaceAll('\u3000', '、')}'}',
+  if (summary.failed > 0) '${summary.failed} 项失败',
+  if (time != null) '用时 $time',
+  ?model,
+].join('，');
+
+/// 滑過步驟那一行浮出的說明：平常收起來的模型、步驟數與增減行數。
+String _traceTip(StepSummary summary, {String? model}) => [
+  ?model,
+  if (summary.total > 0) '${summary.total} 个步骤',
+  if (summary.added > 0 || summary.removed > 0) '+${summary.added} −${summary.removed}',
+].join('　');
+
+/// 一輪工作織成的帶子，對齊正文的左緣往右織。點它等於點下面那一列；讀屏讀那一列就夠了。
+class _Ribbon extends StatefulWidget {
+  const _Ribbon(this.steps, {required this.dyes, required this.onTap, this.live = false, this.past = false});
+
+  /// 至少幾步才織：一兩步的帶子只是一小塊補丁，旁邊的文字已經說完了。
+  static const least = 3;
+
+  final List<Step> steps;
+  final WeaveDyes dyes;
+  final VoidCallback onTap;
+
+  /// 還在織：新的一步從左往右長出來。
+  final bool live;
+
+  /// 之前的輪次：顏色轉淡，指標停在上面時恢復。
+  final bool past;
+
+  @override
+  State<_Ribbon> createState() => _RibbonState();
+}
+
+class _RibbonState extends State<_Ribbon> {
+  var _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final px = cssPx(context), live = widget.live;
+    final thread = 2.4 * px;
+    return LayoutBuilder(
+      builder: (context, box) {
+        final woven = weaveRibbon(
+          stitchesOf(widget.steps, live: live),
+          widget.dyes,
+          maxWarps: (box.maxWidth / thread).floor().clamp(12, 260),
+        );
+        final strip = TweenAnimationBuilder(
+          tween: Tween<double>(end: widget.past && !_hover ? 1 : 0),
+          duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 180),
+          builder: (context, fade, _) =>
+              YarnStrip(cells: woven.cells, signature: woven.signature, thread: thread, grow: live, fade: fade),
+        );
+        return Padding(
+          padding: EdgeInsets.only(bottom: 7 * px),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: ExcludeSemantics(
+              child: MouseRegion(
+                onEnter: (_) => setState(() => _hover = true),
+                onExit: (_) => setState(() => _hover = false),
+                child: GestureDetector(behavior: HitTestBehavior.opaque, onTap: widget.onTap, child: strip),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }
@@ -5300,7 +5826,8 @@ class _FoldRow extends StatelessWidget {
   return (model: model, effort: effort == null ? null : (effortLabels[effort] ?? effort), fast: reply.fast == true);
 }
 
-/// 一串步驟（`.chat-steps`）：「N 个步骤 3.2s」，點了展開一步一列（`.steps`）。
+/// 一段步驟（`.chat-steps`）：一行小字，點了展開成一塊逐條記錄（`.steps`）。還在進行的那一段，那一行寫目前的動作與這一輪
+/// 已經用了多久。
 class _Steps extends StatelessWidget {
   const _Steps({
     required this.item,
@@ -5317,6 +5844,9 @@ class _Steps extends StatelessWidget {
     required this.onToggle,
     required this.onTool,
     required this.onGroup,
+    required this.weave,
+    this.bare = false,
+    this.doing,
     this.mark,
     this.onFileAt,
   });
@@ -5329,8 +5859,17 @@ class _Steps extends StatelessWidget {
   final bool canCollapse;
   final bool open;
 
+  /// 展開的過程裡的那一份記錄：上面已經有整輪的那一行，這裡不再重複一行。
+  final bool bare;
+
   /// 這段步驟還在進行：這一輪還在進行，而且它是對話的最後一項（網頁端 Steps 的 `live`）。
   final bool live;
+
+  /// 還在進行時那一行寫什麼（目前的動作、從什麼時候起算）。
+  final _Doing? doing;
+
+  /// 帶子的染色；null 是不織（見 [Conversation.weave]）。
+  final WeaveDyes? weave;
 
   /// 工具讀到的圖（步驟收起來時也顯示）。
   final Widget? images;
@@ -5351,214 +5890,109 @@ class _Steps extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final c = TapTheme.colorsOf(context);
-    final dark = TapTheme.of(context).dark;
-    final touch = UiScale.touchOf(context);
     final mobile = UiScale.mobileOf(context);
-    final px = cssPx(context);
+    final k = cssPx(context);
     final steps = item.steps;
     final toolSteps = steps.whereType<ToolStep>().toList();
     final summary = summarizeSteps(toolSteps, live: live);
     final times = [
       for (final step in steps) ...[step.at, if (step is ToolStep) step.result?.at],
     ].whereType<int>().toList();
-    final span = times.length > 1 ? times.reduce((a, b) => a > b ? a : b) - times.reduce((a, b) => a < b ? a : b) : 0;
-    final errors = summary.failed;
-    final runningCount = summary.running;
+    final span = times.length > 1 ? times.reduce(math.max) - times.reduce(math.min) : 0;
+    final time = span >= 1000 ? duration(span) : null;
     final agentSteps = [
       for (final step in toolSteps)
         if (agentTools.contains(step.name)) step,
     ];
-    final style = TapText.sans(
-      10.6786,
-      height: 14.4161,
-      color: c.mutedFg,
-    ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]);
     final entries = groupCommands(steps);
-    final head = FocusTap(
-      onTap: () => onToggle(!open),
-      radius: TapSizes.radiusXs * 6 / 5,
-      child: Semantics(
-        container: true,
-        button: true,
-        expanded: open,
-        child: NoSelectTap(
-          behavior: HitTestBehavior.opaque,
-          onTap: () => onToggle(!open),
-          child: Container(
-            constraints: BoxConstraints(minHeight: touch ? 28 : 22 * 13 / 14),
-            padding: const EdgeInsets.fromLTRB(2, 0, 6, 0),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                AnimatedRotation(
-                  turns: open ? 0.25 : 0,
-                  duration: TapMotion.fast,
-                  curve: tapEase,
-                  child: TapIconView(
-                    TapIcon.chevronRight,
-                    size: 12,
-                    stroke: 2,
-                    color: runningCount > 0 ? c.brand : c.mutedFg,
-                  ),
-                ),
-                const SizedBox(width: 5),
-                Text(
-                  '${toolSteps.length} 个步骤',
-                  style: runningCount > 0
-                      ? style.copyWith(color: c.fg2, fontWeight: tapWeight(FontWeight.w500))
-                      : style,
-                ),
-                if (runningCount > 0) ...[
-                  const SizedBox(width: 6),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                    decoration: BoxDecoration(
-                      color: mix(c.brand, dark ? 0.18 : 0.11, const Color(0x00000000), space: MixSpace.oklab),
-                      borderRadius: BorderRadius.circular(TapSizes.radiusPill),
-                    ),
-                    child: Text(
-                      runningCount > 1 ? '$runningCount 执行中' : '执行中',
-                      style: TapText.sans(10.0, height: 13.5, weight: FontWeight.w600, color: c.brand),
-                    ),
-                  ),
-                ],
-                // 用時是 `[data-part="time"]`（`.steps-time`）。
-                if (span >= 1000) ...[
-                  const SizedBox(width: 5),
-                  Text(
-                    PartText.text(_timePart(context), duration(span)),
-                    style: PartText.style(_timePart(context), style),
-                  ),
-                ],
-                if (errors > 0) ...[
-                  const SizedBox(width: 5),
-                  Text(
-                    '$errors 个失败',
-                    style: style.copyWith(color: c.destructive, fontWeight: tapWeight(FontWeight.w500)),
-                  ),
-                ],
-                if (!open && summary.actions.isNotEmpty) ...[
-                  const SizedBox(width: 6),
-                  Flexible(
-                    child: Text(
-                      summary.actions,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: style.copyWith(fontSize: 10.2143),
-                    ),
-                  ),
-                ],
-                if (!open && (summary.added > 0 || summary.removed > 0)) ...[
-                  if (summary.added > 0) ...[
-                    const SizedBox(width: 5),
-                    Text('+${summary.added}', style: style.copyWith(fontSize: 10.2143, color: c.success)),
-                  ],
-                  if (summary.removed > 0) ...[
-                    const SizedBox(width: 4),
-                    Text('−${summary.removed}', style: style.copyWith(fontSize: 10.2143, color: c.destructive)),
-                  ],
-                ],
-              ],
-            ),
-          ),
-        ),
-      ),
+    final doing = live ? this.doing : null;
+    final touch = UiScale.touchOf(context);
+    final head = TraceHead(
+      open: open,
+      live: doing != null,
+      onToggle: () => onToggle(!open),
+      label: _traceLabel(summary, time: doing == null ? time : null, doing: doing?.label),
+      tip: _traceTip(summary),
+      children: doing == null
+          ? _traceSummary(context, summary, time: time)
+          : [
+              // 展開後目前的動作就在清單裡，這一行改寫到現在為止做了幾次什麼。
+              if (open && summary.actions.isNotEmpty)
+                Text(summary.actions, maxLines: 1, overflow: TextOverflow.ellipsis, style: traceText(context))
+              else
+                _DoingText(doing),
+              if (summary.failed > 0) _traceFailed(context, summary.failed),
+              if (doing.since case final since?) _doingElapsed(context, since),
+            ],
     );
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (open && canCollapse) _Shown(id: item.key, shown: heads, child: head) else head,
+        if (weave case final dyes? when !bare && steps.length >= _Ribbon.least)
+          _Ribbon(steps, dyes: dyes, live: live, onTap: () => onToggle(!open)),
+        if (!bare)
+          if (open && canCollapse) _Shown(id: item.key, shown: heads, child: head) else head,
         if (open)
-          Container(
-            margin: mobile ? const EdgeInsets.fromLTRB(0, 4, 0, 2) : const EdgeInsets.fromLTRB(2, 4, 0, 2),
-            decoration: BoxDecoration(
-              color: c.surface,
-              border: Border.all(color: c.border),
-              borderRadius: BorderRadius.circular(TapSizes.radiusMd),
-            ),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(innerRadius(TapSizes.radiusMd, 1)),
-              child: Stack(
-                fit: StackFit.passthrough,
-                children: [
-                  Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      runningCount > 0 ? (mobile ? 4 : 5) + 3 * px : (mobile ? 4 : 5),
-                      mobile ? 4 : 5,
-                      mobile ? 4 : 5,
-                      mobile ? 4 : 5,
+          TracePanel(
+            running: summary.running > 0,
+            child: _StepListColumn(
+              overflowHit: touch,
+              spacing: touch ? 0 : 1,
+              children: [
+                for (final (index, entry) in entries.indexed)
+                  switch (entry) {
+                    CommandGroup() => _CommandRun(
+                      entry: entry,
+                      live: live,
+                      // 這一輪還在做、這是最新的一組（正在跑或剛跑完、下一步還沒來）：先展開，像終端一樣看得到一條一條在跑什麼。
+                      latest: latestCommands(live: live, index: index, count: entries.length),
+                      kept: groups[entry.key],
+                      tools: tools,
+                      onTool: onTool,
+                      onToggle: (open) => onGroup(entry.key, open),
+                      mark: mark,
+                      onFileAt: onFileAt,
                     ),
-                    child: _StepListColumn(
-                      overflowHit: touch,
-                      spacing: touch ? 0 : 1,
-                      children: [
-                        for (final (index, entry) in entries.indexed)
-                          switch (entry) {
-                            CommandGroup() => _CommandRun(
-                              entry: entry,
-                              live: live,
-                              // 這一輪還在做、這是最新的一組（正在跑或剛跑完、下一步還沒來）：先展開，像終端一樣看得到一條一條在跑什麼。
-                              latest: latestCommands(live: live, index: index, count: entries.length),
-                              kept: groups[entry.key],
-                              tools: tools,
-                              onTool: onTool,
-                              onToggle: (open) => onGroup(entry.key, open),
-                              mark: mark,
-                              onFileAt: onFileAt,
-                            ),
-                            SingleStep(:final step) => switch (step) {
-                              // 行動端預設收起思考步驟，保留單行預覽，將縱向空間讓給正文與關鍵步驟。
-                              ThinkingStep() => _ThinkingRow(
-                                step,
-                                expanded: groups[step.key] ?? !mobile,
-                                onExpand: (open) => onGroup(step.key, open),
-                                full: tools.contains(step.key),
-                                onToggleText: () => onTool(step.key),
-                                onFileAt: onFileAt,
-                              ),
-                              ToolStep() when agentTools.contains(step.name) => _SubagentCard(
-                                step: step,
-                                live: live,
-                                round: round,
-                                agent: agents[step.id],
-                                onOpen: onAgent,
-                              ),
-                              ToolStep() => _ToolRow(
-                                step: step,
-                                live: live,
-                                tools: tools,
-                                onTool: onTool,
-                                mark: mark,
-                                onFileAt: onFileAt,
-                              ),
-                            },
-                          },
-                      ],
-                    ),
-                  ),
-                  if (runningCount > 0)
-                    Positioned(
-                      left: 0,
-                      top: 0,
-                      bottom: 0,
-                      width: 3 * px,
-                      child: IgnorePointer(child: ColoredBox(color: c.brand)),
-                    ),
-                ],
-              ),
+                    SingleStep(:final step) => switch (step) {
+                      // 手機先收成一行，縱向空間讓給正文與關鍵的步驟。
+                      ThinkingStep() => _ThinkingRow(
+                        step,
+                        expanded: groups[step.key] ?? (!mobile && !_briefThought(step.text)),
+                        onExpand: (open) => onGroup(step.key, open),
+                        full: tools.contains(step.key),
+                        onToggleText: () => onTool(step.key),
+                        onFileAt: onFileAt,
+                      ),
+                      ToolStep() when agentTools.contains(step.name) => Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        child: _SubagentCard(
+                          step: step,
+                          live: live,
+                          round: round,
+                          agent: agents[step.id],
+                          onOpen: onAgent,
+                        ),
+                      ),
+                      ToolStep() => _ToolRow(
+                        step: step,
+                        live: live,
+                        tools: tools,
+                        onTool: onTool,
+                        mark: mark,
+                        onFileAt: onFileAt,
+                      ),
+                    },
+                  },
+              ],
             ),
           ),
         // 步驟收起來時，開子代理的那幾步照樣列出卡片（`.steps.subagent-strip`）：子代理是一大段工作，不該藏起來。
         if (!open && agentSteps.isNotEmpty)
-          Container(
-            margin: mobile ? const EdgeInsets.fromLTRB(2, 4, 0, 2) : const EdgeInsets.fromLTRB(8, 4, 0, 2),
-            padding: mobile ? const EdgeInsets.fromLTRB(6, 1, 0, 1) : const EdgeInsets.fromLTRB(7, 1, 0, 1),
-            decoration: BoxDecoration(
-              border: Border(left: BorderSide(color: c.border)),
-            ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(0, 4, 0, 2),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: (mobile ? 8 : 6) * k,
               children: [
                 for (final step in agentSteps)
                   _SubagentCard(step: step, live: live, round: round, agent: agents[step.id], onOpen: onAgent),
@@ -5570,6 +6004,49 @@ class _Steps extends StatelessWidget {
     );
   }
 }
+
+/// 進行中的那一行寫什麼：目前的動作（[verb] 是動詞，[object] 是對象，[code] 時是命令或路徑）與這一輪從什麼時候開始。
+typedef _Doing = ({String verb, String object, bool code, bool shell, int? since, String label});
+
+/// 進行中那一行的動作：動詞與對象寫在一起，放不下時省略後面。
+class _DoingText extends StatelessWidget {
+  const _DoingText(this.doing);
+
+  final _Doing doing;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = TapTheme.colorsOf(context);
+    final code = traceCode(context);
+    return Text.rich(
+      TextSpan(
+        children: [
+          TextSpan(text: doing.verb),
+          if (doing.object.isNotEmpty) ...[
+            const TextSpan(text: '  '),
+            if (doing.shell)
+              TextSpan(style: code, children: shellSpans(doing.object, c))
+            else
+              TextSpan(
+                text: doing.object,
+                style: doing.code ? code : TextStyle(color: c.fg2),
+              ),
+          ],
+        ],
+      ),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: traceText(context),
+    );
+  }
+}
+
+/// 這一輪已經用了多久（`[data-part="time"]`，`.live-time`）。
+Widget _doingElapsed(BuildContext context, int since) => TraceElapsed(
+  since: since,
+  builder: (context, text) =>
+      Text(PartText.text(_timePart(context), text), style: PartText.style(_timePart(context), traceText(context))),
+);
 
 /// 開子代理的那一步（`.subagent-card`，web/src/Conversation.tsx 的 SubagentCard）：類型、狀態、說明、用了幾次工具與
 /// 跑了多久，右邊「查看过程」。對不上子代理的紀錄時（舊的會話）照樣顯示說明與狀態，只是不能點。
@@ -5807,6 +6284,26 @@ class _MiddleEllipsisPath extends StatelessWidget {
   }
 }
 
+/// 步驟的動詞：MCP 的工具寫伺服器名稱，其他照 [toolLabel]。
+String _toolVerb(ToolStep step) {
+  if (!step.name.startsWith('mcp__')) return toolLabel(step.name);
+  final server = step.summary.split(' · ').first;
+  return server.isEmpty ? 'MCP' : server;
+}
+
+/// 步驟的圖示（web/src/Conversation.tsx 的 ICONS、iconFor）。
+TapIcon _toolIcon(String name) => switch (name) {
+  'Read' => TapIcon.fileText,
+  'Edit' || 'MultiEdit' || 'Write' || 'NotebookEdit' => TapIcon.filePen,
+  'Bash' || 'BashOutput' => TapIcon.squareTerminal,
+  'Grep' || 'WebSearch' => TapIcon.search,
+  'Glob' => TapIcon.folderSearch,
+  'WebFetch' => TapIcon.globe,
+  'Agent' || 'Task' => TapIcon.bot,
+  'Skill' => TapIcon.sparkles,
+  _ => name.startsWith('mcp__') ? TapIcon.puzzle : TapIcon.wrench,
+};
+
 /// 一個工具步驟（`.step-row`）：圖示、動詞、CLI 寫的說明、摘要（等寬、淡一點），右邊是增刪行數或轉圈、失敗。還在跑的
 /// （`.step.is-running`）動詞與轉圈是強調色。
 class _ToolRow extends StatelessWidget {
@@ -5927,7 +6424,7 @@ class _ToolRow extends StatelessWidget {
                         ),
                         const SizedBox(width: 5),
                       ],
-                      TapIconView(toolIconFor(step.name), size: 13, color: iconColor),
+                      TapIconView(_toolIcon(step.name), size: 13, color: iconColor),
                       const SizedBox(width: 6),
                       Text(
                         label,
@@ -6030,7 +6527,24 @@ class _ToolRow extends StatelessWidget {
                         ),
                       ],
                       if (state == 'running') ...[
-                        if (step.at != null) ExcludeSemantics(child: _StepLiveElapsed(since: step.at!)),
+                        if (step.at case final at?)
+                          ExcludeSemantics(
+                            child: TraceElapsed(
+                              since: at,
+                              builder: (context, text) => Padding(
+                                padding: const EdgeInsets.only(left: 6),
+                                child: Text(
+                                  text,
+                                  style: TapText.sans(
+                                    10.2143,
+                                    height: 13.7893,
+                                    weight: FontWeight.w500,
+                                    color: c.brand,
+                                  ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                                ),
+                              ),
+                            ),
+                          ),
                         const SizedBox(width: 6),
                         Semantics(
                           label: '执行中',
@@ -6066,53 +6580,6 @@ class _ToolRow extends StatelessWidget {
     return KeyedSubtree(
       key: mark.anchor,
       child: _FlashRing(at: mark.at, child: row),
-    );
-  }
-}
-
-/// 單一步驟進行中的即時耗時：超過 1 秒且在合理區間（24 小時內）才顯示，每秒更新。
-class _StepLiveElapsed extends StatefulWidget {
-  const _StepLiveElapsed({required this.since});
-
-  final int since;
-
-  @override
-  State<_StepLiveElapsed> createState() => _StepLiveElapsedState();
-}
-
-class _StepLiveElapsedState extends State<_StepLiveElapsed> {
-  Timer? _timer;
-
-  @override
-  void initState() {
-    super.initState();
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() {});
-    });
-  }
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final spent = clock.now().millisecondsSinceEpoch - widget.since;
-    if (spent < 1000 || spent >= 86400000) return const SizedBox.shrink();
-    final c = TapTheme.colorsOf(context);
-    return Padding(
-      padding: const EdgeInsets.only(left: 6),
-      child: Text(
-        duration(spent),
-        style: TapText.sans(
-          10.2143,
-          height: 13.7893,
-          weight: FontWeight.w500,
-          color: c.brand,
-        ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
-      ),
     );
   }
 }
@@ -6353,7 +6820,7 @@ String? _stepProse(ToolStep step) {
   return toolDetail(step) == null && long(summary) ? summary : null;
 }
 
-/// 展開的工具步驟（`.step-detail`：桌面左讓出 19、行動端扁平化為 4，上 3 下 6，每一塊隔 6）：完整說明、命令或參數、
+/// 展開的工具步驟（`.step-detail`：電腦上對齊動詞、手機往左靠把寬度讓給改動與輸出，每一塊隔 6）：完整說明、命令或參數、
 /// 這次的改動（DiffView）、結果；桌面端保留「预览文件」按鈕，行動端由步驟行尾端「预览」統一提供。
 class _StepDetail extends StatelessWidget {
   const _StepDetail(this.step, {required this.tools, required this.onTool, this.onPreview, this.onFileAt});
@@ -6369,32 +6836,32 @@ class _StepDetail extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = TapTheme.colorsOf(context);
-    final mobile = UiScale.mobileOf(context);
+    // 已經在一塊淡底裡：命令與結果用頁面的底色加細邊，才看得出是另一塊。
+    final code = codeTones(c, dark: TapTheme.of(context).dark, bg: c.bg);
     final detail = toolDetail(step);
     final result = step.result;
     final output = result?.text;
     final bash = step.name == 'Bash';
     final description = _stepProse(step);
     Widget command(String id, String text) {
-      // 命令區塊改用代碼塊配色（codeBg / codeBorder / codeFg），避免關閉終端配色時冒出與主題割裂的深黑冷灰方塊。
-      final style = TapText.mono(11.1429, height: 17.2714, color: bash ? c.codeFg : c.fg2);
+      final style = TapText.mono(11.1429, height: 17.2714, color: bash ? code.codeFg : c.fg2);
       // `$ ` 不算進搜尋（符合處照命令本身數），選字引用時跟網頁端一樣連它一起。
-      final lead = bash ? shellPrompt(c, code: true) : null;
+      final lead = bash ? shellPrompt(code, code: true) : null;
       return Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
         decoration: BoxDecoration(
-          color: bash ? c.codeBg : c.surface,
+          color: bash ? code.codeBg : c.bg,
           borderRadius: BorderRadius.circular(TapSizes.radiusSm),
-          border: Border.all(color: bash ? c.codeBorder : c.border),
+          border: Border.all(color: bash ? code.codeBorder : c.border),
         ),
         child: _StepText(
           id: id,
           text: text,
           style: style,
           lead: lead,
-          spans: bash ? (shown) => shellSpans(shown, c, code: true) : null,
-          toggleColor: bash ? c.hlKeyword : c.brand,
-          fade: bash ? c.codeBg : c.surface,
+          spans: bash ? (shown) => shellSpans(shown, code, code: true) : null,
+          toggleColor: bash ? code.hlKeyword : c.brand,
+          fade: bash ? code.codeBg : c.bg,
           open: tools.contains(id),
           onToggle: () => onTool(id),
         ),
@@ -6415,7 +6882,7 @@ class _StepDetail extends StatelessWidget {
             onToggle: () => onTool('${step.key}:description'),
             lines: 6,
             characters: 1800,
-            fade: c.surface,
+            fade: sunkOf(c),
             onFileAt: onFileAt,
           )
         else
@@ -6425,7 +6892,7 @@ class _StepDetail extends StatelessWidget {
             code: false,
             style: TapText.sans(11.1429, height: 17.2714, color: c.fg2),
             toggleColor: c.brand,
-            fade: c.surface,
+            fade: sunkOf(c),
             searchText: false,
             open: tools.contains('${step.key}:description'),
             onToggle: () => onTool('${step.key}:description'),
@@ -6461,9 +6928,8 @@ class _StepDetail extends StatelessWidget {
           ),
         ),
     ];
-    // 行動端壓縮左縮進至 4px（累計縮進 ≤24px），將寬度還給 Diff 與輸出內容。
     return Padding(
-      padding: EdgeInsets.fromLTRB(mobile ? 4 : 19 * k, 3 * k, 0, 6 * k),
+      padding: EdgeInsets.fromLTRB(UiScale.mobileOf(context) ? 4 : 19 * k, 3 * k, 0, 6 * k),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -6474,7 +6940,7 @@ class _StepDetail extends StatelessWidget {
   }
 }
 
-/// 工具的結果（`.code.is-output`，StepDetail 裡的 Clamp）：一般的底（--surface）、框（--border）與字（--fg-2），等寬字、
+/// 工具的結果（`.code.is-output`，StepDetail 裡的 Clamp）：頁面的底（--bg）、框（--border）與字（--fg-2），等寬字、
 /// 行高 1.55；失敗時（`.is-error`）框是 destructive 30% 混 border（oklch）、字是 destructive。超過 10 行（或 900 個字）
 /// 先收成 10 行，下面一個「展开」；搜尋到裡面的字時整段顯示、不放「展开」。
 class _StepOutput extends StatelessWidget {
@@ -6505,7 +6971,7 @@ class _StepOutput extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       decoration: BoxDecoration(
-        color: c.surface,
+        color: c.bg,
         borderRadius: BorderRadius.circular(TapSizes.radiusSm),
         border: Border.all(color: ok ? c.border : mix(c.destructive, 0.3, c.border)),
       ),
@@ -6527,7 +6993,7 @@ class _StepOutput extends StatelessWidget {
                         lines: 10,
                         open: open,
                         wrap: true,
-                        fade: c.surface,
+                        fade: c.bg,
                         toggle: _ProcessToggle(open: open, onTap: onToggle, inline: !open),
                       ),
               ),
@@ -6537,7 +7003,7 @@ class _StepOutput extends StatelessWidget {
               text: text,
               style: style,
               toggleColor: c.brand,
-              fade: c.surface,
+              fade: c.bg,
               open: open,
               onToggle: onToggle,
             ),
@@ -6806,6 +7272,12 @@ class _CommandRun extends StatelessWidget {
   }
 }
 
+/// 一句話就說完的思考：直接寫在「思考」後面，不另起一行。
+bool _briefThought(String text) {
+  final trimmed = text.trim();
+  return trimmed.length <= 50 && !trimmed.contains('\n');
+}
+
 /// 步驟裡的一段思考（ThinkingRow）：「思考了 Xs」，內容淡淡地接在下面。
 class _ThinkingRow extends StatelessWidget {
   const _ThinkingRow(
@@ -6860,7 +7332,8 @@ class _ThinkingRow extends StatelessWidget {
                         child: show
                             ? const SizedBox.shrink()
                             : Text(
-                                text.split('\n').first,
+                                // 第一行多半是 Markdown 的粗體標題，這裡只寫字。
+                                text.split('\n').first.replaceAll('**', ''),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TapText.sans(11.1429, color: c.mutedFg),
@@ -6880,7 +7353,7 @@ class _ThinkingRow extends StatelessWidget {
               open: full,
               onToggle: onToggleText,
               compact: true,
-              fade: c.surface,
+              fade: sunkOf(c),
               onFileAt: onFileAt,
             ),
         ],
@@ -6943,10 +7416,10 @@ class _Plan extends StatelessWidget {
   }
 }
 
-/// 一輪的收尾列（web/src/Conversation.tsx 的 TurnFooter）。手機（觸控或窄螢幕，`.chat-turn.is-touch`）：複製回覆、复制为图片、
-/// 交付、更多，用時與花費靠右。滑鼠（`.chat-turn`）：26 見方的小按鈕（複製、复制为图片、回到这一轮的提问、更多），接著用量
-/// （完成的時刻、用時、花費、輸出速度），再接改動行數與交付。「更多」從按鈕下方拉出選單（回到提问與查看改动只在手機上，
-/// 分叉只在最新一則回覆，回到這一輪之前照 CLI 能不能做）；點用量打開這一輪的用量小框（turn_stats.dart）。
+/// 一輪的收尾列（web/src/Conversation.tsx 的 TurnFooter）：一行小字寫這一輪改了什麼、測試結論、花費、用時與完成的時刻，
+/// 右邊是複製、复制为图片、回到提问、交付與更多。電腦上滑過這一輪的任一處、或鍵盤停在上面時才顯示右邊的按鈕，手機一直顯示。
+/// 「更多」從按鈕下方拉出選單（回到提问只在手機上，分叉只在最新一則回覆，回到這一輪之前照 CLI 能不能做）；點花費與用時打開
+/// 這一輪的用量小框（turn_stats.dart）。
 class _TurnFooter extends StatefulWidget {
   const _TurnFooter({
     required this.item,
@@ -6954,6 +7427,7 @@ class _TurnFooter extends StatefulWidget {
     required this.onRecapToggle,
     required this.outcome,
     required this.onMissing,
+    required this.hovered,
     this.share,
     this.onResult,
     this.onChanges,
@@ -6999,8 +7473,11 @@ class _TurnFooter extends StatefulWidget {
   /// 「复制为图片」；沒有時按鈕照舊提示還沒有。
   final TurnShare? share;
 
-  /// 這一輪的成果；改了檔案或跑過測試時回覆下面放成果摘要（TurnOutcome），收尾列就不再放「交付」。
+  /// 這一輪的成果：改了幾個檔案、測試的結論。
   final RoundOutcome? outcome;
+
+  /// 滑鼠停在哪一輪（收尾列的 key）：是這一輪時顯示右邊的按鈕。
+  final ValueListenable<String?> hovered;
   final ValueChanged<String> onMissing;
 
   @override
@@ -7055,36 +7532,29 @@ class _TurnFooterState extends State<_TurnFooter> {
     if (target != null && mounted) widget.onPrompt?.call(target);
   }
 
-  /// 有改檔案或跑過測試的一輪：回覆下面放成果摘要，收尾列就不再重複改動行數與「交付」。
-  bool get _summary {
-    final outcome = widget.outcome;
-    return outcome != null && widget.item.prompt != null && (outcome.files > 0 || outcome.suites > 0);
-  }
+  /// 編輯工具改到的檔案；沒有（或提問還沒讀進來，算不完整）時是 0。
+  int get _files => widget.item.prompt == null ? 0 : widget.outcome?.files ?? 0;
 
-  /// 這一輪改了幾行（點了在右側「改动」看這一輪的 diff）：沒有成果摘要、有提問、看得了改動時才有。
+  /// 這一輪改了幾行：編輯工具的加總；沒有用編輯工具時照後端算的（例如用命令改的）。
+  ({int added, int removed}) get _lines => _files > 0
+      ? (added: widget.outcome!.added, removed: widget.outcome!.removed)
+      : (added: widget.item.added ?? 0, removed: widget.item.removed ?? 0);
+
+  /// 看得到這一輪的 diff：有改動、有提問（照提問找這一輪）。
   bool get _changed =>
-      !_summary &&
-      ((widget.item.added ?? 0) != 0 || (widget.item.removed ?? 0) != 0) &&
       widget.item.prompt != null &&
-      widget.onChanges != null;
+      (_files > 0 || (widget.onChanges != null && (_lines.added != 0 || _lines.removed != 0)));
 
-  /// 「更多」裡的項目（網頁端的 actions）：手機上還有回到提问、查看改动（後面一條分隔線）；从这里分叉只在最新一則回覆，
+  void _changes() => widget.onChanges != null ? widget.onChanges!(widget.item.prompt!) : widget.onMissing('改动');
+
+  /// 「更多」裡的項目（網頁端的 actions）：手機上還有回到提问（後面一條分隔線）；从这里分叉只在最新一則回覆，
   /// 開好新的會話才收起；回到这一轮之前照 CLI 能不能做，提問還沒讀進來時先往前讀。
   List<MenuEntry> _actions(bool touch) {
-    final item = widget.item;
     final asked = _asked;
     final fork = widget.onFork;
     final rewind = widget.onRewind;
     return [
       if (touch && asked) MenuEntry(id: 'prompt', label: '回到提问', icon: TapIcon.arrowUpToLine, run: _toPrompt),
-      if (touch && _changed)
-        MenuEntry(
-          id: 'changes',
-          label: '查看改动',
-          icon: TapIcon.fileDiff,
-          hint: '+${item.added ?? 0} −${item.removed ?? 0}',
-          run: () => widget.onChanges!(item.prompt!),
-        ),
       if (fork != null)
         MenuEntry(
           id: 'fork',
@@ -7200,33 +7670,106 @@ class _TurnFooterState extends State<_TurnFooter> {
   @override
   Widget build(BuildContext context) {
     final item = widget.item;
-    final outcome = widget.outcome;
-    final summary = _summary;
-    // 手機（觸控或窄螢幕，網頁端的 TOUCH_FOOTER）與滑鼠的排法不同。
+    final c = TapTheme.colorsOf(context);
+    // 手機（觸控或窄螢幕，網頁端的 TOUCH_FOOTER）與滑鼠的按鈕大小不同，手機上沒有滑過，一直顯示。
     final touch = UiScale.mobileOf(context) || UiScale.touchOf(context);
-    final px = touch ? 1.0 : desktopPx;
-    final row = touch ? _touchRow(context, summary) : _deskRow(context, summary);
+    final k = cssPx(context);
+    final meta = _metaPart(context);
+    TextStyle small(Color color) => PartText.style(meta, codaText(context, color: color));
+    final outcome = item.prompt == null ? null : widget.outcome;
+    final files = _files;
+    final lines = _lines;
+    final tests = outcome?.tests ?? TestStatus.none;
+    final usage = [
+      if (item.cost case final cost? when cost > 0) formatUsd(cost),
+      if (item.ms > 0) duration(item.ms),
+      if (item.at case final at?) format.clock(at, clock.now().millisecondsSinceEpoch),
+    ];
+    // 不能點的文字也佔滿一行的高度：折成幾行時，只有文字的那一行才不會貼著上面的回覆。
+    Widget plain(Widget child) => Container(
+      constraints: BoxConstraints(minHeight: UiScale.touchOf(context) ? 42 : 24 * k),
+      padding: EdgeInsets.symmetric(horizontal: 6 * k),
+      child: Align(widthFactor: 1, heightFactor: 1, child: child),
+    );
+    final row = TrailingWrap(
+      // 每一段左右各帶 6 的內距（可以點的滑過時是淡灰底的邊），間隔扣掉它，看起來仍是 14。整行往外伸出同樣的 6，折成
+      // 幾行時每一行的字都貼齊正文的左緣。
+      spacing: 2 * k,
+      children: [
+        if (files > 0 || (_changed && (lines.added != 0 || lines.removed != 0)))
+          plain(
+            Text.rich(
+              TextSpan(
+                children: [
+                  if (files > 0) TextSpan(text: '改了 $files 个文件'),
+                  // 沒有行數可寫的（例如 CLI 沒給差異）不寫 +0 −0：那不是「沒有改動」。
+                  if (lines.added != 0 || lines.removed != 0) ...[
+                    if (files > 0) const TextSpan(text: '\u3000'),
+                    TextSpan(
+                      text: '+${lines.added}',
+                      style: TextStyle(color: c.success),
+                    ),
+                    const TextSpan(text: ' '),
+                    TextSpan(
+                      text: '−${lines.removed}',
+                      style: TextStyle(color: c.destructive),
+                    ),
+                  ],
+                ],
+              ),
+              style: small(c.mutedFg),
+            ),
+          ),
+        // 測試沒過、還沒跑完：點了看交付卡裡的結果。沒跑測試只在改了檔案時寫，問答的一輪不必提醒。
+        if (tests != TestStatus.none)
+          CodaLink(
+            label: '${outcomeTests(outcome!)}，查看结果',
+            tip: '查看测试结果',
+            color: tests == TestStatus.fail ? c.destructive : null,
+            onTap: _result,
+            builder: (context, color) => Text(outcomeTests(outcome), style: small(color)),
+          )
+        else if (files > 0)
+          plain(Text(outcomeTests(outcome!), style: small(c.mutedFg))),
+        if (usage.isNotEmpty)
+          _statsButton(
+            (onTap) => CodaLink(
+              label: _statsLabel,
+              tip: '查看 token 与缓存',
+              color: _stats ? null : c.mutedFg,
+              on: _stats,
+              onTap: onTap,
+              builder: (context, color) => Row(
+                mainAxisSize: MainAxisSize.min,
+                spacing: 10 * k,
+                children: [for (final part in usage) Text(PartText.text(meta, part), style: small(color))],
+              ),
+            ),
+          ),
+        if (_changed)
+          CodaLink(
+            label: '这一轮新增 ${lines.added} 行、删除 ${lines.removed} 行，查看改动',
+            onTap: _changes,
+            builder: (context, color) => Text('查看改动', style: small(color)),
+          ),
+        ValueListenableBuilder(
+          valueListenable: widget.hovered,
+          builder: (context, hovered, child) => HoverReveal(
+            shown: touch || hovered == item.key || _menu || _more || _stats || _copied || _imaging != null,
+            child: child!,
+          ),
+          child: Row(mainAxisSize: MainAxisSize.min, children: _buttons(touch)),
+        ),
+      ],
+    );
     final recap = item.recap;
-    if (recap == null && !summary) return row;
-    // 一組（`.chat-turn-group`，間隔 6）：成果摘要、收尾列、回顧。手機的收尾列往上靠 6（`.chat-turn.is-touch` 的上外距），
-    // 貼著成果摘要；滑鼠的不往上靠（`.chat-turn-group > .chat-turn`）。
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (summary) ...[
-          TurnOutcome(
-            outcome: outcome!,
-            touch: touch,
-            onOpen: _result,
-            onChanges: outcome.files > 0
-                ? () => widget.onChanges != null ? widget.onChanges!(item.prompt!) : widget.onMissing('改动')
-                : null,
-          ),
-          if (!touch) SizedBox(height: 6 * px),
-        ],
-        row,
+        // 右邊伸出的是按鈕圖示外面的留白：最後一顆的圖示貼齊正文的右緣。
+        Outset(left: 6 * k, right: touch ? 10 : 6 * k, child: row),
         if (recap != null) ...[
-          SizedBox(height: 6 * px),
+          SizedBox(height: 6 * k),
           _Recap(
             recap.text,
             block: '${item.key}:recap',
@@ -7239,280 +7782,52 @@ class _TurnFooterState extends State<_TurnFooter> {
     );
   }
 
-  /// 手機的排法（`.chat-turn.is-touch`）：390px 下精簡按鈕視覺間距（熱區經 TouchHitPad 維持 40×40），
-  /// 避免收尾列必然折成兩行 80px；長按複製或從「⋯」可打開「分段复制」。
-  Widget _touchRow(BuildContext context, bool summary) {
-    final c = TapTheme.colorsOf(context);
+  /// 右邊的按鈕：複製、复制为图片、回到提问（手機在「更多」裡）、交付、更多。手機上長按複製可打開「分段复制」。
+  List<Widget> _buttons(bool touch) {
     final item = widget.item;
-    final outcome = widget.outcome;
     final text = item.text;
-    final at = item.at;
-    final cost = item.cost;
-    final changed = _changed;
-    final stats = [
-      if (at != null) format.clock(at, clock.now().millisecondsSinceEpoch),
-      if (item.ms > 0) duration(item.ms),
-      if (cost != null && cost > 0) formatUsd(cost),
-    ];
-    final more = _moreButton(
-      true,
-      (label, onTap) => _TurnAction(icon: TapIcon.ellipsis, label: label, on: _more, onTap: onTap),
-    );
-    final color = _stats ? c.fg : c.mutedFg;
-    final meta = _metaPart(context);
-    TextStyle touchMetaStyle(Color fg) => PartText.style(
-      meta,
-      TapText.sans(11.1429, height: 11.1429, color: fg).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
-    );
-    // 排第一的圖示鍵往左微移（-8），圖示貼齊正文的左緣同時維持單行緊湊。
-    final actions = Transform.translate(
-      offset: const Offset(-9, 0),
-      child: Wrap(
-        spacing: 2,
-        runSpacing: 2,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          if (text != null && text.isNotEmpty)
-            _TurnAction(
-              icon: _copied ? TapIcon.check : TapIcon.copy,
-              stroke: _copied ? 2 : 1.75,
-              label: _copied ? '已复制回复' : '复制这一轮的回复',
-              hint: _copied ? null : '长按分段复制',
-              onTap: _copy,
-              onLongPress: () => showChatCopySheet(context, markdown: text),
-            ),
-          // 复制为图片：每一輪都有（沒有提問的一輪從上一個收尾列之後畫起）。
-          _image(
-            (onTap) => _TurnAction(
-              icon: _imageDone ? TapIcon.check : TapIcon.imageDown,
-              stroke: _imageDone ? 2 : 1.75,
-              label: _imageLabel,
-              on: _menu,
-              onTap: onTap,
-            ),
-          ),
-          // 交付：這一輪的證據與驗收（測試結論、你的驗收），點了打開交付卡；有提問的一輪才有。
-          if (item.prompt != null && !summary) _DeliverPill(tests: outcome?.tests ?? TestStatus.none, onTap: _result),
-          ?more,
-        ],
-      ),
-    );
-    final statsButton = stats.isEmpty
-        ? null
-        : _statsButton(
-            (onTap) => TouchHitPad(
-              minHeight: 40,
-              child: FocusTap(
-                onTap: onTap,
-                radius: TapSizes.radiusXs * 6 / 5,
-                child: Semantics(
-                  button: true,
-                  label: _statsLabel,
-                  excludeSemantics: true,
-                  child: NoSelectTap(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: onTap,
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(minHeight: 40),
-                      child: Align(
-                        widthFactor: 1,
-                        child: Wrap(
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          runSpacing: 2,
-                          children: [
-                            for (final (index, part) in stats.indexed)
-                              Padding(
-                                padding: EdgeInsets.only(
-                                  left: index == 0 ? 0 : 4,
-                                  right: index == stats.length - 1 ? 0 : 1,
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    if (index > 0) ...[_Dot(color: color, size: 2.5), const SizedBox(width: 4)],
-                                    Text(PartText.text(meta, part), style: touchMetaStyle(color)),
-                                  ],
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          );
-    final changesButton = !changed
-        ? null
-        : TouchHitPad(
-            minHeight: 40,
-            child: FocusTap(
-              onTap: () => widget.onChanges!(item.prompt!),
-              radius: TapSizes.radiusXs * 6 / 5,
-              child: Semantics(
-                button: true,
-                label: '这一轮新增 ${item.added ?? 0} 行、删除 ${item.removed ?? 0} 行，查看改动',
-                excludeSemantics: true,
-                child: NoSelectTap(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => widget.onChanges!(item.prompt!),
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(minHeight: 40),
-                    child: Align(
-                      widthFactor: 1,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if ((item.added ?? 0) != 0)
-                            Text(
-                              '+${item.added}',
-                              style: touchMetaStyle(c.success).copyWith(fontWeight: tapWeight(FontWeight.w500)),
-                            ),
-                          if ((item.added ?? 0) != 0 && (item.removed ?? 0) != 0) const SizedBox(width: 3),
-                          if ((item.removed ?? 0) != 0)
-                            Text(
-                              '−${item.removed}',
-                              style: touchMetaStyle(c.destructive).copyWith(fontWeight: tapWeight(FontWeight.w500)),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          );
-    final metaGroup = statsButton == null && changesButton == null
-        ? null
-        : Wrap(
-            spacing: 6,
-            runSpacing: 0,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [?statsButton, ?changesButton],
-          );
-    return SizedBox(
-      width: double.infinity,
-      child: Wrap(
-        alignment: WrapAlignment.spaceBetween,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        spacing: 8,
-        runSpacing: 0,
-        children: [actions, ?metaGroup],
-      ),
-    );
-  }
-
-  /// 滑鼠的排法（`.chat-turn`）：往左伸 5、按鈕之間隔 2；26 見方的圖示鍵（圖示 13），接著用量那一顆（`.turn-stats`，點了
-  /// 打開這一輪的用量小框）、改動行數與交付（`.turn-meta`，前面一個淡淡的圓點）。放不下時換行。
-  Widget _deskRow(BuildContext context, bool summary) {
-    const px = desktopPx;
-    final item = widget.item;
-    final outcome = widget.outcome;
-    final text = item.text;
-    final asked = _asked;
-    final changed = _changed;
-    final deliver = !summary && item.prompt != null;
-    final at = item.at;
-    final cost = item.cost;
-    final tps = item.tps;
-    // 對話區不到 480 寬、這一列有改動行數或交付時，放不下輸出速度（`@container (max-width: 480px)`）。
-    final pane = ChatPane.widthOf(context);
-    final speed = tps != null && tps > 0 && !(pane != null && pane <= 480 && (changed || deliver));
-    final stats = <_Stat>[
-      if (at != null) (icon: null, text: format.clock(at, clock.now().millisecondsSinceEpoch)),
-      if (item.ms > 0) (icon: TapIcon.clock, text: duration(item.ms)),
-      if (cost != null && cost > 0) (icon: null, text: formatUsd(cost)),
-      if (speed) (icon: null, text: '${tps.round()} tok/s'),
-    ];
-    final tests = outcome?.tests ?? TestStatus.none;
-    // 「更多」的圖示 14、往上 1（網頁端這顆另外套到跳轉清單的 `.turn-more`：上 2 下 4 的內距）。
-    final more = _moreButton(
-      false,
-      (label, onTap) => _DeskAction(icon: TapIcon.ellipsis, size: 14, lift: 1, label: label, on: _more, onTap: onTap),
-    );
-    final children = <Widget>[
+    Widget button(
+      TapIcon icon,
+      String label,
+      VoidCallback onTap, {
+      bool on = false,
+      bool done = false,
+      String? hint,
+      VoidCallback? onLongPress,
+    }) => touch
+        ? _TurnAction(
+            icon: icon,
+            stroke: done ? 2 : 1.75,
+            label: label,
+            hint: hint,
+            on: on,
+            onTap: onTap,
+            onLongPress: onLongPress,
+          )
+        : _DeskAction(icon: icon, stroke: done ? 2 : 1.75, label: label, on: on, onTap: onTap);
+    return [
       if (text != null && text.isNotEmpty)
-        _DeskAction(
-          icon: _copied ? TapIcon.check : TapIcon.copy,
-          stroke: _copied ? 2 : 1.75,
-          label: _copied ? '已复制回复' : '复制这一轮的回复',
-          onTap: _copy,
+        button(
+          _copied ? TapIcon.check : TapIcon.copy,
+          _copied ? '已复制回复' : '复制这一轮的回复',
+          _copy,
+          done: _copied,
+          hint: touch && !_copied ? '长按分段复制' : null,
+          onLongPress: () => showChatCopySheet(context, markdown: text),
         ),
+      // 复制为图片：每一輪都有（沒有提問的一輪從上一個收尾列之後畫起）。
       _image(
-        (onTap) => _DeskAction(
-          icon: _imageDone ? TapIcon.check : TapIcon.imageDown,
-          stroke: _imageDone ? 2 : 1.75,
-          label: _imageLabel,
-          on: _menu,
-          onTap: onTap,
-        ),
+        (onTap) =>
+            button(_imageDone ? TapIcon.check : TapIcon.imageDown, _imageLabel, onTap, on: _menu, done: _imageDone),
       ),
-      if (asked) _DeskAction(icon: TapIcon.arrowUpToLine, label: '回到这一轮的提问', onTap: _toPrompt),
-      ?more,
-      if (stats.isNotEmpty)
-        _statsButton((onTap) => _DeskStats(stats: stats, label: _statsLabel, on: _stats, onTap: onTap)),
-      // 這一輪改了多少行：點了在右側「改动」看這一輪的 diff。
-      if (changed)
-        _DeskMeta(
-          dot: stats.isNotEmpty,
-          label: '这一轮新增 ${item.added ?? 0} 行、删除 ${item.removed ?? 0} 行，查看改动',
-          onTap: () => widget.onChanges!(item.prompt!),
-          builder: (c, meta) => [
-            if ((item.added ?? 0) != 0)
-              Text(
-                '+${item.added}',
-                style: _deskText(c.success, meta).copyWith(fontWeight: tapWeight(FontWeight.w500)),
-              ),
-            if ((item.removed ?? 0) != 0)
-              Text(
-                '−${item.removed}',
-                style: _deskText(c.destructive, meta).copyWith(fontWeight: tapWeight(FontWeight.w500)),
-              ),
-          ],
-        ),
-      // 交付：這一輪的證據與驗收（測試結論、你決定的通過或還需修改），點了打開交付卡；照結論上色。
-      if (deliver)
-        _DeskMeta(
-          dot: stats.isNotEmpty || changed,
-          label: '这一轮的交付卡：测试${testLabel[tests]}',
-          onTap: _result,
-          builder: (c, meta) {
-            final color = switch (tests) {
-              TestStatus.pass => c.success,
-              TestStatus.fail => c.destructive,
-              _ => c.mutedFg,
-            };
-            return [
-              TapIconView(TapIcon.clipboardCheck, size: 13 * px, color: color),
-              Text(switch (tests) {
-                TestStatus.pass => '测试通过',
-                TestStatus.fail => '测试未通过',
-                _ => '交付',
-              }, style: _deskText(color, meta)),
-            ];
-          },
-        ),
+      if (!touch && _asked) button(TapIcon.arrowUpToLine, '回到这一轮的提问', _toPrompt),
+      // 交付：這一輪的證據與驗收（測試結論、你決定的通過或還需修改）；有提問的一輪才有。
+      if (item.prompt != null)
+        button(TapIcon.clipboardCheck, '这一轮的交付卡：测试${testLabel[widget.outcome?.tests ?? TestStatus.none]}', _result),
+      ?_moreButton(touch, (label, onTap) => button(TapIcon.ellipsis, label, onTap, on: _more)),
     ];
-    return Transform.translate(
-      offset: const Offset(-5 * px, 0),
-      child: Align(
-        alignment: Alignment.centerLeft,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 26 * px),
-          child: Wrap(spacing: 2 * px, crossAxisAlignment: WrapCrossAlignment.center, children: children),
-        ),
-      ),
-    );
   }
 }
-
-/// 收尾列（滑鼠的排法）的字：11.5×縮放、行高 1、數字等寬（`.chat-turn`）；[meta] 是主題給 `[data-part="turn-meta"]`
-/// 寫的字（字體、字距、大小寫）。
-TextStyle _deskText(Color color, [PartStyle meta = PartStyle.none]) => PartText.style(
-  meta,
-  TapText.sans(10.6786, height: 10.6786, color: color).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
-);
 
 /// 主題給回覆底下那一列的時刻、用時、改動與交付（`.turn-meta`）寫的樣子。
 PartStyle _metaPart(BuildContext context) => PartScope.resolve(context, [const PartNode('turn-meta')]);
@@ -7523,44 +7838,15 @@ PartStyle _timePart(BuildContext context) => PartScope.resolve(context, [const P
 /// 主題給小標籤（工作區塊裡的模型名稱 `.work-model`、對話刻度旁清單的說明…）寫的樣子。
 PartStyle _labelPart(BuildContext context) => PartScope.resolve(context, [const PartNode('label')]);
 
-/// 用量的一項：前面的小圖示（用時是時鐘）與字。
-typedef _Stat = ({TapIcon? icon, String text});
-
-/// 兩項之間的淡圓點（`::before`：3 見方、字色、透明度 0.45）。
-class _Dot extends StatelessWidget {
-  const _Dot({required this.color, required this.size});
-
-  final Color color;
-  final double size;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    width: size,
-    height: size,
-    decoration: BoxDecoration(color: color.withValues(alpha: 0.45), shape: BoxShape.circle),
-  );
-}
-
-/// 收尾列的按鈕（滑鼠的排法，`.turn-action`）：26 見方、圖示 13；滑過、或打開的小框對著它時淡灰底、圖示變深。[lift] 是
-/// 圖示往上移多少（「更多」）。
+/// 收尾列的按鈕（滑鼠的排法，`.turn-action`）：26 見方、圖示 14；滑過、或打開的小框對著它時淡灰底、圖示變深。
 class _DeskAction extends StatefulWidget {
-  const _DeskAction({
-    required this.icon,
-    required this.label,
-    required this.onTap,
-    this.stroke,
-    this.on = false,
-    this.size = 13,
-    this.lift = 0,
-  });
+  const _DeskAction({required this.icon, required this.label, required this.onTap, this.stroke, this.on = false});
 
   final TapIcon icon;
   final String label;
   final VoidCallback onTap;
   final double? stroke;
   final bool on;
-  final double size;
-  final double lift;
 
   @override
   State<_DeskAction> createState() => _DeskActionState();
@@ -7574,228 +7860,30 @@ class _DeskActionState extends State<_DeskAction> {
     final c = TapTheme.colorsOf(context);
     const px = desktopPx;
     final lit = _hover || widget.on;
-    return FocusTap(
-      onTap: widget.onTap,
-      radius: TapSizes.radiusSm * 7 / 8 * px,
-      unit: px,
-      child: Semantics(
-        button: true,
-        label: widget.label,
-        excludeSemantics: true,
-        child: MouseRegion(
-          onEnter: (_) => setState(() => _hover = true),
-          onExit: (_) => setState(() => _hover = false),
-          child: NoSelectTap(
-            behavior: HitTestBehavior.opaque,
-            onTap: widget.onTap,
-            child: Container(
-              width: 26 * px,
-              height: 26 * px,
-              alignment: Alignment.center,
-              decoration: lit
-                  ? BoxDecoration(color: c.muted, borderRadius: BorderRadius.circular(TapSizes.radiusSm * 7 / 8 * px))
-                  : null,
-              child: Transform.translate(
-                offset: Offset(0, -widget.lift * px),
-                child: TapIconView(
-                  widget.icon,
-                  size: widget.size * px,
-                  stroke: widget.stroke,
-                  color: lit ? c.fg : c.mutedFg,
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// 用量（滑鼠的排法，`.turn-meta.turn-stats`）：一顆按鈕，裡面每一項左右留 4、之間隔 2，從第二項起前面一個淡圓點（右邊
-/// 隔 5）；24 高，滑過、或用量小框開著（[on]）時淡灰底、字變深。點了打開這一輪的用量小框。
-class _DeskStats extends StatefulWidget {
-  const _DeskStats({required this.stats, required this.label, required this.onTap, this.on = false});
-
-  final List<_Stat> stats;
-  final String label;
-  final VoidCallback onTap;
-  final bool on;
-
-  @override
-  State<_DeskStats> createState() => _DeskStatsState();
-}
-
-class _DeskStatsState extends State<_DeskStats> {
-  var _hover = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = TapTheme.colorsOf(context);
-    const px = desktopPx;
-    final lit = _hover || widget.on;
-    final color = lit ? c.fg : c.mutedFg;
-    final meta = _metaPart(context);
-    return FocusTap(
-      onTap: widget.onTap,
-      radius: TapSizes.radiusXs * 6 / 5 * desktopPx,
-      unit: desktopPx,
-      child: Semantics(
-        button: true,
-        label: widget.label,
-        excludeSemantics: true,
-        child: MouseRegion(
-          cursor: SystemMouseCursors.click,
-          onEnter: (_) => setState(() => _hover = true),
-          onExit: (_) => setState(() => _hover = false),
-          child: NoSelectTap(
-            behavior: HitTestBehavior.opaque,
-            onTap: widget.onTap,
-            child: Container(
-              height: 24 * px,
-              decoration: lit
-                  ? BoxDecoration(color: c.muted, borderRadius: BorderRadius.circular(TapSizes.radiusXs * 6 / 5 * px))
-                  : null,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                spacing: 2 * px,
-                children: [
-                  for (final (index, stat) in widget.stats.indexed)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 4 * px),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        spacing: 4 * px,
-                        children: [
-                          if (index > 0)
-                            Padding(
-                              padding: const EdgeInsets.only(right: 5 * px),
-                              child: _Dot(color: color, size: 3 * px),
-                            ),
-                          if (stat.icon case final icon?) TapIconView(icon, size: 12 * px, color: color),
-                          Text(PartText.text(meta, stat.text), style: _deskText(color, meta)),
-                        ],
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// 改動行數、交付（滑鼠的排法，`.turn-meta`）：24 高、左右留 4、裡面隔 4；前面有別的一項時先畫一個淡圓點（右邊隔 5）。
-class _DeskMeta extends StatelessWidget {
-  const _DeskMeta({required this.dot, required this.label, required this.onTap, required this.builder});
-
-  final bool dot;
-  final String label;
-  final VoidCallback onTap;
-  final List<Widget> Function(TapColors c, PartStyle meta) builder;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = TapTheme.colorsOf(context);
-    const px = desktopPx;
-    return FocusTap(
-      onTap: onTap,
-      radius: TapSizes.radiusXs * 6 / 5 * px,
-      unit: px,
-      child: Semantics(
-        button: true,
-        label: label,
-        excludeSemantics: true,
-        child: NoSelectTap(
-          behavior: HitTestBehavior.opaque,
-          onTap: onTap,
-          child: Container(
-            height: 24 * px,
-            padding: const EdgeInsets.symmetric(horizontal: 4 * px),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              spacing: 4 * px,
-              children: [
-                if (dot)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 5 * px),
-                    child: _Dot(color: c.mutedFg, size: 3 * px),
-                  ),
-                ...builder(c, _metaPart(context)),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// 「交付」膠囊（`.turn-pill.turn-deliver`）：32 高、淡灰底，照測試結論上色（測試結論等交付卡做好再接上）。
-class _DeliverPill extends StatefulWidget {
-  const _DeliverPill({required this.tests, required this.onTap});
-
-  final TestStatus tests;
-  final VoidCallback onTap;
-
-  @override
-  State<_DeliverPill> createState() => _DeliverPillState();
-}
-
-class _DeliverPillState extends State<_DeliverPill> {
-  var _down = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = TapTheme.colorsOf(context);
-    // 照結論上色（`.turn-deliver.is-pass`、`.is-fail`）：通過綠、未通過紅、還沒有結論灰。
-    final (background, color, text) = switch (widget.tests) {
-      TestStatus.pass => (mix(c.success, 0.12, const Color(0x00000000)), c.success, '测试通过'),
-      TestStatus.fail => (mix(c.destructive, 0.10, const Color(0x00000000)), c.destructive, '测试未通过'),
-      _ => (c.muted, c.fg, '交付'),
-    };
-    return TouchHitPad(
-      minHeight: 40,
+    return TitleTip(
+      message: widget.label,
       child: FocusTap(
         onTap: widget.onTap,
-        radius: TapSizes.radiusPill,
-        onPress: (down) => setState(() => _down = down),
+        radius: TapSizes.radiusSm * 7 / 8 * px,
+        unit: px,
         child: Semantics(
           button: true,
-          label: '这一轮的交付卡：测试${testLabel[widget.tests]}',
+          label: widget.label,
           excludeSemantics: true,
-          child: NoSelectTap(
-            behavior: HitTestBehavior.opaque,
-            onTapDown: (_) => setState(() => _down = true),
-            onTapCancel: () => setState(() => _down = false),
-            onTapUp: (_) => setState(() => _down = false),
-            onTap: widget.onTap,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 2),
-              child: AnimatedOpacity(
-                duration: TapMotion.fast,
-                opacity: _down ? 0.55 : 1,
-                child: Container(
-                  height: 28,
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  decoration: BoxDecoration(
-                    color: background,
-                    borderRadius: BorderRadius.circular(TapSizes.radiusPill),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      TapIconView(TapIcon.clipboardCheck, size: 14, color: color),
-                      const SizedBox(width: 5),
-                      Text(
-                        text,
-                        style: TapText.sans(11.6071, height: 11.6071, weight: FontWeight.w500, color: color),
-                      ),
-                    ],
-                  ),
-                ),
+          child: MouseRegion(
+            onEnter: (_) => setState(() => _hover = true),
+            onExit: (_) => setState(() => _hover = false),
+            child: NoSelectTap(
+              behavior: HitTestBehavior.opaque,
+              onTap: widget.onTap,
+              child: Container(
+                width: 26 * px,
+                height: 26 * px,
+                alignment: Alignment.center,
+                decoration: lit
+                    ? BoxDecoration(color: c.muted, borderRadius: BorderRadius.circular(TapSizes.radiusSm * 7 / 8 * px))
+                    : null,
+                child: TapIconView(widget.icon, size: 14 * px, stroke: widget.stroke, color: lit ? c.fg : c.mutedFg),
               ),
             ),
           ),
@@ -7805,7 +7893,7 @@ class _DeliverPillState extends State<_DeliverPill> {
   }
 }
 
-/// 收尾列的按鈕（`.turn-action`，視覺 34×40、經 TouchHitPad 外擴至 40×40 熱區）；[on] 時淡灰底、字變深。
+/// 收尾列的按鈕（`.turn-action`，視覺 36×36，佔 42 高、整塊點得到）；[on] 時淡灰底、字變深。
 class _TurnAction extends StatelessWidget {
   const _TurnAction({
     required this.icon,
@@ -7830,7 +7918,7 @@ class _TurnAction extends StatelessWidget {
     final c = TapTheme.colorsOf(context);
     final inner = Container(
       width: 36,
-      height: 40,
+      height: 36,
       alignment: Alignment.center,
       decoration: on
           ? BoxDecoration(color: c.muted, borderRadius: BorderRadius.circular(TapSizes.radiusSm * 7 / 8))
@@ -7839,7 +7927,6 @@ class _TurnAction extends StatelessWidget {
     );
     return TouchHitPad(
       minWidth: 40,
-      minHeight: 40,
       child: FocusTap(
         onTap: onTap,
         radius: TapSizes.radiusSm * 7 / 8,
@@ -7851,7 +7938,11 @@ class _TurnAction extends StatelessWidget {
           child: GestureDetector(
             behavior: HitTestBehavior.translucent,
             onLongPress: onLongPress,
-            child: NoSelectTap(behavior: HitTestBehavior.opaque, onTap: onTap, child: inner),
+            child: NoSelectTap(
+              behavior: HitTestBehavior.opaque,
+              onTap: onTap,
+              child: Padding(padding: const EdgeInsets.symmetric(vertical: 3), child: inner),
+            ),
           ),
         ),
       ),
@@ -8144,7 +8235,8 @@ class LivePill extends StatefulWidget {
     this.effort,
     this.fast = false,
     this.since,
-    this.waiting,
+    this.status,
+    this.timed = true,
     this.elsewhereLabel,
     this.maxWidth,
     required this.onTap,
@@ -8158,8 +8250,11 @@ class LivePill extends StatefulWidget {
   /// 這一輪從什麼時候開始（最後一次提問）。
   final int? since;
 
-  /// 先停下來等子代理時的字（「等 2 个子代理回来」）；沒有時是「工作中」。
-  final String? waiting;
+  /// 目前的動作，或先停下來等什麼（「等 2 个子代理回来」）；沒有時是「工作中」。
+  final String? status;
+
+  /// 寫不寫用時：對話最後那一行看得到時由它寫，兩個同時跳秒會搶走注意力。
+  final bool timed;
 
   /// 統籌這一輪屬於另一個分頁時的簡短來源標示（如「团队动态」「对话」）；本分頁或一般會話為 null。
   final String? elsewhereLabel;
@@ -8263,7 +8358,7 @@ class _LivePillState extends State<LivePill> with TickerProviderStateMixin {
                 ),
             ],
           );
-    final statusText = widget.waiting ?? '工作中';
+    final statusText = widget.status ?? '工作中';
     final statusStyle = base.copyWith(fontWeight: tapWeight(FontWeight.w500));
     final timeText = PartText.text(timePart, time);
     final timeStyle = PartText.style(
@@ -8298,7 +8393,7 @@ class _LivePillState extends State<LivePill> with TickerProviderStateMixin {
     var width = _measureSpan(modelSpan, scaler) + 8;
     width += _measureSpan(TextSpan(text: spec.statusText, style: spec.statusStyle), scaler);
     // 用時段以 Visibility(maintainSize: true) 始終佔位。
-    width += 8 + 3 + 8 + _measureSpan(TextSpan(text: spec.timeText, style: spec.timeStyle), scaler);
+    if (widget.timed) width += 8 + 3 + 8 + _measureSpan(TextSpan(text: spec.timeText, style: spec.timeStyle), scaler);
     if (spec.elsewhereLabel case final target?) {
       width += 8 + 3 + 6 + _measureSpan(TextSpan(text: target, style: spec.elsewhereStyle), scaler) + 2 + 11;
     }
@@ -8322,25 +8417,27 @@ class _LivePillState extends State<LivePill> with TickerProviderStateMixin {
           const SizedBox(width: 8),
         ],
         if (bounded) Flexible(fit: FlexFit.loose, child: statusWidget) else statusWidget,
-        const SizedBox(width: 8),
-        Visibility(
-          visible: !spec.pending,
-          maintainSize: true,
-          maintainAnimation: true,
-          maintainState: true,
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 3,
-                height: 3,
-                decoration: BoxDecoration(color: tint ?? c.mutedFg.withValues(alpha: 0.55), shape: BoxShape.circle),
-              ),
-              const SizedBox(width: 8),
-              Text(spec.timeText, style: spec.timeStyle, maxLines: 1, softWrap: false),
-            ],
+        if (widget.timed) ...[
+          const SizedBox(width: 8),
+          Visibility(
+            visible: !spec.pending,
+            maintainSize: true,
+            maintainAnimation: true,
+            maintainState: true,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 3,
+                  height: 3,
+                  decoration: BoxDecoration(color: tint ?? c.mutedFg.withValues(alpha: 0.55), shape: BoxShape.circle),
+                ),
+                const SizedBox(width: 8),
+                Text(spec.timeText, style: spec.timeStyle, maxLines: 1, softWrap: false),
+              ],
+            ),
           ),
-        ),
+        ],
         if (spec.elsewhereLabel case final target?) ...[
           const SizedBox(width: 8),
           Container(
@@ -8364,7 +8461,7 @@ class _LivePillState extends State<LivePill> with TickerProviderStateMixin {
     final elsewhereLabel = widget.elsewhereLabel;
     final action = elsewhereLabel == null ? '回到最新' : '查看$elsewhereLabel中的当前进展';
     final modelText = widget.model == null ? null : [widget.model!, ?widget.effort, if (widget.fast) 'Fast'].join(' ');
-    return [action, ?modelText, widget.waiting ?? '工作中', if (!pending) time, ?elsewhereLabel].join('，');
+    return [action, ?modelText, widget.status ?? '工作中', if (widget.timed && !pending) time, ?elsewhereLabel].join('，');
   }
 
   @override

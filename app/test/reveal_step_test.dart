@@ -7,7 +7,7 @@ import 'package:tap_code/pages/session/conversation.dart';
 import 'package:tap_code/theme/theme.dart';
 
 import 'composer_test.dart' show phone;
-import 'conversation_test.dart' show Fixed, commandRound;
+import 'conversation_test.dart' show Fixed, commandRound, traceHead;
 import 'login_test.dart' show wrap;
 
 void main() {
@@ -30,7 +30,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     // 這一輪做完了：過程收著，看不到步驟。
-    expect(find.text('工作了 9s'), findsOneWidget);
+    expect(traceHead('9s'), findsOneWidget);
     expect(find.text('运行单元测试'), findsNothing);
     target.value = (item: steps.key, step: step.key, serial: 1);
     await tester.pumpAndSettle();

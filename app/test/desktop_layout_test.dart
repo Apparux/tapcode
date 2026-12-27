@@ -46,7 +46,7 @@ Widget _screen(Prefs prefs, {String dock = 'side'}) => MaterialApp(
   builder: (context, child) => UiScale(
     touch: false,
     child: ViewPrefs(
-      data: const ViewPrefsData.defaults(touch: false).copyWithDock(dock),
+      data: const ViewPrefsData.defaults(touch: false).chosen(dock, prefs.chatWidth),
       child: TapThemeScope(brightness: Brightness.light, child: child!),
     ),
   ),
@@ -63,7 +63,7 @@ Widget _screen(Prefs prefs, {String dock = 'side'}) => MaterialApp(
 );
 
 extension on ViewPrefsData {
-  ViewPrefsData copyWithDock(String dock) => ViewPrefsData(
+  ViewPrefsData chosen(String dock, String chatWidth) => ViewPrefsData(
     uiSize: uiSize,
     chatSize: chatSize,
     chatFont: chatFont,
@@ -213,18 +213,21 @@ void main() {
   });
 
   testWidgets('對話欄照右側欄以外的可用寬度計算，跳轉點不會過早隱藏', (tester) async {
-    // 1280 視窗減去收起的會話欄 48 或展開的 272；數值與同資料 React 的實際欄寬對照。
-    for (final (width, inspector, column) in [
-      (1232.0, false, 960.96),
-      (1232.0, true, 760.0),
-      (1008.0, false, 786.24),
-      (1008.0, true, 760.0),
+    // 1280 視窗減去收起的會話欄 48 或展開的 272。沒設過寬度的是「适中」（760）；選過「跟随页面」的照可用寬度算。
+    for (final (width, inspector, chosen, column) in [
+      (1232.0, false, null, 760.0),
+      (1232.0, true, null, 760.0),
+      (1008.0, false, null, 760.0),
+      (1232.0, false, 'full', 960.96),
+      (1232.0, true, 'full', 760.0),
+      (1008.0, false, 'full', 786.24),
+      (1008.0, true, 'full', 760.0),
     ]) {
       await _desktop(tester, width: width);
-      await tester.pumpWidget(_screen(Prefs.memory({'inspector': inspector})));
+      await tester.pumpWidget(_screen(Prefs.memory({'inspector': inspector, 'chatWidth': ?chosen})));
       await tester.pump(const Duration(milliseconds: 300));
       final drawn = tester.widget<ChatColumn>(find.byType(ChatColumn)).width / desktopPx;
-      expect(drawn, closeTo(column, 0.01), reason: 'pane $width, inspector $inspector');
+      expect(drawn, closeTo(column, 0.01), reason: 'pane $width, inspector $inspector, column $chosen');
       await _finish(tester);
     }
   });

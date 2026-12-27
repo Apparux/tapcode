@@ -743,9 +743,10 @@ fn info_capabilities(guidance: bool) -> Value {
     capabilities["teamMemberRename"] = Value::Bool(true);
     capabilities["teamWatchdog"] = Value::Bool(true);
     capabilities["teamDashboard"] = Value::Bool(true);
-    // 流程頁的只讀投影（`GET /teams/{id}/flow`）：整數是協議版本，與快照的 `schema` 相同；
-    // 舊的後端沒有這一欄，頁面照它顯示「需要更新内核」。
+    // 流程頁的只讀投影（`GET /teams/{id}/flow`）與團隊時間線（`GET /teams/{id}/timeline`）：整數是協議版本，
+    // 與快照的 `schema` 相同；舊的後端沒有這一欄，頁面照它顯示提示或隱藏切換。
     capabilities["teamFlow"] = Value::from(1);
+    capabilities["teamTimeline"] = Value::from(1);
     capabilities["queueSource"] = Value::Bool(true);
     capabilities["teamLeaderControl"] = Value::Bool(true);
     capabilities["teamLeaderLeave"] = Value::Bool(true);
@@ -5475,6 +5476,7 @@ mod tests {
         assert_eq!(caps["screenChoices"], json!(true));
         assert_eq!(caps["teamDashboard"], json!(true));
         assert_eq!(caps["teamFlow"], json!(1));
+        assert_eq!(caps["teamTimeline"], json!(1));
         assert_eq!(caps["teamMemberRename"], json!(true));
         assert_eq!(caps["transcriptOwnPrompts"], json!(true));
         assert_eq!(caps["sessionTeam"], json!(true));

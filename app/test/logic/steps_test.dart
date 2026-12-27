@@ -80,7 +80,7 @@ void main() {
   });
 
   group('summarizeSteps 與 stepDurationMs', () {
-    test('統計各類動作、累計增刪行數、進行中與失敗次數，優先列出改動、運行與讀取', () {
+    test('統計各類動作、累計增刪行數、進行中與失敗次數；類別照讀、搜、改、運行、子代理、其他的順序全部列出', () {
       final steps = [
         ToolStep(
           key: '1',
@@ -114,7 +114,12 @@ void main() {
       expect(summary.failed, 1);
       expect(summary.added, 12);
       expect(summary.removed, 4);
-      expect(summary.actions, '改 1 · 运行 1 · 读 1');
+      expect(summary.actions, '读 1\u3000搜 1\u3000改 1\u3000运行 1');
+      ToolStep tool(String name) => ToolStep(key: name, id: name, name: name, summary: '');
+      expect(
+        summarizeSteps([tool('TodoWrite'), tool('Agent'), tool('Bash'), tool('Write'), tool('WebFetch')]).actions,
+        '搜 1\u3000改 1\u3000运行 1\u3000子代理 1\u3000其他 1',
+      );
       expect(stepDurationMs(steps[0]), 500);
       expect(stepDurationMs(steps[2]), 6500);
       expect(stepDurationMs(steps[3]), isNull);
@@ -146,7 +151,34 @@ void main() {
       expect(summary.total, 2);
       expect(summary.added, 5);
       expect(summary.removed, 2);
-      expect(summary.actions, '改 1 · 读 1');
+      expect(summary.actions, '读 1\u3000改 1');
+    });
+
+    test('一步都沒有的過程寫想了幾次、說了幾段；有步驟時不寫', () {
+      final thought = ThoughtItem(key: 't', text: '分析');
+      final note = AssistantItem(key: 'a', text: '先看一下测试');
+      expect(quietFoldSummary([thought, note, note]), '思考 1\u3000说明 2');
+      expect(quietFoldSummary([note]), '说明 1');
+      expect(
+        quietFoldSummary([
+          StepsItem(
+            key: 's',
+            steps: [ThinkingStep(key: 'k', text: '想')],
+          ),
+        ]),
+        '思考 1',
+      );
+      expect(quietFoldSummary([CompactItem(key: 'c')]), '');
+      expect(
+        quietFoldSummary([
+          thought,
+          StepsItem(
+            key: 's',
+            steps: [ToolStep(key: '1', id: '1', name: 'Read', summary: 'a.dart')],
+          ),
+        ]),
+        '',
+      );
     });
   });
 }

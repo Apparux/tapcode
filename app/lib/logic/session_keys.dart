@@ -88,10 +88,10 @@ SessionKey? sessionKey(KeyPress press, {required bool mac}) {
 }
 
 /// App 那一層的快捷鍵（App.tsx 的 keydown）。
-enum AppKey { palette, searchAll, sidebar }
+enum AppKey { palette, searchAll, sidebar, tabOverview }
 
-/// ⌘（Mac）或 Ctrl（其他系統），不能按 Alt：⌘⇧F 搜索所有对话、⌘K 搜尋面板、⌘B 側欄（只在電腦版）。其他系統的終端有焦點時
-/// Ctrl 組合鍵屬於 CLI（例如 Ctrl+K 刪到行尾），不攔（[terminal]）。
+/// ⌘（Mac）或 Ctrl（其他系統），不能按 Alt：⌘⇧F 搜索所有对话、⌘K 搜尋面板、⌘B 側欄、⌘E 標籤頁總覽（只在電腦版）。
+/// 其他系統的終端有焦點時 Ctrl 組合鍵屬於 CLI（例如 Ctrl+K 刪到行尾、Ctrl+E 移到行尾），不攔（[terminal]）。
 AppKey? appKey(KeyPress press, {required bool mac, bool terminal = false, bool desktop = true}) {
   final modifier = mac ? press.meta : press.ctrl;
   if (!modifier || press.alt) return null;
@@ -100,5 +100,6 @@ AppKey? appKey(KeyPress press, {required bool mac, bool terminal = false, bool d
   if (press.shift) return null;
   if (press.key == 'k') return AppKey.palette;
   if (press.key == 'b' && desktop) return AppKey.sidebar;
+  if (press.key == 'e' && desktop) return AppKey.tabOverview;
   return null;
 }

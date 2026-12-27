@@ -3,6 +3,8 @@
 // 在工作、哪個在等你，點了切過去。
 import 'dart:math';
 
+import 'package:flutter/widgets.dart' show StringCharacters;
+
 import '../api/models.dart';
 import 'seen.dart';
 import 'session_list.dart';
@@ -18,6 +20,19 @@ int _urgency(Session session, String? activeId) {
 }
 
 int _lastMoved(Session session) => max(max(session.lastOutputAt ?? 0, session.cli?.since ?? 0), session.createdAt);
+
+final _wide = RegExp(r'[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]');
+
+/// 收起那一排裡、圖示下面寫的短名：漢字開頭的取前兩個字，其他的取第一個詞的前三個字母（同一種 CLI 的圖示長得一樣，
+/// 靠它分得出是哪一個會話）。表情與組合字當成一個字。
+String railShort(String title) {
+  final clean = title.trim().replaceFirst(RegExp(r'^[\s\p{P}\p{S}]+(?=\S)', unicode: true), '');
+  final text = clean.isEmpty ? title.trim() : clean;
+  if (text.isEmpty) return '';
+  final wide = _wide.hasMatch(text.characters.first);
+  final word = wide ? text : text.split(RegExp(r'[\s/_\-.:：，,]')).first;
+  return word.characters.take(wide ? 2 : 3).toString();
+}
 
 /// 那一排要列的會話：置頂的（照置頂的先後），接著還在跑的；看著的那一個不在裡面時也放進去（看得出現在在哪）。
 /// 被「恢復」取代的、隱藏的、附屬終端與「顺便问」不列（會話欄裡也不單獨成列）。

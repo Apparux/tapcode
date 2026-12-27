@@ -96,6 +96,8 @@ void main() {
       await phone(tester);
       await tester.pumpWidget(wrap(_view(), brightness));
       await tester.pump(const Duration(milliseconds: 600));
+      // 停在頁頂的那一句定位後，角落的按鈕才讓到它下面。
+      await tester.pump(const Duration(milliseconds: 300));
       await expectLater(find.byType(Conversation), matchesGoldenFile('goldens/away_card_${brightness.name}.png'));
     });
   }

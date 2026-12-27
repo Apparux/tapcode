@@ -237,17 +237,32 @@ List<Limit> agentLimits(List<Pace> windows, String agent) => [
       ),
 ];
 
-/// 這個會話自己回報的與伺服器記下的合起來：每個時間窗取比較新的那一份。
-List<Limit> mergeLimits(List<Limit> own, List<Limit> recorded) {
-  final merged = recorded.map((limit) {
-    final mine = own.where((item) => item.kind == limit.kind).firstOrNull;
-    return mine != null && (mine.at ?? 0) > (limit.at ?? 0) ? mine : limit;
-  }).toList();
-  for (final limit in own) {
-    if (!merged.any((item) => item.kind == limit.kind)) merged.add(limit);
-  }
-  return merged;
-}
+/// 這個會話自己回報的與伺服器記下的合起來：伺服器有這個時間窗就照伺服器的，沒有才用會話自己的（還沒記下的種類）。
+/// 哪個會話的數字最新只由伺服器判斷，這裡不比時間：CLI 重畫狀態列也會更新時間，數字卻是那個會話上一次請求時的。
+List<Limit> mergeLimits(List<Limit> own, List<Limit> recorded) => [
+  ...recorded,
+  for (final limit in own)
+    if (!recorded.any((item) => item.kind == limit.kind)) limit,
+];
+
+/// 事件推來的額度（[pushed]）加上 `GET /quota` 才有的花費（[loaded]）：數字與速度一律照推來的，同一個時間窗的花費照
+/// 讀到的，推送沒寫的長度與開始時間也由它補上。推送沒有的時間窗照 [loaded]。
+List<Pace> withSpent(List<Pace> pushed, List<Pace> loaded) => [
+  for (final pace in pushed)
+    switch (loaded.where((item) => item.agent == pace.agent && item.kind == pace.kind).firstOrNull) {
+      final known? when sameWindow(known, pace) => pace.spent(known),
+      _ => pace,
+    },
+  for (final pace in loaded)
+    if (!pushed.any((item) => item.agent == pace.agent && item.kind == pace.kind)) pace,
+];
+
+/// 同一個時間窗：重設時間差兩分鐘以內（CLI 回報的秒數可能有一點出入）。
+bool sameWindow(Limit a, Limit b) => switch ((a.resetsAt, b.resetsAt)) {
+  (final x?, final y?) => (x - y).abs() <= 120,
+  (null, null) => true,
+  _ => false,
+};
 
 /// 現在的樣子：已經過了重設時間的時間窗重新開始，用量當作 0。
 List<Limit> currentLimits(List<Limit> limits, [int? now]) {
@@ -375,6 +390,25 @@ class Pace extends Limit {
     spentPartial: json['spentPartial'] == true,
     budgetUsd: _double(json['budgetUsd']),
     budgetPoints: _double(json['budgetPoints']),
+  );
+
+  /// 花費照 [known] 的（它沒有時不變），缺的時間窗長度與開始時間由它補上；數字與速度不變。
+  Pace spent(Pace known) => Pace(
+    agent: agent,
+    kind: kind,
+    usedPercent: usedPercent,
+    resetsAt: resetsAt,
+    perHour: perHour,
+    runsOutAt: runsOutAt,
+    lasts: lasts,
+    basis: basis,
+    at: at!,
+    windowMinutes: windowMinutes ?? known.windowMinutes,
+    startsAt: startsAt ?? known.startsAt,
+    spentUsd: known.spentUsd ?? spentUsd,
+    spentPartial: known.spentUsd == null ? spentPartial : known.spentPartial,
+    budgetUsd: known.budgetUsd ?? budgetUsd,
+    budgetPoints: known.budgetPoints ?? budgetPoints,
   );
 
   final String agent;

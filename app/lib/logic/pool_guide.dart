@@ -54,8 +54,8 @@ const poolQuickSteps = <PoolQuickStep>[
     number: 2,
     kind: PoolQuickStepKind.authorizeFiles,
     title: '核对文件并授权',
-    detail: '确认将要同步的文件范围后点击「授权」，每台远程只需授权一次。',
-    diagramSemantics: '示意图：核对将要同步的文件与忽略规则后，点击「授权」按钮。',
+    detail: '确认将要同步的文件范围后点击「授权并继续」，每台远程只需授权一次。',
+    diagramSemantics: '示意图：核对将要同步的文件与忽略规则后，点击「授权并继续」按钮。',
   ),
   PoolQuickStep(
     number: 3,

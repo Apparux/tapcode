@@ -13,7 +13,8 @@ import 'package:tap_code/api/api.dart';
 import 'package:tap_code/api/models.dart';
 import 'package:tap_code/api/stream.dart' show SessionStream;
 import 'package:tap_code/logic/team.dart';
-import 'package:tap_code/logic/team_session.dart' show LeaderRounds, LeaderTab, TeamDynamicGroup;
+import 'package:tap_code/logic/team_pending.dart' show TeamPendingItem, TeamPendingKind, teamPendingItems;
+import 'package:tap_code/logic/team_session.dart' show LeaderRounds, LeaderTab;
 import 'package:tap_code/logic/view_prefs.dart' show ViewPrefsData;
 import 'package:tap_code/pages/session/session_screen.dart';
 import 'package:tap_code/pages/sidebar.dart';
@@ -464,6 +465,202 @@ void main() {
         // 舊後端只計 task_blocked = 1 項。
         expect(teamPendingCount(events, tasks, summary: summary, watchdogEnabled: false), 1);
       });
+    });
+  });
+
+  group('待处理去重：同一件事只算一次，清单、数字与摘要一致', () {
+    TeamEvent event(int seq, String kind, String task, String session, [Map<String, Object?> payload = const {}]) =>
+        TeamEvent.fromJson({
+          'seq': seq,
+          'teamId': 'team_1',
+          'kind': kind,
+          'sessionId': session,
+          'taskId': task,
+          'createdAt': _baseNow - 60_000 + seq,
+          'payload': payload,
+        });
+    final question = {
+      'approvalId': 'ap_1',
+      'resolved': false,
+      'questions': [
+        {'question': '保留吗？', 'options': <Object>[]},
+      ],
+    };
+
+    /// 兩項任務：後端的 task_1、前端的 task_2。[atts] 照任務放看守異常。清單與數字一定相同，回傳（詳情、摘要、清單）。
+    ({int count, int summary, List<TeamPendingItem> items}) run(
+      List<TeamEvent> events, {
+      Map<String, Map<String, Object?>> atts = const {},
+      Set<String> blocked = const {},
+      int approvals = 0,
+    }) {
+      final summary = TeamSummary.fromJson({
+        'id': 'team_1',
+        'name': '核心开发组',
+        'projectId': 'p1',
+        'status': 'active',
+        'createdAt': 0,
+        'updatedAt': _baseNow,
+        'stats': {
+          'totalTasks': 2,
+          'waitingApprovals': approvals,
+          'blockedTasks': blocked.length,
+          'attentionTasks': atts.length,
+        },
+        'primaryLeaderSessionId': 's_lead',
+        'members': [
+          _memberJson('s_lead', '统筹', role: 'leader', order: 0),
+          _memberJson('s_be', '后端', order: 1, attention: atts['task_1']),
+          _memberJson('s_fe', '前端', order: 2, attention: atts['task_2']),
+        ],
+      });
+      final tasks = {
+        for (final (id, session) in [('task_1', 's_be'), ('task_2', 's_fe')])
+          id: TeamTask.fromJson({
+            'id': id,
+            'teamId': 'team_1',
+            'code': id,
+            'title': id,
+            'assigneeSessionId': session,
+            'status': blocked.contains(id) ? 'blocked' : 'running',
+            'createdAt': 0,
+            'updatedAt': _baseNow,
+            'attention': ?atts[id],
+          }),
+      };
+      final items = teamPendingItems(summary: summary, events: events, tasks: tasks, watchdogEnabled: true);
+      final count = teamPendingCount(events, tasks, summary: summary, watchdogEnabled: true);
+      expect(count, items.length);
+      expect(teamActionCards(events, tasks, watchdogEnabled: true).length, lessThanOrEqualTo(count));
+      return (count: count, summary: summary.alertCountFor(watchdogEnabled: true), items: items);
+    }
+
+    Map<String, Object?> att(String kind, {String task = 'task_1', String? approvalId, List<String>? actions}) =>
+        _attJson(
+          id: 'inc_$task',
+          taskId: task,
+          sessionId: task == 'task_1' ? 's_be' : 's_fe',
+          kind: kind,
+          approvalId: approvalId,
+          actions: actions ?? const ['resend'],
+        );
+
+    test('提问＋看守、审批＋看守只算一项；刚处理完而看守还没解除时不算', () {
+      for (final (kind, payload) in [
+        ('awaitingAnswer', question),
+        ('awaitingApproval', {'approvalId': 'ap_1', 'tool': 'Bash', 'resolved': false}),
+      ]) {
+        final atts = {'task_1': att(kind, approvalId: 'ap_1')};
+        final open = run([event(1, 'approval', 'task_1', 's_be', payload)], atts: atts, approvals: 1);
+        expect((open.count, open.summary), (1, 1), reason: kind);
+        expect(open.items.single.kind, TeamPendingKind.approval);
+        final done = run([
+          event(1, 'approval', 'task_1', 's_be', {...payload, 'resolved': true}),
+        ], atts: atts);
+        expect(done.count, 0, reason: '$kind 已处理');
+      }
+    });
+
+    test('会话结束的暂停＋看守只算一项，留下的那一项能重新执行', () {
+      final paused = [event(1, 'recovery', 'task_1', 's_be')];
+      final exited = run(paused, atts: {'task_1': att('exited')}, blocked: {'task_1'});
+      expect(exited.items.single.kind, TeamPendingKind.watchdog);
+      // 連線中斷的看守沒有「重新发送」：留下可以重試、轉派的暫停。
+      final gone = run(
+        paused,
+        atts: {'task_1': att('disconnected', actions: const [])},
+        blocked: {'task_1'},
+      );
+      expect(gone.items.single.kind, TeamPendingKind.pausedTask);
+    });
+
+    test('同一项任务既受阻又有看守异常只算一项，留成员回报的那一则', () {
+      final blocked = run(
+        [event(1, 'task_blocked', 'task_1', 's_be')],
+        atts: {'task_1': att('exited')},
+        blocked: {'task_1'},
+      );
+      expect(blocked.count, 1);
+      final open = teamOpenIssues(
+        [event(1, 'task_blocked', 'task_1', 's_be')],
+        {
+          'task_1': TeamTask.fromJson({
+            'id': 'task_1',
+            'code': 'T1',
+            'title': 'T1',
+            'status': 'blocked',
+            'assigneeSessionId': 's_be',
+            'attention': att('exited'),
+          }),
+        },
+        watchdogEnabled: true,
+      );
+      expect(open.pauses, {1});
+      expect(open.attentions, isEmpty);
+    });
+
+    test('拒绝权限请求造成的暂停：没有暂停卡也算一项，能重试、转派', () {
+      final denied = [
+        event(1, 'approval', 'task_1', 's_be', {'approvalId': 'ap_1', 'resolved': true, 'decision': 'deny'}),
+        event(2, 'system', 'task_1', 's_be', {'approvalId': 'ap_1', 'decision': 'deny', 'text': '已拒绝权限请求，任务已暂停'}),
+      ];
+      // 同一位成員排隊中的任務會一起暫停：各算一項。
+      final both = run(denied, blocked: {'task_1', 'task_2'});
+      expect((both.count, both.summary), (2, 2));
+      expect(both.items.map((item) => item.kind).toSet(), {TeamPendingKind.pausedTask});
+      expect({for (final item in both.items) item.taskId: item.note}, {'task_1': '已拒绝权限请求，任务已暂停', 'task_2': null});
+      // 重新執行之後不算；同一項任務又有看守異常時只算看守那一項；之後另有暫停卡時只算暫停卡。
+      expect(run(denied).count, 0);
+      expect(
+        run(denied, atts: {'task_1': att('exited')}, blocked: {'task_1'}).items.single.kind,
+        TeamPendingKind.watchdog,
+      );
+      final stopped = run([...denied, event(3, 'recovery', 'task_1', 's_be')], blocked: {'task_1'});
+      expect(stopped.items.single.event?.seq, 3);
+    });
+
+    test('两件真的不同的事算两项', () {
+      final events = [event(1, 'approval', 'task_1', 's_be', question)];
+      // 另一個審批的看守、另一位成員無進展。
+      expect(run(events, atts: {'task_1': att('awaitingAnswer', approvalId: 'ap_2')}, approvals: 2).count, 2);
+      final both = run(events, atts: {'task_2': att('noProgress', task: 'task_2')}, approvals: 1);
+      expect((both.count, both.summary), (2, 2));
+      // 一項任務暫停、另一位成員的會話已退出。
+      final apart = run(
+        [event(1, 'recovery', 'task_1', 's_be')],
+        atts: {'task_2': att('exited', task: 'task_2')},
+        blocked: {'task_1'},
+      );
+      expect((apart.count, apart.summary), (2, 2));
+    });
+
+    test('后端给了 stats.pendingItems 就用它，没有时照旧估算', () {
+      TeamSummary summary(int? pending) => TeamSummary.fromJson({
+        'id': 'team_1',
+        'name': '核心开发组',
+        'projectId': 'p1',
+        'status': 'active',
+        'createdAt': 0,
+        'updatedAt': 0,
+        'stats': {'waitingApprovals': 1, 'blockedTasks': 1, 'attentionTasks': 1, 'pendingItems': ?pending},
+        'members': [
+          _memberJson('s_lead', '统筹', role: 'leader', order: 0),
+          _memberJson('s_be', '后端', attention: att('exited')),
+        ],
+      });
+      expect(summary(2).alertCountFor(watchdogEnabled: true), 2);
+      expect(summary(0).alertCountFor(watchdogEnabled: true), 0);
+      expect(summary(null).alertCountFor(watchdogEnabled: true), 3);
+      expect(summary(null).alertCountFor(watchdogEnabled: false), 2);
+    });
+
+    test('达到轮次上限的任务一定已暂停，摘要也只算一项', () {
+      final limit = run(
+        [event(1, 'task_blocked', 'task_1', 's_be')],
+        atts: {'task_1': att('roundLimit')},
+        blocked: {'task_1'},
+      );
+      expect((limit.count, limit.summary), (1, 1));
     });
   });
 
@@ -1528,21 +1725,20 @@ void main() {
         );
         await _settle(tester);
 
-        // 待處理項目：T01 舊暫停卡 (1) + inc_disc (1) + 審批 ap_1（與 inc_ap 去重算 1）+ inc_rl（收起 T02 舊暫停卡算 1）= 4 項。
-        expect(find.text('4 待处理'), findsOneWidget);
+        // 待處理項目（同一項任務的暫停與看守只算一件，與後端的 stats.pendingItems 相同）：T01 的暫停與 inc_disc (1) +
+        // 審批 ap_1（與 inc_ap 去重算 1）+ T02 的暫停與 inc_rl (1) = 3 項。
+        expect(find.text('3 待处理'), findsOneWidget);
 
         await tester.tap(find.byKey(const ValueKey('leader-tab:team')));
         await _settle(tester);
 
-        // T01 保留底部暫停恢復列「T01 · 已暂停」與「重试此任务」，任務卡同時保留「任务已暂停 · 在下方处理」與 inc_disc 看守框；
-        // T02 的舊暫停恢復列「T02 · 已暂停」已收起，不重複出現；inc_ap 與審批卡去重，不出現重複的「查看审批」看守框。
-        expect(find.text('T01 · 已暂停'), findsOneWidget);
-        expect(find.text('重试此任务'), findsOneWidget);
-        expect(find.text('T02 · 已暂停'), findsNothing);
-        // 頂部顯示「团队动态」置頂待處理提醒後，較早的任務卡落在時間線視口上緣，往上捲動確認看守框。
-        await tester.drag(find.byType(Scrollable).first, const Offset(0, 240));
+        // 審批 1 項與異常 2 項加起來等於狀態列的 3；點異常只看這兩項：T01 保留成員回報的暫停與「重试此任务」，不另放 inc_disc；
+        // T02 的暫停由 inc_rl 看守展示，不重複放「重试此任务」；inc_ap 與審批去重，不另放一則看守。
+        expect(find.text('1 项等你处理'), findsOneWidget);
+        await tester.tap(find.text('2 项异常'));
         await _settle(tester);
-        expect(find.byKey(const ValueKey('watchdog-box:inc_disc')), findsOneWidget);
+        expect(find.text('重试此任务'), findsOneWidget);
+        expect(find.byKey(const ValueKey('watchdog-box:inc_disc')), findsNothing);
         expect(find.byKey(const ValueKey('watchdog-box:inc_rl')), findsOneWidget);
         expect(find.byKey(const ValueKey('watchdog-box:inc_ap')), findsNothing);
 
@@ -1839,15 +2035,12 @@ void main() {
         addTearDown(lead.dispose);
         await _settle(tester);
 
-        // 點待處理定位到已移出成員的看守事件：自動切到「团队通知」並於下一幀定位，鍵必須帶 'insert:' 前綴。
+        // 點待處理定位到看守異常：下一幀定位，鍵必須帶 'insert:' 前綴。
         lead.showTab(LeaderTab.team);
         lead.showPending();
         tester.binding.scheduleFrame();
         await tester.pump();
-        expect(lead.dynamicGroup, TeamDynamicGroup.notices);
-        expect(revealedKeys.last, 'insert:event:10');
-        // 切回預設「成员」分組再測試後續跨分組未讀規則。
-        lead.setDynamicGroup(TeamDynamicGroup.members);
+        expect(revealedKeys.last, startsWith('insert:issue:watchdog:'));
 
         // 在「团队动态」先看過，切回「对话」；此時後端推送 updatedAt 變大（但 oldestPendingAt 仍為 null）：未讀保持 0。
         const emptyRounds = LeaderRounds(chat: [], team: [], teamTimes: []);
@@ -1927,20 +2120,12 @@ void main() {
         space.putTeam(TeamSummary.fromJson(leadDetail));
         await _settle(tester);
         expect(lead.unread(emptyRounds, loaded: true), 1);
-        // 新來的一則通知卡片算一件；在「对话」看那一行小字不清掉，換到「团队动态」預設「成员」只清成員組未讀，
-        // 切到「团队通知」後清通知組未讀。
-        const noticeRounds = LeaderRounds(chat: [], team: [], teamTimes: [_baseNow + 30_000], cards: {'n1'});
-        expect(lead.unread(noticeRounds, loaded: true), 2);
-        expect(lead.membersUnread, 1);
-        expect(lead.noticesUnread, 1);
-        expect(lead.unread(noticeRounds, loaded: true), 2);
+        // 打開「团队动态」就清掉，回到「对话」後不再算。
+        expect(lead.unread(emptyRounds, loaded: true), 1);
         lead.showTab(LeaderTab.team);
-        expect(lead.unread(noticeRounds, loaded: true), 1);
-        expect(lead.membersUnread, 0);
-        expect(lead.noticesUnread, 1);
-        lead.setDynamicGroup(TeamDynamicGroup.notices);
-        expect(lead.unread(noticeRounds, loaded: true), 0);
-        expect(lead.noticesUnread, 0);
+        expect(lead.unread(emptyRounds, loaded: true), 0);
+        lead.showTab(LeaderTab.chat);
+        expect(lead.unread(emptyRounds, loaded: true), 0);
 
         // 2. 驗證側欄（Sidebar）與收起側欄（SidebarRail）顯示聯集待處理數字（1 筆等批准 + 1 筆未開始 = 2）。
         final sidebarTeam = TeamSummary.fromJson({

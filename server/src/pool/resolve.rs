@@ -51,6 +51,9 @@ pub(super) struct Input {
     /// 看過的版本。只有「重试」接著做等待切換或沒做完的寫回時可以不給。
     #[serde(default)]
     pub seen: Option<String>,
+    /// 逐個檔案選擇：「保留本机的版本」時，這些衝突的項目改為採用 B 的版本。
+    #[serde(default)]
+    pub theirs: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -73,7 +76,15 @@ struct Resolution {
     head: String,
     items: Vec<Item>,
     skipped: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    theirs: Vec<String>,
     step: Step,
+}
+impl Resolution {
+    /// 會取代 A 目前的檔案：被移走的版本要保存。
+    fn replaces(&self) -> bool {
+        self.action == Action::ApplyB || !self.theirs.is_empty()
+    }
 }
 
 pub(super) fn conflict_changed() -> PoolError {
@@ -258,12 +269,17 @@ fn preview(
         } else {
             "pending"
         };
+        // 能不能單獨改為採用 B 的版本：已寫入的不能再覆蓋，連結、資料夾與過大的檔案也不能。
+        let selectable = status == "conflict"
+            && !applied
+            && blob.is_ok()
+            && matches!(&observation, Ok(Lookup::File(_) | Lookup::Missing));
         if status == "conflict" && reason.is_none() {
             reason = Some(root.changed(&item.path).message);
         }
         entries.push(
             json!({"path":item.path,"before":item.before,"after":item.after,"state":status,
-            "reason":reason,"currentBytes":size,"currentModifiedAt":mtime}),
+            "reason":reason,"currentBytes":size,"currentModifiedAt":mtime,"selectable":selectable}),
         );
     }
     Ok((format!("{:x}", hash.finalize()), entries))
@@ -362,9 +378,23 @@ fn select(
     j: &Journal,
     artifacts: &Artifacts,
     action: Action,
+    theirs: &[String],
 ) -> Result<(Vec<Item>, Vec<String>), PoolError> {
     let done = completed(j, artifacts)?;
     let after = writeback::after_paths(root, &j.items);
+    if !theirs.is_empty() {
+        let conflicts = writeback::conflicts(root, &j.items);
+        if action != Action::KeepA
+            || theirs
+                .iter()
+                .any(|path| done.contains(path) || !conflicts.contains(path))
+        {
+            return Err(PoolError::bad(
+                "invalid_request",
+                "只能为尚未写入的冲突文件逐个选择版本",
+            ));
+        }
+    }
     let mut skipped = Vec::new();
     let mut items = Vec::new();
     if action == Action::Restore {
@@ -389,7 +419,7 @@ fn select(
                 continue;
             }
             let mut item = item.clone();
-            if action == Action::ApplyB {
+            if action == Action::ApplyB || theirs.contains(&item.path) {
                 item.before = current_file(root, &item.path)?;
                 if item.before == item.after {
                     if item.before.is_none() && !after.contains(&item.path) {
@@ -427,6 +457,13 @@ fn select(
             let rejected: HashSet<_> = reject.iter().collect();
             items.retain(|item| !rejected.contains(&item.path));
             skipped.extend(reject);
+        }
+        // 檔案與資料夾互換的幾項只能一起處理，不能只採用其中一項。
+        if let Some(path) = theirs.iter().find(|path| skipped.contains(path)) {
+            return Err(PoolError::conflict(
+                "file_changed",
+                format!("“{path}”与另一个保留本机版本的项目位置冲突，请为它们选择同一方的版本"),
+            ));
         }
     }
     skipped.sort();
@@ -531,9 +568,9 @@ pub(super) fn resolve_with_hook(
         )?;
     }
     // 先整批核對這次的計畫，再處理上一輪留下的精確 .new/.old；清理後再次核對。
-    let (_, skipped) = select(&root, &j, &artifacts, input.action)?;
+    let (_, skipped) = select(&root, &j, &artifacts, input.action, &input.theirs)?;
     writeback::clear_plan_for_resolution(&guard, &root, &artifacts, &j.id, &j.items, &skipped)?;
-    let (items, skipped) = select(&root, &j, &artifacts, input.action)?;
+    let (items, skipped) = select(&root, &j, &artifacts, input.action, &input.theirs)?;
     begin(
         state,
         &share,
@@ -545,6 +582,7 @@ pub(super) fn resolve_with_hook(
         input.action,
         items,
         skipped,
+        input.theirs,
         hook,
     )?;
     Ok(outcome(&j))
@@ -563,6 +601,7 @@ fn begin(
     action: Action,
     mut items: Vec<Item>,
     skipped: Vec<String>,
+    theirs: Vec<String>,
     hook: impl FnMut(writeback::Point, usize) -> Result<(), PoolError>,
 ) -> Result<(), PoolError> {
     let file = plan_file(artifacts);
@@ -575,6 +614,7 @@ fn begin(
         head: j.new.clone(),
         items,
         skipped,
+        theirs,
         step: Step::Applying,
     };
     let work = attempt(artifacts, &plan.id);
@@ -646,6 +686,7 @@ pub(super) fn finish_writeback(
             Action::Retry,
             items,
             Vec::new(),
+            Vec::new(),
             checkpoint,
         )
     })();
@@ -668,7 +709,7 @@ fn checkpoint(_point: writeback::Point, _: usize) -> Result<(), PoolError> {
 }
 
 fn outcome(j: &Journal) -> Value {
-    json!({"id":j.id,"state":j.phase.name(),"resolution":j.resolution,"head":j.resolved_head,"skipped":j.skipped})
+    json!({"id":j.id,"state":j.phase.name(),"resolution":j.resolution,"head":j.resolved_head,"skipped":j.skipped,"theirs":j.theirs})
 }
 
 fn load_plan(file: &Path, j: &Journal) -> Result<Resolution, PoolError> {
@@ -828,7 +869,7 @@ fn execute(
                 return Err(conflict_changed());
             }
             let replaced = artifacts.root.join("replaced").join(&plan.id);
-            let kept = (plan.action == Action::ApplyB).then_some(replaced.as_path());
+            let kept = plan.replaces().then_some(replaced.as_path());
             if resume {
                 writeback::check_interrupted(&root, &work, &plan.id, &plan.items, kept)?;
                 writeback::clear_plan(guard, &root, &work, &plan.id, &plan.items)?;
@@ -902,6 +943,7 @@ fn execute(
         j.resolution = Some(plan.action);
         j.resolved_head = Some(head);
         j.skipped = plan.skipped.clone();
+        j.theirs = plan.theirs.clone();
         j.reason = None;
         // 先放開來源的鎖再記帳與通知；放不開的由下一次接收或啟動清理。
         if let Some(guard) = guard.take() {
@@ -990,7 +1032,11 @@ mod tests {
         let artifacts = Artifacts::new(paths, tx);
         let j = Journal::validated(&artifacts, &share.id, tx).unwrap();
         let (seen, _) = inspect(state, share, paths, &j, &artifacts).unwrap();
-        Input { action, seen }
+        Input {
+            action,
+            seen,
+            theirs: Vec::new(),
+        }
     }
 
     #[test]
@@ -1042,13 +1088,16 @@ mod tests {
             .unwrap();
         let tx = fs::read_to_string(root.join("test-tx")).unwrap();
         let paths = SharePaths::for_share(&shares::data_dir(&state.store).unwrap(), &share.id);
-        let (action, point): (Action, String) =
+        let (action, point, theirs): (Action, String, Vec<String>) =
             serde_json::from_slice(&fs::read(root.join("test-action")).unwrap()).unwrap();
         resolve_with_hook(
             &state,
             &share.id,
             &tx,
-            input(&state, &share, &paths, &tx, action),
+            Input {
+                theirs,
+                ..input(&state, &share, &paths, &tx, action)
+            },
             |p, _| {
                 if format!("{p:?}") == point {
                     // SAFETY：此子程序專為故障注入而啟動，只對自己送 SIGKILL。
@@ -1066,25 +1115,23 @@ mod tests {
 
     #[test]
     fn each_resolution_resumes_a_durable_plan_after_sigkill() {
-        for action in [
-            Action::Retry,
-            Action::ApplyB,
-            Action::KeepA,
-            Action::Restore,
+        for (action, point, theirs) in [
+            (Action::Retry, "OldMoved", None),
+            (Action::ApplyB, "AfterItem", None),
+            (Action::KeepA, "OldMoved", None),
+            (Action::Restore, "OldMoved", None),
+            // 逐檔選擇：A 的版本剛移開、已保存到恢復區之後中斷。
+            (Action::KeepA, "OldMoved", Some("nested/b.txt")),
+            (Action::KeepA, "AfterItem", Some("nested/b.txt")),
         ] {
             let t = pending(action == Action::Restore);
             if action == Action::Retry {
                 fs::write(t.source().join("nested/b.txt"), "old b").unwrap();
             }
-            let point = if action == Action::ApplyB {
-                "AfterItem"
-            } else {
-                "OldMoved"
-            };
             fs::write(t.dir.path().join("test-tx"), &t.j.id).unwrap();
             fs::write(
                 t.dir.path().join("test-action"),
-                serde_json::to_vec(&(action, point)).unwrap(),
+                serde_json::to_vec(&(action, point, Vec::from_iter(theirs))).unwrap(),
             )
             .unwrap();
             let status = Command::new(std::env::current_exe().unwrap())
@@ -1118,6 +1165,14 @@ mod tests {
                 j.resolved_head.as_deref().unwrap()
             ));
             assert!(t.artifacts.backup("a.txt").is_file());
+            if let Some(path) = theirs {
+                assert_eq!(fs::read(t.source().join(path)).unwrap(), b"new b");
+                assert_eq!((j.theirs, j.skipped), (vec![path.to_string()], Vec::new()));
+                let kept = fs::read_dir(t.artifacts.root.join("replaced"))
+                    .unwrap()
+                    .map(|dir| fs::read(dir.unwrap().path().join(path)).unwrap());
+                assert!(kept.into_iter().any(|bytes| bytes == b"local b"));
+            }
         }
     }
 }

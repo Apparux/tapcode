@@ -108,7 +108,7 @@ pub struct Attention {
     pub(super) id: String,
     pub(super) task_id: String,
     pub(super) attempt_id: String,
-    session_id: Option<String>,
+    pub(super) session_id: Option<String>,
     pub(super) kind: Kind,
     pub(super) since: u64,
     last_progress_at: Option<u64>,
@@ -116,7 +116,7 @@ pub struct Attention {
     delivery_state: String,
     pub(super) reason: String,
     actions: Vec<String>,
-    approval_id: Option<String>,
+    pub(super) approval_id: Option<String>,
     reply_key: Option<String>,
 }
 
@@ -126,6 +126,17 @@ pub struct Summary {
     pending_leader_notices: usize,
     oldest_pending_at: Option<u64>,
     leader_block_reason: Option<&'static str>,
+}
+
+impl Summary {
+    /// 統籌確有待送達看守通知，且因離線、未設定或佇列失敗而無法接收（休眠由後端自動喚醒一次，不計入）。
+    pub(super) fn is_leader_unavailable(&self) -> bool {
+        self.pending_leader_notices > 0
+            && matches!(
+                self.leader_block_reason,
+                Some("offline" | "missing" | "queueFailed")
+            )
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]

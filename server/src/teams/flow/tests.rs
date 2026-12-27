@@ -91,6 +91,7 @@ pub(super) fn member(session: &str, cli: FlowCli, turn: Option<&str>) -> FlowMem
         name: format!("成员{session}"),
         role: "member".into(),
         agent: "claude".into(),
+        color_index: Some(0),
         live_state: match cli {
             FlowCli::Busy => "running",
             FlowCli::Waiting => "waiting_approval",
@@ -161,6 +162,7 @@ pub(super) fn leader(input: &mut FlowInput) {
         name: "统筹".into(),
         role: "leader".into(),
         agent: "claude".into(),
+        color_index: None,
         live_state: "waiting_approval".into(),
         cli: FlowCli::Waiting,
         turn_task_id: None,

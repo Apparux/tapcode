@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import '../logic/compat.dart' show canonicalPublicReleaseRepo;
 import '../logic/inspector.dart' show ReviewedStore;
 import '../logic/session_order.dart' show NavSort;
+import '../logic/tab_overview.dart' show TabPiles, parseTabPiles;
 import '../logic/tabs.dart' show TabState;
 import '../logic/themes.dart' show defaultTheme, isLegacyThemeMode, isOfficial, officialTheme, themeIdPattern;
 import '../platform/platform.dart';
@@ -50,6 +51,7 @@ class Prefs extends ChangeNotifier {
     'lastAgent',
     'lastProject',
     'tabs',
+    'tabPiles',
     'sidebarCollapsed',
     'endedOpen',
     'sidebarServerScope',
@@ -104,6 +106,14 @@ class Prefs extends ChangeNotifier {
   set tabs(TabState state) {
     if (_navigation('tabs') != null && tabs == state) return;
     _setNavigation('tabs', state.toJson());
+  }
+
+  /// 標籤頁總覽的卡片分組（會話 ID → 分組 ID），跟隨各伺服器工作區的標籤清單保存。
+  TabPiles get tabPiles => parseTabPiles(_navigation('tabPiles'));
+  set tabPiles(TabPiles piles) {
+    final clean = parseTabPiles(piles);
+    if (mapEquals(tabPiles, clean)) return;
+    _setNavigation('tabPiles', clean.isEmpty ? null : clean);
   }
 
   /// 上次把標籤全部關掉了（存著的清單是空的）：電腦上啟動時留在新會話的首頁，不自動打開會話（網頁端 tabs.ts 的
@@ -360,6 +370,13 @@ class Prefs extends ChangeNotifier {
   bool get mascots => _values['mascots'] != false;
   set mascots(bool on) => _set('mascots', on ? null : false);
 
+  /// 织线（見 ViewPrefsData.weave）：對話的織帶預設關、團隊流程的布面預設開。兩項原本是同一個開關（`weave`），明確開過或
+  /// 關過的裝置照那時的選擇，之後各自改、各自記。
+  bool get weave => _values['weaveChat'] as bool? ?? _values['weave'] == true;
+  set weave(bool on) => _set('weaveChat', on);
+  bool get weaveCloth => _values['weaveCloth'] as bool? ?? _values['weave'] != false;
+  set weaveCloth(bool on) => _set('weaveCloth', on);
+
   /// 介面字號（5–17；沒設過時觸控 13、滑鼠 14，網頁端的 uiSize）：整個介面照它等比縮放。
   int uiSize({required bool touch}) => _size('uiSize', touch ? 13 : 14, 5, 17);
   set uiSizeValue(int size) => _set('uiSize', size.clamp(5, 17));
@@ -383,12 +400,13 @@ class Prefs extends ChangeNotifier {
   };
   set fontWeight(String weight) => _set('fontWeight', weight == 'regular' ? null : weight);
 
-  /// 電腦上對話欄的寬度（适中、较宽、跟随页面）與會話裡另外開的終端放在哪裡（右侧栏、对话下面）。
+  /// 電腦上對話欄的寬度（沒選過是适中；選了哪一種都記下來，預設再變時不受影響）與會話裡另外開的終端放在哪裡（右侧栏、
+  /// 对话下面）。
   String get chatWidth => switch (_values['chatWidth']) {
-    final String value when value == 'readable' || value == 'wide' => value,
-    _ => 'full',
+    final String value when value == 'wide' || value == 'full' => value,
+    _ => 'readable',
   };
-  set chatWidth(String width) => _set('chatWidth', width == 'full' ? null : width);
+  set chatWidth(String width) => _set('chatWidth', width);
   String get shellDock => _values['shellDock'] == 'bottom' ? 'bottom' : 'side';
   set shellDock(String dock) => _set('shellDock', dock == 'side' ? null : dock);
 
@@ -514,6 +532,56 @@ class Prefs extends ChangeNotifier {
       stored.remove(stored.keys.first);
     }
     _setNavigation('teamLeaderTabs', stored);
+  }
+
+  /// 團隊流程分頁的顯示模式（`'byRequirement'` 或 `'byTime'`，依伺服器與團隊記憶）。
+  String? teamFlowMode(String teamId, {String? serverId}) =>
+      _teamScopedString('teamFlowMode', teamId, serverId: serverId);
+
+  void setTeamFlowMode(String teamId, String mode, {String? serverId}) =>
+      _setTeamScopedString('teamFlowMode', teamId, mode, serverId: serverId);
+
+  /// 團隊流程「按时间」記憶的時間範圍（`'6h'`、`'24h'`、`'3d'`、`'7d'`，依伺服器與團隊記憶）。
+  String? teamTimelineRange(String teamId, {String? serverId}) =>
+      _teamScopedString('teamTimelineRange', teamId, serverId: serverId);
+
+  void setTeamTimelineRange(String teamId, String? rangeId, {String? serverId}) =>
+      _setTeamScopedString('teamTimelineRange', teamId, rangeId, serverId: serverId);
+
+  /// 團隊流程「按时间」記憶的成員篩選（成員 `sessionId`；`null` 為全部成員，依伺服器與團隊記憶）。
+  String? teamTimelineMember(String teamId, {String? serverId}) =>
+      _teamScopedString('teamTimelineMember', teamId, serverId: serverId);
+
+  void setTeamTimelineMember(String teamId, String? memberSessionId, {String? serverId}) =>
+      _setTeamScopedString('teamTimelineMember', teamId, memberSessionId, serverId: serverId);
+
+  String? _teamScopedString(String navKey, String teamId, {String? serverId}) {
+    if (teamId.isEmpty) return null;
+    final key = (serverId != null && serverId.isNotEmpty) ? '$serverId:$teamId' : teamId;
+    return switch (_navigation(navKey)) {
+      final Map stored when stored[key] is String => stored[key] as String,
+      _ => null,
+    };
+  }
+
+  void _setTeamScopedString(String navKey, String teamId, String? value, {String? serverId}) {
+    if (teamId.isEmpty) return;
+    final key = (serverId != null && serverId.isNotEmpty) ? '$serverId:$teamId' : teamId;
+    final stored = switch (_navigation(navKey)) {
+      final Map m => {...m.cast<String, Object?>()},
+      _ => <String, Object?>{},
+    };
+    if (value == null || value.isEmpty) {
+      if (!stored.containsKey(key)) return;
+      stored.remove(key);
+    } else {
+      if (stored[key] == value) return;
+      stored[key] = value;
+      if (stored.length > 64) {
+        stored.remove(stored.keys.first);
+      }
+    }
+    _setNavigation(navKey, stored.isEmpty ? null : stored);
   }
 
   /// 團隊流程分頁的顯示密度偏好（`true` 緊湊、`false` 標準、`null` 未設定時依需求數預設）。

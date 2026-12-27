@@ -9,6 +9,7 @@ import 'package:tap_code/logic/transcript.dart' show ToolStep;
 import 'package:tap_code/pages/session/addon_field.dart' show FieldAddons;
 import 'package:tap_code/pages/session/approval.dart';
 import 'package:tap_code/theme/theme.dart';
+import 'package:tap_code/ui/code_tones.dart' show codeTones;
 import 'package:tap_code/ui/controls.dart' show mix;
 import 'package:tap_code/ui/shell_text.dart' show shellSpans;
 
@@ -49,13 +50,16 @@ final ask = Approval.fromJson({
   ],
 });
 
-/// 各種詞都有的命令：摘要一行，命令區塊另一段（兩段的字不重複，才分得出是哪一段的樣式）。
+/// 各種詞都有的命令：請求只畫整段命令的框，摘要那一行另外看（見 [coloredStep]）。
 final colored = Approval.fromJson({
   'id': 'p3',
   'tool': 'Bash',
   'summary': r'FOO=1 npm ci --prefer-offline "$HOME/x"',
-  'detail': '# 安装依赖\ncargo build --release 2>&1 | tee "\$LOG"',
+  'detail': 'FOO=1 npm ci --prefer-offline "\$HOME/x"\n# 安装依赖\ncargo build --release 2>&1 | tee "\$LOG"',
 });
+
+/// 同一條命令，只有終端提醒時（CLI 正在做的那一步）：工具與摘要寫成一行。
+final coloredStep = ToolStep(key: 't8', id: 't8', name: 'Bash', summary: r'FOO=1 npm ci --prefer-offline "$HOME/x"');
 
 /// 只有終端提醒時 CLI 正在做的那一步（紀錄裡還沒有結果的工具），命令有兩行。
 final running = ToolStep(key: 't9', id: 't9', name: 'Bash', summary: 'npm ci', detail: 'npm ci \\\n  --prefer-offline');
@@ -241,7 +245,7 @@ void main() {
 
     testWidgets('命令照語法上色：摘要與命令區塊統一用主題語法色（${brightness.name}）', (tester) async {
       await phone(tester);
-      await tester.pumpWidget(wrap(card(colored, []), brightness));
+      await tester.pumpWidget(wrap(card(null, [], open: coloredStep, menu: proceed), brightness));
       await tester.pumpAndSettle();
       final c = brightness == Brightness.light ? TapColors.light : TapColors.dark;
       // 摘要（`.approval-tool code`）：命令名是正文色加粗，旗標是強調色，字串是成功色，變數與前置的環境變數偏紅。
@@ -254,23 +258,29 @@ void main() {
       expect(styleIn(line, 'FOO=')?.color, mix(c.destructive, 0.75, c.fg));
       // 一般的字（`ci`）照摘要的正文色，不另外上色。
       expect(styleIn(line, ' ci '), isNull);
-      // 命令區塊改採各主題已核對對比的 codeBg 與 codeFg / hl* 語法色，兼顧淺底（Claude）與深底（经典）程式碼區塊。
-      final block = lineOf(tester, '# 安装依赖\ncargo build --release 2>&1 | tee "\$LOG"');
-      expect(styleIn(block, '# 安装依赖')?.color, c.hlComment);
+      // 命令區塊用代碼的語法色：官方配色是淡底的一組，主題自己寫了 --code-bg 的照主題（ui/code_tones.dart）。
+      final code = codeTones(c, dark: brightness == Brightness.dark);
+      await tester.pumpWidget(wrap(card(colored, []), brightness));
+      await tester.pumpAndSettle();
+      final block = lineOf(
+        tester,
+        'FOO=1 npm ci --prefer-offline "\$HOME/x"\n# 安装依赖\ncargo build --release 2>&1 | tee "\$LOG"',
+      );
+      expect(styleIn(block, '# 安装依赖')?.color, code.hlComment);
       expect(styleIn(block, '# 安装依赖')?.fontStyle, isNull);
-      expect(styleIn(block, 'cargo')?.color, c.codeFg);
+      expect(styleIn(block, 'cargo')?.color, code.codeFg);
       expect(styleIn(block, 'cargo')?.fontWeight, FontWeight.w600);
-      expect(styleIn(block, '--release')?.color, c.hlFunction);
-      expect(styleIn(block, '2>&1')?.color, c.hlMeta);
-      expect(styleIn(block, '|')?.color, c.hlMeta);
-      expect(styleIn(block, '"')?.color, c.hlString);
-      expect(styleIn(block, r'$LOG')?.color, c.hlAttr);
+      expect(styleIn(block, '--release')?.color, code.hlFunction);
+      expect(styleIn(block, '2>&1')?.color, code.hlMeta);
+      expect(styleIn(block, '|')?.color, code.hlMeta);
+      expect(styleIn(block, '"')?.color, code.hlString);
+      expect(styleIn(block, r'$LOG')?.color, code.hlAttr);
     });
   }
 
   testWidgets('命令那一行：動詞膠囊與等寬命令保持明確間距', (tester) async {
     await phone(tester);
-    await tester.pumpWidget(wrap(card(install, []), Brightness.light));
+    await tester.pumpWidget(wrap(card(null, [], open: running, menu: proceed), Brightness.light));
     await tester.pumpAndSettle();
     final line = find.byWidgetPredicate((widget) => widget is RichText && widget.text.toPlainText().endsWith('npm ci'));
     final paragraph = tester.renderObject<RenderParagraph>(line.first);
@@ -279,11 +289,60 @@ void main() {
     expect(boxes.first.left, greaterThan(34));
   });
 
+  group('命令與 CLI 寫的說明分開寫：說明在標題右邊，框裡只有命令', () {
+    Future<(String command, String? reason)> shown(WidgetTester tester, String summary, String? detail) async {
+      await phone(tester);
+      final approval = Approval.fromJson({'id': 'p7', 'tool': 'Bash', 'summary': summary, 'detail': ?detail});
+      await tester.pumpWidget(wrap(card(approval, []), Brightness.light));
+      await tester.pumpAndSettle();
+      // `$` 自成一個 Text（選字、複製時不帶它），後面才是命令。
+      final command = [
+        for (final text in tester.widgetList<Text>(
+          find.descendant(of: find.byType(ApprovalDetail), matching: find.byType(Text)),
+        ))
+          text.data ?? text.textSpan!.toPlainText(),
+      ].join(' ');
+      final reasons = [
+        for (final text in tester.widgetList<Text>(find.byType(Text)))
+          if (text.textAlign == TextAlign.right) text.data!,
+      ];
+      return (command, reasons.singleOrNull);
+    }
+
+    for (final (name, summary, detail, command, reason) in [
+      ('一行的命令，後面接說明', 'npm ci', '# 安装依赖', r'$ npm ci', '安装依赖'),
+      ('好幾行的命令，後面接說明', 'cd app && …', 'cd app &&\n  npm ci\n\n# 安装依赖', '\$ cd app &&\n  npm ci', '安装依赖'),
+      ('說明有兩行', 'npm ci', '# 安装依赖\n用离线缓存', r'$ npm ci', '安装依赖\n用离线缓存'),
+      ('沒有說明', 'npm ci', null, r'$ npm ci', null),
+      ('命令自己以註解開頭：不當成說明', '# 安装依赖', '# 安装依赖\nnpm ci', '# 安装依赖\nnpm ci', null),
+    ]) {
+      testWidgets(name, (tester) async {
+        expect(await shown(tester, summary, detail), (command, reason));
+      });
+    }
+  });
+
+  // 邊框是冷灰的主題照色相混色會繞經粉紅，看起來像出錯。
+  testWidgets('等你處理的卡片細邊是琥珀色，不偏粉紅', (tester) async {
+    await phone(tester);
+    for (final brightness in Brightness.values) {
+      await tester.pumpWidget(wrap(card(install, []), brightness));
+      await tester.pumpAndSettle();
+      final frame = tester.widget<Container>(
+        find.descendant(of: find.byType(WaitingFrame), matching: find.byType(Container)).first,
+      );
+      final edge = ((frame.decoration! as BoxDecoration).border! as Border).top.color;
+      expect(HSLColor.fromColor(edge).hue, inInclusiveRange(20, 60), reason: '${brightness.name} $edge');
+    }
+  });
+
   testWidgets('權限請求：允许、拒绝、在终端里选；「本会话都允许」寫出加上的規則', (tester) async {
     await phone(tester);
     final decided = <Decided>[];
     await tester.pumpWidget(wrap(card(install, decided), Brightness.light));
-    expect(find.text('Claude Code 在等你批准'), findsOneWidget);
+    expect(find.text('等待批准'), findsOneWidget);
+    // 讀屏先聽到是誰在等。
+    expect(find.bySemanticsLabel(RegExp('^Claude Code 等待批准')), findsOneWidget);
     expect(find.textContaining('Bash(npm ci:*)'), findsOneWidget);
     await tester.tap(find.bySemanticsLabel('允许'));
     await tester.tap(find.bySemanticsLabel('本会话都允许'));
@@ -317,7 +376,7 @@ void main() {
     await phone(tester);
     final decided = <Decided>[];
     await tester.pumpWidget(wrap(card(ask, decided), Brightness.light));
-    expect(find.text('Claude Code 在问你'), findsOneWidget);
+    expect(find.text('等待回答'), findsOneWidget);
     // 手機多題採分步精靈：第 1 題尚未全部答完時顯示「下一题」，不顯示「提交回答」。
     expect(find.bySemanticsLabel('提交回答'), findsNothing);
     expect(find.bySemanticsLabel('下一题'), findsOneWidget);
@@ -374,12 +433,13 @@ void main() {
     await tester.pumpWidget(
       wrap(card(null, decided, open: running, menu: proceed, onMenuPick: picked.add), Brightness.light),
     );
-    expect(find.text('Claude Code 在等你'), findsOneWidget);
+    // 只有終端的選單、不知道是哪一種請求時，標題不說成「批准」。
+    expect(find.text('等待处理'), findsOneWidget);
     expect(find.text('Do you want to proceed?'), findsOneWidget);
     expect(styleIn(lineOf(tester, 'npm ci'), 'npm')?.fontWeight, FontWeight.w600);
     expect(
       styleIn(lineOf(tester, 'npm ci \\\n  --prefer-offline'), '--prefer-offline')?.color,
-      TapColors.light.hlFunction,
+      codeTones(TapColors.light, dark: false).hlFunction,
     );
     await tester.tap(find.bySemanticsLabel("Yes, and don't ask again for npm ci commands in /srv/web-app"));
     expect(picked, [2]);
@@ -402,7 +462,7 @@ void main() {
     await tester.pumpWidget(
       wrap(card(null, decided, agent: 'codex', startup: 'hooks', onTrust: () => trusted++), Brightness.light),
     );
-    expect(find.text('Codex 要你确认是否信任新的 hook'), findsOneWidget);
+    expect(find.text('等待确认：是否信任新的 hook'), findsOneWidget);
     expect(find.textContaining('Tap-Code 通过两个 hook 把 Codex 的审批与提问显示为对话页上的卡片'), findsOneWidget);
     expect(
       find.text(
@@ -437,7 +497,7 @@ void main() {
     await phone(tester);
     var trusted = 0;
     await tester.pumpWidget(wrap(card(null, [], startup: 'trust', onTrust: () => trusted++), Brightness.light));
-    expect(find.text('Claude Code 要你确认是否信任这个文件夹'), findsOneWidget);
+    expect(find.text('等待确认：是否信任此文件夹'), findsOneWidget);
     expect(find.text('/srv/web-app'), findsOneWidget);
     await tester.tap(find.bySemanticsLabel('信任这个文件夹'));
     expect(trusted, 1);
@@ -446,7 +506,7 @@ void main() {
   testWidgets('只有終端提醒：寫出提醒的內容，沒有允許的按鈕，讀不到選單時接「在终端中处理」', (tester) async {
     await phone(tester);
     await tester.pumpWidget(wrap(card(null, []), Brightness.light));
-    expect(find.text('Claude Code 在等你'), findsOneWidget);
+    expect(find.text('等待处理'), findsOneWidget);
     expect(find.text('终端里有选项在等你选择'), findsOneWidget);
     expect(find.bySemanticsLabel('允许'), findsNothing);
     expect(find.bySemanticsLabel('在终端中处理'), findsOneWidget);

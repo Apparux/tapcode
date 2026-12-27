@@ -145,6 +145,64 @@ async fn deferred_clone_fetch_and_remove_keep_the_worktree() {
     c.lab.clean_groups().await;
 }
 
+/// 在背景取得：請求馬上回 202，之後查得到進度與結果；取消後不留下目錄，也不記成錯誤，可以再取得。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_background_clone_reports_progress_and_can_be_cancelled() {
+    let c = Copy::added().await;
+    let route = c.route("/clone");
+    let start = || {
+        c.lab
+            .b_call(Method::POST, &route, Some(json!({"background":true})))
+    };
+    let ask = || c.lab.b_call(Method::GET, &route, None);
+    let (status, body) = ask().await;
+    assert_eq!((status, &body["code"]), (404, &json!("not_running")));
+    assert_eq!(c.lab.b_call(Method::DELETE, &route, None).await.0, 404);
+
+    let gate = hold(&c.lab, "upload");
+    let (status, body) = start().await;
+    assert_eq!(status, 202, "{body}");
+    assert_eq!(body["pending"], true);
+    wait_for("來源開始傳送", || {
+        gate.with_extension("seen").exists()
+    })
+    .await;
+    let (status, body) = ask().await;
+    assert_eq!(status, 202, "{body}");
+    assert_eq!(body["progress"]["phase"], "preparing", "{body}");
+    assert_eq!(c.lab.b_call(Method::DELETE, &route, None).await.0, 204);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let (status, body) = loop {
+        let answer = ask().await;
+        if answer.0 != 202 {
+            break answer;
+        }
+        assert!(std::time::Instant::now() < deadline, "取消沒有生效");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!((status, &body["code"]), (409, &json!("cancelled")));
+    assert!(!c.path.exists());
+    assert!(fs::read_dir(c.path.parent().unwrap()).unwrap().all(|e| !e
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .starts_with(".clone-")));
+    let row = &c.lab.b_call(Method::GET, "/pool/replicas", None).await.1["replicas"][0];
+    assert_eq!(row["state"], "not_cloned", "{row}");
+    assert_eq!(row["error"], Value::Null, "{row}");
+
+    fs::remove_file(gate).unwrap();
+    let (mut status, mut row) = start().await;
+    while status == 202 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        (status, row) = ask().await;
+    }
+    assert_eq!(status, 200, "{row}");
+    assert_eq!(row["state"], "ready");
+    assert!(c.path.join("hello.txt").exists());
+    c.lab.clean_groups().await;
+}
+
 /// 會話頁只查自己的副本：給了 `id` 或 `path` 就只回傳相符的副本（兩者是「或」），來源清單照舊；都沒給時回傳全部。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn listing_can_be_narrowed_to_the_replica_a_session_uses() {
@@ -408,6 +466,85 @@ async fn disconnected_push_records_unknown_and_rechecks_without_repeating_the_pu
         fs::read(source(&c.lab).join("lost-reply")).unwrap(),
         b"written once"
     );
+}
+
+/// 來源離線時按「推送」：提交後記下來，恢復連線就自動送出，只送到按下時的那個提交；可以取消；來源另有新版本時停下並寫明。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_offline_push_waits_for_the_source_and_sends_only_that_commit() {
+    let c = Copy::configured(true).await;
+    c.clone().await;
+    let route = c.route("/push");
+    let push = |body: Value| c.lab.b_call(Method::POST, &route, Some(body));
+    let row = || async {
+        c.lab.b_call(Method::GET, "/pool/replicas", None).await.1["replicas"][0].clone()
+    };
+    let settled = |want: fn(&Value) -> bool| async move {
+        let stop = tokio::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let now = row().await;
+            if want(&now) {
+                return now;
+            }
+            assert!(tokio::time::Instant::now() < stop, "{now}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let src = source(&c.lab);
+
+    // 沒帶 queue（舊用戶端）照舊回錯誤，也不提交。
+    c.toggle(false).await;
+    fs::write(c.path.join("queued.txt"), "first").unwrap();
+    let (status, body) = push(json!({})).await;
+    assert_eq!(status, 503, "{body}");
+    assert_eq!(row().await["queuedPush"], Value::Null);
+
+    // 推送前的清單離線時也列得出來，指紋可以帶回推送。
+    let preview = c.route("/push-preview");
+    let (status, listed) = c.lab.b_call(Method::POST, &preview, None).await;
+    assert_eq!((status, &listed["total"]), (200, &json!(1)), "{listed}");
+    let (status, body) =
+        push(json!({"queue":true,"message":"离线的改动","expect":listed["fingerprint"]})).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["push"], Value::Null);
+    assert_eq!(body["committed"], true);
+    assert_eq!(body["replica"]["queuedPush"], body["queued"]);
+    assert_eq!(body["replica"]["local"]["ahead"], 1);
+    // 之後才做的提交不跟著送出。
+    c.change("later.txt", "not asked").await;
+    let later = c.lab.git(&c.path, &["rev-parse", "HEAD"]).await;
+    c.toggle(true).await;
+    let now = settled(|row| row["queuedPush"].is_null()).await;
+    assert_eq!(now["latestPush"]["state"], "synced", "{now}");
+    assert_eq!(now["latestPush"]["commit"], body["queued"]["commit"]);
+    assert_eq!(fs::read(src.join("queued.txt")).unwrap(), b"first");
+    assert!(!src.join("later.txt").exists());
+    assert_eq!(c.lab.git(&c.path, &["rev-parse", "HEAD"]).await, later);
+    assert_eq!(now["local"]["ahead"], 1, "{now}");
+
+    // 取消：恢復連線後不送出，提交留著。
+    c.toggle(false).await;
+    let (status, body) = push(json!({"queue":true})).await;
+    assert_eq!((status, &body["committed"]), (200, &json!(false)), "{body}");
+    assert_eq!(c.lab.b_call(Method::DELETE, &route, None).await.0, 204);
+    c.toggle(true).await;
+    settled(|row| row["state"] == "ready").await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(!src.join("later.txt").exists());
+
+    // 等待期間來源也有新版本：不合併、不覆蓋，寫明原因。
+    c.toggle(false).await;
+    let (status, body) = push(json!({"queue":true})).await;
+    assert_eq!(status, 200, "{body}");
+    fs::write(src.join("hello.txt"), "A moved on").unwrap();
+    c.toggle(true).await;
+    let now = settled(|row| row["queuedPush"]["error"].is_string()).await;
+    let reason = now["queuedPush"]["error"].as_str().unwrap();
+    assert!(reason.contains("来源有新的版本"), "{reason}");
+    assert!(!src.join("later.txt").exists());
+    assert_eq!(fs::read(src.join("hello.txt")).unwrap(), b"A moved on");
+    assert_eq!(c.lab.b_call(Method::DELETE, &route, None).await.0, 204);
+    assert_eq!(row().await["queuedPush"], Value::Null);
+    c.lab.clean_groups().await;
 }
 
 /// A 處理完寫回衝突之後，B 的推送紀錄跟著更新，不會一直停在「冲突」。

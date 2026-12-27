@@ -1,5 +1,8 @@
 // 電腦上中間欄頂端的會話標籤（參考 codeg 與瀏覽器）。對應 web/src/TabBar.tsx 與 tabbar.css；數字照網頁端在 1280×860 量的
 // （app/tool/spec/measure.mjs 的 desk 情境加 TABS）：
+// - 一般的樣子：標籤只有一行標題，寬度照字的長短（放不下時一起縮小），沒有底也沒有框；目前的標籤是頁面往上突出的一塊，由外框
+//   的那條線圍出來（ui/notch_frame.dart）。它在做什麼寫在會話欄與滑鼠停著的說明裡，標籤上只留 CLI 圖示與狀態點。
+// - 主題自己畫會話欄或標籤列時照下面的樣子：
 // - 灰底軌道裡一顆顆圓角標籤（34 高、圓角 9、隔 2；一般的 200 寬、放不下時縮到 148，一組方案的 264、最少 160，再放不下就
 //   左右捲，哪一邊還有標籤那一邊淡出 28），作用中的那顆浮起來（頁面底色、細框、淡陰影），換標籤時那塊底色從舊位置滑到
 //   新位置（240ms）。相鄰兩個沒選中的標籤之間一條細線；滑過的是淡淡的 --fg。
@@ -15,6 +18,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -36,10 +40,13 @@ import '../ui/harness_theme.dart';
 import '../ui/icon.dart';
 import '../ui/key_focus.dart';
 import '../ui/menu_focus.dart' show FocusRingPainter;
+import '../ui/notch_frame.dart';
+import '../ui/state_mark.dart';
 import '../ui/pixel_seam.dart';
 import '../ui/theme_part.dart';
 import '../ui/title_tip.dart';
 import '../ui/ui_scale.dart';
+import 'tab_overview.dart' show TabOverviewButton, TabOverviewScope;
 
 /// 新会话頁開著時固定在最後的那個標籤：看著它時是作用中的標籤；關掉時清掉寫到一半的字。
 typedef DraftTab = ({bool active, VoidCallback onClose});
@@ -66,14 +73,17 @@ class TabRow extends StatelessWidget {
         effects: false,
         builder: (context, topbar) {
           if (tabbar.isEmpty && topbar.isEmpty) {
-            // 底下一條 1 的線：對齊實體像素畫（ui/pixel_seam.dart），不佔版面（原本是 foregroundDecoration）。
+            // 底下一條 1 的線：對齊實體像素畫（ui/pixel_seam.dart），不佔版面（原本是 foregroundDecoration）。底與線由外框畫時
+            // （ui/notch_frame.dart）這裡是透明的。
+            final framed = NotchScope.of(context) != null;
+            const clear = Color(0x00000000);
             return PixelSeams(
               border: Border(
-                bottom: BorderSide(color: c.border, width: px),
+                bottom: BorderSide(color: framed ? clear : c.border, width: px),
               ),
               child: Container(
                 height: 46 * px,
-                color: c.surface,
+                color: framed ? clear : c.surface,
                 child: WindowDragStack(
                   child: Row(
                     children: [
@@ -145,6 +155,7 @@ class SessionTabs extends StatefulWidget {
     required this.onNew,
     this.draft,
     this.titleOf,
+    this.browse,
     this.onLocate,
     this.onPin,
     this.onRename,
@@ -156,6 +167,9 @@ class SessionTabs extends StatefulWidget {
 
   /// 標籤上寫的名稱另外給（團隊的統籌會話寫團隊名稱）；回傳 null 照會話的標題。
   final String? Function(Session session)? titleOf;
+
+  /// 在會話欄按住記號翻看到哪一個（pages/row_browse.dart）：用外框時標籤的突出跟著移到它的標籤；它沒開著標籤時沒有突出。
+  final ValueListenable<String?>? browse;
 
   /// 右鍵「在侧栏中定位」。
   final ValueChanged<Session>? onLocate;
@@ -230,6 +244,8 @@ class _SessionTabsState extends State<SessionTabs> {
   @override
   void initState() {
     super.initState();
+    PaintingBinding.instance.systemFonts.addListener(_fontsChanged);
+    widget.browse?.addListener(_browsed);
     // 標題底下那一句（工作中幾分鐘）跟著時鐘變：每秒看一次，變了才重畫（網頁端的 useClock）。
     _clock = Timer.periodic(const Duration(seconds: 1), (_) {
       final now = DateTime.now().millisecondsSinceEpoch;
@@ -242,11 +258,72 @@ class _SessionTabsState extends State<SessionTabs> {
   @override
   void dispose() {
     _clock?.cancel();
+    PaintingBinding.instance.systemFonts.removeListener(_fontsChanged);
+    widget.browse?.removeListener(_browsed);
     _scroll.dispose();
     for (final node in _focus.values) {
       node.dispose();
     }
     super.dispose();
+  }
+
+  /// 標題的寬（照目前的標籤那麼粗量，換標籤時寬度不變）；字型載好、換字體時重新量。
+  final _ruled = <String, double>{};
+  TextStyle? _ruler;
+
+  double _widthOf(String title) {
+    final style = _tabTitle(active: true, framed: true);
+    if (style != _ruler) {
+      _ruler = style;
+      _ruled.clear();
+    }
+    if (_ruled.length > 200) _ruled.clear();
+    return _ruled[title] ??= () {
+      final painter = TextPainter(
+        text: TextSpan(text: title, style: style),
+        textDirection: TextDirection.ltr,
+        maxLines: 1,
+      )..layout();
+      final width = painter.width;
+      painter.dispose();
+      return width;
+    }();
+  }
+
+  @override
+  void didUpdateWidget(SessionTabs old) {
+    super.didUpdateWidget(old);
+    if (old.browse == widget.browse) return;
+    old.browse?.removeListener(_browsed);
+    widget.browse?.addListener(_browsed);
+  }
+
+  void _browsed() {
+    if (mounted) setState(() {});
+  }
+
+  void _fontsChanged() {
+    if (mounted) setState(_ruled.clear);
+  }
+
+  /// 用外框時一個標籤的寬：左 11、狀態記號 12、隔 6、標題、右邊留給關閉鈕的 26；一組方案再加上那一排字母。
+  ({double basis, double min}) _fit(TabEntry entry) {
+    final plans = entry.plans;
+    if (plans == null) {
+      final session = entry.members.first;
+      final title = widget.titleOf?.call(session) ?? displayTitle(session);
+      return _fitTitle(title, active: session.id == widget.activeId);
+    }
+    final lead = entry.lead;
+    final letters = plans.length * 22.0 + (lead == null ? 0 : 24);
+    final text = _widthOf(groupTitle(plans, lead)) / _px;
+    return (basis: math.min(280, 56 + text.ceilToDouble() + letters), min: 84 + letters);
+  }
+
+  ({double basis, double min}) _fitTitle(String title, {required bool active}) {
+    final basis = (56 + (_widthOf(title) / _px).ceilToDouble()).clamp(84.0, 232.0);
+    // 放不下時先縮別的，目前這一個照原本的寬（標題看得完整）。
+    return (basis: basis, min: active ? basis : math.min(basis, 72));
   }
 
   String _statusKey(int now) => [
@@ -465,6 +542,8 @@ class _SessionTabsState extends State<SessionTabs> {
   Widget build(BuildContext context) {
     final c = TapTheme.colorsOf(context);
     final px = _px;
+    final tone = NotchScope.of(context);
+    final framed = tone != null;
     final entries = tabEntries(widget.sessions, widget.everyone, widget.activeId);
     final draft = widget.draft;
     final keys = [for (final entry in entries) entry.key, if (draft != null) '__draft'];
@@ -480,25 +559,31 @@ class _SessionTabsState extends State<SessionTabs> {
           Flexible(
             child: LayoutBuilder(
               builder: (context, box) {
-                // 這一段左右留 8，標籤之間隔 2：照 CSS 的 flex 分寬度，放不下時左右捲。
-                final room = math.max(0.0, box.maxWidth / px - 16);
+                // 這一段左右留 8，標籤之間隔 2：照 CSS 的 flex 分寬度，放不下時左右捲。用外框時左邊留 16：頁面左上角的圓角與
+                // 目前標籤的內圓角各佔一半。
+                final start = framed ? 16.0 : 8.0;
+                final room = math.max(0.0, box.maxWidth / px - start - 8);
                 final widths = tabWidths(
                   [
                     for (final entry in entries)
-                      entry.plans != null ? (basis: plansBasis, min: plansMin) : (basis: tabBasis, min: tabMin),
-                    if (draft != null) (basis: tabBasis, min: tabMin),
+                      framed
+                          ? _fit(entry)
+                          : entry.plans != null
+                          ? (basis: plansBasis, min: plansMin)
+                          : (basis: tabBasis, min: tabMin),
+                    if (draft != null) framed ? _fitTitle('新会话', active: draft.active) : (basis: tabBasis, min: tabMin),
                   ],
                   room,
                   2,
                 );
                 final lefts = <double>[];
-                var x = 8.0;
+                var x = start;
                 for (final width in widths) {
                   lefts.add(x);
                   x += width + 2;
                 }
-                // 標籤排起來的寬（左右各留 8，標籤之間隔 2；沒有標籤時只有兩邊的 8）。
-                final content = widths.isEmpty ? 16.0 : x - 2 + 8;
+                // 標籤排起來的寬（左邊留 [start]、右邊留 8，標籤之間隔 2；沒有標籤時只有兩邊的 8）。
+                final content = widths.isEmpty ? start + 8 : x - 2 + 8;
                 final rects = [
                   for (final (at, left) in lefts.indexed)
                     if (at < entries.length) (left: left, right: left + widths[at]),
@@ -506,6 +591,11 @@ class _SessionTabsState extends State<SessionTabs> {
                 final activeAt = draft?.active == true
                     ? entries.length
                     : entries.indexWhere((entry) => entry.members.any((session) => session.id == widget.activeId));
+                // 翻看時畫成選中的那一個；標籤的寬與捲動位置照舊，放開才真的換。
+                final browsing = framed ? widget.browse?.value : null;
+                final shownAt = browsing == null
+                    ? activeAt
+                    : entries.indexWhere((entry) => entry.members.any((session) => session.id == browsing));
                 // 換到別的會話（或開著的標籤數變了）：畫好之後把它的標籤捲進看得到的地方。
                 if (activeAt >= 0 && (widget.activeId != _shown || widget.sessions.length != _shownCount)) {
                   _shown = widget.activeId;
@@ -530,7 +620,7 @@ class _SessionTabsState extends State<SessionTabs> {
                     width: widths[at],
                     previous: at > 0 ? entries[at - 1].key : null,
                     previousActive: at > 0 && at - 1 == activeAt,
-                    active: at == activeAt,
+                    active: at == shownAt,
                   );
                   // 拖動中的標籤自己浮起來，蓋在別的標籤上。
                   if (dragging?.key == entry.key) {
@@ -543,7 +633,7 @@ class _SessionTabsState extends State<SessionTabs> {
                   tabs.add(
                     _draftTab(
                       c,
-                      draft,
+                      browsing == null ? draft : (active: false, onClose: draft.onClose),
                       keys,
                       left: lefts.last,
                       width: widths.last,
@@ -558,7 +648,7 @@ class _SessionTabsState extends State<SessionTabs> {
                   child: Stack(
                     clipBehavior: Clip.none,
                     children: [
-                      if (activeAt >= 0)
+                      if (activeAt >= 0 && !framed)
                         _Indicator(left: lefts[activeAt] * px, width: widths[activeAt] * px, hidden: dragging != null),
                       ...tabs,
                       ?lifted,
@@ -585,6 +675,7 @@ class _SessionTabsState extends State<SessionTabs> {
           ),
           SizedBox(width: 2 * px),
           _NewButton(onTap: widget.onNew),
+          if (TabOverviewScope.maybeOf(context) != null) ...[SizedBox(width: 2 * px), const TabOverviewButton()],
           SizedBox(width: 8 * px),
         ],
       ),
@@ -610,8 +701,10 @@ class _SessionTabsState extends State<SessionTabs> {
     final ids = [for (final session in entry.members) session.id];
     final dragging = _drag?.moved == true && _drag!.key == key;
     final hover = _hover == key;
-    // 相鄰兩個沒選中的標籤之間一條細線：浮起來的那一個、滑過的、拖著的兩邊不畫。
+    final framed = NotchScope.of(context) != null;
+    // 相鄰兩個沒選中的標籤之間一條細線：浮起來的那一個、滑過的、拖著的兩邊不畫。用外框時不畫，標籤靠間距分開。
     final rule =
+        !framed &&
         previous != null &&
         !active &&
         !previousActive &&
@@ -655,7 +748,8 @@ class _SessionTabsState extends State<SessionTabs> {
               onMenu: (global) => _menu(entries, at, global),
               onMiddle: () => widget.onClose(ids),
               pending: () => _down,
-              icon: TapIconView(TapIcon.columns3, size: 14 * px, color: c.brand),
+              icon: TapIconView(TapIcon.columns3, size: (framed ? 12 : 14) * px, color: framed ? c.fg2 : c.brand),
+              titleWidth: framed ? _widthOf(title) : null,
               title: title,
               active: active,
               status: active && place != null ? (tone: RowTone.idle, text: place) : null,
@@ -687,13 +781,19 @@ class _SessionTabsState extends State<SessionTabs> {
       unread = !active && isUnread(session);
       final place = widget.placeOf(session);
       final state = sessionState(session, _now);
+      final mark = markOf(session, _now, unread: unread);
+      // 團隊會話的位置開頭就是團隊名稱，跟標題一樣時不重複寫。
+      final where = place != null && place.startsWith('$title · ') ? place.substring(title.length + 3) : place;
       closeLabel = '关闭「$title」的标签';
       closeTip = session.status == 'running' ? '关闭标签（继续运行）' : '关闭标签';
       body = _TabMain(
         focus: _focusOf(key),
         traverse: active,
         label: title,
-        hint: '${place != null ? '$title · $place' : title} · ${unread ? '有新回复' : stateLabels[state]}',
+        // 用外框時標籤只有一行標題，它在做什麼寫在這裡。
+        hint:
+            '${[title, ?where, if (framed) agentNameOf(session.agent)].join(' · ')} · '
+            '${(framed ? rowStatus(session, _now, unread)?.text : null) ?? (unread ? '有新回复' : stateLabels[state])}',
         selected: active,
         onKey: (event) => _key(event, keys, key, ids),
         onDown: (event) => _start(event, key, at, rects),
@@ -704,11 +804,17 @@ class _SessionTabsState extends State<SessionTabs> {
         onMenu: (global) => _menu(entries, at, global),
         onMiddle: () => widget.onClose(ids),
         pending: () => _down,
-        icon: _AgentGlyph(
-          session: session,
-          state: GlyphState.values.byName(state.name),
-          busy: isSessionBusy(session, _now),
-        ),
+        // 用外框時標籤只有狀態與標題：是哪個 CLI 看會話欄與停著的說明。沒有狀態時那一格讓一半給標題（左右看起來對稱）；
+        // 標籤縮窄時整格讓給標題。標籤的寬不隨狀態變，旁邊的不會跟著動。
+        slot: !framed || mark != MarkKind.none ? null : (width < _fit(entry).basis - 0.5 ? 0 : 9),
+        icon: framed
+            ? StateMark(mark, size: 10 * px)
+            : _AgentGlyph(
+                session: session,
+                state: GlyphState.values.byName(state.name),
+                busy: isSessionBusy(session, _now),
+              ),
+        titleWidth: framed ? _widthOf(title) : null,
         title: title,
         active: active,
         // 標題底下寫它在做什麼（跟會話欄第二行同一句）：開著好幾個時不用切過去就知道哪個在等你。看著的那一個前面再寫項目。
@@ -772,7 +878,10 @@ class _SessionTabsState extends State<SessionTabs> {
         onKey: (event) => _key(event, keys, key, const []),
         onTap: widget.onNew,
         pending: () => null,
-        icon: TapIconView(TapIcon.squarePen, size: 14 * px, color: c.brand),
+        icon: NotchScope.of(context) != null
+            ? TapIconView(TapIcon.squarePen, size: 12 * px, color: c.fg2)
+            : TapIconView(TapIcon.squarePen, size: 14 * px, color: c.brand),
+        titleWidth: NotchScope.of(context) != null ? _widthOf('新会话') : null,
         title: '新会话',
         active: draft.active,
         status: null,
@@ -902,6 +1011,8 @@ class _TabFrame extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = TapTheme.colorsOf(context);
     final px = UiScale.touchOf(context) ? 1.0 : desktopPx;
+    final tone = NotchScope.of(context);
+    if (tone != null) return _framed(c, px, tone);
     // 字色：作用中 --fg，滑過（拖著的也是滑過）--fg-2，其他 --muted-fg；底色：滑過淡淡的 --fg（5%），拖著作用中的那一個
     // 是頁面的底色。
     final color = active ? c.fg : (hover || dragging ? c.fg2 : c.mutedFg);
@@ -983,7 +1094,69 @@ class _TabFrame extends StatelessWidget {
       ),
     );
   }
+
+  /// 用外框時（ui/notch_frame.dart）：目前的標籤自己沒有底，是頁面往上突出的那一塊；其他的只有字，滑過時一層淡底，
+  /// 右邊浮出關閉鈕。
+  Widget _framed(TapColors c, double px, NotchTone tone) => Positioned(
+    left: left,
+    top: 6 * px,
+    width: width,
+    height: 40 * px,
+    child: _Shift(
+      dx: shift,
+      animate: animate,
+      child: NotchAnchor(
+        slot: NotchSlot.tab,
+        active: active,
+        child: MouseRegion(
+          onEnter: (_) => onHover(true),
+          onExit: (_) => onHover(false),
+          child: DefaultTextStyle.merge(
+            style: TextStyle(color: active || hover || dragging ? c.fg : c.mutedFg),
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Positioned.fill(
+                  // 拖動中的蓋在別的標籤上：底不透明，底下的字不會疊在一起。
+                  top: active ? 0 : 4 * px,
+                  bottom: active ? 2 * px : 6 * px,
+                  left: active ? 0 : px,
+                  right: active ? 0 : px,
+                  child: AnimatedContainer(
+                    duration: TapMotion.fast,
+                    decoration: BoxDecoration(
+                      color: active
+                          ? (dragging ? tone.page : tone.page.withValues(alpha: 0))
+                          : dragging
+                          ? Color.alphaBlend(c.fg.withValues(alpha: 0.06), tone.chrome)
+                          : c.fg.withValues(alpha: hover ? 0.05 : 0),
+                      borderRadius: active
+                          ? BorderRadius.vertical(top: Radius.circular(9 * px))
+                          : BorderRadius.circular(7 * px),
+                    ),
+                  ),
+                ),
+                // 內容的中線比突出的正中間高 2：跟右邊那一排按鈕、macOS 的紅黃綠看起來在同一條線上。
+                Positioned.fill(right: (active || hover ? 26 : 8) * px, bottom: 4 * px, child: child),
+                Positioned(
+                  right: 6 * px,
+                  top: 0,
+                  bottom: 4 * px,
+                  child: Center(child: close),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
 }
+
+/// 標籤上標題的字：用外框時 13（目前的 600），主題自己畫標籤列時 12.5（目前的 500）。
+TextStyle _tabTitle({required bool active, required bool framed, Color? color}) => framed
+    ? TapText.sans(12.0714, height: 16, weight: active ? FontWeight.w600 : FontWeight.w400, color: color)
+    : TapText.sans(11.6071, height: 14.5089, weight: active ? FontWeight.w500 : FontWeight.w400, color: color);
 
 /// 拖動中讓位的平移（`transform: translateX`，160ms）：放開的那一刻（[animate] 是 false）直接到位。
 class _Shift extends StatefulWidget {
@@ -1049,6 +1222,8 @@ class _TabMain extends StatefulWidget {
     required this.title,
     required this.active,
     required this.status,
+    this.titleWidth,
+    this.slot,
     this.onDown,
     this.onMove,
     this.onUp,
@@ -1073,6 +1248,12 @@ class _TabMain extends StatefulWidget {
   final String title;
   final bool active;
   final RowStatus? status;
+
+  /// 標題排起來多寬（用外框時）：放得下就不淡出。
+  final double? titleWidth;
+
+  /// 圖示那一格連同後面的間隔多寬；沒給時照圖示的大小。
+  final double? slot;
   final ValueChanged<PointerDownEvent>? onDown;
   final ValueChanged<PointerMoveEvent>? onMove;
   final ValueChanged<PointerUpEvent>? onUp;
@@ -1190,17 +1371,39 @@ class _TabMainState extends State<_TabMain> {
                       )
                     : null,
                 child: Padding(
-                  padding: EdgeInsets.only(left: 10 * px, right: 4 * px),
+                  padding: NotchScope.of(context) == null
+                      ? EdgeInsets.only(left: 10 * px, right: 4 * px)
+                      : EdgeInsets.only(left: 11 * px),
                   child: Row(
                     children: [
-                      SizedBox(
-                        width: 16 * px,
-                        height: 16 * px,
-                        child: Center(child: widget.icon),
-                      ),
-                      SizedBox(width: 7 * px),
+                      if (widget.titleWidth == null) ...[
+                        SizedBox(
+                          width: 16 * px,
+                          height: 16 * px,
+                          child: Center(child: widget.icon),
+                        ),
+                        SizedBox(width: 7 * px),
+                      ] else
+                        AnimatedContainer(
+                          duration: TapMotion.fast,
+                          curve: tapEase,
+                          width: (widget.slot ?? 18) * px,
+                          height: 16 * px,
+                          alignment: Alignment.centerLeft,
+                          child: widget.slot == null
+                              ? SizedBox(
+                                  width: 12 * px,
+                                  child: Center(child: widget.icon),
+                                )
+                              : null,
+                        ),
                       Expanded(
-                        child: _TabText(title: widget.title, active: widget.active, status: widget.status),
+                        child: _TabText(
+                          title: widget.title,
+                          active: widget.active,
+                          status: widget.status,
+                          width: widget.titleWidth,
+                        ),
                       ),
                     ],
                   ),
@@ -1217,11 +1420,12 @@ class _TabMainState extends State<_TabMain> {
 /// 標題（12.5、行高 1.25，作用中的粗一點）與底下那一句（10.5，會話欄第二行同一套顏色）；沒有那一句時只有標題一行。
 /// 放不下時右邊 14 淡出，不加省略號。
 class _TabText extends StatelessWidget {
-  const _TabText({required this.title, required this.active, required this.status});
+  const _TabText({required this.title, required this.active, required this.status, this.width});
 
   final String title;
   final bool active;
   final RowStatus? status;
+  final double? width;
 
   @override
   Widget build(BuildContext context) {
@@ -1229,6 +1433,19 @@ class _TabText extends StatelessWidget {
     final px = UiScale.touchOf(context) ? 1.0 : desktopPx;
     final color = DefaultTextStyle.of(context).style.color ?? c.mutedFg;
     final status = this.status;
+    if (NotchScope.of(context) != null) {
+      final text = Text(
+        title,
+        maxLines: 1,
+        softWrap: false,
+        overflow: TextOverflow.clip,
+        style: _tabTitle(active: active, framed: true, color: color),
+      );
+      final full = SizedBox(width: double.infinity, child: text);
+      return LayoutBuilder(
+        builder: (context, box) => (width ?? 0) > box.maxWidth + 0.5 ? _Faded(px: px, child: full) : full,
+      );
+    }
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1240,12 +1457,7 @@ class _TabText extends StatelessWidget {
             maxLines: 1,
             softWrap: false,
             overflow: TextOverflow.clip,
-            style: TapText.sans(
-              11.6071,
-              height: 14.5089,
-              weight: active ? FontWeight.w500 : FontWeight.w400,
-              color: color,
-            ),
+            style: _tabTitle(active: active, framed: false, color: color),
           ),
         ),
         if (status != null)

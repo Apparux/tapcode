@@ -25,6 +25,7 @@ import 'pool_invite.dart' show PoolOutboundConnect, bridgeDirectServerToLocalRel
 import 'pool_parts.dart';
 
 /// 打开指定本地项目的远程执行授权面板；关闭时返回最新的 [PoolShare]（尚未建立共享时返回 null）。
+/// [focusServerId]（新会话选了尚未授权的远程内核）：底部一个「授权并继续」，授权成功就关闭面板。
 Future<PoolShare?> showPoolAuthorizeSheet(
   BuildContext context, {
   required Workspace workspace,
@@ -214,8 +215,7 @@ class _PoolAuthorizeSheetState extends State<PoolAuthorizeSheet> {
             .then(
               (raw) => [
                 for (final item in raw)
-                  if (item is Map && item['state'] != 'pairing')
-                    RemoteServer.fromJson(item.cast<String, dynamic>()),
+                  if (item is Map && item['state'] != 'pairing') RemoteServer.fromJson(item.cast<String, dynamic>()),
               ],
             )
             .catchError(
@@ -294,11 +294,7 @@ class _PoolAuthorizeSheetState extends State<PoolAuthorizeSheet> {
   void _excludeSensitiveAndRescan() {
     final sensitive = _preview?.sensitive ?? const [];
     if (sensitive.isEmpty || _previewing) return;
-    final lines = _customExcludes.text
-        .split('\n')
-        .map((l) => l.trim())
-        .where((l) => l.isNotEmpty)
-        .toList();
+    final lines = _customExcludes.text.split('\n').map((l) => l.trim()).where((l) => l.isNotEmpty).toList();
     final seen = {..._selectedPresets, ...lines};
     for (final path in sensitive) {
       if (seen.add(path)) lines.add(path);
@@ -333,12 +329,7 @@ class _PoolAuthorizeSheetState extends State<PoolAuthorizeSheet> {
       final online =
           remote.state == 'online' ||
           ((matchedPeer?.connected ?? false) && remote.state != 'offline' && remote.state != 'unauthorized');
-      final authorized = isServerAuthorizedOnShare(
-        share,
-        serverId: remote.id,
-        backendId: backendId,
-        peers: _peers,
-      );
+      final authorized = isServerAuthorizedOnShare(share, serverId: remote.id, backendId: backendId, peers: _peers);
       targets.add(
         _AuthorizeTarget(
           key: 'srv:${remote.id}',
@@ -444,7 +435,8 @@ class _PoolAuthorizeSheetState extends State<PoolAuthorizeSheet> {
     return targets;
   }
 
-  Future<void> _grant(_AuthorizeTarget target) async {
+  /// [thenClose]：底部的「授权并继续」，授權成功就關閉面板、回到新會話。
+  Future<void> _grant(_AuthorizeTarget target, {bool thenClose = false}) async {
     final local = _local;
     if (local == null || _busyTarget != null) return;
     final share = _share;
@@ -500,13 +492,16 @@ class _PoolAuthorizeSheetState extends State<PoolAuthorizeSheet> {
         grant: [grantId],
       );
       if (!mounted) return;
+      if (thenClose) {
+        widget.onShareUpdated?.call(updated);
+        Navigator.of(context).pop(updated);
+        return;
+      }
       setState(() {
         _share = updated;
         _busyTarget = null;
         _confirmRevokeKey = null;
-        _banner = target.isSavedDirectOnly
-            ? '已连接「${target.name}」并授权远程执行此项目'
-            : '已授权「${target.name}」远程执行此项目';
+        _banner = target.isSavedDirectOnly ? '已连接「${target.name}」并授权远程执行此项目' : '已授权「${target.name}」远程执行此项目';
         _bannerTone = MetricTone.success;
       });
       widget.onShareUpdated?.call(updated);
@@ -604,8 +599,20 @@ class _PoolAuthorizeSheetState extends State<PoolAuthorizeSheet> {
             _previewError == null &&
             !_previewStale &&
             (!hasSensitive || _sensitiveAck));
-    final focusAuthorized =
-        widget.focusServerId != null && targets.any((t) => t.serverId == widget.focusServerId && t.authorized);
+    final focus = widget.focusServerId;
+    final focused = focus == null ? null : targets.where((t) => t.serverId == focus).firstOrNull;
+    final focusAuthorized = focused?.authorized ?? false;
+    // 從新會話選了尚未授權的遠端：底部一個按鈕授權並回去，那一列不另放「授权」。
+    final oneStep = !_loading && _loadError == null && focused != null && !focused.authorized && focused.canGrant
+        ? focused
+        : null;
+    final waiting = oneStep == null || previewReady || _previewError != null
+        ? null
+        : _previewing || preview == null
+        ? '正在扫描项目目录…'
+        : _previewStale
+        ? '排除规则已更改，请重新扫描。'
+        : '请先确认疑似敏感文件。';
 
     return Column(
       children: [
@@ -689,22 +696,17 @@ class _PoolAuthorizeSheetState extends State<PoolAuthorizeSheet> {
                           body: _banner!,
                           live: true,
                         ),
-                      if (_actionError != null) FormError(_actionError!),
+                      if (_actionError != null && oneStep == null) FormError(_actionError!),
                       if (share != null && share.isBlocked && share.blockedTx != null)
                         PoolNoticeBanner(
                           tone: MetricTone.warning,
                           icon: TapIcon.triangleAlert,
                           title: '存在写回冲突，本机改动已受保护',
                           body: '该项目的同步已暂停，请先在本机处理冲突后恢复远程拉取与写回。',
-                          trailing: TapButton(
-                            label: '在本机处理冲突',
-                            primary: true,
-                            small: true,
-                            onPressed: _openConflict,
-                          ),
+                          trailing: TapButton(label: '在本机处理冲突', primary: true, small: true, onPressed: _openConflict),
                         ),
                       if (share == null) _buildFirstSharePreviewCard(context),
-                      _buildTargetsSection(context, targets, previewReady: previewReady),
+                      _buildTargetsSection(context, targets, previewReady: previewReady, oneStep: oneStep),
                     ],
                   ),
                 ),
@@ -717,17 +719,45 @@ class _PoolAuthorizeSheetState extends State<PoolAuthorizeSheet> {
               top: BorderSide(color: c.border, width: k),
             ),
           ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.end,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             spacing: 8 * k,
             children: [
-              Semantics(
-                container: true,
-                child: TapButton(
-                  label: focusAuthorized ? '完成并继续' : '完成',
-                  primary: focusAuthorized,
-                  onPressed: _busyTarget != null ? null : () => Navigator.of(context).pop(_share),
-                ),
+              if (_actionError != null && oneStep != null) FormError(_actionError!),
+              Row(
+                spacing: 8 * k,
+                children: [
+                  Expanded(
+                    // 自成一個讀屏節點：讀得到按鈕為什麼還不能按。
+                    child: waiting == null
+                        ? const SizedBox.shrink()
+                        : Semantics(container: true, child: Text(waiting, style: settingsNoteStyle(c))),
+                  ),
+                  Semantics(
+                    container: true,
+                    child: TapButton(
+                      label: oneStep != null
+                          ? '取消'
+                          : focusAuthorized
+                          ? '完成并继续'
+                          : '完成',
+                      primary: focusAuthorized,
+                      onPressed: _busyTarget != null ? null : () => Navigator.of(context).pop(_share),
+                    ),
+                  ),
+                  if (oneStep != null)
+                    Semantics(
+                      container: true,
+                      child: TapButton(
+                        label: _busyTarget == oneStep.key ? '正在授权…' : '授权并继续',
+                        primary: true,
+                        busy: _busyTarget == oneStep.key,
+                        onPressed: _busyTarget != null || !previewReady
+                            ? null
+                            : () => unawaited(_grant(oneStep, thenClose: true)),
+                      ),
+                    ),
+                ],
               ),
             ],
           ),
@@ -895,7 +925,12 @@ class _PoolAuthorizeSheetState extends State<PoolAuthorizeSheet> {
     ];
   }
 
-  Widget _buildTargetsSection(BuildContext context, List<_AuthorizeTarget> targets, {required bool previewReady}) {
+  Widget _buildTargetsSection(
+    BuildContext context,
+    List<_AuthorizeTarget> targets, {
+    required bool previewReady,
+    _AuthorizeTarget? oneStep,
+  }) {
     final k = cssPx(context);
     final existingUrls = {
       for (final s in _servers)
@@ -976,6 +1011,7 @@ class _PoolAuthorizeSheetState extends State<PoolAuthorizeSheet> {
               _TargetRow(
                 target: target,
                 focused: widget.focusServerId != null && target.serverId == widget.focusServerId,
+                grantable: !identical(target, oneStep),
                 busy: _busyTarget == target.key,
                 anyBusy: _busyTarget != null,
                 previewReady: previewReady,
@@ -1038,6 +1074,7 @@ class _TargetRow extends StatelessWidget {
     required this.busy,
     required this.anyBusy,
     required this.previewReady,
+    this.grantable = true,
     required this.confirmingRevoke,
     required this.onGrant,
     required this.onAskRevoke,
@@ -1050,6 +1087,9 @@ class _TargetRow extends StatelessWidget {
   final bool busy;
   final bool anyBusy;
   final bool previewReady;
+
+  /// false 時不放「授权」按鈕（底部的「授权并继续」就是授權這一台）。
+  final bool grantable;
   final bool confirmingRevoke;
   final VoidCallback onGrant;
   final VoidCallback onAskRevoke;
@@ -1118,15 +1158,9 @@ class _TargetRow extends StatelessWidget {
                         style: TapText.sans(11.1429, height: 16.5, color: c.mutedFg),
                       )
                     else if (target.isLegacyInbound)
-                      Text(
-                        '由对方内核主动连接本机（旧版方式）',
-                        style: TapText.sans(11.1429, height: 16.5, color: c.mutedFg),
-                      )
+                      Text('由对方内核主动连接本机（旧版方式）', style: TapText.sans(11.1429, height: 16.5, color: c.mutedFg))
                     else if (!target.canGrant && !target.authorized)
-                      Text(
-                        '需升级远程内核以支持反向同步通道',
-                        style: TapText.sans(11.1429, height: 16.5, color: c.mutedFg),
-                      )
+                      Text('需升级远程内核以支持反向同步通道', style: TapText.sans(11.1429, height: 16.5, color: c.mutedFg))
                     else if (target.supportsReverse)
                       Text(
                         target.authorized ? '已启用反向同步通道，可直接在此远程内核执行项目任务' : '本机主动连接 · 支持反向同步通道，授权后可直接执行并写回本机',
@@ -1145,7 +1179,7 @@ class _TargetRow extends StatelessWidget {
                   onTap: anyBusy ? null : onAskRevoke,
                   child: TapButton(label: '撤销…', small: true, onPressed: anyBusy ? null : onAskRevoke),
                 )
-              else if (!target.authorized)
+              else if (!target.authorized && grantable)
                 Semantics(
                   container: true,
                   button: true,
@@ -1184,10 +1218,7 @@ class _TargetRow extends StatelessWidget {
                     spacing: 8 * k,
                     children: [
                       TapButton(label: '取消', small: true, onPressed: anyBusy ? null : onCancelRevoke),
-                      ArmedDangerButton(
-                        label: busy ? '正在撤销…' : '确认撤销',
-                        onPressed: anyBusy ? null : onConfirmRevoke,
-                      ),
+                      ArmedDangerButton(label: busy ? '正在撤销…' : '确认撤销', onPressed: anyBusy ? null : onConfirmRevoke),
                     ],
                   ),
                 ],

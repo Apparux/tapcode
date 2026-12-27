@@ -34,7 +34,8 @@ import '../ui/agent_pages.dart' show DocCard;
 import '../ui/icon.dart';
 import '../theme/theme.dart';
 import '../theme/theme_paint.dart';
-import '../ui/theme_surface.dart' show AppSurface, SurfaceBox;
+import '../ui/notch_frame.dart' show NotchPage;
+import '../ui/theme_surface.dart' show AppSurface;
 import 'add_project_page.dart';
 import 'server_switch.dart';
 import '../api/models.dart' show Session;
@@ -42,15 +43,18 @@ import '../cli/index.dart' show clis;
 import '../logic/composer.dart' show pillsOf;
 import '../logic/dispatch.dart' show canUpgradeToTeam;
 import '../logic/app_link.dart';
+import '../logic/page_route.dart';
 import '../logic/compat.dart';
 import '../logic/client_update.dart' show updatedText;
 import '../logic/memory_guard.dart' show MemoryGuardInAppNotifier, MemoryGuardIncident, memoryGuardInAppNotice;
 import '../logic/new_session.dart' show basename, resumeArgs;
 import '../logic/pool.dart' show PoolReplica;
+import '../logic/seen.dart' show needsYou;
 import '../logic/session_keys.dart';
 import '../logic/session_list.dart' show blankSession, latestOf;
 import '../logic/session_order.dart';
 import '../logic/settings_nav.dart' show SectionId;
+import '../logic/tab_overview.dart' show replaceTabInPiles, sanitizeTabPiles, shouldCompleteTopbarPullOpen;
 import '../logic/status_overview.dart'
     show
         AttentionTarget,
@@ -64,7 +68,7 @@ import '../logic/succession.dart';
 import '../logic/tabs.dart';
 import '../logic/team.dart';
 import '../logic/team_session.dart' show fallbackTeamGroups;
-import '../logic/title.dart' show displayTitle;
+import '../logic/title.dart' show displayTitle, memberTitle;
 import '../logic/title_swipe.dart';
 import '../logic/worktree.dart' show WorktreeKind;
 import '../plugins/host.dart' show PluginHost;
@@ -76,6 +80,7 @@ import '../state/client_memory.dart';
 import '../state/client_update.dart';
 import '../state/prefs.dart';
 import '../state/restarts.dart';
+import '../state/session_digest.dart' show SessionDigests;
 import '../state/session_handles.dart';
 import '../state/session_ops.dart';
 import '../state/session_requests.dart';
@@ -104,12 +109,14 @@ import 'desktop_shell.dart';
 import 'hidden_sessions.dart';
 import 'machine_sheet.dart';
 import 'palette.dart';
+import 'row_browse.dart';
 import 'search_sheet.dart';
 import 'self_annotate.dart';
 import 'session_manage.dart';
 import 'session_tabs.dart';
 import 'sidebar.dart';
 import 'sidebar_rail.dart';
+import 'tab_overview.dart';
 import 'team/team_create_sheet.dart';
 import 'team/team_lead.dart' show TeamLeadSetup;
 import 'team/team_page.dart';
@@ -135,6 +142,17 @@ class WorkspacePage extends StatefulWidget {
 class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserver {
   String? _active;
   String? _activeTeam;
+
+  /// 電腦上按住會話欄的記號上下滑時翻看到哪一個會話（pages/row_browse.dart）。
+  final RowBrowse _browse = RowBrowse(null);
+  late final BrowseDigests _browseDigests = (
+    changes: SessionDigests.instance,
+    of: SessionDigests.instance.digestOf,
+    request: (session) {
+      final space = widget.workspace.spaceOf(session.id);
+      if (space != null) SessionDigests.instance.request(session, space);
+    },
+  );
   var _drawer = false;
 
   /// App 在前景（會話的「设备」照它寫正在看，不在前景時後端才推送系統通知）。
@@ -188,6 +206,10 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
 
   /// 遞增時通知首頁輸入框取得焦點（例如從「添加项目」點「在此项目开始会话」返回）。
   var _draftFocusToken = 0;
+
+  /// 標籤頁總覽是否打開，以及手機頂欄下拉中的即時展開進度。
+  var _tabOverviewOpen = false;
+  double? _tabOverviewPull;
 
   /// 會話欄收起的資料夾、展開了「已结束」的資料夾：會話欄與頂欄的左右滑換會話共用（照看得到的列走），並持久化至 [Prefs]。
   final NavFolds _folds = (collapsed: <String>{}, endedOpen: <String>{});
@@ -372,6 +394,7 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
 
   @override
   void dispose() {
+    _browse.dispose();
     _dismissExitToast?.call();
     _dismissExitToast = null;
     ClientMemoryRegistry.instance.detachWorkspace(widget.workspace);
@@ -407,16 +430,27 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
     });
   }
 
-  /// 會話清單變了（電腦）：刪掉或隱藏的會話不再有標籤（正在看的那個等清單推過來，先留著）；被接替的原地換成新的。其他
+  /// 會話清單變了：刪掉或隱藏的會話不再有標籤（正在看的那個等清單推過來，先留著）；被接替的原地換成新的。其他
   /// 伺服器的會話要等那台的清單到了（或確定連不上）才算不在了。
   void _syncTabs() {
-    if (_mobile != false || !widget.workspace.settled) return;
+    if (_mobile == null || !widget.workspace.settled) return;
     final sessions = widget.workspace.sessions;
     final known = {for (final session in sessions) session.id: session};
     var next = pruneTabs(_tabs, (id) => id == _active || (known.containsKey(id) && known[id]!.hiddenAt == null));
+    var piles = widget.prefs.tabPiles;
     for (final id in [...next.ids]) {
       final latest = latestOf(sessions, id);
-      if (latest != null && latest.id != id) next = replaceTab(next, id, latest.id);
+      if (latest != null && latest.id != id) {
+        next = replaceTab(next, id, latest.id);
+        piles = replaceTabInPiles(piles, id, latest.id);
+      }
+    }
+    piles = sanitizeTabPiles(piles, next.ids);
+    if (piles != widget.prefs.tabPiles) {
+      final server = widget.workspace.servers.active?.id;
+      scheduleMicrotask(() {
+        if (mounted && widget.workspace.servers.active?.id == server) widget.prefs.tabPiles = piles;
+      });
     }
     if (next != _tabs) setState(() => _setTabs(next));
   }
@@ -548,11 +582,24 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
     if (_mobile == null || _linkSwitching || workspace.switching) return true;
     final servers = workspace.servers;
     final active = servers.active?.id;
+    final pool = link.pool;
+    // 共享資料夾：它所在的那台就是目前的根（relay 是 null），或是連得上的中轉。
+    final poolSpace = pool == null || !workspace.settled
+        ? null
+        : workspace.spaces
+              .where(
+                (space) =>
+                    space.link != Link.offline &&
+                    (space.relay == null ? active : space.remote?.backendId ?? space.info?.backendId) == pool.server,
+              )
+              .firstOrNull;
+    // 「共享文件夹」能不能開要看那台的功能旗標：讀到之前等著。
+    if (poolSpace != null && poolSpace.info == null && poolSpace.infoError == null) return true;
     final step = nextLinkStep(
       link,
       saved: [for (final server in servers.list) server.id],
       active: active,
-      found: workspace.session(link.session) != null,
+      found: pool != null ? poolSpace != null : workspace.session(link.session!) != null,
       settled: workspace.settled,
       tried: links.tried,
     );
@@ -561,7 +608,12 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
         return true;
       case LinkOpen():
         links.done();
-        _openLinked(link.session, result: link.result);
+        if (pool != null) {
+          unawaited(_openLinkedPool(pool, poolSpace!.relay));
+          // 詳情蓋在上面，底下照常打開上次看的會話。
+          return false;
+        }
+        _openLinked(link.session!, result: link.result);
         return true;
       case LinkSwitch(:final server):
         links.switched(server, active);
@@ -571,11 +623,18 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
         return true;
       case LinkMissingSession():
         links.done();
-        _notice('无法打开该会话', '未找到该会话，可能已删除。');
+        if (pool != null) {
+          _notice('无法打开该共享文件夹', '当前无法连接它所在的服务器。');
+        } else {
+          _notice('无法打开该会话', '未找到该会话，可能已删除。');
+        }
         return false;
       case LinkMissingServer():
         links.done();
-        _notice('无法打开该会话', '此设备未保存该会话所在的服务器。可在「设置 → 本设备 → 已保存的服务器」添加直接连接。');
+        _notice(
+          pool != null ? '无法打开该共享文件夹' : '无法打开该会话',
+          '此设备未保存${pool != null ? '它' : '该会话'}所在的服务器。可在「设置 → 本设备 → 已保存的服务器」添加直接连接。',
+        );
         return false;
       case LinkDrop():
         links.done();
@@ -598,6 +657,21 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
       }
     }
     _select(id);
+  }
+
+  /// 打開網址說的共享資料夾：蓋在上面的頁先收起，再打開設定裡它的詳情；[relay] 是它在哪一台中轉（null 是目前的根）。
+  Future<void> _openLinkedPool(PoolRoute pool, String? relay) async {
+    if (SchedulerBinding.instance.schedulerPhase != SchedulerPhase.idle) await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+    if (Navigator.of(context).canPop()) await _unmountRoot();
+    if (!mounted) return;
+    _settings(
+      section: SectionId.sharedFolders,
+      viewed: relay,
+      poolReplicaId: pool.replica ? pool.id : null,
+      // 通知說停止寫回時，要處理的就是那個衝突：直接到處理頁。
+      poolShare: pool.replica ? null : (id: pool.id, name: '', conflict: true),
+    );
   }
 
   /// 為了網址換到那台：草稿先存好、收起抽屜，再由工作區先卸載會話（收起蓋著的頁，見 [_unmountRoot]）、關掉連線，連上那台。換好
@@ -717,17 +791,19 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
       _activeTeam = null;
       _parked = false;
       _drawer = false;
+      _tabOverviewOpen = false;
+      _tabOverviewPull = null;
       _closedTabs.remove(id);
       _recent = rememberRecent(_recent, id);
       _opened
         ..remove(id)
         ..add(id);
-      // 保持掛載：手機與電腦統一最多保留最近看過的 3 個會話畫面（電腦頁籤列仍最多 8 個，其餘點了再連）。
+      // 保持掛載：手機與電腦統一最多保留最近看過的 3 個會話畫面（標籤清單仍最多 8 個，其餘點了再連）。
       while (_opened.length > mountedSessionLimit) {
         _opened.removeAt(0);
       }
-      // 電腦：換到一個會話就替它開標籤，放在剛才看的右邊（達上限優先驅逐已讀空閒）。
-      if (desktop) _openTabFor(id);
+      // 換到一個會話就替它開標籤，放在剛才看的右邊（電腦與手機共用持久化 TabState，達上限優先驅逐已讀空閒）。
+      _openTabFor(id);
       _previous = id;
     });
     if (!replace) _maybeCleanupBlank(leaving, enteringId: id);
@@ -797,7 +873,11 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
   /// 新建會話（網頁端 App.tsx 的 openNew）：歷史對話、接著最近的對話打開新会话頁；其他的打開首頁（第一句話送出時才
   /// 建立會話，不會留下空的會話），首頁選上給的項目與 CLI。
   void _openNew({String? projectId, String? agent, bool resume = false, NewSessionMode? mode}) {
-    setState(() => _drawer = false);
+    setState(() {
+      _drawer = false;
+      _tabOverviewOpen = false;
+      _tabOverviewPull = null;
+    });
     if (mode == NewSessionMode.history || resume) {
       _openSheet(projectId: projectId, agent: agent, resume: resume, mode: mode ?? NewSessionMode.create);
       return;
@@ -837,6 +917,21 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
     return team;
   }
 
+  /// 標籤上的標題：團隊的統籌寫團隊名稱，成員只寫成員名稱（視窗窄、標籤縮小時看得出是誰），是哪個團隊寫在停著的說明裡。
+  /// 開著的標籤裡有兩個團隊的同名成員時寫完整的標題。
+  String _tabTitle(Session session) {
+    final workspace = widget.workspace;
+    if (_leadOf(workspace, session.id) case final team?) return team.name;
+    String? short(Session item) => memberTitle(displayTitle(item), workspace.teamInfoOfSession(item.id)?.teamName);
+    final own = short(session);
+    if (own == null) return displayTitle(session);
+    for (final id in _tabs.ids) {
+      final other = id == session.id ? null : workspace.session(id);
+      if (other != null && short(other) == own) return displayTitle(session);
+    }
+    return own;
+  }
+
   /// 切換至團隊：統籌已啟動時就是打開統籌的會話（團隊模式），不然照舊打開團隊頁。
   void _selectTeam(TeamSummary team) {
     if (_leaderSession(widget.workspace, team) case final leader?) {
@@ -849,6 +944,8 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
       _activeTeam = team.id;
       _drawer = false;
       _parked = false;
+      _tabOverviewOpen = false;
+      _tabOverviewPull = null;
     });
     _maybeCleanupBlank(leaving);
   }
@@ -1176,13 +1273,30 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
   }
 
   /// 全域待處理巡檢（含一般會話與團隊待批告警），供 Alt+Shift+↑/↓ 與後續手機頂欄長按共用。
-  void _jumpNextWaiting({int delta = 1}) {
+  void _jumpNextWaiting({int delta = 1}) => _openAttention(_attention(delta: delta));
+
+  /// 對話最後的「下一个待处理」：同一個巡檢，只算真的在等處理的，不含只是未讀的。
+  ({String title, VoidCallback open})? _nextWaiting() {
+    final target = _attention(delta: 1, unread: false);
+    final title = switch (target) {
+      SessionAttentionTarget(:final sessionId) => switch (widget.workspace.session(sessionId)) {
+        final session? => displayTitle(session),
+        null => null,
+      },
+      TeamAttentionTarget(:final team) => team.name,
+      FallbackTeamAttentionTarget(:final group) => displayTitle(group.primarySession),
+      null => null,
+    };
+    return title == null ? null : (title: title, open: () => _openAttention(target));
+  }
+
+  AttentionTarget? _attention({required int delta, bool unread = true}) {
     final workspace = widget.workspace;
     final order = _order();
     final fallbackTeams = fallbackTeamGroups(workspace.sessions, workspace.teams, activeId: _active);
     final currentTeamId = _activeTeam ?? (_active == null ? null : _leadOf(workspace, _active!)?.id);
-    final AttentionTarget? target = nextAttentionTarget(
-      orderedSessions: order.all,
+    return nextAttentionTarget(
+      orderedSessions: unread ? order.all : [...order.all.where((item) => item.id == _active || needsYou(item))],
       teams: workspace.teams,
       fallbackTeams: fallbackTeams,
       delta: delta,
@@ -1190,6 +1304,9 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
       currentSessionId: _active,
       currentTeamId: currentTeamId,
     );
+  }
+
+  void _openAttention(AttentionTarget? target) {
     switch (target) {
       case SessionAttentionTarget(:final sessionId):
         _select(sessionId);
@@ -1282,6 +1399,7 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
       PhysicalKeyboardKey.keyW => 'w',
       PhysicalKeyboardKey.keyT => 't',
       PhysicalKeyboardKey.keyN => 'n',
+      PhysicalKeyboardKey.keyE => 'e',
       _ => null,
     };
     final KeyPress press = (
@@ -1300,6 +1418,17 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
     final focused = focus?.context;
     // 終端有焦點時按鍵都屬於 CLI。
     final terminal = focused?.findAncestorWidgetOfExactType<TerminalStage>() != null;
+    if (_tabOverviewOpen && ModalRoute.isCurrentOf(context) != false && !contextMenuOpen) {
+      if (event is! KeyRepeatEvent && event.logicalKey == LogicalKeyboardKey.escape) {
+        _closeTabOverview();
+        return KeyEventResult.handled;
+      }
+      if (event is! KeyRepeatEvent && appKey(press, mac: _mac, terminal: false, desktop: true) == AppKey.tabOverview) {
+        _closeTabOverview();
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
     final step = sessionKey(press, mac: _mac);
     if (step != null && !terminal && _sessionKeysOpen(focused)) {
       final order = _order();
@@ -1357,6 +1486,9 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
       case AppKey.searchAll:
         _closeSheets();
         _openSearch('');
+        return KeyEventResult.handled;
+      case AppKey.tabOverview:
+        _toggleTabOverview();
         return KeyEventResult.handled;
       case AppKey.sidebar || null:
         return KeyEventResult.ignored;
@@ -1453,14 +1585,15 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
 
   /// 打開設定（會話欄底部的「设置」；那台伺服器一組的「管理服务器…」「重新连接」打開「服务器」裡那一台；底部「有未识别的
   /// 记录」那一行打開「对话解析」裡那個 CLI；會話內共享同步浮層打開「共享文件夹」裡那個副本）。
-  /// 打開設定；[item] 是要定位的那一個設定項（與 [section] 一起給）。
+  /// 打開設定；[item] 是要定位的那一個設定項（與 [section] 一起給）；[viewed] 是最上面先選好的那台中轉。
   void _settings({
     String? server,
     SectionId? section,
     String? item,
     String? parser,
+    String? viewed,
     String? poolReplicaId,
-    ({String id, String name})? poolShare,
+    ({String id, String name, bool conflict})? poolShare,
   }) {
     setState(() => _drawer = false);
     SettingsController? opened;
@@ -1473,6 +1606,7 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
       targetId: item,
       server: server,
       parser: parser,
+      viewed: viewed,
       poolReplicaId: poolReplicaId,
       poolShare: poolShare,
       // 設定 → Agent 的「仍在使用旧配置的会话」：點了打開那個會話（設定已收起）。
@@ -1517,12 +1651,86 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
   /// 會話欄一次刪除、隱藏了幾個（網頁端 App.tsx 的 actions.batch）：不再保持掛載，正在看的那個被拿掉時離開它，
   /// 照平常的規則換到別的會話（或新會話的首頁）。
   void _removed(Set<String> ids) {
+    for (final id in ids) {
+      SessionHandles.removeDigest(id);
+    }
     final leaving = _active != null && ids.contains(_active);
     setState(() {
       _opened.removeWhere(ids.contains);
+      if (_tabs.ids.any(ids.contains)) _setTabs(closeTabs(_tabs, ids.toList()).state);
       if (leaving) _active = null;
     });
     if (leaving) _pick();
+  }
+
+  List<String> _effectiveOverviewTabIds() {
+    final ids = <String>[
+      for (final id in _tabs.ids)
+        if (widget.workspace.session(id) != null) id,
+    ];
+    if (_active != null && widget.workspace.session(_active!) != null && !ids.contains(_active)) {
+      ids.add(_active!);
+    }
+    return ids;
+  }
+
+  void _openTabOverview() {
+    if (_effectiveOverviewTabIds().isEmpty) return;
+    _closeSheets();
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {
+      _drawer = false;
+      _tabOverviewPull = null;
+      _tabOverviewOpen = true;
+    });
+  }
+
+  void _closeTabOverview() {
+    if (!_tabOverviewOpen && _tabOverviewPull == null) return;
+    setState(() {
+      _tabOverviewOpen = false;
+      _tabOverviewPull = null;
+    });
+  }
+
+  void _toggleTabOverview() {
+    if (_tabOverviewOpen) {
+      _closeTabOverview();
+    } else {
+      _openTabOverview();
+    }
+  }
+
+  void _updateTabOverviewPull(double dy) {
+    if (_effectiveOverviewTabIds().isEmpty) return;
+    setState(() {
+      _drawer = false;
+      _tabOverviewPull = (dy / 220.0).clamp(0.0, 1.0);
+    });
+  }
+
+  void _endTabOverviewPull(double dy, double vyPxPerSec) {
+    if (shouldCompleteTopbarPullOpen(dy: dy, vyPxPerSec: vyPxPerSec) && _effectiveOverviewTabIds().isNotEmpty) {
+      setState(() {
+        _tabOverviewPull = null;
+        _tabOverviewOpen = true;
+      });
+    } else {
+      setState(() => _tabOverviewPull = null);
+    }
+  }
+
+  void _setOverviewOrder(List<String> ids) => setState(() => _setTabs(TabState(ids)));
+
+  void _restoreOverviewTabs(List<String> ids, String? activeId) {
+    final keepOpen = _tabOverviewOpen;
+    setState(() => _setTabs(TabState(ids)));
+    if (activeId != null && activeId != _active && widget.workspace.session(activeId) != null) {
+      _select(activeId, replace: true);
+      if (keepOpen && mounted) {
+        setState(() => _tabOverviewOpen = true);
+      }
+    }
   }
 
   // ---------------------------------------------------------------------------------------------------------------
@@ -1709,14 +1917,14 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
                   final sp = workspace.spaceOf(target.id);
                   if (sp != null) _openCompare(sp, group);
                 },
-                // 團隊的統籌會話：標籤寫團隊名稱。
-                titleOf: (session) => _leadOf(workspace, session.id)?.name,
+                titleOf: _tabTitle,
+                browse: _browse,
                 draft: draftTab ? (active: activeTeam == null && session == null, onClose: _closeDraft) : null,
               );
-        // 電腦上只有開著標籤的會話（與正在看的）保持連線。
+        // 只有開著標籤的會話（與正在看的）保持連線，最多保留最近看過的 3 個掛載畫面。
         final live = [
           for (final id in _opened)
-            if (mobile || id == session?.id || _tabs.ids.contains(id)) id,
+            if (id == session?.id || _tabs.ids.contains(id)) id,
         ];
         final unavailable =
             directConnect &&
@@ -1734,7 +1942,8 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
               );
         final incompatible = !unavailable && local != null && (localCompat?.isBlocked ?? false);
         final main = unavailable
-            ? SurfaceBox(
+            ? NotchPage(
+                bar: 0,
                 paint: ThemePaints.of(context).session,
                 color: TapTheme.colorsOf(context).sessionBg,
                 child: Stack(
@@ -1813,7 +2022,8 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
                 ),
               )
             : incompatible
-            ? SurfaceBox(
+            ? NotchPage(
+                bar: 0,
                 paint: ThemePaints.of(context).session,
                 color: TapTheme.colorsOf(context).sessionBg,
                 child: Stack(
@@ -1968,6 +2178,7 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
                               onMissing: _missing,
                               prefs: widget.prefs,
                               onSelect: _select,
+                              nextWaiting: _nextWaiting,
                               nav: nav,
                               // 手機上「更多操作」的「新建会话」：同一個專案、同一個 CLI（電腦上在會話欄）。
                               onNew: mobile ? () => _openNew(projectId: item.projectId, agent: item.agent) : null,
@@ -1992,7 +2203,7 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
                                   _settings(section: SectionId.sharedFolders, poolReplicaId: replicaId),
                               onOpenPoolShare: (shareId, shareName) => _settings(
                                 section: SectionId.sharedFolders,
-                                poolShare: (id: shareId, name: shareName),
+                                poolShare: (id: shareId, name: shareName, conflict: false),
                               ),
                               onNewLocalProjectSession: item.ownerProjectId != null
                                   ? () => _openNew(projectId: item.ownerProjectId)
@@ -2039,6 +2250,7 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
           onSwitchServer: directConnect ? _switchServer : null,
           onRemoved: _removed,
           mobile: mobile,
+          browse: mobile || _tabOverviewOpen ? null : _browse,
           folds: _folds,
           onFoldsChanged: _saveFolds,
           restart: restart,
@@ -2070,56 +2282,110 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
             if (mounted && _inboxCount != count) setState(() => _inboxCount = count);
           },
         );
+        final overviewIds = _effectiveOverviewTabIds();
+        final overviewWaitingCount = [
+          for (final id in overviewIds)
+            if (workspace.session(id) case final item? when needsYou(item)) item,
+        ].length;
+        final stagedMain = unavailable || incompatible
+            ? main
+            : TabOverviewStage(
+                open: _tabOverviewOpen && overviewIds.isNotEmpty,
+                pullProgress: _tabOverviewPull,
+                mobile: mobile,
+                workspace: workspace,
+                prefs: widget.prefs,
+                openIds: overviewIds,
+                activeId: activeTeam != null ? null : session?.id,
+                placeOf: _placeOf,
+                titleOf: _tabTitle,
+                onSelect: _select,
+                onCloseOverview: _closeTabOverview,
+                onSetOrder: _setOverviewOrder,
+                onCloseTab: (id) => _closeTabs([id]),
+                onRestoreTabs: _restoreOverviewTabs,
+                bar: tabs == null ? 0 : 46 * desktopPx,
+                // 手機沒有翻看；樹的形狀不隨視窗大小變，頁面的狀態都留著。
+                child: RowBrowseStage(
+                  browse: _browse,
+                  workspace: workspace,
+                  activeId: _activeTeam == null ? _active : null,
+                  top: tabs == null ? 0 : 46 * desktopPx,
+                  digests: _browseDigests,
+                  child: main,
+                ),
+              );
+        Widget wrapOverviewScope(Widget shell) => overviewIds.isEmpty
+            ? shell
+            : TabOverviewScope(
+                open: _tabOverviewOpen,
+                tabCount: overviewIds.length,
+                waitingCount: overviewWaitingCount,
+                mac: _mac,
+                toggle: _toggleTabOverview,
+                openOverview: _openTabOverview,
+                closeOverview: _closeTabOverview,
+                updatePull: _updateTabOverviewPull,
+                endPull: _endTabOverviewPull,
+                child: shell,
+              );
         if (mobile) {
           final androidBodySwipe = !isWebApp && defaultTargetPlatform == TargetPlatform.android;
-          final hasInspectorTarget = !unavailable && !incompatible && activeTeam == null && session != null;
-          return AndroidSidebarGestureExclusion(
-            excludeLeft: !_drawer,
-            excludeRight: !_drawer && hasInspectorTarget,
-            allowBodySwipe: androidBodySwipe,
-            child: TapDrawer(
-              open: _drawer,
+          final hasInspectorTarget =
+              !unavailable && !incompatible && !_tabOverviewOpen && activeTeam == null && session != null;
+          return wrapOverviewScope(
+            AndroidSidebarGestureExclusion(
+              excludeLeft: !_drawer,
+              excludeRight: !_drawer && hasInspectorTarget,
               allowBodySwipe: androidBodySwipe,
-              onClose: () => setState(() => _drawer = false),
-              // 從螢幕左緣或正文區往右拉出會話欄（跟著手指走），拉開當下收起焦點避免鍵盤干擾。
-              onOpen: () {
-                _clearRootBackPrompt();
-                _openDrawer();
-              },
-              onDragStart: () {
-                _clearRootBackPrompt();
-                FocusManager.instance.primaryFocus?.unfocus();
-              },
-              panel: sidebar(mobile: true),
-              child: main,
+              child: TapDrawer(
+                open: _drawer,
+                allowBodySwipe: androidBodySwipe,
+                onClose: () => setState(() => _drawer = false),
+                // 從螢幕左緣或正文區往右拉出會話欄（跟著手指走），拉開當下收起焦點避免鍵盤干擾。
+                onOpen: () {
+                  _clearRootBackPrompt();
+                  _openDrawer();
+                },
+                onDragStart: () {
+                  _clearRootBackPrompt();
+                  FocusManager.instance.primaryFocus?.unfocus();
+                },
+                panel: sidebar(mobile: true),
+                child: stagedMain,
+              ),
             ),
           );
         }
-        return DesktopShell(
-          prefs: widget.prefs,
-          waiting: waiting,
-          hasMainTabBar:
-              !unavailable && !(activeTeam != null && activeTeamSpace != null) && (session != null || tabs != null),
-          sidebar: sidebar(mobile: false),
-          rail: SidebarRail(
-            workspace: workspace,
-            activeId: _active,
-            activeTeamId: activeTeamScope,
-            now: now,
-            inboxCount: _inboxCount,
-            onSelect: (session) => _select(session.id),
-            onSelectTeam: _selectTeam,
-            onCloseSession: (id) => _closeTabs([id]),
-            onExpand: () => widget.prefs.sidebar = true,
-            onNew: _openNew,
-            onHistory: _openHistory,
-            onMissing: _missing,
-            onSettings: _settings,
-            onSwitchServer: directConnect ? _switchServer : null,
-            // 本機有新版本：更新鍵打開設定「版本与更新」的執行內核（跟展開時底部那一行一樣）。
-            onUpdates: _openCoreUpdate,
+        return wrapOverviewScope(
+          DesktopShell(
+            prefs: widget.prefs,
+            waiting: waiting,
+            active: _activeTeam ?? _active,
+            lifted: _tabOverviewOpen && overviewIds.isNotEmpty,
+            hasMainTabBar:
+                !unavailable && !(activeTeam != null && activeTeamSpace != null) && (session != null || tabs != null),
+            sidebar: sidebar(mobile: false),
+            rail: SidebarRail(
+              workspace: workspace,
+              activeId: _active,
+              activeTeamId: activeTeamScope,
+              now: now,
+              inboxCount: _inboxCount,
+              onSelect: (session) => _select(session.id),
+              onSelectTeam: _selectTeam,
+              onCloseSession: (id) => _closeTabs([id]),
+              onExpand: () => widget.prefs.sidebar = true,
+              onNew: _openNew,
+              onHistory: _openHistory,
+              onMissing: _missing,
+              onSettings: _settings,
+              onSwitchServer: directConnect ? _switchServer : null,
+              // 本機有新版本：更新鍵打開設定「版本与更新」的執行內核（跟展開時底部那一行一樣）。
+              onUpdates: _openCoreUpdate,
+            ),
+            child: stagedMain,
           ),
-          child: main,
         );
       },
     );

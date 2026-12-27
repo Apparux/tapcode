@@ -84,10 +84,10 @@ for line in \
   'Verified using v2 scheme (APK Signature Scheme v2): true' \
   'Verified using v3 scheme (APK Signature Scheme v3): true' \
   'Number of signers: 1'; do
-  grep -qxF "$line" <<<"$report" || fail "APK 的签名不符合要求，应为「$line」"
+  grep -qxF "$line" <<<"$report" || fail "APK 的签名不符合要求，应为「${line}」"
 done
 actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<<"$report")
-[[ $actual == "$expected" ]] || fail "APK 的签名证书不符：应为 $expected，实际为 ${actual:-（无）}"
+[[ $actual == "$expected" ]] || fail "APK 的签名证书不符：应为 ${expected}，实际为 ${actual:-（无）}"
 # 簽名前後的壓縮檔內容要逐項相同。
 python3 -I -B - "$unsigned" "$signed" <<'PY' || fail "签名后的 APK 内容与构建产物不同"
 import sys, zipfile

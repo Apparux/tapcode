@@ -15,7 +15,6 @@ import '../../logic/team_dashboard_overview.dart'
 import '../../logic/team_session.dart' show LeaderTab;
 import '../../theme/theme.dart';
 import '../../theme/theme_paint.dart';
-import '../../ui/agent_icon.dart';
 import '../../ui/controls.dart' show TapButton, TouchHitPad, mix;
 import '../../ui/float_portal.dart';
 import '../../ui/form.dart' show cssPx;
@@ -27,6 +26,7 @@ import '../../ui/theme_surface.dart';
 import '../../ui/ui_scale.dart';
 import 'team_inspector.dart' show TeamInspectorTab;
 import 'team_lead.dart' show TeamLead, TeamLeadScope;
+import 'team_member_avatar.dart';
 import 'team_member_status.dart';
 import 'team_tap.dart';
 
@@ -146,7 +146,7 @@ class TeamLeadTabs extends StatelessWidget {
                 children: [
                   tabsRow,
                   Container(width: k, height: 14 * k, color: c.border),
-                  if (hasTeamFilters) lead.buildDynamicControls(context, inline: true),
+                  if (hasTeamFilters) lead.buildChatControls(context, inline: true),
                   if (hasStrip)
                     Expanded(
                       child: Align(
@@ -184,7 +184,7 @@ class TeamLeadTabs extends StatelessWidget {
                   ],
                 ),
               ),
-              lead.buildDynamicControls(context, inline: false),
+              lead.buildChatControls(context, inline: false),
             ],
           );
         }
@@ -207,7 +207,7 @@ class TeamLeadTabs extends StatelessWidget {
                 ),
               )
             else if (!wide && hasTeamFilters)
-              lead.buildDynamicControls(context, inline: false),
+              lead.buildChatControls(context, inline: false),
           ],
         );
       },
@@ -271,7 +271,7 @@ class _PresenceStripRow extends StatelessWidget {
       return LayoutBuilder(
         builder: (context, constraints) {
           final all = strip.items;
-          final slotW = 101 * k;
+          final slotW = 105 * k;
           final plusW = 42 * k;
           var limit = OverviewMemberStrip.maxVisible;
           if (constraints.maxWidth.isFinite) {
@@ -445,7 +445,7 @@ class _PresenceMemberChipState extends State<_PresenceMemberChip> with SingleTic
 
     final pill = Container(
       height: 22 * k,
-      constraints: BoxConstraints(maxWidth: 96 * k),
+      constraints: BoxConstraints(maxWidth: 100 * k),
       padding: EdgeInsets.symmetric(horizontal: 7 * k),
       decoration: BoxDecoration(
         color: bg,
@@ -456,10 +456,37 @@ class _PresenceMemberChipState extends State<_PresenceMemberChip> with SingleTic
         mainAxisSize: MainAxisSize.min,
         spacing: 5 * k,
         children: [
-          Container(
-            width: 5.5 * k,
-            height: 5.5 * k,
-            decoration: BoxDecoration(color: dot, shape: BoxShape.circle),
+          // 頭像說是誰，右下角的點說狀態。
+          SizedBox.square(
+            dimension: 16 * k,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                if (_member case final member?)
+                  Opacity(
+                    opacity: away ? 0.65 : 1.0,
+                    child: TeamMemberAvatar(
+                      member: member,
+                      team: widget.lead.summary,
+                      size: 16 * k,
+                      surface: c.panelBg,
+                    ),
+                  ),
+                Positioned(
+                  right: -1.5 * k,
+                  bottom: -1.5 * k,
+                  child: Container(
+                    width: 5.5 * k,
+                    height: 5.5 * k,
+                    decoration: BoxDecoration(
+                      color: dot,
+                      shape: BoxShape.circle,
+                      boxShadow: [BoxShadow(color: bg, spreadRadius: 1.2 * k)],
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
           Flexible(
             child: Opacity(
@@ -581,7 +608,7 @@ class _PresenceMemberChipState extends State<_PresenceMemberChip> with SingleTic
                         Row(
                           spacing: 7 * k,
                           children: [
-                            AgentIcon(member.agent, size: 16 * k),
+                            TeamMemberAvatar(member: member, team: lead.summary, size: 22 * k, surface: c.panelBg),
                             Expanded(
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,

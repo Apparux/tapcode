@@ -113,11 +113,7 @@ impl Fake {
     /// 執行內核的一版（新格式）。
     fn core(&mut self, version: &str, platforms: &[&str]) -> Value {
         let assets = self.bundles("tap-code-core-", version, platforms);
-        self.release(
-            &format!("core-{version}"),
-            version.starts_with("pre-"),
-            assets,
-        )
+        self.release(&format!("core-{version}"), version.contains('-'), assets)
     }
 
     /// 用戶端的一版（新格式）：iOS 與 Android 的 App，標籤寫著內部建置號。
@@ -138,11 +134,7 @@ impl Fake {
             ));
             assets.push(self.asset(&format!("{name}.sha256"), Self::sum(&name), None));
         }
-        self.release(
-            &format!("app-{version}"),
-            version.starts_with("pre-"),
-            assets,
-        )
+        self.release(&format!("app-{version}"), version.contains('-'), assets)
     }
 
     /// 用戶端只帶網頁版的一版：版本資訊（建置號、minCore）、網頁版的包（`archive`）與它的校驗碼（`sum` 給了就用它）。
@@ -171,11 +163,7 @@ impl Fake {
                 None,
             ),
         ];
-        self.release(
-            &format!("app-{version}"),
-            version.starts_with("pre-"),
-            assets,
-        )
+        self.release(&format!("app-{version}"), version.contains('-'), assets)
     }
 
     /// 切換之前滾動的 preview Release：舊格式的包、固定別名與固定檔名的 App。
@@ -786,6 +774,65 @@ async fn a_newer_web_client_is_found_and_fetched_on_its_own() {
         .await
         .unwrap();
     assert_eq!(found["web_newer"], "no");
+}
+
+/// 只發開發版的倉庫：最後的預覽版（執行內核 pre-0.0.18、網頁版 pre-0.0.20）之後接著發 dev-，號碼接續。裝著預覽版的
+/// 照樣看得到並換過去；換過去之後不會回頭取留著的預覽版。
+#[tokio::test]
+async fn the_last_previews_move_on_to_dev_releases() {
+    let work = tempfile::tempdir().unwrap();
+    let fake = fake_github().await;
+    {
+        let mut state = fake.lock().unwrap();
+        let core = state.core("dev-0.0.19", &ALL);
+        let web = state.web(
+            "dev-0.0.21",
+            921,
+            "dev-0.0.19",
+            web_archive("dev-0.0.21", 921, "dev-0.0.19", &[]),
+            None,
+        );
+        let last_core = state.core("pre-0.0.18", &ALL);
+        let last_web = state.web(
+            "pre-0.0.20",
+            920,
+            "pre-0.0.18",
+            web_archive("pre-0.0.20", 920, "pre-0.0.18", &[]),
+            None,
+        );
+        // 清單的順序不影響結果：留著的預覽版排在前面也一樣。
+        state.pages = vec![vec![last_core, last_web, core, web]];
+    }
+    let last = json!({ "version": "pre-0.0.18", "serverTree": "s0", "webVersion": "pre-0.0.20" });
+    for channel in ["dev", "preview"] {
+        let found = run(&fake, work.path(), &last, channel, "check")
+            .await
+            .unwrap();
+        assert_eq!(found["latest"], "dev-0.0.19", "{channel}");
+        assert_eq!(found["newer"], "yes", "{channel}");
+        assert_eq!(found["web"], "dev-0.0.21", "{channel}");
+        assert_eq!(found["web_newer"], "yes", "{channel}");
+    }
+    // 執行內核已是 dev-0.0.19：網頁版單獨換上。
+    let current =
+        json!({ "version": "dev-0.0.19", "serverTree": "s1", "webVersion": "pre-0.0.20" });
+    let found = run(&fake, work.path(), &current, "dev", "fetch")
+        .await
+        .unwrap();
+    assert!(!found.contains_key("ready"), "{found:?}");
+    let dir = work.path().join("app/pending/web-dev-0.0.21");
+    assert_eq!(found["ready_web"], dir.to_string_lossy());
+    // 兩個都是開發版：不再提示。
+    let current =
+        json!({ "version": "dev-0.0.19", "serverTree": "s1", "webVersion": "dev-0.0.21" });
+    let found = run(&fake, work.path(), &current, "dev", "check")
+        .await
+        .unwrap();
+    assert_eq!(found["latest"], "dev-0.0.19");
+    assert_eq!(
+        (found["newer"].as_str(), found["web_newer"].as_str()),
+        ("no", "no")
+    );
 }
 
 #[tokio::test]

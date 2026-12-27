@@ -22,6 +22,7 @@ import 'package:tap_code/state/servers.dart' show Server;
 import 'package:tap_code/state/session_handles.dart';
 import 'package:tap_code/state/workspace.dart' show ServerSpace;
 import 'package:tap_code/theme/theme.dart';
+import 'package:tap_code/pages/session/composer.dart' show Composer;
 import 'package:tap_code/ui/markdown.dart' show MarkdownView;
 import 'package:tap_code/ui/resize_handle.dart';
 import 'package:tap_code/ui/ui_scale.dart';
@@ -253,6 +254,9 @@ void main() {
       await _settle(tester);
       await tester.tap(_label('预览开发服务器，端口 5173'));
       await _settle(tester);
+      // 會話區擠窄時正文仍縮進輸入卡外緣 16：泡泡與步驟的外緣跟輸入卡對齊。
+      final text = tester.getRect(find.byType(MarkdownView).last);
+      expect(text.left - tester.getRect(find.byType(Composer)).left, closeTo(16, 0.5));
       await expectLater(
         find.byType(MaterialApp),
         matchesGoldenFile('goldens/dev_preview_session_desktop_${brightness.name}.png'),

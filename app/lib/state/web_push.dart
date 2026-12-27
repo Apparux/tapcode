@@ -11,6 +11,7 @@ import '../api/api.dart';
 import '../logic/page_route.dart';
 import '../platform/page.dart' as page;
 import '../platform/platform.dart' show isWebApp;
+import '../logic/app_link.dart';
 import 'app_links.dart';
 import 'prefs.dart';
 import 'workspace.dart';
@@ -137,7 +138,9 @@ class WebPush extends ChangeNotifier {
         _sync();
       case 'open':
         final url = data['url'];
-        final route = url is String ? notificationRoute(url) : null;
+        if (url is! String) return;
+        if (notificationPool(url) case final pool?) AppLinks.instance.open(AppLink.pool(pool));
+        final route = notificationRoute(url);
         if (route != null) AppLinks.instance.openSession(route.session, result: route.result);
     }
   }

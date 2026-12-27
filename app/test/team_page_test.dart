@@ -28,7 +28,7 @@ import 'package:tap_code/pages/team/team_member_options.dart' show clearTeamMode
 import 'package:tap_code/pages/team/team_member_progress.dart' show TeamMemberProgressInline;
 import 'package:tap_code/pages/team/team_member_status.dart' show TeamMemberStatusInline;
 import 'package:tap_code/pages/team/team_ops.dart' show TeamOps;
-import 'package:tap_code/pages/team/team_work_card.dart' show teamWorkLogText;
+import 'package:tap_code/pages/team/team_chat.dart' show teamWorkLogText;
 import 'package:tap_code/pages/team/team_page.dart';
 import 'package:tap_code/pages/team/team_tap.dart' show TeamTap;
 import 'package:tap_code/pages/team/team_role_prompt.dart';
@@ -1726,7 +1726,7 @@ void main() {
     expect(find.text('拒绝'), findsOneWidget);
     expect(find.text('拒绝并说明…'), findsOneWidget);
     expect(find.text('在终端里选'), findsOneWidget);
-    expect(find.text('Codex 在等你批准'), findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp('^Codex 等待批准')), findsOneWidget);
     expect(find.textContaining('本会话都允许」会在这个会话里加上'), findsOneWidget);
 
     final hold = api.holds['POST /sessions/s_be/approvals/ap_101'] = Completer<void>();
@@ -1785,7 +1785,7 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.text('拒绝并发送'), findsOneWidget);
     // 卡片沒有畫成空白：標題與按鈕都在，說明欄有高度。
-    expect(find.text('Codex 在等你批准'), findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp('^Codex 等待批准')), findsOneWidget);
     expect(tester.getSize(find.byType(TeamApprovalCard).first).height, greaterThan(200));
     await tester.tap(find.text('其他').first);
     await tester.pumpAndSettle();
@@ -1811,8 +1811,7 @@ void main() {
       ],
     );
     await openTeam(tester, api);
-    expect(find.text('Claude Code 在问你'), findsOneWidget);
-    expect(find.text('需回答'), findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp('^Claude Code 等待回答')), findsOneWidget);
     await tester.tap(find.text('Postgres'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('提交回答'));

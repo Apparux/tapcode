@@ -1,6 +1,5 @@
 // 團隊的共用小件：
-// 成員狀態文字的顏色、截短過的提示、暫停任務的恢復列（統籌會話頁最下面的待處理、舊的時間線共用）、成員卡片展開後有最大高度的
-// 回覆（team_work_card.dart）。
+// 成員狀態文字的顏色、截短過的提示、暫停任務的恢復列（統籌會話頁最下面的待處理、舊的時間線共用）。
 import 'package:flutter/widgets.dart';
 
 import '../../logic/team.dart';
@@ -8,7 +7,6 @@ import '../../theme/theme.dart';
 import '../../ui/controls.dart';
 import '../../ui/form.dart' show cssPx;
 import '../../ui/icon.dart';
-import '../../ui/markdown.dart' show MarkdownView;
 import '../../ui/ui_scale.dart';
 import 'team_tap.dart';
 
@@ -147,108 +145,6 @@ class TeamTaskRecoveryRow extends StatelessWidget {
           if (note case final text? when text.trim().isNotEmpty)
             Text(text.trim(), style: TapText.sans(11.6, height: 17.0, color: c.fg2)),
         ],
-      ),
-    );
-  }
-}
-
-/// 氣泡裡的回覆：有最大高度，超出在氣泡裡捲動；一開始停在最新的一則，新的回覆進來時捲到最新，往上捲過就不自動捲
-/// （捲回最底下後再恢復）。
-class TeamBubbleReplies extends StatefulWidget {
-  const TeamBubbleReplies({super.key, required this.entries, required this.maxHeight, this.onOpenSession});
-
-  final List<TeamBubbleEntry> entries;
-  final double maxHeight;
-
-  /// 截短過的內容點「进入会话查看全文」時打開那位成員的會話。
-  final VoidCallback? onOpenSession;
-
-  @override
-  State<TeamBubbleReplies> createState() => _TeamBubbleRepliesState();
-}
-
-class _TeamBubbleRepliesState extends State<TeamBubbleReplies> {
-  final _scroll = ScrollController();
-
-  /// 跟著最新的回覆（使用者往上捲過就是 false）。
-  var _follow = true;
-
-  @override
-  void initState() {
-    super.initState();
-    _toLatest();
-  }
-
-  @override
-  void didUpdateWidget(covariant TeamBubbleReplies old) {
-    super.didUpdateWidget(old);
-    final grew =
-        widget.entries.length != old.entries.length ||
-        (widget.entries.isNotEmpty &&
-            old.entries.isNotEmpty &&
-            (widget.entries.last.event.seq != old.entries.last.event.seq ||
-                widget.entries.last.event.text != old.entries.last.event.text));
-    if (grew && _follow) _toLatest();
-  }
-
-  @override
-  void dispose() {
-    _scroll.dispose();
-    super.dispose();
-  }
-
-  void _toLatest() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_scroll.hasClients) return;
-      _scroll.jumpTo(_scroll.position.maxScrollExtent);
-    });
-  }
-
-  bool _onScroll(ScrollNotification note) {
-    // 只看使用者自己捲的（拖動、滾輪）：程式捲到最新不改變跟不跟。
-    if (note is UserScrollNotification || (note is ScrollUpdateNotification && note.dragDetails != null)) {
-      final m = note.metrics;
-      _follow = m.pixels >= m.maxScrollExtent - 12;
-    } else if (note is ScrollEndNotification) {
-      final m = note.metrics;
-      if (m.pixels >= m.maxScrollExtent - 12) _follow = true;
-    }
-    return false;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final c = TapTheme.colorsOf(context);
-    final k = cssPx(context);
-    return ConstrainedBox(
-      constraints: BoxConstraints(maxHeight: widget.maxHeight),
-      child: NotificationListener<ScrollNotification>(
-        onNotification: _onScroll,
-        child: SingleChildScrollView(
-          controller: _scroll,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: 10 * k,
-            children: [
-              for (final entry in widget.entries)
-                Column(
-                  key: ValueKey<int>(entry.event.seq),
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  spacing: 4 * k,
-                  children: [
-                    if (entry.event.text.isNotEmpty) MarkdownView(entry.event.text, codeBlockTools: true),
-                    if (teamFilesLabel(entry.conclusion ?? entry.event) case final files?)
-                      SelectionContainer.disabled(
-                        child: Text(files, style: TapText.sans(11.0, height: 16.0, color: c.mutedFg)),
-                      ),
-                    // 舊的結論卡被後端截短過（照全文顯示的回覆不會有）：文末提示進入會話看全文。
-                    if (entry.event.clipped || entry.event.payload['truncated'] == true)
-                      TeamClippedHint(onOpen: widget.onOpenSession),
-                  ],
-                ),
-            ],
-          ),
-        ),
       ),
     );
   }

@@ -2,6 +2,7 @@
 # 下載發佈要用的工具（固定版本，核對 SHA-256），裝到指定的資料夾。清單在 versions.env。
 # - 資料夾名稱帶著清單的雜湊，裝好才搬進去：同一版已在就略過（自架機器），清單換了就另外裝一份。
 # - 不用機器上來路不明的同名工具：它們沒有核對過雜湊。
+# - 同一台機器上的兩個工作共用資料夾時輪流安裝（有 flock 的系統；鎖檔放在資料夾旁邊）。
 # 用法：scripts/public-release/toolchain.sh <資料夾> <flutter|rust|jdk|android-sdk|build-tools>...
 # 在 GitHub Actions 裡會把執行檔的位置寫進 GITHUB_PATH、環境變數寫進 GITHUB_ENV，給後面的步驟用。
 # 在 Linux、macOS（bash 3.2）與 Windows（Git Bash）執行。
@@ -21,6 +22,10 @@ case $(uname -s) in
 esac
 [[ -d $root ]] || mkdir -p "$root"
 root=$(cd "$root" && pwd -P)
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$root.lock"
+  flock 9
+fi
 work=''
 trap '[[ -z $work ]] || rm -rf "$work"' EXIT
 # 要下載時才建暫存資料夾：放在同一個磁碟，裝好直接改名。
@@ -35,7 +40,11 @@ locate() {
   [[ -d $DEST ]] || return 1
   echo "Using $DEST"
 }
-trust() { git config --global --get-all safe.directory | grep -qxF "$1" || git config --global --add safe.directory "$1"; }
+# git 不讀別人擁有的倉庫。檔案本來就屬於目前的使用者時不必設定：自架機器的使用者設定會一直留著。
+trust() {
+  [[ $os == windows || ! -O $1 ]] || return 0
+  git config --global --get-all safe.directory | grep -qxF "$1" || git config --global --add safe.directory "$1"
+}
 
 # GITHUB_PATH、GITHUB_ENV 在 Windows 要寫磁碟機路徑。
 native() { if [[ $os == windows ]]; then cygpath -w "$1"; else printf '%s\n' "$1"; fi; }

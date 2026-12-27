@@ -17,7 +17,6 @@ import '../../state/transcript_feed.dart';
 import '../../state/workspace.dart';
 import '../../theme/theme.dart';
 import '../../theme/theme_paint.dart';
-import '../../ui/agent_icon.dart';
 import '../../ui/context_menu.dart';
 import '../../ui/controls.dart';
 import '../../ui/icon.dart';
@@ -32,6 +31,7 @@ import '../session/files_panel.dart' show showFilePreviewSheet;
 import '../session/subagent_preview.dart' show openSubagent;
 import '../session/transcript_peek.dart';
 import 'team_bubble.dart' show memberStateColor;
+import 'team_member_avatar.dart';
 import 'team_member_status.dart';
 import 'member_cli_scope.dart' show TeamMemberCliScope, memberStateText;
 
@@ -374,7 +374,7 @@ class _TeamMemberProcessState extends State<TeamMemberProcess> {
                                     mainAxisSize: MainAxisSize.min,
                                     spacing: 5 * px,
                                     children: [
-                                      AgentIcon(member.agent, size: 13 * px),
+                                      TeamMemberAvatar(member: member, size: 16 * px, surface: c.muted),
                                       Flexible(
                                         child: Text(
                                           member.displayName,
