@@ -9,6 +9,7 @@
 // 的行號換成品牌色、加粗。對話裡展開的編輯步驟也用它（Conversation.tsx 的 StepDetail）：每一行的字經 text 換成對話內搜尋
 // 標示的樣子；行號不能選字（`.diff-num` 的 user-select: none），選字、引用只拿到程式碼。
 import 'dart:math' as math;
+import 'dart:typed_data' show Float64List;
 
 import 'package:flutter/rendering.dart'
     show
@@ -33,6 +34,8 @@ import '../../ui/icon.dart';
 import '../../ui/key_focus.dart';
 import '../../ui/no_select_tap.dart';
 import '../../ui/option_menu.dart' show DangerButton;
+import '../../ui/scroll_selection.dart';
+import '../../ui/seek_list.dart';
 import '../../ui/toast.dart' show showToast;
 import '../../ui/ui_scale.dart';
 import 'inspector_parts.dart' show InspIconButton;
@@ -153,37 +156,47 @@ class DiffView extends StatelessWidget {
     return count;
   }
 
-  /// 建立延遲實例化的扁平條目列表（供虛擬化捲動容器逐列按需建構）。
-  List<WidgetBuilder> buildItemBuilders(BuildContext context) {
+  /// 攤平成一列一個條目（供虛擬化捲動容器逐列按需建構）。
+  List<_DiffItem> _items(BuildContext context) {
     final c = TapTheme.colorsOf(context);
     final k = cssPx(context);
-    final items = <WidgetBuilder>[];
+    final items = <_DiffItem>[];
+    void attach(String key) {
+      for (final (at, card) in (below[key] ?? const <Widget>[]).indexed) {
+        items.add(_DiffItem.card(card, 'below:$key:$at'));
+      }
+    }
+
     for (final (index, hunk) in hunks.indexed) {
-      if (index > 0) items.add((_) => _Dashed(color: c.border, width: 1 * k));
+      if (index > 0) items.add(_DiffItem('gap:$index', (_) => _Dashed(color: c.border, width: 1 * k)));
       if (hunkBar case final barBuilder?) {
-        items.add((_) => SelectionContainer.disabled(child: barBuilder(hunk, index)));
+        items.add(_DiffItem('bar:$index', (_) => SelectionContainer.disabled(child: barBuilder(hunk, index))));
       }
       if (split) {
         for (final row in splitRows(hunk, index)) {
+          final (left, right) = (row.left?.row, row.right?.row);
           items.add(
-            (_) => _DiffSplitRow(
-              dividerWidth: 1 * k,
-              dividerColor: c.border,
-              left: _Side(cell: row.left, sign: '-', onLine: onLine, title: lineTitle, below: below, text: text),
-              right: _Side(cell: row.right, sign: '+', onLine: onLine, title: lineTitle, below: below, text: text),
+            _DiffItem(
+              '${left?.key}|${right?.key}',
+              (_) => _DiffSplitRow(
+                dividerWidth: 1 * k,
+                dividerColor: c.border,
+                left: _Side(cell: row.left, sign: '-', onLine: onLine, title: lineTitle, below: below, text: text),
+                right: _Side(cell: row.right, sign: '+', onLine: onLine, title: lineTitle, below: below, text: text),
+              ),
+              texts: [if (left != null) _shownCode(left), if (right != null) _shownCode(right)],
             ),
           );
-          for (final key in {?row.left?.row.key, ?row.right?.row.key}) {
-            if (below[key] case final attached?) {
-              for (final card in attached) {
-                items.add((_) => card);
-              }
-            }
+          for (final key in {?left?.key, ?right?.key}) {
+            attach(key);
           }
         }
-      } else if (wrap) {
-        for (final row in hunkRows(hunk, index)) {
-          items.add(
+        continue;
+      }
+      for (final row in hunkRows(hunk, index)) {
+        items.add(
+          _DiffItem(
+            row.key,
             (_) => _Line(
               row: row,
               number: row.number,
@@ -192,28 +205,23 @@ class DiffView extends StatelessWidget {
               title: lineTitle,
               marked: below.containsKey(row.key),
               text: text,
-              wrap: true,
             ),
-          );
-          if (below[row.key] case final attached?) {
-            for (final card in attached) {
-              items.add((_) => card);
-            }
-          }
-        }
-      } else {
-        for (final widget in _buildUnifiedHunk(hunk, index)) {
-          items.add((_) => widget);
-        }
+            texts: [_shownCode(row)],
+          ),
+        );
+        attach(row.key);
       }
     }
     if (truncated) {
       items.add(
-        (_) => SelectionContainer.disabled(
-          child: Container(
-            color: c.surface,
-            padding: EdgeInsets.symmetric(horizontal: 10 * k, vertical: 4 * k),
-            child: Text('改动较多，只显示前面一部分', style: TapText.sans(10.6786, height: 16, color: c.mutedFg)),
+        _DiffItem(
+          'more',
+          (_) => SelectionContainer.disabled(
+            child: Container(
+              color: c.surface,
+              padding: EdgeInsets.symmetric(horizontal: 10 * k, vertical: 4 * k),
+              child: Text('改动较多，只显示前面一部分', style: TapText.sans(10.6786, height: 16, color: c.mutedFg)),
+            ),
           ),
         ),
       );
@@ -221,52 +229,30 @@ class DiffView extends StatelessWidget {
     return items;
   }
 
-  /// 獨立可捲動面板專用虛擬化視圖：以 [ListView.builder] 按需建構每一列並維持外框圓角與跨行選字。
+  /// 獨立可捲動面板專用虛擬化視圖：按需建構每一列並維持外框圓角；選取與複製照完整的內容（見 [LazySelectionDelegate]）。
+  /// 橫向捲動（[wrap] 為 false）時每一段是一整塊，不走這條路徑。[document] 是哪一份改動，換了一份就清除選取。
   Widget buildVirtualizedScrollView(
     BuildContext context, {
     ScrollController? controller,
     EdgeInsetsGeometry padding = EdgeInsets.zero,
     List<Widget> trailing = const [],
+    DiffListController? list,
+    Object? document,
   }) {
-    final c = TapTheme.colorsOf(context);
-    final k = cssPx(context);
-    final builders = buildItemBuilders(context);
-    final diffCount = builders.length;
-    final totalCount = diffCount + trailing.length;
-    final borderSide = BorderSide(color: c.border, width: 1 * k);
-    final radius = Radius.circular(TapSizes.radiusSm * k);
-    return _DiffSelectionHost(
-      child: ListView.builder(
+    assert(wrap || split);
+    final items = _items(context);
+    return _DiffSelectionArea(
+      child: _DiffList(
+        items: [
+          ...items,
+          for (final (at, widget) in trailing.indexed)
+            _DiffItem(widget.key ?? 'after:$at', (_) => SelectionContainer.disabled(child: widget)),
+        ],
+        framed: items.length,
         controller: controller,
         padding: padding,
-        itemCount: totalCount,
-        itemBuilder: (context, index) {
-          if (index >= diffCount) {
-            return SelectionContainer.disabled(child: trailing[index - diffCount]);
-          }
-          final isFirst = index == 0;
-          final isLast = index == diffCount - 1;
-          final child = builders[index](context);
-          final borderRadius = BorderRadius.only(
-            topLeft: isFirst ? radius : Radius.zero,
-            topRight: isFirst ? radius : Radius.zero,
-            bottomLeft: isLast ? radius : Radius.zero,
-            bottomRight: isLast ? radius : Radius.zero,
-          );
-          return Container(
-            clipBehavior: isFirst || isLast ? Clip.antiAlias : Clip.none,
-            decoration: BoxDecoration(
-              border: Border(
-                top: isFirst ? borderSide : BorderSide.none,
-                left: borderSide,
-                right: borderSide,
-                bottom: isLast ? borderSide : BorderSide.none,
-              ),
-              borderRadius: isFirst || isLast ? borderRadius : null,
-            ),
-            child: child,
-          );
-        },
+        list: list,
+        document: document,
       ),
     );
   }
@@ -392,8 +378,260 @@ class DiffView extends StatelessWidget {
   }
 }
 
-/// 若外層尚未包 [SelectionArea]（例如獨立的右側欄 Diff），補一層可劃詞複製的選取區並避開 Tab 焦點順序；
-/// 同時在多行程式碼逐列選取時以換行符串接複製文字，避免多行併成一行。
+/// 一行畫在畫面上的字：空行是一個空白，選取時看得到、複製時佔一行。
+String _shownCode(DiffRow row) => row.code.isEmpty ? ' ' : row.code;
+
+/// 掛在某一行下面、選得到字的東西（評論卡片）。大型改動裡還沒建出來時，複製照 [copyTexts]：跟畫面上的字一致，由上到下一段一個。
+abstract interface class DiffAttachment implements Widget {
+  List<String> get copyTexts;
+}
+
+/// 虛擬清單的一個條目。
+class _DiffItem {
+  const _DiffItem(this.id, this.build, {this.texts = const []});
+
+  _DiffItem.card(Widget card, String id)
+    : this(card.key ?? id, (_) => card, texts: card is DiffAttachment ? card.copyTexts : const []);
+
+  /// 前面多了或少了評論時，照它認回同一個條目。
+  final Object id;
+  final WidgetBuilder build;
+
+  /// 裡面選得到的每一段字。
+  final List<String> texts;
+}
+
+class _DiffTexts implements LazySelectionText {
+  const _DiffTexts(this.items);
+
+  final List<_DiffItem> items;
+
+  @override
+  int get length => items.length;
+
+  @override
+  List<String> textsAt(int index) => items[index].texts;
+
+  @override
+  Object idAt(int index) => items[index].id;
+}
+
+/// 每一個條目的高度：排過的照排出來的，還沒排過的照排過的平均。
+class _DiffExtents implements SeekExtents {
+  _DiffExtents(this._items) : _heights = _unknown(_items.length);
+
+  static Float64List _unknown(int length) => Float64List(length)..fillRange(0, length, double.nan);
+
+  List<_DiffItem> _items;
+  Float64List _heights;
+  double? _width;
+  Float64List _sums = Float64List(1);
+  var _dirty = true;
+
+  void update(List<_DiffItem> items, double width) {
+    if (_width == width && identical(_items, items)) return;
+    final old = _items;
+    if (_width != width) {
+      // 寬度變了，折行跟著變，排過的都不算。
+      _heights = _unknown(items.length);
+    } else if (old.length != items.length || old.indexed.any((entry) => entry.$2.id != items[entry.$1].id)) {
+      final known = {for (final (at, item) in old.indexed) item.id: _heights[at]};
+      _heights = _unknown(items.length);
+      for (final (at, item) in items.indexed) {
+        _heights[at] = known[item.id] ?? double.nan;
+      }
+    }
+    _items = items;
+    _width = width;
+    _dirty = true;
+  }
+
+  @override
+  void measured(int index, double extent) {
+    if (index >= _heights.length || _heights[index] == extent) return;
+    _heights[index] = extent;
+    _dirty = true;
+  }
+
+  @override
+  double before(int index) {
+    if (_dirty) {
+      _dirty = false;
+      var (total, count) = (0.0, 0);
+      for (final height in _heights) {
+        if (height.isNaN) continue;
+        total += height;
+        count++;
+      }
+      final average = count == 0 ? 18.0 : total / count;
+      _sums = Float64List(_heights.length + 1);
+      for (final (at, height) in _heights.indexed) {
+        _sums[at + 1] = _sums[at] + (height.isNaN ? average : height);
+      }
+    }
+    return _sums[index.clamp(0, _heights.length)];
+  }
+}
+
+/// 從外面把虛擬清單裡的某個條目排出來（點托盤裡的評論時用）。
+class DiffListController {
+  _DiffListState? _list;
+
+  /// 把 key 或識別是 [id] 的條目排到畫面裡，下一格就建得出來。它已經建出來、沒有這個條目、或整份都建出來的小型改動時不必排，
+  /// 傳回 false。
+  bool reveal(Object id) => _list?._reveal(id) ?? false;
+}
+
+/// 逐列按需建構的清單：前 [framed] 個條目畫在同一個外框裡，後面的接在外框下面。
+class _DiffList extends StatefulWidget {
+  const _DiffList({
+    required this.items,
+    required this.framed,
+    required this.padding,
+    this.controller,
+    this.list,
+    this.document,
+  });
+
+  final List<_DiffItem> items;
+  final int framed;
+  final EdgeInsetsGeometry padding;
+  final ScrollController? controller;
+  final DiffListController? list;
+  final Object? document;
+
+  @override
+  State<_DiffList> createState() => _DiffListState();
+}
+
+class _DiffListState extends State<_DiffList> {
+  late final _selection = LazySelectionDelegate(_DiffTexts(widget.items));
+  late final _extents = _DiffExtents(widget.items);
+  final _seek = SeekListController();
+
+  @override
+  void initState() {
+    super.initState();
+    widget.list?._list = this;
+  }
+
+  @override
+  void didUpdateWidget(_DiffList old) {
+    super.didUpdateWidget(old);
+    if (old.list != widget.list) {
+      if (old.list?._list == this) old.list?._list = null;
+      widget.list?._list = this;
+    }
+    _selection.update(_DiffTexts(widget.items), same: old.document == widget.document);
+  }
+
+  @override
+  void dispose() {
+    if (widget.list?._list == this) widget.list?._list = null;
+    _selection.dispose();
+    super.dispose();
+  }
+
+  bool _reveal(Object id) {
+    final index = widget.items.indexWhere((item) => item.id == id);
+    final controller = widget.controller;
+    if (index < 0 || controller == null || !controller.hasClients || !_seek.seek(index)) return false;
+    final top = widget.padding.resolve(Directionality.of(context)).top + _extents.before(index);
+    controller.jumpTo(math.min(top, controller.position.maxScrollExtent));
+    return true;
+  }
+
+  Widget _item(BuildContext context, int index) {
+    final item = widget.items[index];
+    var child = item.build(context);
+    if (index < widget.framed) {
+      final c = TapTheme.colorsOf(context);
+      final k = cssPx(context);
+      final side = BorderSide(color: c.border, width: 1 * k);
+      final radius = Radius.circular(TapSizes.radiusSm * k);
+      final (first, last) = (index == 0, index == widget.framed - 1);
+      child = Container(
+        clipBehavior: first || last ? Clip.antiAlias : Clip.none,
+        decoration: BoxDecoration(
+          border: Border(
+            top: first ? side : BorderSide.none,
+            left: side,
+            right: side,
+            bottom: last ? side : BorderSide.none,
+          ),
+          borderRadius: first || last
+              ? BorderRadius.vertical(top: first ? radius : Radius.zero, bottom: last ? radius : Radius.zero)
+              : null,
+        ),
+        child: child,
+      );
+    }
+    if (item.texts.isNotEmpty) child = LazySelectionItem(delegate: _selection, index: index, child: child);
+    child = IndexedSemantics(
+      index: index,
+      child: RepaintBoundary(child: child),
+    );
+    // 程式碼與評論捲出畫面就回收，選取著的也一樣；其他的可以自己要求留著（正在輸入的評論框，焦點與輸入法不能斷）。
+    return item.texts.isEmpty ? AutomaticKeepAlive(child: child) : child;
+  }
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      _extents.update(widget.items, box.maxWidth);
+      return LazySelectionArea(
+        delegate: _selection,
+        child: CustomScrollView(
+          controller: widget.controller,
+          semanticChildCount: widget.items.length,
+          slivers: [
+            SliverPadding(
+              padding: widget.padding,
+              sliver: SeekSliverList(
+                controller: _seek,
+                extents: _extents,
+                delegate: SliverChildBuilderDelegate(
+                  _item,
+                  childCount: widget.items.length,
+                  addAutomaticKeepAlives: false,
+                  addRepaintBoundaries: false,
+                  addSemanticIndexes: false,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    },
+  );
+}
+
+/// 若外層尚未包 [SelectionArea]（例如獨立的右側欄 Diff），補一層可劃詞複製的選取區並避開 Tab 焦點順序。
+class _DiffSelectionArea extends StatefulWidget {
+  const _DiffSelectionArea({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_DiffSelectionArea> createState() => _DiffSelectionAreaState();
+}
+
+class _DiffSelectionAreaState extends State<_DiffSelectionArea> {
+  final _focus = FocusNode(debugLabel: 'diff-selection', skipTraversal: true);
+
+  @override
+  void dispose() {
+    _focus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => SelectionContainer.maybeOf(context) != null
+      ? widget.child
+      : SelectionArea(focusNode: _focus, child: widget.child);
+}
+
+/// 整份都建出來的 diff：多行程式碼逐列選取時以換行符串接複製文字，避免多行併成一行。
 class _DiffSelectionHost extends StatefulWidget {
   const _DiffSelectionHost({required this.child});
 
@@ -404,22 +642,18 @@ class _DiffSelectionHost extends StatefulWidget {
 }
 
 class _DiffSelectionHostState extends State<_DiffSelectionHost> {
-  final _focus = FocusNode(debugLabel: 'diff-selection', skipTraversal: true);
   final _delegate = _DiffLineJoinDelegate();
 
   @override
   void dispose() {
     _delegate.dispose();
-    _focus.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) {
-    final joined = SelectionContainer(delegate: _delegate, child: widget.child);
-    if (SelectionContainer.maybeOf(context) != null) return joined;
-    return SelectionArea(focusNode: _focus, child: joined);
-  }
+  Widget build(BuildContext context) => _DiffSelectionArea(
+    child: SelectionContainer(delegate: _delegate, child: widget.child),
+  );
 }
 
 class _DiffLineJoinDelegate extends StaticSelectionContainerDelegate {
@@ -443,16 +677,12 @@ class _DiffLineJoinDelegate extends StaticSelectionContainerDelegate {
 
   @override
   SelectedContent? getSelectedContent() {
-    final out = StringBuffer();
-    var any = false;
-    for (final selectable in selectables) {
-      final content = selectable.getSelectedContent();
-      if (content == null) continue;
-      if (any) out.write('\n');
-      out.write(content.plainText);
-      any = true;
-    }
-    return any ? SelectedContent(plainText: out.toString()) : null;
+    // 兩端沒有選到任何字的那一行不算一行：不然看拖曳經過哪裡，頭尾時有時無多一個換行。
+    final lines = [
+      for (final selectable in selectables)
+        if (selectable.getSelectedContent()?.plainText case final text? when text.isNotEmpty) text,
+    ];
+    return lines.isEmpty ? null : SelectedContent(plainText: lines.join('\n'));
   }
 }
 
@@ -547,7 +777,7 @@ class _Line extends StatelessWidget {
             ),
           );
     final style = TapText.mono(size, height: line, color: c.fg);
-    final plain = Text(row.code.isEmpty ? ' ' : row.code, softWrap: wrap, maxLines: wrap ? null : 1, style: style);
+    final plain = Text(_shownCode(row), softWrap: wrap, maxLines: wrap ? null : 1, style: style);
     Widget codeContent = Padding(
       padding: EdgeInsets.symmetric(horizontal: 8 * k),
       child: CssLines(lineHeight: line, child: text?.call(context, row, style, plain) ?? plain),

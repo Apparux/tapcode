@@ -11,7 +11,7 @@
 // - 「交叉审查」打開 review_sheet.dart（請另一個 CLI 唯讀地審查，意見變成行內評論）。
 import 'dart:math' as math;
 
-import 'package:flutter/rendering.dart' show OverflowBoxFit;
+import 'package:flutter/rendering.dart' show OverflowBoxFit, ScrollDirection;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
@@ -146,20 +146,37 @@ class ChangesPanel extends StatefulWidget {
   State<ChangesPanel> createState() => _ChangesPanelState();
 }
 
+/// 檔案清單從上次捲到的地方開始，diff 從頂端開始。大型改動有自己的捲動區，讀到內容時才換上去，那時照這裡決定起點。
+class _PanelScroll extends ScrollController {
+  _PanelScroll(this._start);
+
+  final double Function() _start;
+
+  @override
+  double get initialScrollOffset => _start();
+}
+
 class _ChangesPanelState extends State<ChangesPanel> {
   late final _runner = GitRunner(widget.space, widget.session, widget.git);
   late var _reviewed = _loadReviewed(widget.prefs, widget.session);
-  late final _scroll = ScrollController(initialScrollOffset: recallScroll(widget.session, 'changes'));
+  late final _scroll = _PanelScroll(() => widget.open == null ? recallScroll(widget.session, 'changes') : 0);
   late final _notes = DiffNotes.of(widget.prefs, widget.session);
 
   /// 正在寫的評論（以會話＋路徑暫存於記憶體，切分頁回來不遺失）。
   _NoteTarget? _noting;
 
-  /// 剛從暫存還原出來的評論草稿不自動搶鍵盤焦點；手動點行號新開時才自動聚焦。
+  /// 手動點行號新開的那一次才自動聚焦；從暫存還原的、捲出畫面再捲回來的都不搶焦點。
   var _notingAutofocus = true;
 
-  /// 從評論托盤點擊某條評論後等待錨定捲動的評論 ID。
-  String? _pendingCommentId;
+  /// 從評論托盤點擊、還沒捲到的那一條評論（檔案可能還沒打開、diff 可能還沒讀到）。捲到了、使用者自己捲動、換看別的檔案或
+  /// 評論已經不在時就結束，之後面板重建不再移動畫面。
+  ({String id, String path})? _jump;
+  var _jumpTries = 0;
+  var _jumpScheduled = false;
+
+  /// 這一次畫的檔案內容已經讀完（包括讀不到）：評論卡片該在的都在了。
+  var _diffReady = false;
+  final _diffList = DiffListController();
   final _commentKeys = <String, GlobalKey>{};
 
   GlobalKey _commentKey(String id) => _commentKeys.putIfAbsent(id, GlobalKey.new);
@@ -274,12 +291,13 @@ class _ChangesPanelState extends State<ChangesPanel> {
     }
     if (old.open != widget.open) {
       _restoreDraft(widget.open);
+      if (widget.open != _jump?.path) _jump = null;
     }
     // 看 diff 時從頂端開始（跳轉定位某條評論時交給評論錨點捲動）；回到清單捲回原處。
-    if (old.open != widget.open && _scroll.hasClients && _pendingCommentId == null) {
+    if (old.open != widget.open && _scroll.hasClients && _jump == null) {
       final top = widget.open == null ? recallScroll(widget.session, 'changes') : 0.0;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (_scroll.hasClients && _pendingCommentId == null) {
+        if (_scroll.hasClients && _jump == null) {
           _scroll.jumpTo(top.clamp(0, _scroll.position.maxScrollExtent));
         }
       });
@@ -464,6 +482,8 @@ class _ChangesPanelState extends State<ChangesPanel> {
       });
     }
     _loadDiff(fromGit && current != null ? current.path : null, effective.kind == ScopeKind.branch);
+    _diffReady = current != null && (!fromGit || _diff != null || _diffError != null);
+    if (_jump != null) _scheduleJump();
     final split = !widget.sheet && (widget.prefs?.diffSplit ?? false);
     final currentIndex = current == null ? -1 : files.indexWhere((file) => file.path == current.path);
     final prevPath = currentIndex > 0 ? files[currentIndex - 1].path : null;
@@ -656,16 +676,22 @@ class _ChangesPanelState extends State<ChangesPanel> {
         }
         body.add(
           Expanded(
-            child:
-                virtualizedDiff ??
-                SingleChildScrollView(
-                  controller: _scroll,
-                  padding: scrollPadding,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [content, if (current == null && truncated) const EmptyNote('改动的文件太多，只列出前 400 个。')],
+            child: NotificationListener<UserScrollNotification>(
+              onNotification: (notice) {
+                if (notice.direction != ScrollDirection.idle) _jump = null;
+                return false;
+              },
+              child:
+                  virtualizedDiff ??
+                  SingleChildScrollView(
+                    controller: _scroll,
+                    padding: scrollPadding,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [content, if (current == null && truncated) const EmptyNote('改动的文件太多，只列出前 400 个。')],
+                    ),
                   ),
-                ),
+            ),
           ),
         );
         if (showNotes) {
@@ -806,10 +832,12 @@ class _ChangesPanelState extends State<ChangesPanel> {
     required GitStatus? git,
     required Timeline? timeline,
   }) {
-    _pendingCommentId = comment.id;
+    final jump = (id: comment.id, path: comment.path);
+    _jump = jump;
+    _jumpTries = 3;
     if (files.any((file) => file.path == comment.path)) {
       if (widget.open == comment.path) {
-        _scrollToPendingComment();
+        _scheduleJump();
       } else {
         widget.onOpen(comment.path);
       }
@@ -829,7 +857,10 @@ class _ChangesPanelState extends State<ChangesPanel> {
       } else {
         widget.onScope(target);
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) widget.onOpen(comment.path);
+          if (!mounted) return;
+          // 換範圍時外層可能先收起打開的檔案，那會把跳轉當成取消。
+          _jump = jump;
+          widget.onOpen(comment.path);
         });
       }
     } else {
@@ -837,35 +868,36 @@ class _ChangesPanelState extends State<ChangesPanel> {
     }
   }
 
-  void _scrollToPendingComment({int? estimatedRowIndex}) {
-    final id = _pendingCommentId;
-    if (id == null) return;
+  /// 這一格排完版之後接著捲（檔案已經開著時不一定有下一格，要自己要一格）。
+  void _scheduleJump() {
+    if (_jumpScheduled) return;
+    _jumpScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _pendingCommentId != id) return;
-      final ctx = _commentKeys[id]?.currentContext;
-      if (ctx != null) {
-        _pendingCommentId = null;
-        Scrollable.ensureVisible(ctx, alignment: 0.35, duration: const Duration(milliseconds: 220), curve: tapEase);
-        return;
-      }
-      if (estimatedRowIndex != null && _scroll.hasClients) {
-        final target = (estimatedRowIndex * 18.0).clamp(0.0, _scroll.position.maxScrollExtent);
-        _scroll.jumpTo(target);
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted || _pendingCommentId != id) return;
-          final mountedCtx = _commentKeys[id]?.currentContext;
-          if (mountedCtx != null) {
-            _pendingCommentId = null;
-            Scrollable.ensureVisible(
-              mountedCtx,
-              alignment: 0.35,
-              duration: const Duration(milliseconds: 220),
-              curve: tapEase,
-            );
-          }
-        });
-      }
+      _jumpScheduled = false;
+      if (mounted) _continueJump();
     });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  void _continueJump() {
+    final jump = _jump;
+    if (jump == null) return;
+    if (!_notes.list.any((comment) => comment.id == jump.id)) {
+      _jump = null;
+      return;
+    }
+    // 檔案還沒打開、diff 還沒讀到：之後重建時再接著捲。
+    if (widget.open != jump.path || !_diffReady) return;
+    final key = _commentKey(jump.id);
+    // 大型改動只建看得到的那幾列：先把那一列排到畫面裡，下一格再照卡片真正的位置捲（行高不固定，不能用行數估）。
+    if (_jumpTries-- > 0 && _diffList.reveal(key)) {
+      _scheduleJump();
+      return;
+    }
+    _jump = null;
+    if (key.currentContext case final card?) {
+      Scrollable.ensureVisible(card, alignment: 0.35, duration: const Duration(milliseconds: 220), curve: tapEase);
+    }
   }
 
   /// 看著某一輪時下面那一列：前後翻到改過檔案的那幾輪，寫倒數第幾輪（跟交付卡同一個算法）。
@@ -1066,146 +1098,14 @@ class _ChangesPanelState extends State<ChangesPanel> {
     if (session != null) showReviewSheet(context, space: widget.space, session: session);
   }
 
+  /// 打開的檔案的 diff：小型改動整份建出來，跟讀取中、讀不到的說明一起放在外層的捲動區裡。
   Widget _diffBody(_Row current, bool fromGit, List<ChatEdit> edits, bool revertable, bool split) {
     final k = cssPx(context);
-    final c = TapTheme.colorsOf(context);
-    final path = current.path;
-    // 點行號寫評論，評論掛在那一行下面；對不上原本那一行的列在 diff 下面。
     Widget show(List<Hunk> hunks, bool truncated) {
-      final rows = [for (final (index, hunk) in hunks.indexed) ...hunkRows(hunk, index)];
-      final byKey = {for (final row in rows) row.key: row};
-      final (:placed, :loose) = anchorComments(rows, [
-        for (final comment in _notes.list)
-          if (comment.path == path) comment,
-      ]);
-      final target = _noting?.path == path ? _noting : null;
-      _NoteTarget at(DiffRow row, [DiffComment? comment]) => (
-        key: row.key,
-        path: path,
-        line: row.number,
-        removed: row.sign == '-',
-        code: row.code,
-        id: comment?.id,
-        note: comment?.note ?? '',
-      );
-      Widget editor(_NoteTarget target, {VoidCallback? reference, bool loose = false}) => NoteEditor(
-        key: ValueKey('editor-${target.key}'),
-        initial: target.note,
-        editing: target.id != null,
-        loose: loose,
-        autofocus: _notingAutofocus,
-        onChanged: (text) => _updateDraft(target, text),
-        onCancel: () {
-          _clearDraft(target.path);
-          setState(() => _noting = null);
-        },
-        onSave: (note) {
-          _clearDraft(target.path);
-          _noting = null;
-          _notes.put((
-            id: target.id,
-            path: target.path,
-            line: target.line,
-            removed: target.removed,
-            code: target.code,
-            note: note,
-            by: null,
-          ));
-          if (mounted) setState(() {});
-        },
-        onReference: reference,
-      );
-      Widget card(DiffComment comment, [DiffRow? row]) => target?.id == comment.id
-          ? editor(target!, loose: row == null)
-          : NoteCard(
-              key: _commentKey(comment.id),
-              comment: comment,
-              where: row == null,
-              loose: row == null,
-              onEdit: () => setState(() {
-                _notingAutofocus = true;
-                _noting = row != null
-                    ? at(row, comment)
-                    : (
-                        key: 'loose:${comment.id}',
-                        path: comment.path,
-                        line: comment.line,
-                        removed: comment.removed,
-                        code: comment.code,
-                        id: comment.id,
-                        note: comment.note,
-                      );
-              }),
-              onDelete: () => _notes.remove(comment.id),
-            );
-      final below = <String, List<Widget>>{
-        for (final MapEntry(:key, :value) in placed.entries)
-          key: [for (final comment in value) card(comment, byKey[key])],
-      };
-      // 正在寫的新評論跟著那一行（diff 重新讀過、行移了也一樣）；那一行不在了就放到下面。
-      Widget? stray;
-      if (target != null && target.id == null) {
-        final reference = widget.onReference;
-        Widget fresh({bool loose = false}) => editor(
-          target,
-          loose: loose,
-          reference: reference == null
-              ? null
-              : () {
-                  reference(lineLabel(path, target.line, target.removed));
-                  _clearDraft(path);
-                  setState(() => _noting = null);
-                  if (widget.sheet || UiScale.mobileOf(context)) {
-                    showToast(
-                      context,
-                      '已引用第 ${target.line} 行',
-                      note: splitPath(path).name,
-                      duration: const Duration(seconds: 2),
-                      success: true,
-                    );
-                  }
-                },
-        );
-        final spot =
-            rows
-                .where(
-                  (row) => (row.sign == '-') == target.removed && row.number == target.line && row.code == target.code,
-                )
-                .firstOrNull
-                ?.key ??
-            (byKey[target.key]?.code == target.code ? target.key : null);
-        if (spot != null) {
-          (below[spot] ??= []).add(fresh());
-        } else {
-          stray = fresh(loose: true);
-        }
-      }
-      if (_pendingCommentId != null &&
-          _notes.list.any((comment) => comment.id == _pendingCommentId && comment.path == path)) {
-        _scrollToPendingComment();
-      }
+      final (:view, :after) = _annotated(current, hunks, truncated, revertable, split);
       return Padding(
         padding: EdgeInsets.only(top: 8 * k),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _diffOf(current, hunks, truncated, revertable, split, below, (row) {
-              setState(() {
-                _notingAutofocus = true;
-                _noting = at(row, placed[row.key]?.firstOrNull);
-              });
-            }),
-            if (loose.isNotEmpty || stray != null) ...[
-              SizedBox(height: 12 * k),
-              Text(
-                loose.isNotEmpty ? '这几条评论原来的那一行已经变了：' : '要评论的那一行已经变了：',
-                style: TapText.sans(11.1429, height: 16.7143, color: c.mutedFg),
-              ),
-              for (final comment in loose) ...[SizedBox(height: 6 * k), card(comment)],
-              if (stray != null) ...[SizedBox(height: 6 * k), stray],
-            ],
-          ],
-        ),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [view, ...after]),
       );
     }
 
@@ -1224,7 +1124,7 @@ class _ChangesPanelState extends State<ChangesPanel> {
     return show(parsed.hunks, diff.truncated);
   }
 
-  /// 大型檔案 Diff（超過 [DiffView.virtualizeThreshold] 列）改以虛擬化 [ListView.builder] 呈現；短小 Diff 維持既有單一卡片容器。
+  /// 大型檔案 Diff（超過 [DiffView.virtualizeThreshold] 列）改以虛擬化清單呈現；短小 Diff 維持既有單一卡片容器。
   Widget? _tryVirtualizedDiffBody(
     _Row current,
     bool fromGit,
@@ -1250,7 +1150,25 @@ class _ChangesPanelState extends State<ChangesPanel> {
     }
     final estimated = DiffView.estimateItemCount(hunks, split: split, hasHunkBar: revertable, truncated: truncated);
     if (estimated <= DiffView.virtualizeThreshold) return null;
+    final (:view, :after) = _annotated(current, hunks, truncated, revertable, split);
+    return view.buildVirtualizedScrollView(
+      context,
+      controller: _scroll,
+      padding: scrollPadding.copyWith(top: scrollPadding.top + 8 * cssPx(context)),
+      trailing: after,
+      list: _diffList,
+      document: current.path,
+    );
+  }
 
+  /// diff 與掛在上面的評論：點行號寫評論，評論掛在那一行下面；對不上原本那一行的列在 diff 下面（[after]）。
+  ({DiffView view, List<Widget> after}) _annotated(
+    _Row current,
+    List<Hunk> hunks,
+    bool truncated,
+    bool revertable,
+    bool split,
+  ) {
     final k = cssPx(context);
     final c = TapTheme.colorsOf(context);
     final path = current.path;
@@ -1270,60 +1188,79 @@ class _ChangesPanelState extends State<ChangesPanel> {
       id: comment?.id,
       note: comment?.note ?? '',
     );
-    Widget editor(_NoteTarget target, {VoidCallback? reference, bool loose = false}) => NoteEditor(
-      key: ValueKey('editor-${target.key}'),
-      initial: target.note,
-      editing: target.id != null,
-      loose: loose,
-      autofocus: _notingAutofocus,
-      onChanged: (text) => _updateDraft(target, text),
-      onCancel: () {
-        _clearDraft(target.path);
-        setState(() => _noting = null);
+    // 大型改動裡編輯框捲出畫面就回收：每次建出來都讀最新的草稿（打字時不重建面板，[target] 停在打開的那一刻）。
+    Widget editor(_NoteTarget target, {VoidCallback? reference, bool loose = false}) => Builder(
+      key: ValueKey(('editor', target.path, target.key, target.id)),
+      builder: (_) {
+        final live = _noting;
+        final same = live != null && live.path == target.path && live.key == target.key && live.id == target.id;
+        final autofocus = _notingAutofocus;
+        _notingAutofocus = false;
+        return NoteEditor(
+          initial: same ? live.note : target.note,
+          editing: target.id != null,
+          loose: loose,
+          autofocus: autofocus,
+          onChanged: (text) => _updateDraft(target, text),
+          onCancel: () {
+            _clearDraft(target.path);
+            setState(() => _noting = null);
+          },
+          onSave: (note) {
+            _clearDraft(target.path);
+            _noting = null;
+            _notes.put((
+              id: target.id,
+              path: target.path,
+              line: target.line,
+              removed: target.removed,
+              code: target.code,
+              note: note,
+              by: null,
+            ));
+            if (mounted) setState(() {});
+          },
+          onReference: reference,
+        );
       },
-      onSave: (note) {
-        _clearDraft(target.path);
-        _noting = null;
-        _notes.put((
-          id: target.id,
-          path: target.path,
-          line: target.line,
-          removed: target.removed,
-          code: target.code,
-          note: note,
-          by: null,
-        ));
-        if (mounted) setState(() {});
-      },
-      onReference: reference,
     );
-    Widget card(DiffComment comment, [DiffRow? row]) => target?.id == comment.id
-        ? editor(target!, loose: row == null)
-        : NoteCard(
-            key: _commentKey(comment.id),
-            comment: comment,
-            where: row == null,
-            loose: row == null,
-            onEdit: () => setState(() {
-              _notingAutofocus = true;
-              _noting = row != null
-                  ? at(row, comment)
-                  : (
-                      key: 'loose:${comment.id}',
-                      path: comment.path,
-                      line: comment.line,
-                      removed: comment.removed,
-                      code: comment.code,
-                      id: comment.id,
-                      note: comment.note,
-                    );
-            }),
-            onDelete: () => _notes.remove(comment.id),
-          );
+    Widget card(DiffComment comment, [DiffRow? row]) {
+      final editing = target?.id == comment.id;
+      return _CommentSlot(
+        key: _commentKey(comment.id),
+        copyTexts: [
+          if (!editing) ...[if (comment.by case final by? when by.isNotEmpty) by, comment.note],
+        ],
+        child: editing
+            ? editor(target!, loose: row == null)
+            : NoteCard(
+                comment: comment,
+                where: row == null,
+                loose: row == null,
+                onEdit: () => setState(() {
+                  _notingAutofocus = true;
+                  _noting = row != null
+                      ? at(row, comment)
+                      : (
+                          key: 'loose:${comment.id}',
+                          path: comment.path,
+                          line: comment.line,
+                          removed: comment.removed,
+                          code: comment.code,
+                          id: comment.id,
+                          note: comment.note,
+                        );
+                }),
+                onDelete: () => _notes.remove(comment.id),
+              ),
+      );
+    }
+
     final below = <String, List<Widget>>{
       for (final MapEntry(:key, :value) in placed.entries)
         key: [for (final comment in value) card(comment, byKey[key])],
     };
+    // 正在寫的新評論跟著那一行（diff 重新讀過、行移了也一樣）；那一行不在了就放到下面。
     Widget? stray;
     if (target != null && target.id == null) {
       final reference = widget.onReference;
@@ -1361,39 +1298,24 @@ class _ChangesPanelState extends State<ChangesPanel> {
         stray = fresh(loose: true);
       }
     }
-    if (_pendingCommentId != null &&
-        _notes.list.any((comment) => comment.id == _pendingCommentId && comment.path == path)) {
-      int? rowIdx;
-      for (final MapEntry(key: rowKey, value: list) in placed.entries) {
-        if (list.any((comment) => comment.id == _pendingCommentId)) {
-          rowIdx = rows.indexWhere((r) => r.key == rowKey);
-          break;
-        }
-      }
-      _scrollToPendingComment(estimatedRowIndex: rowIdx != null && rowIdx >= 0 ? rowIdx : rows.length);
-    }
-    final diffWidget = _diffOf(current, hunks, truncated, revertable, split, below, (row) {
-      setState(() {
-        _notingAutofocus = true;
-        _noting = at(row, placed[row.key]?.firstOrNull);
-      });
-    });
-    final trailing = <Widget>[
-      if (loose.isNotEmpty || stray != null) ...[
-        SizedBox(height: 12 * k),
-        Text(
-          loose.isNotEmpty ? '这几条评论原来的那一行已经变了：' : '要评论的那一行已经变了：',
-          style: TapText.sans(11.1429, height: 16.7143, color: c.mutedFg),
-        ),
-        for (final comment in loose) ...[SizedBox(height: 6 * k), card(comment)],
-        if (stray != null) ...[SizedBox(height: 6 * k), stray],
+    return (
+      view: _diffOf(current, hunks, truncated, revertable, split, below, (row) {
+        setState(() {
+          _notingAutofocus = true;
+          _noting = at(row, placed[row.key]?.firstOrNull);
+        });
+      }),
+      after: [
+        if (loose.isNotEmpty || stray != null) ...[
+          SizedBox(height: 12 * k),
+          Text(
+            loose.isNotEmpty ? '这几条评论原来的那一行已经变了：' : '要评论的那一行已经变了：',
+            style: TapText.sans(11.1429, height: 16.7143, color: c.mutedFg),
+          ),
+          for (final comment in loose) ...[SizedBox(height: 6 * k), card(comment)],
+          if (stray != null) ...[SizedBox(height: 6 * k), stray],
+        ],
       ],
-    ];
-    return diffWidget.buildVirtualizedScrollView(
-      context,
-      controller: _scroll,
-      padding: scrollPadding.copyWith(top: scrollPadding.top + 8 * k),
-      trailing: trailing,
     );
   }
 
@@ -1439,6 +1361,18 @@ class _ChangesPanelState extends State<ChangesPanel> {
           : null,
     );
   }
+}
+
+/// 一條評論的位置：平常是卡片，修改時換成編輯框。跳轉照它的 key 找，兩種樣子都找得到。
+class _CommentSlot extends StatelessWidget implements DiffAttachment {
+  const _CommentSlot({super.key, required this.copyTexts, required this.child});
+
+  @override
+  final List<String> copyTexts;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => child;
 }
 
 /// 「改动」頂上那一排（`.changes-bar` 裡的 `.settings-seg.changes-scopes`）：每一格一樣寬，看著的浮起來；最右邊是電腦上
