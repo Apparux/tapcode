@@ -6,8 +6,8 @@
 # 簽章照 android/app/build.gradle.kts：有 TAP_ANDROID_KEYSTORE、TAP_ANDROID_KEYSTORE_PASSWORD、TAP_ANDROID_KEY_ALIAS
 # 時用發佈金鑰，沒有時用這台的 debug 金鑰；TAP_ANDROID_REQUIRE_RELEASE_KEY=1（發佈流程設）時沒有金鑰就失敗。
 # 建完檢查，沒過就不輸出：
-# - lib/ 底下只有 arm64-v8a/；
-# - 沒有 ML Kit 的回報元件（tool/check-apk-telemetry.sh）；
+# - lib/ 底下只有 arm64-v8a/，且所有 .so 皆為壓縮存放（Deflate），classes*.dex 維持未壓縮存放（Stored）；
+# - 合併後的 AndroidManifest.xml 帶有 android:extractNativeLibs="true"，且沒有 ML Kit 的回報元件（tool/check-apk-telemetry.sh）；
 # - 用發佈金鑰時：apksigner 驗得過、只簽 v2 與 v3（沒有 v1）、只有一位簽署者，憑證指紋等於
 #   android/release-cert.sha256（格式與比對方式寫在那個檔的開頭）。TAP_ANDROID_CERT_FILE 可換成別的指紋檔，只給
 #   用測試金鑰驗證這支腳本時用。
@@ -91,12 +91,83 @@ client_channel=${TAP_CODE_CLIENT_CHANNEL:-}
 apk=build/app/outputs/flutter-apk/app-release.apk
 [[ -f $apk ]] || { echo "找不到 $apk" >&2; exit 1; }
 
+verify_apk_packaging() {
+  local apk=$1 aapt2 sdk tree
+  python3 -I -B - "$apk" <<'PY'
+import re, sys, zipfile
+
+apk_path = sys.argv[1]
+with zipfile.ZipFile(apk_path, "r") as zf:
+    infos = zf.infolist()
+
+abis = sorted({
+    parts[1]
+    for i in infos
+    for parts in [i.filename.split("/")]
+    if len(parts) > 2 and parts[0] == "lib"
+})
+if abis != ["arm64-v8a"]:
+    actual = " ".join(abis) if abis else "（无）"
+    sys.stderr.write(f"APK 的 lib/ 里应只有 arm64-v8a，实际为：{actual}\n")
+    raise SystemExit(1)
+
+so_infos = [i for i in infos if i.filename.startswith("lib/") and i.filename.endswith(".so")]
+if not so_infos:
+    sys.stderr.write("APK 的 lib/arm64-v8a/ 里没有 .so 程序文件。\n")
+    raise SystemExit(1)
+
+uncompressed_so = [i.filename for i in so_infos if i.compress_type != zipfile.ZIP_DEFLATED]
+if uncompressed_so:
+    sys.stderr.write(
+        f"APK 里的 .so 程序文件必须为压缩存放（Deflate），发现未压缩项：{', '.join(uncompressed_so)}\n"
+    )
+    raise SystemExit(1)
+
+compressed_dex = [
+    i.filename
+    for i in infos
+    if re.fullmatch(r"classes\d*\.dex", i.filename) and i.compress_type != zipfile.ZIP_STORED
+]
+if compressed_dex:
+    sys.stderr.write(
+        f"APK 里的 classes.dex 应维持未压缩存放（Stored），发现已压缩项：{', '.join(compressed_dex)}\n"
+    )
+    raise SystemExit(1)
+PY
+
+  aapt2=${AAPT2:-}
+  if [[ -z $aapt2 ]]; then
+    sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
+    if [[ -z $sdk ]]; then
+      echo "请设置 ANDROID_HOME，或用 AAPT2 指定 aapt2 的路径。" >&2
+      exit 2
+    fi
+    aapt2=$(ls -d "$sdk"/build-tools/*/aapt2 2>/dev/null | sort -V | tail -n 1 || true)
+    if [[ -z $aapt2 ]]; then
+      echo "$sdk/build-tools 下没有 aapt2。" >&2
+      exit 2
+    fi
+  fi
+  if ! tree=$("$aapt2" dump xmltree --file AndroidManifest.xml "$apk"); then
+    echo "aapt2 无法读取 $apk 的 AndroidManifest.xml。" >&2
+    exit 2
+  fi
+  if ! awk '
+    /^ *E: application / { in_app = 1; next }
+    in_app && /^ *E: / { in_app = 0 }
+    in_app && /^ *A: / && /:extractNativeLibs\(/ {
+      if ($0 ~ /=true([[:space:]]|$)/ || $0 ~ /="true"/ || $0 ~ /\)0xffffffff([[:space:]]|$)/) ok = 1
+    }
+    END { exit(ok ? 0 : 1) }
+  ' <<<"$tree"; then
+    echo "APK 的 AndroidManifest.xml 缺少 android:extractNativeLibs=\"true\"（压缩 .so 需要开启，请检查 packaging.jniLibs.useLegacyPackaging）。" >&2
+    exit 1
+  fi
+}
+
 # 只有 arm64-v8a：32 位元與 x86 的手機裝得上就會一打開就閃退，不如裝不上。
-abis=$(unzip -Z1 "$apk" | awk -F/ '$1 == "lib" && NF > 2 { print $2 }' | sort -u | paste -sd ' ' -)
-if [[ $abis != arm64-v8a ]]; then
-  echo "APK 的 lib/ 里应只有 arm64-v8a，实际为：${abis:-（无）}" >&2
-  exit 1
-fi
+# 同時核對所有 .so 皆為壓縮存放、classes.dex 維持未壓縮且 extractNativeLibs="true"。
+verify_apk_packaging "$apk"
 tool/check-apk-telemetry.sh "$apk" >&2
 if [[ -n ${TAP_ANDROID_KEYSTORE:-} ]]; then
   verify_release_signature "$apk"
