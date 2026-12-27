@@ -5,7 +5,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { find, openApp, openSettings, run, startBackend, until, waitText } from './kit.mjs';
+import { find, openApp, openSettings, replicaRow, run, startBackend, until, waitText } from './kit.mjs';
 
 const A_NAME = 'dev-linux';
 const B_NAME = '笔记本';
@@ -183,7 +183,7 @@ await run(
           await openSettings(pageB, view);
           await tap(pageB, view, '共享文件夹', { role: 'button', timeout: 20000 });
           await waitText(pageB, gitShareName, { timeout: 15000 });
-          await tap(pageB, view, `查看 ${gitShareName} 的同步状态`, { role: 'button' });
+          await tap(pageB, view, replicaRow(gitShareName));
           await waitText(pageB, `「${A_NAME}」未找到原 Git 仓库，已暂停同步`, { timeout: 15000 });
           check(
             'B 副本詳情顯示未找到原 Git 倉庫與來源分支文字',
@@ -221,8 +221,8 @@ await run(
           await openSettings(pageB, view);
           await tap(pageB, view, '共享文件夹', { role: 'button', timeout: 20000 });
           await waitText(pageB, gitShareName, { timeout: 15000 });
-          await tap(pageB, view, `查看 ${gitShareName} 的同步状态`, { role: 'button' });
-          await waitText(pageB, '本地分支与提交', { timeout: 15000 });
+          await tap(pageB, view, replicaRow(gitShareName));
+          await waitText(pageB, '本地分支', { timeout: 15000 });
           const stillPaused = await find(pageB, '未找到原 Git 仓库', { timeout: 1500, nth: 0 }).then(
             () => true,
             () => false,
@@ -271,7 +271,7 @@ await run(
           await openSettings(pageB, view);
           await tap(pageB, view, '共享文件夹', { role: 'button', timeout: 20000 });
           await waitText(pageB, plainName, { timeout: 15000 });
-          await tap(pageB, view, `查看 ${plainName} 的同步状态`, { role: 'button' });
+          await tap(pageB, view, replicaRow(plainName));
           await waitText(pageB, '来源已切换到 trunk', { timeout: 15000 });
           check(
             '加入 Git 後 B 顯示切換到 trunk 的提示與按鈕',

@@ -79,6 +79,7 @@ import '../ui/float_portal.dart';
 import '../ui/git_notice.dart';
 import '../ui/icon.dart';
 import '../ui/key_focus.dart';
+import '../ui/notch_frame.dart' show NotchPage;
 import '../ui/keyboard_bar.dart' show KeyboardBarAction, KeyboardBarScope, KeyboardLift;
 import '../ui/option_menu.dart';
 import '../ui/sheet.dart' show showSheet;
@@ -96,6 +97,7 @@ import 'session/image_markup.dart' show showImageMarkup;
 import 'session/slash_suggestions.dart';
 import 'session/topbar.dart' show MenuButton;
 import 'session_tabs.dart' show TabRow;
+import 'tab_overview.dart' show MobileTabCountButton, TopbarPullOpenDetector;
 import 'settings/pool_authorize_sheet.dart' show showPoolAuthorizeSheet;
 import 'settings/pool_guide_page.dart' show openPoolGuide;
 import 'settings/pool_invite.dart' show normalizePoolServerUrl;
@@ -459,6 +461,9 @@ class _NewDraftState extends State<NewDraft> {
   PoolArchivePrompt? _archivePrompt;
   var _archivePromptUpdated = false;
   String? _archiveError;
+
+  /// 送出時正在取得共享副本（或首次同步到遠端）的進度。
+  PoolTransfer? _transfer;
 
   // 核心池共享副本清單（僅當本機開啟 capabilities.kernelPool 時載入）。
   ServerSpace? _poolSpace;
@@ -1271,7 +1276,8 @@ class _NewDraftState extends State<NewDraft> {
     }
   }
 
-  Future<void> _openAuthorizeForProject(Project project, {String? focusServerId}) async {
+  /// 打開授權面板；[focusServerId] 是「执行位置」選的遠端。關閉後那一台已授權時回 true。
+  Future<bool> _openAuthorizeForProject(Project project, {String? focusServerId}) async {
     // 電腦版彈窗（PopupRoute）開啟期間會以 BlockSemantics 暫時卸載底層讀屏輸入框；先釋放焦點，避免關閉彈窗後焦點未經歷重新掛載而使網頁版文字宿主失聯。
     _focus.unfocus();
     final updated = await showPoolAuthorizeSheet(
@@ -1283,7 +1289,7 @@ class _NewDraftState extends State<NewDraft> {
         if (_poolSpace != null) unawaited(_loadPoolReplicas(_poolSpace!));
       },
     );
-    if (!mounted) return;
+    if (!mounted) return false;
     if (updated != null) {
       setState(() {
         final idx = _localShares.indexWhere((s) => s.id == updated.id);
@@ -1293,6 +1299,16 @@ class _NewDraftState extends State<NewDraft> {
       });
     }
     if (_poolSpace != null) unawaited(_loadPoolReplicas(_poolSpace!));
+    if (focusServerId == null) return false;
+    final remote = _workspace.spaceForServer(focusServerId)?.remote;
+    final authorized = isServerAuthorizedOnShare(
+      updated,
+      serverId: focusServerId,
+      backendId: remote?.backendId,
+      peers: _localPeers,
+    );
+    if (authorized) showToast(context, '已授权「${remote?.name ?? '远程内核'}」执行此项目', success: true);
+    return authorized;
   }
 
   void _openPoolGuide() {
@@ -1726,6 +1742,7 @@ class _NewDraftState extends State<NewDraft> {
         contextWindow: resolved.contextWindow,
         branchChoice: branchChoice,
         archiveConfirm: archiveConfirm,
+        transfer: _transfer,
       );
       if (result.archived case final archivedReport? when overlay != null) {
         showToastIn(overlay, archivedReport.noticeText(), success: true, duration: const Duration(seconds: 6));
@@ -1776,6 +1793,10 @@ class _NewDraftState extends State<NewDraft> {
         models: _modelsOf(space, agent),
         agyDefaultContextWindow: widget.prefs?.agentDefaultContextWindow('agy'),
       );
+      // 還沒取得的先取得（看得到進度、可以取消），再開會話；取得過的由開會話時檢查。
+      if (!targetReplica.isCloned) {
+        targetReplica = (await PoolApi(space.api).cloneReplica(targetReplica.id, transfer: _transfer)).replica;
+      }
       final replicaKey = _cfg.replicaLaunchKeys.resolve(null, newCompareId, archiveConfirm: archiveConfirm);
       final session = await space.createSession(
         replicaId: targetReplica.id,
@@ -2004,15 +2025,19 @@ class _NewDraftState extends State<NewDraft> {
       return;
     }
     if (now.remoteExecution && !now.remoteAuthorized && project != null) {
-      await _openAuthorizeForProject(project, focusServerId: now.executionServerId);
-      return;
+      // 按了送出才發現還沒授權：授權好就接著送出，取消時留著草稿。
+      if (!await _openAuthorizeForProject(project, focusServerId: now.executionServerId)) return;
+      if (!mounted || !_derive().remoteAuthorized) return;
+      return _send(branchChoice: branchChoice, archiveConfirm: archiveConfirm);
     }
     // 接著最近的對話時可以不寫第一句話（恢復了再說）。
     if (!now.plain && widget.text.text.trim().isEmpty && !now.resumeOn) return;
     _lastAttemptedDraft = widget.text.text;
     _flashTimer?.cancel();
+    final transfer = replica != null || now.remoteExecution ? PoolTransfer() : null;
     setState(() {
       _sending = true;
+      _transfer = transfer;
       _error = '';
       _replicaErrorRetryable = false;
       _branchChoiceError = null;
@@ -2116,7 +2141,7 @@ class _NewDraftState extends State<NewDraft> {
               _error = '';
               _replicaErrorRetryable = false;
             }
-          } else {
+          } else if (!isPoolCancelled(error)) {
             _error = error is ApiError ? error.message : error.toString();
             _replicaErrorRetryable = replica != null || now.remoteExecution;
           }
@@ -2126,10 +2151,12 @@ class _NewDraftState extends State<NewDraft> {
       if (mounted) {
         setState(() {
           _sending = false;
+          _transfer = null;
           _branchChoiceBusyMode = null;
         });
         _syncPasteFocus();
       }
+      transfer?.dispose();
     }
   }
 
@@ -2403,7 +2430,8 @@ class _NewDraftState extends State<NewDraft> {
       enabled: !now.plain && !_sending,
       top: !mobile && widget.tabs != null ? 46 * px : 0,
       onFiles: _dropFiles,
-      child: SurfaceBox(
+      child: NotchPage(
+        bar: !mobile && widget.tabs != null ? 46 * px : 0,
         paint: ThemePaints.of(context).session,
         color: c.sessionBg,
         child: SafeArea(
@@ -2430,6 +2458,7 @@ class _NewDraftState extends State<NewDraft> {
                         : (space?.remote?.name ?? space?.server.name ?? '远程内核'),
                     alreadyCloned: replica?.isCloned ?? false,
                     remoteExecution: now.remoteExecution,
+                    transfer: _transfer,
                   ),
                 Expanded(
                   child: DraftSurface(
@@ -2744,11 +2773,13 @@ class _NewDraftState extends State<NewDraft> {
           );
     // 底行左側：項目、方案標記（多方案時）、CLI、審批模式；手機上審批模式僅顯示 32px 盾牌圖示，
     // 讓出空間優先完整顯示項目與 CLI 名稱，名稱過長時才按比例截斷且不換成兩行。
+    // 選了遠端時「执行位置」多留一些，看得到是哪一台；CLI 有自己的圖示，先縮它。
+    final remotePicked = mobile && now.executionServerId != null;
     final picks = <(Widget, bool, double)>[
       (projectChip, true, mobile ? 56 * k : 0),
-      if (execChip != null) (execChip, true, mobile ? 48 * k : 0),
+      if (execChip != null) (execChip, true, mobile ? (remotePicked ? 84 : 48) * k : 0),
       if (planned) (_Editing(editing == planLead ? '统筹' : '方案 ${planLetters[editing]}'), false, 0),
-      (cliChip, true, (mobile ? 64 : 84) * k),
+      (cliChip, true, (remotePicked ? 44 : (mobile ? 64 : 84)) * k),
       if (modeChip != null) (modeChip, !mobile, 0),
     ];
     final pickRow = _ShrinkRow(
@@ -3692,44 +3723,50 @@ class _Header extends StatelessWidget {
         final title = PartScope.resolve(context, [const PartNode('topbar-title')]);
         final leftInset = MainTopBarInset.of(context);
         final leftPad = leftInset > 0 ? math.max(2.0, leftInset) : 2.0;
-        return Container(
-          height: 44,
-          decoration: part.isEmpty
-              ? BoxDecoration(border: border)
-              : PartSurface(
-                  part,
-                  color: const Color(0x00000000),
-                  border: border,
-                  current: c.fg,
-                  scale: UiScale.touchOf(context) ? 1.0 : desktopPx,
-                ).decoration(context),
-          child: WindowDragStack(
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(leftPad, 0, 2, 0),
-              child: Row(
-                children: [
-                  if (onMenu case final onMenu?)
-                    MenuButton(
-                      icon: TapIcon.menu,
-                      size: 19,
-                      waiting: waiting,
-                      updates: updates,
-                      onTap: onMenu,
-                      onLongPress: onMenuLongPress,
-                    ),
-                  // 按鈕與標題隔 2（`.topbar` 的 column-gap），標題自己左邊再留 2（`.topbar-title` 的 padding）：網頁端量到 x=37.6。
-                  const SizedBox(width: 2 + 2),
-                  IgnorePointer(
-                    ignoring: WindowChrome.isMacOS,
-                    child: Text(
-                      PartText.text(title, '新会话'),
-                      style: PartText.style(
-                        title,
-                        TapText.sans(12.5357, height: 16.2964, weight: FontWeight.w600, color: c.fg),
+        return TopbarPullOpenDetector(
+          enabled: onMenu != null,
+          child: Container(
+            height: 44,
+            decoration: part.isEmpty
+                ? BoxDecoration(border: border)
+                : PartSurface(
+                    part,
+                    color: const Color(0x00000000),
+                    border: border,
+                    current: c.fg,
+                    scale: UiScale.touchOf(context) ? 1.0 : desktopPx,
+                  ).decoration(context),
+            child: WindowDragStack(
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(leftPad, 0, 2, 0),
+                child: Row(
+                  children: [
+                    if (onMenu case final onMenu?)
+                      MenuButton(
+                        icon: TapIcon.menu,
+                        size: 19,
+                        waiting: waiting,
+                        updates: updates,
+                        onTap: onMenu,
+                        onLongPress: onMenuLongPress,
+                      ),
+                    // 按鈕與標題隔 2（`.topbar` 的 column-gap），標題自己左邊再留 2（`.topbar-title` 的 padding）：網頁端量到 x=37.6。
+                    const SizedBox(width: 2 + 2),
+                    Expanded(
+                      child: IgnorePointer(
+                        ignoring: WindowChrome.isMacOS,
+                        child: Text(
+                          PartText.text(title, '新会话'),
+                          style: PartText.style(
+                            title,
+                            TapText.sans(12.5357, height: 16.2964, weight: FontWeight.w600, color: c.fg),
+                          ),
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                    if (onMenu != null) const MobileTabCountButton(),
+                  ],
+                ),
               ),
             ),
           ),
@@ -5102,11 +5139,17 @@ class _ReplicaOptionRowState extends State<_ReplicaOptionRow> {
 
 /// 首次送出取得共享資料夾或遠端池化執行時顯示在對話頂部的進度條。
 class _ReplicaAcquiringBar extends StatelessWidget {
-  const _ReplicaAcquiringBar({required this.serverName, required this.alreadyCloned, this.remoteExecution = false});
+  const _ReplicaAcquiringBar({
+    required this.serverName,
+    required this.alreadyCloned,
+    this.remoteExecution = false,
+    this.transfer,
+  });
 
   final String serverName;
   final bool alreadyCloned;
   final bool remoteExecution;
+  final PoolTransfer? transfer;
 
   @override
   Widget build(BuildContext context) {
@@ -5115,8 +5158,10 @@ class _ReplicaAcquiringBar extends StatelessWidget {
     final label = remoteExecution
         ? '正在将本地项目同步至「$serverName」并启动会话…'
         : (alreadyCloned ? '正在打开共享文件夹会话…' : '正在从「$serverName」获取共享文件夹…');
+    final mobile = UiScale.mobileOf(context);
     return Semantics(
-      liveRegion: true,
+      container: true,
+      explicitChildNodes: true,
       child: Container(
         padding: EdgeInsets.symmetric(horizontal: 14 * k, vertical: 8 * k),
         decoration: BoxDecoration(
@@ -5130,14 +5175,56 @@ class _ReplicaAcquiringBar extends StatelessWidget {
           spacing: 8 * k,
           children: [
             Spinner(size: 13 * k, color: c.brand),
+            // 手機一行放不下兩段：有進度時只寫進度。
             Flexible(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TapText.sans(12.0714, height: 18.0, color: c.fg),
+              child: ListenableBuilder(
+                listenable: transfer ?? const AlwaysStoppedAnimation(0),
+                builder: (context, _) {
+                  final progress = transfer?.value;
+                  final brief = mobile && progress != null && progress.phase != 'preparing';
+                  return Semantics(
+                    container: true,
+                    liveRegion: true,
+                    child: Text(
+                      brief ? progress.label : label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TapText.sans(
+                        12.0714,
+                        height: 18.0,
+                        color: c.fg,
+                      ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                    ),
+                  );
+                },
               ),
             ),
+            if (transfer case final transfer?)
+              ListenableBuilder(
+                listenable: transfer,
+                builder: (context, _) => Row(
+                  mainAxisSize: MainAxisSize.min,
+                  spacing: 8 * k,
+                  children: [
+                    if (transfer.value case final progress? when !mobile && progress.phase != 'preparing')
+                      Text(
+                        progress.label,
+                        maxLines: 1,
+                        style: TapText.sans(
+                          12.0714,
+                          height: 18.0,
+                          color: c.fg2,
+                        ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                      ),
+                    if (transfer.cancellable || transfer.cancelling)
+                      TapButton(
+                        label: transfer.cancelling ? '正在取消…' : '取消',
+                        small: true,
+                        onPressed: transfer.cancelling ? null : () => unawaited(transfer.cancel()),
+                      ),
+                  ],
+                ),
+              ),
           ],
         ),
       ),

@@ -55,7 +55,7 @@ void main() {
     await tester.enterText(find.byType(EditableText), '别删依赖，改用简体写的命令');
     await tester.pump();
     await tester.pump();
-    // approval-deny-phone-light.txt：欄位 [27,633 286.4×60]，「转为繁体」那一組 [319.4,647.3 55.6×31.6]，預覽 [27,699 348×29.3]。
+    // 手機批准卡的內寬 354（390 − 卡片外緣 12×2 − 內距與邊 12×2，再扣掉邊框）：欄位、「转为繁体」那一組與預覽都在裡面。
     final box = tester.getRect(field);
     final convert = tester.getRect(find.bySemanticsLabel('转为繁体'));
     final more = tester.getRect(find.bySemanticsLabel('语言转换选项'));
@@ -63,12 +63,12 @@ void main() {
       find.ancestor(of: find.bySemanticsLabel('转成繁体后的样子'), matching: find.byType(SingleChildScrollView)).first,
     );
     expect(convert.left - box.right, moreOrLessEquals(6, epsilon: 0.2));
-    expect(more.right - box.left, moreOrLessEquals(348, epsilon: 0.2));
-    expect(box.width, moreOrLessEquals(286.4, epsilon: 0.2));
+    expect(more.right - box.left, moreOrLessEquals(354, epsilon: 0.2));
+    expect(box.width, moreOrLessEquals(292.4, epsilon: 0.2));
     expect(convert.center.dy, moreOrLessEquals(box.center.dy, epsilon: 0.2));
     expect(preview.top - box.bottom, moreOrLessEquals(6, epsilon: 0.2));
     expect(preview.left, moreOrLessEquals(box.left, epsilon: 0.2));
-    expect(preview.width, moreOrLessEquals(348, epsilon: 0.2));
+    expect(preview.width, moreOrLessEquals(354, epsilon: 0.2));
     await tester.tap(find.bySemanticsLabel('拒绝并发送'));
     await tester.pump();
     await tester.pump();

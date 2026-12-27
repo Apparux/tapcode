@@ -38,6 +38,7 @@ import '../cli/index.dart' show clis;
 import '../logic/agent_kinds.dart' show agentNameOf;
 import '../logic/automations.dart' show inbox, needsLook;
 import '../logic/compat.dart' show assessServerCompat;
+import '../logic/context_detail.dart' show contextDetailFor;
 import '../logic/dispatch.dart' show nestDispatched, treeParents;
 import '../logic/format.dart';
 import '../logic/machine.dart' show percentText;
@@ -57,6 +58,7 @@ import '../logic/pool.dart'
         poolReplicaSidebarBadge,
         poolShareSidebarBadge;
 import '../logic/team.dart';
+import '../logic/team_member_row.dart';
 import '../logic/team_session.dart'
     show
         FallbackTeamGroup,
@@ -100,9 +102,11 @@ import '../ui/harness_theme.dart';
 import '../ui/icon.dart';
 import '../ui/key_focus.dart';
 import '../ui/menu_focus.dart' show FocusRing;
+import '../ui/notch_frame.dart';
 import '../ui/pixel_seam.dart';
 import '../logic/settings_nav.dart' show SectionId;
 import '../ui/scroll_anchor.dart';
+import '../ui/state_mark.dart';
 import '../ui/swipe_item.dart';
 import '../ui/git_notice.dart';
 import '../ui/theme_part.dart';
@@ -111,6 +115,7 @@ import '../ui/toast.dart';
 import '../ui/ui_scale.dart';
 import '../ui/view_prefs.dart';
 import 'history_list.dart' show invalidateHistory;
+import 'row_browse.dart';
 import 'selection_bar.dart';
 import 'settings/pool_authorize_sheet.dart' show showPoolAuthorizeSheet;
 import 'settings/update_all_banner.dart' show updateAllClientKindOf;
@@ -123,6 +128,8 @@ import 'server_switch.dart'
         showServerSwitch,
         workspaceLinkLabel;
 import 'sidebar_notices.dart';
+import 'team/team_member_avatar.dart' show teamMemberColor;
+import 'team/team_member_chat_row.dart';
 import 'team/team_member_menu.dart' show fallbackTeamMemberMenuEntries, showTeamMemberContextMenu;
 import 'team/team_menu.dart' show fallbackTeamGroupMenuEntries, showTeamGroupContextMenu, teamsHeaderMenuEntries;
 import '../platform/text_input.dart';
@@ -178,6 +185,7 @@ class Sidebar extends StatefulWidget {
     this.onNewTeam,
     this.onTeamArchived,
     this.onInboxCount,
+    this.browse,
   });
 
   /// 正在查看的團隊 ID。
@@ -194,6 +202,9 @@ class Sidebar extends StatefulWidget {
 
   /// 定時任務待看數量變更通知，供窄軌道同步角標。
   final ValueChanged<int>? onInboxCount;
+
+  /// 電腦上按住記號上下滑時翻看到哪一個會話（pages/row_browse.dart）；手機沒有。
+  final RowBrowse? browse;
 
   /// 會話欄看得到（手機上是抽屜打開了）：第一次打開時最上面那一列往右露一下動作，告訴你可以滑（網頁端的 onScreen）。
   final bool onScreen;
@@ -310,6 +321,19 @@ class SidebarState extends State<Sidebar> {
 
   /// 外部「在侧栏中定位」請求的會話 ID 與各列 BuildContext 索引。
   final _rowContexts = <String, BuildContext>{};
+
+  /// 正在翻看的那一個：突出的那一列先跟著它走，放開才真的打開。
+  String? get _browsing => _framed ? widget.browse?.value : null;
+
+  /// 這一列是不是畫成正在看的（翻看時是指標停著的那一列）。
+  bool _isShown(String sessionId, {bool member = false}) {
+    if (_browsing case final browsing?) return browsing == sessionId;
+    return (!member || widget.activeTeamId == null) && sessionId == widget.activeId;
+  }
+
+  void _browseChanged() {
+    if (mounted) setState(() {});
+  }
 
   /// 上一次時鐘簽名：僅在實際顯示的時間／狀態字樣改變時才觸發 setState（L6 省電減抖）。
   String _clockSig = '';
@@ -950,6 +974,9 @@ class SidebarState extends State<Sidebar> {
   final _scroll = ScrollController();
   final _activeRows = <BuildContext>{};
 
+  /// 團隊成員列在一行與兩行之間切換時，捲動、選單開著、按著或正要點擊的當下先不變。
+  final _rowHold = RowHeightHold();
+
   /// 正在看的那一列離得遠、還沒排出來：這一格把整份清單排出來（之後照常只排看得到的附近）。
   var _revealAll = false;
 
@@ -1016,6 +1043,12 @@ class SidebarState extends State<Sidebar> {
         ..write(rowStatus(s, now, unread)?.text ?? '')
         ..write(';');
     }
+    for (final team in widget.workspace.teams) {
+      for (final member in team.activeMembers) {
+        final at = memberLine(member, session: widget.workspace.session(member.sessionId), now: now)?.at;
+        if (at != null) buf.write('${member.sessionId}@${relativeTime(at, now)};');
+      }
+    }
     if (_recentShown && _recentHistory != null) {
       for (final item in _recentHistory!) {
         buf
@@ -1041,6 +1074,7 @@ class SidebarState extends State<Sidebar> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) => _revealActive());
+    widget.browse?.addListener(_browseChanged);
     _life = AppLifecycleListener(onResume: _ensureHistory);
     FocusManager.instance.addEarlyKeyEventHandler(_keyHandler);
     _clockSig = _computeClockSig(_now);
@@ -1059,6 +1093,10 @@ class SidebarState extends State<Sidebar> {
   @override
   void didUpdateWidget(Sidebar oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.browse != widget.browse) {
+      oldWidget.browse?.removeListener(_browseChanged);
+      widget.browse?.addListener(_browseChanged);
+    }
     // 抽屜收起：滑開的列收回（網頁端 onScreen 變了時 setSwiped(null)）。
     if (!widget.onScreen && _swiped != null) _swiped = null;
     if (widget.activeId != oldWidget.activeId) WidgetsBinding.instance.addPostFrameCallback((_) => _revealActive());
@@ -1066,6 +1104,7 @@ class SidebarState extends State<Sidebar> {
 
   @override
   void dispose() {
+    widget.browse?.removeListener(_browseChanged);
     _retainedUpdateAll?.releaseSources(this);
     _retainedUpdateAll = null;
     _poolSharesSpace?.unlisten(_onLocalPoolEvent);
@@ -1085,6 +1124,7 @@ class SidebarState extends State<Sidebar> {
     _pendingPoolReplicaIds.clear();
     _poolSessionRunState = const {};
     _scroll.dispose();
+    _rowHold.dispose();
     _life.dispose();
     _clock.cancel();
     _undoTimer?.cancel();
@@ -1289,6 +1329,7 @@ class SidebarState extends State<Sidebar> {
         listenable: workspace,
         builder: (context, _) {
           _syncLocalPoolShares();
+          _rowHold.menu(_menuOpen);
           _projectPathByKey = {for (final p in workspace.projects) '${p.server ?? ''}:${p.id}': p.path};
           final allSessions = workspace.sessions;
           _trackPoolSessionTransitions(allSessions);
@@ -1722,26 +1763,53 @@ class SidebarState extends State<Sidebar> {
                       children: [
                         Positioned.fill(
                           // 捲動清單時收回滑開的列（網頁端點別的地方、捲動都收回）。
-                          child: NotificationListener<ScrollStartNotification>(
-                            onNotification: (_) {
-                              if (_swiped != null) setState(() => _swiped = null);
+                          child: NotificationListener<ScrollNotification>(
+                            onNotification: (notice) {
+                              if (notice is ScrollStartNotification) {
+                                _rowHold.scrolling(true);
+                                if (_swiped != null) setState(() => _swiped = null);
+                              } else if (notice is ScrollEndNotification) {
+                                _rowHold.scrolling(false);
+                              }
                               return false;
                             },
-                            child: CustomScrollView(
-                              controller: _scroll,
-                              // 正在看的那一列離得遠、還沒排出來時，這一格把整份清單排出來（見 _revealActive）。
-                              scrollCacheExtent: _revealAll ? const ScrollCacheExtent.pixels(1e6) : null,
-                              semanticChildCount: items.length,
-                              slivers: [
-                                // 捲過之後上面的段落長出來（「等你回应」多了一列、其他伺服器的清單到了）：看得到的那幾列留在
-                                // 原處（網頁端 `.session-nav` 靠瀏覽器的捲動錨定，見 ui/scroll_anchor.dart）。
-                                SliverScrollAnchor(
-                                  sliver: SliverPadding(
-                                    padding: const EdgeInsets.fromLTRB(8, 2, 8, 12),
-                                    sliver: SliverList(delegate: SliverChildListDelegate(items)),
+                            child: MouseRegion(
+                              opaque: false,
+                              onHover: (_) => _rowHold.moved(),
+                              onExit: (_) => _rowHold.left(),
+                              child: Listener(
+                                onPointerDown: (_) => _rowHold.pressed(true),
+                                onPointerUp: (_) => _rowHold.pressed(false),
+                                onPointerCancel: (_) => _rowHold.pressed(false),
+                                // 滑鼠滾輪每一格都是立即開始、立即結束的捲動：當成滑鼠在動，停下來才算捲完。
+                                onPointerSignal: (_) => _rowHold.moved(),
+                                child: RowBrowseArea(
+                                  browse: _framed && _fine && !_selecting ? widget.browse : null,
+                                  rows: _rowContexts,
+                                  lead: 46 * _px,
+                                  scroll: _scroll,
+                                  onOpen: (id) {
+                                    final target = widget.workspace.session(id);
+                                    if (target != null) widget.onSelect(target);
+                                  },
+                                  child: CustomScrollView(
+                                    controller: _scroll,
+                                    // 正在看的那一列離得遠、還沒排出來時，這一格把整份清單排出來（見 _revealActive）。
+                                    scrollCacheExtent: _revealAll ? const ScrollCacheExtent.pixels(1e6) : null,
+                                    semanticChildCount: items.length,
+                                    slivers: [
+                                      // 捲過之後上面的段落長出來（「等你回应」多了一列、其他伺服器的清單到了）：看得到的那幾列留在
+                                      // 原處（網頁端 `.session-nav` 靠瀏覽器的捲動錨定，見 ui/scroll_anchor.dart）。
+                                      SliverScrollAnchor(
+                                        sliver: SliverPadding(
+                                          padding: const EdgeInsets.fromLTRB(8, 2, 8, 12),
+                                          sliver: SliverList(delegate: SliverChildListDelegate(items)),
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 ),
-                              ],
+                              ),
                             ),
                           ),
                         ),
@@ -2845,6 +2913,28 @@ class SidebarState extends State<Sidebar> {
   /// 電腦版的快捷列（`.nav-quick`）：頂部僅保留新会话與搜索，定时任务、历史对话与插件移至底部工具列，釋放會話列表空間。
   Widget _deskQuick(TapColors c) {
     final mac = defaultTargetPlatform == TargetPlatform.macOS || defaultTargetPlatform == TargetPlatform.iOS;
+    // 用外框時只有目前那一列是亮的：新会话與搜索併成一行，沒有底也沒有框。
+    if (_framed) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(8 * desktopPx, 0, 8 * desktopPx, 10 * desktopPx),
+        child: Row(
+          spacing: 4 * desktopPx,
+          children: [
+            Expanded(
+              child: QuickRow(icon: TapIcon.squarePen, label: '新会话', flat: true, onTap: () => widget.onNew(null)),
+            ),
+            QuickRow(
+              icon: TapIcon.search,
+              label: '搜索',
+              shortcut: mac ? '⌘K' : 'Ctrl K',
+              flat: true,
+              compact: true,
+              onTap: () => widget.onMissing('搜索'),
+            ),
+          ],
+        ),
+      );
+    }
     return Padding(
       padding: const EdgeInsets.fromLTRB(8 * desktopPx, 0, 8 * desktopPx, 6 * desktopPx),
       child: Column(
@@ -2962,6 +3052,7 @@ class SidebarState extends State<Sidebar> {
       Color? borderColor,
       String? hint,
     }) {
+      if (_framed) return _filterTab(c, label: label, active: active, hint: hint, color: activeTextColor, onTap: onTap);
       final pill = FocusTap(
         onTap: onTap,
         radius: TapSizes.radiusPill,
@@ -3029,12 +3120,13 @@ class SidebarState extends State<Sidebar> {
               child: SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 child: Row(
-                  spacing: 4 * _px,
+                  spacing: (_framed ? 14 : 4) * _px,
                   children: [
-                    Text(
-                      '会话',
-                      style: TapText.sans(11.1429, height: 16.7143, weight: FontWeight.w500, color: c.mutedFg),
-                    ),
+                    if (!_framed || _selecting)
+                      Text(
+                        '会话',
+                        style: TapText.sans(11.1429, height: 16.7143, weight: FontWeight.w500, color: c.mutedFg),
+                      ),
                     if (!_selecting) ...[
                       chip(
                         label: '全部',
@@ -3110,6 +3202,82 @@ class SidebarState extends State<Sidebar> {
       ),
     );
   }
+
+  /// 用外框時的篩選：只有字，選著的深一階、粗一點。
+  Widget _filterTab(
+    TapColors c, {
+    required String label,
+    required bool active,
+    required VoidCallback onTap,
+    String? hint,
+    Color? color,
+  }) {
+    final tab = Semantics(
+      container: true,
+      button: true,
+      toggled: active,
+      label: label,
+      hint: hint,
+      excludeSemantics: true,
+      onTap: onTap,
+      child: _HoverRow(
+        onTap: onTap,
+        builder: (hover) => Padding(
+          padding: EdgeInsets.symmetric(vertical: 4 * _px),
+          child: Text(
+            label,
+            style: TapText.sans(
+              11.6071,
+              height: 16,
+              weight: active ? FontWeight.w600 : FontWeight.w400,
+              color: color ?? (active ? c.fg : (hover ? c.fg2 : c.mutedFg)),
+            ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+          ),
+        ),
+      ),
+    );
+    return _fine ? tab : TouchHitPad(minHeight: 32, child: tab);
+  }
+
+  /// 用外框時分組標題後面的箭頭：收著、滑過（觸控一直）才看得到，不在每一組前面都排一個。
+  Widget _foldHint(TapColors c, {required bool folded, required String hoverKey}) => AnimatedOpacity(
+    duration: TapMotion.fast,
+    opacity: folded || !_fine || _hoverFolder == hoverKey ? 1 : 0,
+    child: _Chevron(open: !folded, color: c.mutedFg),
+  );
+
+  /// 記下滑鼠停在哪一個標題上（[_headRow] 以外的標題用）。
+  Widget _hoverHead(String key, Widget child) => MouseRegion(
+    onEnter: (_) => setState(() => _hoverFolder = key),
+    onExit: (_) {
+      if (_hoverFolder == key) setState(() => _hoverFolder = null);
+    },
+    child: child,
+  );
+
+  /// 用外框時分組標題的字：安靜的小字，讓裡面的會話標題當主角。
+  TextStyle _groupLabel(TapColors c) =>
+      TapText.sans(11.6071, height: 16.7143, weight: FontWeight.w500, color: c.mutedFg);
+
+  /// 縮一層的內容：左邊一條接縫色的線；用外框時只縮排、不畫線（[plain] 是那時縮多少）。
+  Widget _branch(
+    TapColors c, {
+    required double left,
+    required double gap,
+    required double plain,
+    required Widget child,
+  }) => Container(
+    margin: EdgeInsets.only(left: (_framed ? plain : left) * _px),
+    padding: _framed ? null : EdgeInsets.only(left: gap * _px),
+    decoration: _framed
+        ? null
+        : BoxDecoration(
+            border: Border(
+              left: BorderSide(color: c.border, width: _px),
+            ),
+          ),
+    child: child,
+  );
 
   /// 無邊框平靜微標籤膠囊（如「本机」「直连」「中转」「已休眠」）。
   Widget _microBadge(TapColors c, String text) => Container(
@@ -3240,78 +3408,90 @@ class SidebarState extends State<Sidebar> {
     final summaryParts = <String>[if (activeCount > 0) '$activeCount 活跃', if (alerts > 0) '$alerts 待批'];
     final summaryText = summaryParts.isNotEmpty ? summaryParts.join(' · ') : '$count';
 
-    return Container(
-      constraints: BoxConstraints(minHeight: (_fine ? 26 : 32) * 13 / 14),
-      padding: EdgeInsets.fromLTRB(4 * _px, (_fine ? 6 : 6) * _px, 2 * _px, 2 * _px),
-      child: Row(
-        spacing: 4 * _px,
-        children: [
-          Expanded(
-            child: Builder(
-              builder: (headerContext) {
-                void openAtHeader() {
-                  final rect = overlayRect(headerContext);
-                  openMenu(Offset(rect.left + 24, rect.bottom - 2));
-                }
+    return _hoverHead(
+      _teamsSectionFoldKey,
+      Container(
+        constraints: BoxConstraints(minHeight: (_fine ? 26 : 32) * 13 / 14),
+        padding: EdgeInsets.fromLTRB(4 * _px, (_framed ? 8 : 6) * _px, 2 * _px, 2 * _px),
+        child: Row(
+          spacing: 4 * _px,
+          children: [
+            Expanded(
+              child: Builder(
+                builder: (headerContext) {
+                  void openAtHeader() {
+                    final rect = overlayRect(headerContext);
+                    openMenu(Offset(rect.left + 24, rect.bottom - 2));
+                  }
 
-                // 沿用與團隊列／會話列相同的 _Pressable 手勢與無障礙容器，確保手機網頁版觸控長按與讀屏行為一致。
-                return _Pressable(
-                  label: '团队协作，$count 个团队${alerts > 0 ? '，$alerts 项待批' : ''}',
-                  radius: TapSizes.radiusSm * _px,
-                  hover: _fine,
-                  focusable: false,
-                  background: const Color(0x00000000),
-                  onTap: isFiltered ? () {} : () => _fold(_teamsSectionFoldKey),
-                  onSecondary: entries.isEmpty || _selecting ? null : (pos) => openMenu(overlayPoint(context, pos)),
-                  onHold: entries.isEmpty || _selecting ? null : (_) => openAtHeader(),
-                  child: Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 4 * _px, vertical: 2 * _px),
-                    child: Row(
-                      spacing: 5 * _px,
-                      children: [
-                        _Chevron(open: !folded, color: c.mutedFg),
-                        TapIconView(TapIcon.messagesSquare, size: 12 * _px, color: c.mutedFg),
-                        Text(
-                          '团队协作',
-                          style: TapText.sans(11.1429, height: 16.7143, weight: FontWeight.w500, color: c.mutedFg),
-                        ),
-                        Expanded(
-                          child: Align(
-                            alignment: Alignment.centerRight,
-                            child: Text(
-                              summaryText,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TapText.sans(
-                                10.2,
-                                height: 14.5,
-                                weight: alerts > 0 ? FontWeight.w600 : FontWeight.w400,
-                                color: alerts > 0 ? mix(c.warning, 0.75, c.fg) : c.mutedFg,
-                              ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                  // 沿用與團隊列／會話列相同的 _Pressable 手勢與無障礙容器，確保手機網頁版觸控長按與讀屏行為一致。
+                  return _Pressable(
+                    label: '团队协作，$count 个团队${alerts > 0 ? '，$alerts 项待批' : ''}',
+                    radius: TapSizes.radiusSm * _px,
+                    hover: _fine,
+                    focusable: false,
+                    background: const Color(0x00000000),
+                    onTap: isFiltered ? () {} : () => _fold(_teamsSectionFoldKey),
+                    onSecondary: entries.isEmpty || _selecting ? null : (pos) => openMenu(overlayPoint(context, pos)),
+                    onHold: entries.isEmpty || _selecting ? null : (_) => openAtHeader(),
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 4 * _px, vertical: 2 * _px),
+                      child: Row(
+                        spacing: 5 * _px,
+                        children: [
+                          if (!_framed) ...[
+                            _Chevron(open: !folded, color: c.mutedFg),
+                            TapIconView(TapIcon.messagesSquare, size: 12 * _px, color: c.mutedFg),
+                          ],
+                          Text(
+                            '团队协作',
+                            style: _framed
+                                ? _groupLabel(c)
+                                : TapText.sans(11.1429, height: 16.7143, weight: FontWeight.w500, color: c.mutedFg),
+                          ),
+                          if (_framed) _foldHint(c, folded: folded, hoverKey: _teamsSectionFoldKey),
+                          Expanded(
+                            child: Align(
+                              alignment: Alignment.centerRight,
+                              child: Text(
+                                // 展開時底下每個團隊自己寫著，不重複。
+                                _framed && !folded ? '' : summaryText,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TapText.sans(
+                                  10.2,
+                                  height: 14.5,
+                                  weight: alerts > 0 ? FontWeight.w600 : FontWeight.w400,
+                                  color: alerts > 0 ? mix(c.warning, 0.75, c.fg) : c.mutedFg,
+                                ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                              ),
                             ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                );
-              },
-            ),
-          ),
-          if (widget.onNewTeam != null)
-            TouchHitPad(
-              minWidth: !_fine ? 36 : 0,
-              minHeight: !_fine ? 36 : 0,
-              child: _IconButton(
-                icon: TapIcon.plus,
-                label: '新建团队协作',
-                size: _fine ? 24 * desktopPx : 28,
-                glyph: 13,
-                radius: TapSizes.radiusXs * 6 / 5,
-                onTap: () => widget.onNewTeam!(null),
+                  );
+                },
               ),
             ),
-        ],
+            if (widget.onNewTeam != null)
+              _RevealOnFocus(
+                shown: !_framed || !_fine || _hoverFolder == _teamsSectionFoldKey,
+                child: TouchHitPad(
+                  minWidth: !_fine ? 36 : 0,
+                  minHeight: !_fine ? 36 : 0,
+                  child: _IconButton(
+                    icon: TapIcon.plus,
+                    label: '新建团队协作',
+                    size: _fine ? 24 * desktopPx : 28,
+                    glyph: 13,
+                    radius: TapSizes.radiusXs * 6 / 5,
+                    onTap: () => widget.onNewTeam!(null),
+                  ),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -3335,7 +3515,8 @@ class SidebarState extends State<Sidebar> {
     required List<Widget> Function() buildMemberRows,
   }) {
     final px = _px;
-    final selected = widget.activeTeamId == teamId;
+    final selected = widget.activeTeamId == teamId && _browsing == null;
+    final card = selected && !_framed;
     final folder = folderName?.trim();
     final hasFolder = folder != null && folder.isNotEmpty;
     final header = renaming && onRenameDone != null
@@ -3369,49 +3550,81 @@ class SidebarState extends State<Sidebar> {
         : _Pressable(
             label: hasFolder ? '团队 $teamName，$folder，$subtitle' : '团队 $teamName，$subtitle',
             radius: TapSizes.radiusSm * px,
-            background: selected ? c.panelBg : null,
-            border: selected ? Border.all(color: c.border, width: px) : null,
-            shadows: selected ? _activeCardShadow(context, px) : null,
+            background: selected ? _currentGround(c) : null,
+            border: card ? Border.all(color: c.border, width: px) : null,
+            shadows: card ? _activeCardShadow(context, px) : null,
             hover: _fine,
             onTap: onHeaderTap,
             onSecondary: onSecondary,
             onHold: onHold,
             child: Stack(
               children: [
-                if (selected) _activeRail(c, px, inset: 6),
+                if (card) _activeRail(c, px, inset: 6),
                 Padding(
                   padding: EdgeInsets.fromLTRB(
-                    selected ? 7 * px : 8 * px,
-                    selected ? 5 * px : 6 * px,
-                    selected ? 5 * px : 6 * px,
-                    selected ? 5 * px : 6 * px,
+                    card ? 7 * px : 8 * px,
+                    card ? 5 * px : 6 * px,
+                    card ? 5 * px : 6 * px,
+                    card ? 5 * px : 6 * px,
                   ),
                   child: Row(
                     spacing: 6 * px,
+                    crossAxisAlignment: _framed ? CrossAxisAlignment.start : CrossAxisAlignment.center,
                     children: [
-                      TouchHitPad(
-                        minWidth: !_fine ? 36 : 0,
-                        minHeight: !_fine ? 36 : 0,
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: onToggleFold,
-                          child: Padding(
-                            padding: EdgeInsets.all(2 * px),
-                            child: _Chevron(open: !folded, color: c.mutedFg),
+                      // 用外框時照會話列的欄位：記號、圖示（中心離列的左緣 33）、名稱；箭頭在右邊。
+                      if (_framed)
+                        SizedBox(
+                          height: 17.5,
+                          child: Row(
+                            spacing: 6 * px,
+                            children: [
+                              StateMark(
+                                alerts == 0
+                                    ? MarkKind.none
+                                    : alertDestructive
+                                    ? MarkKind.blocked
+                                    : MarkKind.waiting,
+                                size: 10 * px,
+                              ),
+                              SizedBox(
+                                width: 18 * px + 2 * px,
+                                child: Align(
+                                  alignment: const Alignment(-0.6, 0),
+                                  child: TapIconView(
+                                    TapIcon.messagesSquare,
+                                    size: 14 * px,
+                                    color: selected ? c.fg : c.fg2,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                      else ...[
+                        TouchHitPad(
+                          minWidth: !_fine ? 36 : 0,
+                          minHeight: !_fine ? 36 : 0,
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: onToggleFold,
+                            child: Padding(
+                              padding: EdgeInsets.all(2 * px),
+                              child: _Chevron(open: !folded, color: c.mutedFg),
+                            ),
                           ),
                         ),
-                      ),
-                      Container(
-                        width: 24 * px,
-                        height: 24 * px,
-                        decoration: BoxDecoration(
-                          color: c.bg,
-                          border: Border.all(color: selected ? mix(c.brand, 0.35, c.border) : c.border, width: px),
-                          borderRadius: BorderRadius.circular(6 * px),
+                        Container(
+                          width: 24 * px,
+                          height: 24 * px,
+                          decoration: BoxDecoration(
+                            color: c.bg,
+                            border: Border.all(color: selected ? mix(c.brand, 0.35, c.border) : c.border, width: px),
+                            borderRadius: BorderRadius.circular(6 * px),
+                          ),
+                          alignment: Alignment.center,
+                          child: TapIconView(TapIcon.messagesSquare, size: 13 * px, color: selected ? c.brand : c.fg2),
                         ),
-                        alignment: Alignment.center,
-                        child: TapIconView(TapIcon.messagesSquare, size: 13 * px, color: selected ? c.brand : c.fg2),
-                      ),
+                      ],
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -3474,12 +3687,34 @@ class SidebarState extends State<Sidebar> {
                               subtitle,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: TapText.sans(10.6786, height: 15.0, color: alerts > 0 ? c.warning : c.mutedFg),
+                              style: TapText.sans(
+                                10.6786,
+                                height: 15.0,
+                                color: alerts == 0
+                                    ? c.mutedFg
+                                    : _framed
+                                    ? mix(alertDestructive ? c.destructive : c.warning, 0.75, c.fg)
+                                    : c.warning,
+                              ),
                             ),
                           ],
                         ),
                       ),
-                      if (alerts > 0)
+                      // 收起、展開：滑過或收著時才看得到；待處理幾個已寫在第二行，不再放數字。
+                      if (_framed)
+                        TouchHitPad(
+                          minWidth: !_fine ? 36 : 0,
+                          minHeight: !_fine ? 36 : 0,
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: onToggleFold,
+                            child: Padding(
+                              padding: EdgeInsets.all(3 * px),
+                              child: _foldHint(c, folded: folded, hoverKey: 'team-head:$teamId'),
+                            ),
+                          ),
+                        )
+                      else if (alerts > 0)
                         Container(
                           padding: EdgeInsets.symmetric(horizontal: 5 * px, vertical: 1 * px),
                           decoration: BoxDecoration(
@@ -3502,17 +3737,17 @@ class SidebarState extends State<Sidebar> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          header,
+          _hoverHead('team-head:$teamId', NotchAnchor(slot: NotchSlot.row, active: selected, child: header)),
           if (!folded)
-            Container(
-              margin: EdgeInsets.only(left: 16 * px, top: 2 * px),
-              padding: EdgeInsets.only(left: 8 * px),
-              decoration: BoxDecoration(
-                border: Border(
-                  left: BorderSide(color: c.border, width: px),
-                ),
+            Padding(
+              padding: EdgeInsets.only(top: 2 * px),
+              child: _branch(
+                c,
+                left: 16,
+                gap: 8,
+                plain: 14,
+                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: buildMemberRows()),
               ),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: buildMemberRows()),
             ),
         ],
       ),
@@ -3540,11 +3775,19 @@ class SidebarState extends State<Sidebar> {
         onTap: onToggle,
         child: Container(
           constraints: BoxConstraints(minHeight: _fine ? 0 : 28),
-          padding: EdgeInsets.symmetric(horizontal: 6 * px, vertical: 3 * px),
+          padding: EdgeInsets.fromLTRB((_framed ? 24 : 6) * px, 3 * px, 6 * px, 3 * px),
           child: Row(
-            spacing: 6 * px,
+            spacing: (_framed ? 8 : 6) * px,
             children: [
-              _Chevron(open: open, color: c.mutedFg),
+              if (_framed)
+                SizedBox(
+                  width: 20 * px,
+                  child: Center(
+                    child: _Chevron(open: open, color: c.mutedFg),
+                  ),
+                )
+              else
+                _Chevron(open: open, color: c.mutedFg),
               Expanded(
                 child: Text(
                   '已休假（$count）',
@@ -3589,11 +3832,19 @@ class SidebarState extends State<Sidebar> {
         onTap: onToggle,
         child: Container(
           constraints: BoxConstraints(minHeight: _fine ? 0 : 28),
-          padding: EdgeInsets.symmetric(horizontal: 6 * px, vertical: 3 * px),
+          padding: EdgeInsets.fromLTRB((_framed ? 24 : 6) * px, 3 * px, 6 * px, 3 * px),
           child: Row(
-            spacing: 6 * px,
+            spacing: (_framed ? 8 : 6) * px,
             children: [
-              _Chevron(open: open, color: c.mutedFg),
+              if (_framed)
+                SizedBox(
+                  width: 20 * px,
+                  child: Center(
+                    child: _Chevron(open: open, color: c.mutedFg),
+                  ),
+                )
+              else
+                _Chevron(open: open, color: c.mutedFg),
               Expanded(
                 child: Text(
                   '待命与未启动 ($count)',
@@ -3609,95 +3860,85 @@ class SidebarState extends State<Sidebar> {
     );
   }
 
-  /// 側欄團隊分組共用的單一縮排成員列（操作走右鍵／長按選單，懸停不插入浮動按鈕以避免列表高度跳動）。
+  /// 側欄團隊分組共用的單一縮排成員列（操作走右鍵／長按選單，懸停不插入浮動按鈕以避免列表高度跳動）。內容見
+  /// [TeamMemberChatRow]：工作中、在等你、有未讀、目前開啟的成員寫兩行，其餘一行。
   Widget _teamMemberRow(
     TapColors c, {
     String? sessionId,
     required String semanticsLabel,
+    String? semanticsHint,
     required String agent,
+    required Color color,
     required bool dimmed,
     required Color dotColor,
     bool hollowDot = false,
     required String title,
     required bool active,
+    bool unread = false,
+    MemberLine? line,
+    bool twoLines = false,
+    String? time,
+    int? contextPercent,
     String? trailingLabel,
     bool trailingMono = false,
+    required MarkKind mark,
     required VoidCallback onTap,
     ValueChanged<Offset>? onSecondary,
     ValueChanged<BuildContext>? onHold,
   }) {
     final px = _px;
+    final card = active && !_framed;
     final row = _Pressable(
       label: semanticsLabel,
+      hint: semanticsHint,
       radius: TapSizes.radiusSm * px,
-      background: active ? c.panelBg : null,
-      border: active ? Border.all(color: c.border, width: px) : null,
-      shadows: active ? _activeCardShadow(context, px) : null,
+      background: active ? _currentGround(c) : null,
+      border: card ? Border.all(color: c.border, width: px) : null,
+      shadows: card ? _activeCardShadow(context, px) : null,
       hover: _fine,
       onTap: onTap,
       onSecondary: onSecondary,
       onHold: onHold,
       child: ConstrainedBox(
-        constraints: BoxConstraints(minHeight: _fine ? 0 : 30),
+        constraints: BoxConstraints(minHeight: _fine ? 0 : 34),
         child: Stack(
           alignment: Alignment.centerLeft,
           children: [
-            if (active) _activeRail(c, px, inset: 4),
+            if (card) _activeRail(c, px, inset: 6),
             Padding(
               padding: EdgeInsets.fromLTRB(
-                active ? 7 * px : 8 * px,
-                active ? 2.5 * px : 3.5 * px,
-                active ? 5 * px : 6 * px,
-                active ? 2.5 * px : 3.5 * px,
+                card ? 7 * px : 8 * px,
+                card ? 2 * px : 3 * px,
+                card ? 5 * px : 6 * px,
+                card ? 2 * px : 3 * px,
               ),
-              child: Row(
-                spacing: 6 * px,
-                children: [
-                  Opacity(
-                    opacity: dimmed ? 0.55 : 1.0,
-                    child: AgentIcon(agent, size: 14 * px),
-                  ),
-                  Container(
-                    width: 6 * px,
-                    height: 6 * px,
-                    decoration: BoxDecoration(
-                      color: hollowDot ? const Color(0x00000000) : dotColor,
-                      border: hollowDot ? Border.all(color: c.mutedFg, width: 1.2 * px) : null,
-                      shape: BoxShape.circle,
-                    ),
-                  ),
-                  Expanded(
-                    child: Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TapText.sans(
-                        11.8,
-                        height: 16.5,
-                        weight: active ? FontWeight.w600 : FontWeight.w400,
-                        color: active
-                            ? c.fg
-                            : dimmed
-                            ? c.mutedFg
-                            : c.fg2,
-                      ),
-                    ),
-                  ),
-                  if (trailingLabel != null)
-                    Text(
-                      trailingLabel,
-                      style: trailingMono
-                          ? TapText.mono(10.0, height: 14.0, color: c.mutedFg)
-                          : TapText.sans(10.0, height: 14.0, color: c.mutedFg),
-                    ),
-                ],
+              child: TeamMemberChatRow(
+                agent: agent,
+                color: color,
+                title: title,
+                dotColor: dotColor,
+                surface: _groundOf(c, active),
+                px: px,
+                hollowDot: hollowDot,
+                dimmed: dimmed,
+                active: active,
+                unread: unread,
+                line: line,
+                twoLines: twoLines,
+                time: time,
+                contextPercent: contextPercent,
+                trailingLabel: trailingLabel,
+                trailingMono: trailingMono,
+                mark: _framed ? mark : null,
+                hold: _rowHold,
               ),
             ),
           ],
         ),
       ),
     );
-    return sessionId == null ? row : _RowLocator(id: sessionId, registry: _rowContexts, child: row);
+    final marked = NotchAnchor(slot: NotchSlot.row, active: active, child: row);
+    return sessionId == null ? marked : _RowLocator(id: sessionId, registry: _rowContexts, child: marked);
   }
 
   /// 側欄中的可折疊團隊群組列＋縮排成員原生會話列。
@@ -3803,11 +4044,18 @@ class SidebarState extends State<Sidebar> {
                 projectRemoving ||
                 (teamSpace != null && teamSpace.isProjectUnavailable(team.projectId)) ||
                 (session != null && widget.workspace.isSessionProjectUnavailable(session));
-            final activeMember = widget.activeTeamId == null && widget.activeId == member.sessionId;
+            final activeMember = _isShown(member.sessionId, member: true);
             final inVacation = isMemberInVacationGroup(member, team, canLeaderLeave: canLeaderLeave);
+            final unread = !activeMember && session != null && isUnread(session);
+            final line = memberLine(member, session: session, now: _now);
+            final contextPercent = member.isStandby
+                ? null
+                : contextDetailFor(status: member.cliStatus, sessionContextWindow: member.contextWindow)?.percent;
+            final twoLines = memberUsesTwoLines(member, session: session, active: activeMember, unread: unread);
+            final time = _memberTime(line);
             final dotColor = member.isBlocked
                 ? c.destructive
-                : member.isWaitingApproval
+                : memberWaiting(member, session)
                 ? c.warning
                 : member.isRunning
                 ? c.success
@@ -3891,12 +4139,33 @@ class SidebarState extends State<Sidebar> {
               c,
               sessionId: member.sessionId,
               semanticsLabel: '${member.displayName}，${memberStateLabel(member)}',
+              semanticsHint: [
+                if (twoLines && line != null) line.kind == MemberLineKind.waiting ? '待你处理：${line.text}' : line.text,
+                if (unread) '有新回复',
+                if (contextPercent != null) '上下文已用 $contextPercent%',
+                ?time,
+              ].join('，'),
               agent: member.agent,
+              color: teamMemberColor(this.context, member, team),
               dimmed: member.needsWake || inVacation,
               dotColor: dotColor,
+              mark: member.isBlocked
+                  ? MarkKind.blocked
+                  : memberWaiting(member, session)
+                  ? MarkKind.waiting
+                  : member.isRunning
+                  ? MarkKind.busy
+                  : unread
+                  ? MarkKind.unread
+                  : MarkKind.none,
               hollowDot: member.isStandby,
               title: rowTitle,
               active: activeMember,
+              unread: unread,
+              line: line,
+              twoLines: twoLines,
+              time: time,
+              contextPercent: contextPercent,
               trailingLabel: trailingLabel,
               trailingMono: member.taskCode != null,
               onTap: () {
@@ -3941,7 +4210,7 @@ class SidebarState extends State<Sidebar> {
         }
         final standbyOpen = _teamStandbyOpen.contains(team.id);
         return [
-          for (final member in prominentMembers) buildMemberRow(member),
+          for (final member in leadersFirst(prominentMembers)) buildMemberRow(member),
           if (standbyMembers.isNotEmpty) ...[
             _teamStandbyGroupRow(
               c,
@@ -4028,6 +4297,20 @@ class SidebarState extends State<Sidebar> {
     );
   }
 
+  /// 成員列第一行右邊的相對時間；沒有時間時不寫。
+  String? _memberTime(MemberLine? line) {
+    final at = line?.at;
+    return at == null || at <= 0 ? null : relativeTime(at, _now);
+  }
+
+  static bool _isFallbackLeader(Session session) => session.teamRole == 'leader' || session.teamRole == 'acting_leader';
+
+  /// 簡易團隊列的成員：統籌排在最前，其餘照原本的先後。
+  static List<Session> _fallbackMembers(FallbackTeamGroup group) => [
+    ...group.sessions.where(_isFallbackLeader),
+    ...group.sessions.where((session) => !_isFallbackLeader(session)),
+  ];
+
   /// `/teams` 尚未返回或讀取失敗時的簡易團隊群組列＋縮排成員會話列；`/teams` 到達後以相同 key 原地切換為 [_teamGroup]。
   Widget _fallbackTeamGroup(TapColors c, FallbackTeamGroup group, {int totalTeams = 1}) {
     final primary = group.primarySession;
@@ -4104,10 +4387,10 @@ class SidebarState extends State<Sidebar> {
               openFallbackMenu(Offset(rect.left + 24, rect.bottom - 2));
             },
       buildMemberRows: () => [
-        for (final session in group.sessions)
+        for (final session in _fallbackMembers(group))
           () {
             final projectRemoving = widget.workspace.isProjectRemoving(session.projectId);
-            final activeMember = widget.activeTeamId == null && widget.activeId == session.id;
+            final activeMember = _isShown(session.id, member: true);
             final isWaiting = session.running && (session.approval != null || session.cli?.state == 'waiting');
             final dotColor = isWaiting
                 ? c.warning
@@ -4126,10 +4409,14 @@ class SidebarState extends State<Sidebar> {
               sessionId: session.id,
               semanticsLabel: '$memberLabel，$stateText',
               agent: session.agent,
+              // 名冊還沒到，這裡是照名稱排的：不照這個先後取號，免得名冊一到成員就換顏色。
+              color: _isFallbackLeader(session) ? c.brand : c.mutedFg,
               dimmed: !session.running,
               dotColor: dotColor,
+              mark: isWaiting ? MarkKind.waiting : markOf(session, _now, unread: false),
               title: memberLabel,
               active: activeMember,
+              time: relativeTime(lastActive(session), _now),
               trailingLabel: !session.running ? '已结束' : null,
               onTap: () {
                 if (projectRemoving) return;
@@ -4165,7 +4452,7 @@ class SidebarState extends State<Sidebar> {
         child: Row(
           spacing: 6 * _px,
           children: [
-            if (icon != null)
+            if (icon != null && !_framed)
               icon == TapIcon.pin
                   ? Transform.rotate(
                       angle: math.pi / 4,
@@ -4196,6 +4483,23 @@ class SidebarState extends State<Sidebar> {
 
   /// 網頁端的固定 CSS 像素：電腦上乘 desktopPx（放大 14/13 之後剛好是那個數）。
   double get _px => _fine ? desktopPx : 1;
+
+  /// 正在看的那一列由外框的線圍出來、跟頁面連成一塊（ui/notch_frame.dart）：列自己不畫底、框與左側的短條。手機與主題自己畫
+  /// 會話欄時是 false，照浮卡的樣子。
+  bool get _framed => NotchScope.of(context) != null;
+
+  /// 一列上下的留白（標題那一行的上緣離列的上緣）。
+  double get _rowPad => _framed
+      ? 5 * desktopPx
+      : _fine
+      ? 3 * desktopPx
+      : 4.0;
+
+  /// 正在看的那一列的底色：浮卡，或透出外框畫的頁面（給一個透明色，滑過時不再加底）。
+  Color _currentGround(TapColors c) => _framed ? const Color(0x00000000) : c.panelBg;
+
+  /// 列上的小圖（狀態點外圈、浮出的小鍵）要蓋住底下的字，照這一列後面真正的底色。
+  Color _groundOf(TapColors c, bool current) => current ? (NotchScope.of(context)?.page ?? c.panelBg) : c.sidebarBg;
 
   /// 活躍選中列在淺色主題下的輕微浮起陰影（深色主題靠 `c.panelBg` 與 `1px c.border` 呈現海拔，不額外疊影）。
   List<BoxShadow>? _activeCardShadow(BuildContext context, double unit) => TapTheme.of(context).dark
@@ -4533,7 +4837,7 @@ class SidebarState extends State<Sidebar> {
           hover: _fine,
           child: Stack(
             children: [
-              if (folded && containsActive)
+              if (folded && containsActive && !_framed)
                 Positioned(
                   left: 0,
                   top: 4 * _px,
@@ -4545,25 +4849,49 @@ class SidebarState extends State<Sidebar> {
                 ),
               Container(
                 height: _fine ? 26 * desktopPx : 27.8,
-                padding: const EdgeInsets.fromLTRB(4, 0, 6, 0),
+                padding: EdgeInsets.fromLTRB(_framed ? 6 * _px : 4, 0, 6, 0),
                 child: Row(
                   spacing: 6,
                   children: [
-                    _Chevron(open: !folded, color: c.mutedFg),
-                    if (folderPoolTip != null) TitleTip(message: folderPoolTip, child: folderIcon) else folderIcon,
+                    if (!_framed) ...[
+                      _Chevron(open: !folded, color: c.mutedFg),
+                      if (folderPoolTip != null) TitleTip(message: folderPoolTip, child: folderIcon) else folderIcon,
+                    ],
                     Flexible(
                       child: Text(
                         name,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: removing ? nameStyle.copyWith(color: c.mutedFg) : nameStyle,
+                        style: _framed
+                            ? _groupLabel(c).copyWith(color: folded && containsActive ? c.fg : null)
+                            : removing
+                            ? nameStyle.copyWith(color: c.mutedFg)
+                            : nameStyle,
                       ),
                     ),
+                    if (_framed) ...[
+                      // 只有共享的資料夾留著圖示：它跟別的不一樣；一般的項目只寫名稱。
+                      if (folderPoolTip != null)
+                        TitleTip(
+                          message: folderPoolTip,
+                          child: TapIconView(TapIcon.folderTree, size: 12 * _px, color: c.mutedFg),
+                        ),
+                      _foldHint(c, folded: folded, hoverKey: group.key),
+                    ],
                     if (removing)
                       Text('正在移除…', maxLines: 1, style: TapText.sans(10.6786, height: 15.0, color: c.mutedFg))
                     else ...[
                       if (!_fine && folderPoolTrailing != null) folderPoolTrailing,
-                      if (live > 0) _count(c, live),
+                      if (live > 0 && !_framed)
+                        _count(c, live)
+                      else if (live > 0 && folded)
+                        Text(
+                          '$live',
+                          style: _groupLabel(c).copyWith(
+                            fontWeight: tapWeight(FontWeight.w400),
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
                       if (folded && folderWaiting > 0)
                         Semantics(
                           label: '$folderWaiting 个待处理',
@@ -4636,20 +4964,18 @@ class SidebarState extends State<Sidebar> {
     }
     final layout = _layoutOf(group);
     return Padding(
-      padding: EdgeInsets.only(top: top * _px),
+      // 用外框時沒有階層線與圖示，靠組與組之間的留白分開。
+      padding: EdgeInsets.only(top: (_framed ? top + 6 : top) * _px),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           head,
           if (!folded && group.sessions.isNotEmpty)
-            Container(
-              margin: EdgeInsets.only(left: 12 * _px),
-              padding: EdgeInsets.only(left: 4 * _px),
-              decoration: BoxDecoration(
-                border: Border(
-                  left: BorderSide(color: c.border, width: _px),
-                ),
-              ),
+            _branch(
+              c,
+              left: 12,
+              gap: 4,
+              plain: 0,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -4743,13 +5069,14 @@ class SidebarState extends State<Sidebar> {
       );
     } else {
       final count = '${plans.length} 个方案';
-      final activeHead = leading || (folded && here);
+      final activeHead = _browsing == null && (leading || (folded && here));
+      final card = activeHead && !_framed;
       head = Row(
         spacing: 2 * _px,
         children: [
           // 箭頭單獨一顆（收起、展開），在各列圖示那一欄（中心離列的左緣 18），下面接著方案的樹線。
           Padding(
-            padding: EdgeInsets.only(left: 8 * _px),
+            padding: EdgeInsets.only(left: (_framed ? 3 : 8) * _px),
             child: _Pressable(
               label: '${folded ? '展开' : '收起'}「$title」的方案',
               radius: TapSizes.radiusSm * _px,
@@ -4765,69 +5092,73 @@ class SidebarState extends State<Sidebar> {
             ),
           ),
           Expanded(
-            child: _Pressable(
-              label: lead != null ? '打开统筹「$title」的会话（同时做的 ${plans.length} 个方案）' : '$title（同时做的 ${plans.length} 个方案）',
-              radius: TapSizes.radiusSm * _px,
-              hover: _fine,
-              background: activeHead ? c.panelBg : null,
-              border: activeHead ? Border.all(color: c.border, width: _px) : null,
-              shadows: activeHead ? _activeCardShadow(context, _px) : null,
-              onTap: lead != null ? () => widget.onSelect(lead) : fold,
-              onSecondary: lead == null ? null : (at) => _openMenu(lead, 'plans', overlayPoint(context, at)),
-              onHold: lead == null
-                  ? null
-                  : (row) {
-                      final rect = overlayRect(row);
-                      _openMenu(lead, 'plans', Offset(rect.left + 24, rect.bottom - 2));
-                    },
-              child: Stack(
-                children: [
-                  if (activeHead) _activeRail(c, _px, inset: 5),
-                  ConstrainedBox(
-                    constraints: BoxConstraints(minHeight: activeHead ? rowHeight - 2 * _px : rowHeight),
-                    child: Padding(
-                      padding: EdgeInsets.fromLTRB(
-                        activeHead ? 8 * _px : 9 * _px,
-                        0,
-                        activeHead ? 5 * _px : 6 * _px,
-                        0,
-                      ),
-                      child: Row(
-                        spacing: 6 * _px,
-                        children: [
-                          TapIconView(TapIcon.columns3, size: 14 * _px, color: c.brand),
-                          Expanded(
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                Row(
-                                  spacing: 6 * _px,
-                                  children: [
-                                    Expanded(
-                                      child: Text(
-                                        title,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: titleStyle,
+            child: NotchAnchor(
+              slot: NotchSlot.row,
+              active: activeHead,
+              child: _Pressable(
+                label: lead != null ? '打开统筹「$title」的会话（同时做的 ${plans.length} 个方案）' : '$title（同时做的 ${plans.length} 个方案）',
+                radius: TapSizes.radiusSm * _px,
+                hover: _fine,
+                background: activeHead ? _currentGround(c) : null,
+                border: card ? Border.all(color: c.border, width: _px) : null,
+                shadows: card ? _activeCardShadow(context, _px) : null,
+                onTap: lead != null ? () => widget.onSelect(lead) : fold,
+                onSecondary: lead == null ? null : (at) => _openMenu(lead, 'plans', overlayPoint(context, at)),
+                onHold: lead == null
+                    ? null
+                    : (row) {
+                        final rect = overlayRect(row);
+                        _openMenu(lead, 'plans', Offset(rect.left + 24, rect.bottom - 2));
+                      },
+                child: Stack(
+                  children: [
+                    if (card) _activeRail(c, _px, inset: 5),
+                    ConstrainedBox(
+                      constraints: BoxConstraints(minHeight: card ? rowHeight - 2 * _px : rowHeight),
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          (_framed ? 1 : (card ? 8 : 9)) * _px,
+                          0,
+                          card ? 5 * _px : 6 * _px,
+                          0,
+                        ),
+                        child: Row(
+                          spacing: (_framed ? 10 : 6) * _px,
+                          children: [
+                            TapIconView(TapIcon.columns3, size: 14 * _px, color: _framed ? c.fg2 : c.brand),
+                            Expanded(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Row(
+                                    spacing: 6 * _px,
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          title,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: titleStyle,
+                                        ),
                                       ),
-                                    ),
-                                    Text(
-                                      count,
-                                      style: small.copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
-                                    ),
-                                    if (folded && calling) _dot(c, '有方案需要你看'),
-                                  ],
-                                ),
-                                if (lead != null) _leadLine(c, lead, small),
-                              ],
+                                      Text(
+                                        count,
+                                        style: small.copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                                      ),
+                                      if (folded && calling) _dot(c, '有方案需要你看'),
+                                    ],
+                                  ),
+                                  if (lead != null) _leadLine(c, lead, small),
+                                ],
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -4848,17 +5179,17 @@ class SidebarState extends State<Sidebar> {
         head,
         // 方案一列一個：往右縮一層，樹線在組名那一列的箭頭下面（`.nav-plan-list`）。
         if (!folded)
-          Container(
-            margin: EdgeInsets.fromLTRB(18 * _px, 0, 0, 2 * _px),
-            padding: EdgeInsets.only(left: 4 * _px),
-            decoration: BoxDecoration(
-              border: Border(
-                left: BorderSide(color: c.border, width: _px),
+          Padding(
+            padding: EdgeInsets.only(bottom: 2 * _px),
+            child: _branch(
+              c,
+              left: 18,
+              gap: 4,
+              plain: 14,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [for (final session in plans) _row(c, session, bundled: true)],
               ),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [for (final session in plans) _row(c, session, bundled: true)],
             ),
           ),
       ],
@@ -4906,7 +5237,10 @@ class SidebarState extends State<Sidebar> {
   }
 
   /// 第二行的顏色（`.nav-status.is-*`）：工作中、完成是品牌色，等你是琥珀，其餘淡。
+  /// 用外框時記號那一欄已經說了在忙、有新回复，字只留灰階，琥珀留給等你的。
   Color _toneColor(TapColors c, RowTone tone) => switch (tone) {
+    RowTone.busy when _framed => c.mutedFg,
+    RowTone.done when _framed => c.fg2,
     RowTone.busy || RowTone.done => c.brand,
     RowTone.attention => mix(c.warning, 0.75, c.fg),
     RowTone.idle => c.mutedFg,
@@ -5092,9 +5426,9 @@ class SidebarState extends State<Sidebar> {
     final label = open ? '收起已结束的会话' : '展开已结束的会话';
     Widget line(Widget icon) => Container(
       height: 30 * 13 / 14,
-      padding: EdgeInsets.fromLTRB(9 * _px, 0, 10 * _px, 0),
+      padding: EdgeInsets.fromLTRB((_framed ? 24 : 9) * _px, 0, 10 * _px, 0),
       child: Row(
-        spacing: 10 * _px,
+        spacing: (_framed ? 8 : 10) * _px,
         children: [
           SizedBox(
             width: 18 * _px,
@@ -5396,14 +5730,11 @@ class SidebarState extends State<Sidebar> {
           children: [
             head,
             if (!folded && (note != null || connecting || empty || mine.isNotEmpty))
-              Container(
-                margin: EdgeInsets.only(left: 12 * _px),
-                padding: EdgeInsets.only(left: 4 * _px),
-                decoration: BoxDecoration(
-                  border: Border(
-                    left: BorderSide(color: c.border, width: _px),
-                  ),
-                ),
+              _branch(
+                c,
+                left: 12,
+                gap: 4,
+                plain: 0,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -5643,7 +5974,7 @@ class SidebarState extends State<Sidebar> {
     final canHibernate = session.running && session.agent != 'shell';
     final projectAvailable = !widget.workspace.isSessionProjectUnavailable(session);
     final pinned = session.pinnedAt != null;
-    final surface = current ? c.panelBg : c.sidebarBg;
+    final surface = _groundOf(c, current);
     final ({TapIcon icon, String label, VoidCallback run}) primaryAction;
     if (unread) {
       primaryAction = (
@@ -5695,11 +6026,12 @@ class SidebarState extends State<Sidebar> {
         child: Stack(
           children: [
             row,
-            if (_hoverRow == key || _focusRow == key)
+            // 按住記號翻看時列上不浮出按鈕：那一列只是經過。
+            if ((_hoverRow == key || _focusRow == key) && _browsing == null)
               Positioned(
                 right: 4 * desktopPx,
-                // 對齊標題那一行的中間（nav-pad 3 加半行）。
-                top: 3 * desktopPx + 16.9232 / 2 - 13 * desktopPx,
+                // 對齊標題那一行的中間（上面的留白加半行）。
+                top: _rowPad + 16.9232 / 2 - 13 * desktopPx,
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   spacing: 2 * desktopPx,
@@ -5954,7 +6286,8 @@ class SidebarState extends State<Sidebar> {
     bool hover = false,
   }) {
     // 選擇時不標正在看的、打開著的那一列，選中的列換成淡品牌色的底。
-    final current = !_selecting && session.id == widget.activeId;
+    final current = !_selecting && _isShown(session.id);
+    final card = current && !_framed;
     final checked = _selecting && _selected.contains(session.id);
     final state = sessionState(session, _now);
     final busy = isSessionBusy(session, _now);
@@ -6033,20 +6366,28 @@ class SidebarState extends State<Sidebar> {
     // 在自己的 worktree 裡工作：標題後面一個小標記（方案組裡的列沒有，組名那一列已經寫了）。
     final tree = bundled ? null : liveWorktree(session);
     // 主題的掛勾樣式（`[data-part="sidebar-row"]`）：標題的字色照這一列的 color；主動休眠會話採平靜可讀 c.fg2（非褪色灰）。
-    final rowStates = {
-      if (current) 'active',
-      if (checked) 'selected',
-      if (ended) 'ended',
-      if (hibernated) 'hibernated',
-    };
+    final rowStates = {if (card) 'active', if (checked) 'selected', if (ended) 'ended', if (hibernated) 'hibernated'};
     final rowNode = PartNode('sidebar-row', states: rowStates);
     final rowStyle = PartScope.resolve(context, [rowNode]);
     final timeStyle = PartScope.resolve(context, [rowNode, const PartNode('time')]);
+    // 標題的深淺是離上次有動靜多久：一小時內（與正在看的、在忙的、等你的、有新回复的）最深，一天內淡一階，更早的再淡一階。
+    final idle = _now - lastActive(session);
+    final fresh =
+        current ||
+        busy ||
+        unread ||
+        status?.tone == RowTone.attention ||
+        idle < const Duration(hours: 1).inMilliseconds;
+    final ink = fresh
+        ? c.fg
+        : idle < const Duration(days: 1).inMilliseconds
+        ? c.fg2
+        : c.mutedFg;
     final titleColor = ended
         ? c.mutedFg
         : hibernated
-        ? (current ? (rowStyle.textColor(inherited: c.fg) ?? c.fg) : c.fg2)
-        : (rowStyle.textColor(inherited: c.fg) ?? c.fg);
+        ? (current ? (rowStyle.textColor(inherited: c.fg) ?? c.fg) : (fresh ? c.fg2 : ink))
+        : (rowStyle.textColor(inherited: ink) ?? ink);
     // 正在看的那一列登記起來：換會話後捲進看得到的地方（見 _revealActive），同時登記於 _rowContexts 支援「在侧栏中定位」。
     return _RowLocator(
       id: session.id,
@@ -6054,334 +6395,360 @@ class SidebarState extends State<Sidebar> {
       child: _ActiveMark(
         active: current,
         rows: _activeRows,
-        child: _Pressable(
-          part: 'sidebar-row',
-          partStates: rowStates,
-          label: () {
-            final base = bundled ? '${session.compare?.plan ?? ''} $planName'.trim() : title;
-            final poolTip = remoteRowTip ?? replicaRowTip;
-            return poolTip != null ? '$base，$poolTip' : base;
-          }(),
-          // 網頁端標記上滑鼠停著時的提示（`title`）：App 沒有，放在無障礙說明裡。
-          hint: tree == null ? null : '在 worktree ${tree.name} 里（分支 ${tree.branch}，基于 ${tree.base}）',
-          radius: TapSizes.radiusSm,
-          background: current ? c.panelBg : (checked ? c.brandSoft : null),
-          border: current ? Border.all(color: c.border, width: _px) : null,
-          shadows: current ? _activeCardShadow(context, _px) : null,
-          // 選中的列有滑鼠時滑過加深（品牌色 13%）；觸控點過的列會一直留著 hover，不加。
-          hoverBackground: checked ? c.brand.withValues(alpha: 0.13) : null,
-          checked: _selecting ? (checked ? Check.on : Check.off) : null,
-          hover: _fine,
-          onTap: () => _tapRow(session, where: where, bundled: bundled),
-          // 長按（觸控）在這一列左下打開選單（網頁端 rect.left + 24、rect.bottom - 2）；右鍵在指標旁邊。選擇時都沒有。
-          onHold: _selecting
-              ? null
-              : (row) {
-                  final rect = overlayRect(row);
-                  _openMenu(session, where, Offset(rect.left + 24, rect.bottom - 2));
-                },
-          onSecondary: _selecting ? null : (at) => _openMenu(session, where, overlayPoint(context, at)),
-          child: ConstrainedBox(
-            // 緊湊平衡行高：桌面 28px、觸控 34px；活躍浮卡扣掉上下 1px 邊框維持等高。
-            constraints: BoxConstraints(minHeight: (_fine ? 28 * desktopPx : 33.43) - (current ? 2 * _px : 0)),
-            child: Stack(
-              clipBehavior: Clip.none,
-              children: [
-                // 樹線（派出去的會話）：一條 1 的接縫色細線在圖示正下方（離列的左緣 18）；派它的那一列從圖示下面 3 畫到底，
-                // 派出去的每一列從頂畫到底，一段一段接起來。
-                if (nested || parent)
-                  Positioned(
-                    left: 18 * _px - (current ? _px : 0),
-                    top: parent
-                        ? ((_fine ? 3 * desktopPx : 4.0) - (current ? _px : 0)) + 3 * _px + (16.9232 + 18 * _px) / 2
-                        : 0,
-                    bottom: 0,
-                    width: _px,
-                    child: ColoredBox(color: c.border),
-                  ),
-                if (current)
-                  _activeRail(c, _px, inset: 5)
-                else if (!_selecting && widget.openIds.contains(session.id))
-                  Positioned(
-                    // 移至列內 left: 1，避免被 SwipeItem 裁切。
-                    left: nested ? 17 * _px : 1,
-                    // 對齊標題那一行的中間（nav-pad 加半行 16.92）。
-                    top: (_fine ? 3 * desktopPx : 4.0) + 16.92 / 2 - 5,
-                    child: Container(
-                      width: 2.5,
-                      height: 10,
-                      decoration: BoxDecoration(color: c.ring, borderRadius: BorderRadius.circular(2)),
+        child: NotchAnchor(
+          slot: NotchSlot.row,
+          active: current,
+          child: _Pressable(
+            part: 'sidebar-row',
+            partStates: rowStates,
+            label: () {
+              final base = bundled ? '${session.compare?.plan ?? ''} $planName'.trim() : title;
+              final poolTip = remoteRowTip ?? replicaRowTip;
+              return poolTip != null ? '$base，$poolTip' : base;
+            }(),
+            // 網頁端標記上滑鼠停著時的提示（`title`）：App 沒有，放在無障礙說明裡。
+            hint: tree == null ? null : '在 worktree ${tree.name} 里（分支 ${tree.branch}，基于 ${tree.base}）',
+            radius: TapSizes.radiusSm,
+            background: current ? _currentGround(c) : (checked ? c.brandSoft : null),
+            border: card ? Border.all(color: c.border, width: _px) : null,
+            shadows: card ? _activeCardShadow(context, _px) : null,
+            // 選中的列有滑鼠時滑過加深（品牌色 13%）；觸控點過的列會一直留著 hover，不加。
+            hoverBackground: checked ? c.brand.withValues(alpha: 0.13) : null,
+            checked: _selecting ? (checked ? Check.on : Check.off) : null,
+            hover: _fine,
+            onTap: () => _tapRow(session, where: where, bundled: bundled),
+            // 長按（觸控）在這一列左下打開選單（網頁端 rect.left + 24、rect.bottom - 2）；右鍵在指標旁邊。選擇時都沒有。
+            onHold: _selecting
+                ? null
+                : (row) {
+                    final rect = overlayRect(row);
+                    _openMenu(session, where, Offset(rect.left + 24, rect.bottom - 2));
+                  },
+            onSecondary: _selecting ? null : (at) => _openMenu(session, where, overlayPoint(context, at)),
+            child: ConstrainedBox(
+              // 行高：桌面 32px（主題自己畫會話欄時 28px）、觸控 34px；活躍浮卡扣掉上下 1px 邊框維持等高。
+              constraints: BoxConstraints(
+                minHeight:
+                    (_framed
+                        ? 32 * desktopPx
+                        : _fine
+                        ? 28 * desktopPx
+                        : 33.43) -
+                    (card ? 2 * _px : 0),
+              ),
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  // 樹線（派出去的會話）：一條 1 的接縫色細線在圖示正下方（離列的左緣 18）；派它的那一列從圖示下面 3 畫到底，
+                  // 派出去的每一列從頂畫到底，一段一段接起來。
+                  if ((nested || parent) && !_framed)
+                    Positioned(
+                      left: 18 * _px - (card ? _px : 0),
+                      top: parent ? (_rowPad - (card ? _px : 0)) + 3 * _px + (16.9232 + 18 * _px) / 2 : 0,
+                      bottom: 0,
+                      width: _px,
+                      child: ColoredBox(color: c.border),
                     ),
-                  ),
-                Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    (nested ? 32 * _px : 9) - (current ? _px : 0),
-                    0,
-                    10 - (current ? _px : 0),
-                    0,
-                  ),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      // CLI 圖示（18 見方，對齊標題那一行），右下角疊著四階狀態點，外面一圈底色。
-                      Padding(
-                        padding: EdgeInsets.only(
-                          top: ((_fine ? 3 * desktopPx : 4.0) - (current ? _px : 0)) + (16.92 - 18) / 2,
-                        ),
-                        child: _selecting
-                            ? SizedBox(
-                                width: 18,
-                                height: 18,
-                                child: Center(child: SelectBox(checked ? Check.on : Check.off)),
-                              )
-                            : Opacity(
-                                opacity: ended ? 0.6 : (hibernated ? 0.88 : 1),
-                                child: SizedBox(
+                  if (card)
+                    _activeRail(c, _px, inset: 5)
+                  else if (!_framed && !current && !_selecting && widget.openIds.contains(session.id))
+                    Positioned(
+                      // 移至列內 left: 1，避免被 SwipeItem 裁切。
+                      left: nested ? 17 * _px : 1,
+                      // 對齊標題那一行的中間（nav-pad 加半行 16.92）。
+                      top: _rowPad + 16.92 / 2 - 5,
+                      child: Container(
+                        width: 2.5,
+                        height: 10,
+                        decoration: BoxDecoration(color: c.ring, borderRadius: BorderRadius.circular(2)),
+                      ),
+                    ),
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      _framed ? (nested ? 22 : 8) * _px : (nested ? 32 * _px : 9) - (card ? _px : 0),
+                      0,
+                      _framed ? 6 * _px : 10 - (card ? _px : 0),
+                      0,
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (_framed)
+                          Padding(
+                            key: const ValueKey('row-mark'),
+                            padding: EdgeInsets.only(top: _rowPad + (16.92 - 10 * _px) / 2, right: 6 * _px),
+                            child: StateMark(
+                              _selecting ? MarkKind.none : markOf(session, _now, unread: unread),
+                              size: 10 * _px,
+                            ),
+                          ),
+                        // CLI 圖示（18 見方，對齊標題那一行），右下角疊著四階狀態點，外面一圈底色。
+                        Padding(
+                          padding: EdgeInsets.only(top: (_rowPad - (card ? _px : 0)) + (16.92 - 18) / 2),
+                          child: _selecting
+                              ? SizedBox(
                                   width: 18,
                                   height: 18,
-                                  child: Stack(
-                                    clipBehavior: Clip.none,
-                                    alignment: Alignment.center,
-                                    children: [
-                                      AgentIcon(session.agent, size: 15),
-                                      Positioned(
-                                        right: -3,
-                                        bottom: -2,
-                                        child: Container(
-                                          decoration: BoxDecoration(
-                                            shape: BoxShape.circle,
-                                            color: hibernated ? (current ? c.panelBg : c.sidebarBg) : null,
-                                            boxShadow: [
-                                              BoxShadow(
-                                                color: current ? c.panelBg : c.sidebarBg,
-                                                spreadRadius: hibernated ? 1.5 : 2,
-                                              ),
-                                            ],
-                                          ),
-                                          child: hibernated
-                                              ? TapIconView(TapIcon.moon, size: 10, stroke: 2.2, color: c.mutedFg)
-                                              : StateGlyph(glyphState, busy: busy),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Padding(
-                          padding: EdgeInsets.symmetric(vertical: (_fine ? 3 * desktopPx : 4.0) - (current ? _px : 0)),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              // 手機與桌面統一採 Worktree 兩行排版：第一行完整標題＋時間，不再把分支塞入第一行。
-                              _titleLine(
-                                null,
-                                current: current,
-                                children: [
-                                  if (pinSlot != null && !widget.mobile)
-                                    Padding(
-                                      padding: const EdgeInsets.only(right: 5 * desktopPx),
-                                      child: Text(
-                                        '$pinSlot',
-                                        style: TapText.sans(
-                                          10.0,
-                                          height: 16.9232,
-                                          weight: FontWeight.w500,
-                                          color: c.mutedFg.withValues(alpha: 0.55),
-                                        ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
-                                      ),
-                                    ),
-                                  Expanded(
-                                    child: bundled
-                                        // 一組方案裡的列：方案字母加 CLI（改過名字的寫名字），組名已經在上面那一列。
-                                        ? Row(
-                                            children: [
-                                              _PlanLetter(session.compare?.plan ?? ''),
-                                              SizedBox(width: 6 * _px),
-                                              Expanded(
-                                                child: Text(
-                                                  planName,
-                                                  maxLines: 1,
-                                                  overflow: TextOverflow.ellipsis,
-                                                  style: TapText.sans(
-                                                    12.5357,
-                                                    height: 16.9232,
-                                                    weight: current || unread ? FontWeight.w500 : FontWeight.w400,
-                                                    color: titleColor,
-                                                  ),
-                                                ),
-                                              ),
-                                            ],
-                                          )
-                                        : Text(
-                                            title,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TapText.sans(
-                                              12.5357,
-                                              height: 16.9232,
-                                              weight: current || unread ? FontWeight.w500 : FontWeight.w400,
-                                              color: titleColor,
-                                            ),
-                                          ),
-                                  ),
-                                ],
-                                trailing: [
-                                  if (sessionPoolBadge != null) ...[
-                                    const SizedBox(width: 4),
-                                    _poolBadgePill(c, sessionPoolBadge),
-                                  ],
-                                  if (remoteInLocalFolder) ...[
-                                    const SizedBox(width: 5),
-                                    TitleTip(
-                                      message: remoteRowTip ?? '运行于远程内核 $host',
-                                      child: Semantics(
-                                        label: remoteRowTip ?? '运行于远程内核 $host',
-                                        excludeSemantics: true,
-                                        child: _fine && sessionPoolBadge != null
-                                            ? TapIconView(TapIcon.folderTree, size: 11 * _px, color: c.mutedFg)
-                                            : Container(
-                                                padding: EdgeInsets.symmetric(horizontal: 5 * _px, vertical: 1 * _px),
-                                                decoration: BoxDecoration(
-                                                  color: c.muted,
-                                                  borderRadius: BorderRadius.circular(TapSizes.radiusXs * _px),
-                                                ),
-                                                child: Row(
-                                                  mainAxisSize: MainAxisSize.min,
-                                                  spacing: 3 * _px,
-                                                  children: [
-                                                    TapIconView(TapIcon.folderTree, size: 10 * _px, color: c.mutedFg),
-                                                    Text(
-                                                      host,
-                                                      maxLines: 1,
-                                                      style: TapText.sans(
-                                                        10.0,
-                                                        height: 13.5,
-                                                        weight: FontWeight.w500,
-                                                        letterSpacing: noSpacing,
-                                                        color: c.fg2,
-                                                      ),
-                                                    ),
-                                                  ],
-                                                ),
-                                              ),
-                                      ),
-                                    ),
-                                  ] else if (showReplicaIconOnRow) ...[
-                                    const SizedBox(width: 5),
-                                    TitleTip(
-                                      message: replicaRowTip!,
-                                      child: Semantics(
-                                        label: replicaRowTip,
-                                        excludeSemantics: true,
-                                        child: TapIconView(TapIcon.folderTree, size: 11 * _px, color: c.mutedFg),
-                                      ),
-                                    ),
-                                  ],
-                                  if (unread) ...[
-                                    const SizedBox(width: 6),
-                                    Semantics(
-                                      label: '有新回复',
-                                      child: Container(
-                                        width: 7,
-                                        height: 7,
-                                        decoration: BoxDecoration(color: c.brandFill, shape: BoxShape.circle),
-                                      ),
-                                    ),
-                                  ],
-                                  // 電腦側欄有共享狀態記號時省去右側時間，把寬度讓給會話標題；沒有記號或手機上照舊。
-                                  if (hibernated || !(_fine && sessionPoolBadge != null)) ...[
-                                    const SizedBox(width: 6),
-                                    // 電腦上滑過這一列時右側標籤／時間讓給浮出的微鍵（位置照留著）。
-                                    Opacity(
-                                      opacity: hover ? 0 : 1,
-                                      child: hibernated
-                                          ? Container(
-                                              padding: EdgeInsets.symmetric(horizontal: 5 * _px, vertical: 1.5 * _px),
-                                              decoration: BoxDecoration(
-                                                color: c.muted,
-                                                borderRadius: BorderRadius.circular(TapSizes.radiusXs * _px),
-                                              ),
-                                              child: Text(
-                                                '已休眠',
-                                                maxLines: 1,
-                                                style: TapText.sans(
-                                                  10.5,
-                                                  height: 13.5,
-                                                  weight: FontWeight.w500,
-                                                  letterSpacing: noSpacing,
-                                                  color: c.mutedFg,
-                                                ),
-                                              ),
-                                            )
-                                          : Text(
-                                              PartText.text(timeStyle, relativeTime(lastActive(session), _now)),
-                                              style: PartText.style(
-                                                timeStyle,
-                                                TapText.sans(
-                                                  10.6786,
-                                                  height: 10.6786,
-                                                  color: c.mutedFg,
-                                                ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
-                                              ),
-                                            ),
-                                    ),
-                                  ],
-                                ],
-                              ),
-                              // 手機與桌面同步 Worktree 兩行排版：第二行狀態優先居左，分支標籤 mutedFg 靠右 ≤38%。
-                              if (tree != null)
-                                Padding(
-                                  padding: EdgeInsets.only(top: 2 * _px),
-                                  child: LayoutBuilder(
-                                    builder: (context, box) => Row(
-                                      spacing: 6 * _px,
+                                  child: Center(child: SelectBox(checked ? Check.on : Check.off)),
+                                )
+                              : Opacity(
+                                  opacity: ended ? 0.6 : (hibernated ? 0.88 : 1),
+                                  child: SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: Stack(
+                                      clipBehavior: Clip.none,
+                                      alignment: Alignment.center,
                                       children: [
-                                        if (status != null)
-                                          Expanded(
-                                            child: Text(
-                                              status.text,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: TapText.sans(
-                                                10.6786,
-                                                height: 14.4161,
-                                                weight: status.tone == RowTone.done ? FontWeight.w500 : FontWeight.w400,
-                                                color: _toneColor(c, status.tone),
-                                              ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                                        AgentIcon(session.agent, size: 15),
+                                        if (!_framed)
+                                          Positioned(
+                                            right: -3,
+                                            bottom: -2,
+                                            child: Container(
+                                              decoration: BoxDecoration(
+                                                shape: BoxShape.circle,
+                                                color: hibernated ? _groundOf(c, current) : null,
+                                                boxShadow: [
+                                                  BoxShadow(
+                                                    color: _groundOf(c, current),
+                                                    spreadRadius: hibernated ? 1.5 : 2,
+                                                  ),
+                                                ],
+                                              ),
+                                              child: hibernated
+                                                  ? TapIconView(TapIcon.moon, size: 10, stroke: 2.2, color: c.mutedFg)
+                                                  : StateGlyph(glyphState, busy: busy),
                                             ),
                                           ),
-                                        WorktreeBadge(
-                                          name: tree.name,
-                                          maxWidth: status != null ? box.maxWidth * 0.38 : box.maxWidth,
-                                          active: current,
-                                        ),
                                       ],
                                     ),
                                   ),
-                                )
-                              else if (status != null)
-                                Text(
-                                  status.text,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TapText.sans(
-                                    10.6786,
-                                    height: 14.4161,
-                                    weight: status.tone == RowTone.done ? FontWeight.w500 : FontWeight.w400,
-                                    color: _toneColor(c, status.tone),
-                                  ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
                                 ),
-                            ],
+                        ),
+                        SizedBox(width: _framed ? 8 * _px : 10),
+                        Expanded(
+                          child: Padding(
+                            padding: EdgeInsets.symmetric(vertical: _rowPad - (card ? _px : 0)),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                // 手機與桌面統一採 Worktree 兩行排版：第一行完整標題＋時間，不再把分支塞入第一行。
+                                _titleLine(
+                                  null,
+                                  current: current,
+                                  children: [
+                                    if (pinSlot != null && !widget.mobile)
+                                      Padding(
+                                        padding: const EdgeInsets.only(right: 5 * desktopPx),
+                                        child: Text(
+                                          '$pinSlot',
+                                          style: TapText.sans(
+                                            10.0,
+                                            height: 16.9232,
+                                            weight: FontWeight.w500,
+                                            color: c.mutedFg.withValues(alpha: 0.55),
+                                          ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                                        ),
+                                      ),
+                                    Expanded(
+                                      child: bundled
+                                          // 一組方案裡的列：方案字母加 CLI（改過名字的寫名字），組名已經在上面那一列。
+                                          ? Row(
+                                              children: [
+                                                _PlanLetter(session.compare?.plan ?? ''),
+                                                SizedBox(width: 6 * _px),
+                                                Expanded(
+                                                  child: Text(
+                                                    planName,
+                                                    maxLines: 1,
+                                                    overflow: TextOverflow.ellipsis,
+                                                    style: TapText.sans(
+                                                      12.5357,
+                                                      height: 16.9232,
+                                                      weight: current || unread ? FontWeight.w500 : FontWeight.w400,
+                                                      color: titleColor,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                            )
+                                          : Text(
+                                              title,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TapText.sans(
+                                                12.5357,
+                                                height: 16.9232,
+                                                weight: current && !card
+                                                    ? FontWeight.w600
+                                                    : current || unread
+                                                    ? FontWeight.w500
+                                                    : FontWeight.w400,
+                                                color: titleColor,
+                                              ),
+                                            ),
+                                    ),
+                                  ],
+                                  trailing: [
+                                    if (sessionPoolBadge != null) ...[
+                                      const SizedBox(width: 4),
+                                      _poolBadgePill(c, sessionPoolBadge),
+                                    ],
+                                    if (remoteInLocalFolder) ...[
+                                      const SizedBox(width: 5),
+                                      TitleTip(
+                                        message: remoteRowTip ?? '运行于远程内核 $host',
+                                        child: Semantics(
+                                          label: remoteRowTip ?? '运行于远程内核 $host',
+                                          excludeSemantics: true,
+                                          child: _fine && sessionPoolBadge != null
+                                              ? TapIconView(TapIcon.folderTree, size: 11 * _px, color: c.mutedFg)
+                                              : Container(
+                                                  padding: EdgeInsets.symmetric(horizontal: 5 * _px, vertical: 1 * _px),
+                                                  decoration: BoxDecoration(
+                                                    color: c.muted,
+                                                    borderRadius: BorderRadius.circular(TapSizes.radiusXs * _px),
+                                                  ),
+                                                  child: Row(
+                                                    mainAxisSize: MainAxisSize.min,
+                                                    spacing: 3 * _px,
+                                                    children: [
+                                                      TapIconView(TapIcon.folderTree, size: 10 * _px, color: c.mutedFg),
+                                                      Text(
+                                                        host,
+                                                        maxLines: 1,
+                                                        style: TapText.sans(
+                                                          10.0,
+                                                          height: 13.5,
+                                                          weight: FontWeight.w500,
+                                                          letterSpacing: noSpacing,
+                                                          color: c.fg2,
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ),
+                                        ),
+                                      ),
+                                    ] else if (showReplicaIconOnRow) ...[
+                                      const SizedBox(width: 5),
+                                      TitleTip(
+                                        message: replicaRowTip!,
+                                        child: Semantics(
+                                          label: replicaRowTip,
+                                          excludeSemantics: true,
+                                          child: TapIconView(TapIcon.folderTree, size: 11 * _px, color: c.mutedFg),
+                                        ),
+                                      ),
+                                    ],
+                                    if (unread && !_framed) ...[
+                                      const SizedBox(width: 6),
+                                      Semantics(
+                                        label: '有新回复',
+                                        child: Container(
+                                          width: 7,
+                                          height: 7,
+                                          decoration: BoxDecoration(color: c.brandFill, shape: BoxShape.circle),
+                                        ),
+                                      ),
+                                    ],
+                                    // 電腦側欄有共享狀態記號時省去右側時間，把寬度讓給會話標題；沒有記號或手機上照舊。
+                                    if (hibernated || !(_fine && sessionPoolBadge != null)) ...[
+                                      const SizedBox(width: 6),
+                                      // 電腦上滑過這一列時右側標籤／時間讓給浮出的微鍵（位置照留著）。
+                                      Opacity(
+                                        opacity: hover ? 0 : 1,
+                                        child: hibernated
+                                            ? Container(
+                                                padding: _framed
+                                                    ? null
+                                                    : EdgeInsets.symmetric(horizontal: 5 * _px, vertical: 1.5 * _px),
+                                                decoration: BoxDecoration(
+                                                  color: _framed ? null : c.muted,
+                                                  borderRadius: BorderRadius.circular(TapSizes.radiusXs * _px),
+                                                ),
+                                                child: Text(
+                                                  '已休眠',
+                                                  maxLines: 1,
+                                                  style: TapText.sans(
+                                                    10.5,
+                                                    height: 13.5,
+                                                    weight: FontWeight.w500,
+                                                    letterSpacing: noSpacing,
+                                                    color: c.mutedFg,
+                                                  ),
+                                                ),
+                                              )
+                                            : Text(
+                                                PartText.text(timeStyle, relativeTime(lastActive(session), _now)),
+                                                style: PartText.style(
+                                                  timeStyle,
+                                                  TapText.sans(
+                                                    10.6786,
+                                                    height: 10.6786,
+                                                    color: c.mutedFg,
+                                                  ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                                                ),
+                                              ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                                // 手機與桌面同步 Worktree 兩行排版：第二行狀態優先居左，分支標籤 mutedFg 靠右 ≤38%。
+                                if (tree != null)
+                                  Padding(
+                                    padding: EdgeInsets.only(top: 2 * _px),
+                                    child: LayoutBuilder(
+                                      builder: (context, box) => Row(
+                                        spacing: 6 * _px,
+                                        children: [
+                                          if (status != null)
+                                            Expanded(
+                                              child: Text(
+                                                status.text,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TapText.sans(
+                                                  10.6786,
+                                                  height: 14.4161,
+                                                  weight: status.tone == RowTone.done
+                                                      ? FontWeight.w500
+                                                      : FontWeight.w400,
+                                                  color: _toneColor(c, status.tone),
+                                                ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                                              ),
+                                            ),
+                                          WorktreeBadge(
+                                            name: tree.name,
+                                            maxWidth: status != null ? box.maxWidth * 0.38 : box.maxWidth,
+                                            active: current,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  )
+                                else if (status != null)
+                                  Text(
+                                    status.text,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TapText.sans(
+                                      10.6786,
+                                      height: 14.4161,
+                                      weight: status.tone == RowTone.done ? FontWeight.w500 : FontWeight.w400,
+                                      color: _toneColor(c, status.tone),
+                                    ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                                  ),
+                              ],
+                            ),
                           ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
@@ -6621,7 +6988,7 @@ extension on SidebarState {
                   )
                 else
                   const Spacer(),
-                if (showLink) _LinkStatusPill(link: link, host: hasMachine ? '' : host, px: desktopPx),
+                if (showLink) _LinkStatusPill(link: link, host: hasMachine ? '' : host, px: desktopPx, plain: _framed),
               ],
             ),
         ],
@@ -6633,11 +7000,14 @@ extension on SidebarState {
 
 /// 底部連線狀態微膠囊（支援手機與電腦，依連線狀態呈現柔和語意底色）。
 class _LinkStatusPill extends StatelessWidget {
-  const _LinkStatusPill({required this.link, this.host = '', required this.px});
+  const _LinkStatusPill({required this.link, this.host = '', required this.px, this.plain = false});
 
   final Link link;
   final String host;
   final double px;
+
+  /// 用外框時：連著的時候只有點與字，沒有底；斷線時底色照舊，看得到。
+  final bool plain;
 
   @override
   Widget build(BuildContext context) {
@@ -6653,7 +7023,10 @@ class _LinkStatusPill extends StatelessWidget {
     final small = TapText.sans(10.6786, height: 15.5, color: c.mutedFg);
     return Container(
       padding: EdgeInsets.symmetric(horizontal: 8 * px, vertical: 3 * px),
-      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(TapSizes.radiusPill)),
+      decoration: BoxDecoration(
+        color: plain && link == Link.online ? null : bg,
+        borderRadius: BorderRadius.circular(TapSizes.radiusPill),
+      ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         spacing: 5.5 * px,
@@ -6702,6 +7075,8 @@ class QuickRow extends StatefulWidget {
     this.primary = false,
     this.shortcut,
     this.count = 0,
+    this.flat = false,
+    this.compact = false,
   });
 
   final TapIcon icon;
@@ -6716,6 +7091,12 @@ class QuickRow extends StatefulWidget {
 
   /// 右邊的快捷鍵提示（搜索的 ⌘K）。
   final String? shortcut;
+
+  /// 用外框時：沒有底與框，快捷鍵只有字；滑過才有淡淡的底。
+  final bool flat;
+
+  /// 只留圖示與快捷鍵（名稱在滑鼠停著的說明與讀屏裡），寬度照內容。
+  final bool compact;
 
   @override
   State<QuickRow> createState() => _QuickRowState();
@@ -6753,7 +7134,7 @@ class _QuickRowState extends State<QuickRow> {
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 140),
               height: 32 * desktopPx,
-              padding: const EdgeInsets.fromLTRB(8 * desktopPx, 0, 10 * desktopPx, 0),
+              padding: EdgeInsets.fromLTRB(8 * desktopPx, 0, (widget.compact ? 8 : 10) * desktopPx, 0),
               decoration: BoxDecoration(
                 color: widget.primary ? primaryBg : (_hover ? c.muted : null),
                 border: widget.primary ? Border.all(color: primaryBorder, width: desktopPx) : null,
@@ -6761,25 +7142,33 @@ class _QuickRowState extends State<QuickRow> {
                 boxShadow: widget.primary ? primaryShadow : null,
               ),
               child: Row(
-                spacing: 10 * desktopPx,
+                mainAxisSize: widget.compact ? MainAxisSize.min : MainAxisSize.max,
+                spacing: (widget.compact ? 6 : 10) * desktopPx,
                 children: [
                   TapIconView(
                     widget.icon,
-                    size: 16 * desktopPx,
-                    color: widget.primary ? c.brand : (_hover ? c.fg2 : c.mutedFg),
+                    size: (widget.flat ? 15 : 16) * desktopPx,
+                    color: widget.primary
+                        ? c.brand
+                        : widget.flat && !widget.compact
+                        ? c.fg2
+                        : (_hover ? c.fg2 : c.mutedFg),
                   ),
-                  Expanded(
-                    child: Text(
-                      widget.label,
-                      style: TapText.sans(
-                        12.5357,
-                        height: 18.8036,
-                        weight: widget.primary ? FontWeight.w500 : FontWeight.w400,
-                        color: widget.primary ? c.fg : (_hover ? c.fg : c.fg2),
+                  if (!widget.compact)
+                    Expanded(
+                      child: Text(
+                        widget.label,
+                        style: TapText.sans(
+                          12.5357,
+                          height: 18.8036,
+                          weight: widget.primary || widget.flat ? FontWeight.w500 : FontWeight.w400,
+                          color: widget.primary || widget.flat ? c.fg : (_hover ? c.fg : c.fg2),
+                        ),
                       ),
                     ),
-                  ),
-                  if (widget.shortcut != null)
+                  if (widget.shortcut != null && widget.flat)
+                    Text(widget.shortcut!, style: TapText.mono(10.2143, height: 15.7857, color: c.mutedFg))
+                  else if (widget.shortcut != null)
                     Container(
                       height: 19 * desktopPx,
                       padding: const EdgeInsets.symmetric(horizontal: 5 * desktopPx),
@@ -6831,8 +7220,11 @@ class DeskIconButton extends StatefulWidget {
     this.child,
     this.steady = false,
     this.ring = const RingStyle(),
+    this.height = 32 * desktopPx,
   });
 
+  /// 收起那一排的會話圖示下面多一行短名，比較高。
+  final double height;
   final TapIcon icon;
   final String label;
   final String? tip;
@@ -6881,7 +7273,7 @@ class _DeskIconButtonState extends State<DeskIconButton> {
             onTap: widget.onTap,
             child: Container(
               width: 32 * desktopPx,
-              height: 32 * desktopPx,
+              height: widget.height,
               alignment: Alignment.center,
               decoration: BoxDecoration(
                 // color-mix(in oklch, var(--fg) 7%, transparent)：就是 7% 的 --fg。

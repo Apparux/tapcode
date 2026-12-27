@@ -180,8 +180,11 @@ class TeamWatchdogBox extends StatefulWidget {
     this.onReassign,
     this.onViewApproval,
     this.onCancelTask,
+    this.embedded = false,
   });
 
+  /// 放在「团队动态」的紅底泡泡裡：底色與外框由泡泡提供，字用一般文字色（紅字放在紅色淡底上對比不足）。
+  final bool embedded;
   final TeamAttention attention;
   final TeamTaskNoticeRounds? noticeRounds;
   final int? deliveredAt;
@@ -340,7 +343,9 @@ class _TeamWatchdogBoxState extends State<TeamWatchdogBox> with WidgetsBindingOb
     final att = widget.attention;
     final accent = att.isCritical ? c.destructive : c.warning;
     final nowMs = widget.now ?? clock.now().millisecondsSinceEpoch;
-    final summaryLine = attentionSummaryText(att, now: nowMs, deliveredAt: widget.deliveredAt);
+    final fullSummary = attentionSummaryText(att, now: nowMs, deliveredAt: widget.deliveredAt);
+    // 泡泡的標頭已寫編號，內文不重複「任务 T01：」。
+    final summaryLine = widget.embedded ? fullSummary.replaceFirst(RegExp(r'任务 \S+?：'), '') : fullSummary;
     final confirmedNotWritten = att.kind == 'sendFailed' && att.evidenceLevel == 'confirmed';
     final delivery = attentionDeliveryText(att.deliveryState);
     final rounds = widget.noticeRounds;
@@ -402,13 +407,15 @@ class _TeamWatchdogBoxState extends State<TeamWatchdogBox> with WidgetsBindingOb
       onTap: () {},
       child: Container(
         key: ValueKey('watchdog-box-surface:${att.id}'),
-        margin: EdgeInsets.only(top: 3 * k),
-        padding: EdgeInsets.symmetric(horizontal: 10 * k, vertical: 8 * k),
-        decoration: BoxDecoration(
-          color: mix(accent, 0.08, c.bg),
-          border: Border.all(color: mix(accent, 0.32, c.border), width: k),
-          borderRadius: BorderRadius.circular(TapSizes.radiusMd * k),
-        ),
+        margin: widget.embedded ? EdgeInsets.zero : EdgeInsets.only(top: 3 * k),
+        padding: widget.embedded ? EdgeInsets.zero : EdgeInsets.symmetric(horizontal: 10 * k, vertical: 8 * k),
+        decoration: widget.embedded
+            ? null
+            : BoxDecoration(
+                color: mix(accent, 0.08, c.bg),
+                border: Border.all(color: mix(accent, 0.32, c.border), width: k),
+                borderRadius: BorderRadius.circular(TapSizes.radiusMd * k),
+              ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: 6 * k,
@@ -417,10 +424,11 @@ class _TeamWatchdogBoxState extends State<TeamWatchdogBox> with WidgetsBindingOb
               crossAxisAlignment: CrossAxisAlignment.start,
               spacing: 6 * k,
               children: [
-                Padding(
-                  padding: EdgeInsets.only(top: 1.5 * k),
-                  child: TapIconView(TapIcon.circleAlert, size: 13, color: accent),
-                ),
+                if (!widget.embedded)
+                  Padding(
+                    padding: EdgeInsets.only(top: 1.5 * k),
+                    child: TapIconView(TapIcon.circleAlert, size: 13, color: accent),
+                  ),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -428,7 +436,9 @@ class _TeamWatchdogBoxState extends State<TeamWatchdogBox> with WidgetsBindingOb
                     children: [
                       Text(
                         summaryLine,
-                        style: TapText.sans(11.6, height: 16.5, weight: FontWeight.w600, color: accent),
+                        style: widget.embedded
+                            ? TapText.sans(12.2, height: 18.0, color: c.fg)
+                            : TapText.sans(11.6, height: 16.5, weight: FontWeight.w600, color: accent),
                       ),
                       if (metaParts.isNotEmpty)
                         Text(metaParts.join(' · '), style: TapText.sans(10.8, height: 15.0, color: c.mutedFg)),

@@ -17,7 +17,6 @@ import '../../logic/team_task_groups.dart';
 import '../../state/teams.dart';
 import '../../state/workspace.dart' show ServerSpace;
 import '../../theme/theme.dart';
-import '../../ui/agent_icon.dart';
 import '../../ui/context_menu.dart';
 import '../../ui/controls.dart';
 import '../../ui/float_portal.dart' show RouteBackScope;
@@ -35,6 +34,7 @@ import '../settings/parts.dart' show SettingSwitch;
 import 'team_member_detail.dart';
 import 'team_verify.dart';
 import 'team_member_progress.dart';
+import 'team_member_avatar.dart';
 import 'team_member_status.dart';
 import 'team_tap.dart';
 import 'team_watchdog.dart';
@@ -1291,7 +1291,7 @@ class _TeamInspectorState extends State<TeamInspector> with WidgetsBindingObserv
           children: [
             Opacity(
               opacity: member.needsWake || onVacation || primaryActiveLeave ? 0.55 : 1.0,
-              child: AgentIcon(member.agent, size: 16 * k),
+              child: TeamMemberAvatar(member: member, team: summary, size: 22 * k, surface: c.panelBg),
             ),
             Expanded(
               child: Column(
@@ -2014,7 +2014,13 @@ class _TeamInspectorState extends State<TeamInspector> with WidgetsBindingObserv
                       Row(
                         spacing: 6 * k,
                         children: [
-                          AgentIcon(b.agent, size: 14),
+                          TeamSeatAvatar(
+                            sessionId: b.sessionId,
+                            agent: b.agent,
+                            team: widget.summary,
+                            size: 18 * k,
+                            surface: c.panelBg,
+                          ),
                           Expanded(
                             child: Text(
                               b.displayName,

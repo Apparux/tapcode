@@ -595,6 +595,25 @@ class AppearancePage extends StatelessWidget {
               ),
           ],
         ),
+        SettingAnchor(
+          ids: const {'weave'},
+          child: SettingsSection(
+            title: '织线',
+            note: '以颜色表示步骤类型、以宽度表示用时。对话织带显示在每一轮的步骤上方，默认关闭；团队流程「按时间」的布面默认开启，关闭后显示为列表',
+            children: [
+              SettingSwitch(
+                title: '对话织带',
+                value: controller.value<bool>(DraftPref.weave),
+                onChanged: (on) => controller.stage(DraftPref.weave, on),
+              ),
+              SettingSwitch(
+                title: '团队流程布面',
+                value: controller.value<bool>(DraftPref.weaveCloth),
+                onChanged: (on) => controller.stage(DraftPref.weaveCloth, on),
+              ),
+            ],
+          ),
+        ),
       ],
     );
   }

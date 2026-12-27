@@ -605,6 +605,58 @@ async fn push_preview_lists_what_will_be_committed_and_push_refuses_when_it_chan
     );
     assert_ne!(listed["fingerprint"], empty["fingerprint"]);
 
+    // 逐個檔案查看差異：只給清單裡的檔案，看完不改變指紋與索引。
+    assert_eq!(listed["diffs"], true);
+    let look = |path: &'static str| preview(&c, Some(json!({"path":path})));
+    let edited = look("hello.txt").await;
+    assert_eq!(edited["kind"], "text", "{edited}");
+    let text = edited["diff"].as_str().unwrap();
+    assert!(text.contains("\n+edited on B\n"), "{edited}");
+    let gone = look("gone.txt").await;
+    assert!(
+        gone["diff"].as_str().unwrap().contains("\n-gone\n"),
+        "{gone}"
+    );
+    let new = look("new.txt").await;
+    assert!(
+        new["diff"].as_str().unwrap().contains("\n+new on B\n"),
+        "{new}"
+    );
+    for path in ["keep.txt", "../hello.txt", ".git/config", ""] {
+        let (status, refused) = c
+            .lab
+            .b_call(
+                Method::POST,
+                &c.route("/push-preview"),
+                Some(json!({"path":path})),
+            )
+            .await;
+        assert_eq!(
+            (status, refused["code"].as_str()),
+            (409, Some("changed")),
+            "{path}"
+        );
+    }
+    fs::write(c.path.join("pic.bin"), b"\x00\x01\x02").unwrap();
+    fs::write(c.path.join("big.txt"), "line\n".repeat(300_000)).unwrap();
+    fs::write(c.path.join("empty.txt"), "").unwrap();
+    std::os::unix::fs::symlink(source(&c.lab).join("keep.txt"), c.path.join("link")).unwrap();
+    assert_eq!(look("pic.bin").await["kind"], "binary");
+    assert_eq!(look("big.txt").await["kind"], "too_large");
+    assert_eq!(look("empty.txt").await["kind"], "same");
+    let link = look("link").await;
+    assert!(
+        !link["diff"].as_str().unwrap().contains("+keep\n"),
+        "符號連結只比連結本身，不讀指向的檔案：{link}"
+    );
+    for name in ["pic.bin", "big.txt", "empty.txt", "link"] {
+        fs::remove_file(c.path.join(name)).unwrap();
+    }
+    assert_eq!(
+        preview(&c, None).await["fingerprint"],
+        listed["fingerprint"]
+    );
+
     // 同一個副本裡另有執行中的會話：照數量寫出來；發問的那個會話不算。
     let request = json!({"replicaId":c.id,"agent":"shell","args":["-c","sleep 30"]});
     let (status, running) = c.lab.b_call(Method::POST, "/sessions", Some(request)).await;

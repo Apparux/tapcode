@@ -15,17 +15,21 @@ import 'package:flutter/widgets.dart';
 import '../../api/api.dart' show ApiError;
 import '../../logic/team_flow.dart';
 import '../../logic/team_pending.dart' show TeamPendingItem;
+import '../../logic/team_timeline.dart' show TeamFlowMode, TimelineWait, teamFlowModeFromName;
 import '../../state/prefs.dart';
 import '../../state/team_flow.dart';
+import '../../state/team_timeline.dart';
 import '../../theme/theme.dart';
 import '../../ui/agent_icon.dart';
 import '../../ui/controls.dart' show FieldBox, TapButton, mix;
 import '../../ui/form.dart' show cssPx;
 import '../../ui/icon.dart';
 import '../../ui/title_tip.dart';
+import '../../ui/ui_scale.dart' show UiScale;
 import 'team_flow_row.dart';
 import 'team_flow_wait_panel.dart';
 import 'team_tap.dart';
+import 'team_timeline.dart';
 
 class TeamFlowView extends StatefulWidget {
   const TeamFlowView({
@@ -47,12 +51,36 @@ class TeamFlowView extends StatefulWidget {
     this.onLocate,
     this.onOpenUpdate,
     this.onOpenMember,
+    this.timeline,
+    this.serverId,
+    this.onOpenTask,
+    this.onOpenProcess,
+    this.onOpenTimelineWait,
+    this.onOpenTimelineVerify,
   });
 
   final TeamFlowController controller;
   final bool visible;
   final ScrollController? scroll;
   final Prefs? prefs;
+
+  /// 時間線控制器；為 null 或後端未回報 `teamTimeline` 時隱藏「按需求／按时间」切換。
+  final TeamTimelineController? timeline;
+
+  /// 所屬伺服器 ID，用於依伺服器與團隊記住「按需求／按时间」模式。
+  final String? serverId;
+
+  /// 時間線詳情列點擊「查看任务」。
+  final ValueChanged<String>? onOpenTask;
+
+  /// 時間線詳情列點擊「查看过程」。
+  final void Function(String sessionId, {String? taskId})? onOpenProcess;
+
+  /// 時間線點擊「<成员> 在等你」或等待處理按鈕。
+  final ValueChanged<TimelineWait>? onOpenTimelineWait;
+
+  /// 時間線點擊驗證失敗列的「查看日志」（開啟團隊驗證詳情；未傳入時不顯示按鈕）。
+  final ValueChanged<String>? onOpenTimelineVerify;
 
   /// 狀態列同口徑的團隊待處理總數（含看守異常等），用於標明「待你决定」以外的異常數並可跳轉「团队动态」。
   final int? teamPendingCount;
@@ -110,6 +138,8 @@ class _TeamFlowViewState extends State<TeamFlowView> {
   String? _selectedMemberId;
   var _mobileMembersExpanded = false;
   bool? _savedCompact;
+  var _mode = TeamFlowMode.byRequirement;
+  var _lastTimelineSupported = false;
   var _expanded = <String>{};
   var _endedExpanded = false;
   var _gapNotesExpanded = false;
@@ -126,19 +156,29 @@ class _TeamFlowViewState extends State<TeamFlowView> {
 
   ScrollController get _scroll => widget.scroll ?? (_ownScroll ??= ScrollController());
 
+  bool get _canTimeline => widget.timeline != null && widget.timeline!.supported;
+  TeamFlowMode get _effectiveMode => _canTimeline ? _mode : TeamFlowMode.byRequirement;
+
   @override
   void initState() {
     super.initState();
     _loadPrefs();
+    _lastTimelineSupported = _canTimeline;
     _search.addListener(_onSearchChanged);
     _searchFocus.addListener(_onSearchFocusChanged);
     widget.controller.addListener(_onControllerChanged);
-    widget.controller.setVisibleFor(this, widget.visible);
+    widget.timeline?.addListener(_onTimelineChanged);
+    widget.controller.setVisibleFor(this, widget.visible && _effectiveMode == TeamFlowMode.byRequirement);
   }
 
   @override
   void didUpdateWidget(TeamFlowView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.timeline != widget.timeline) {
+      oldWidget.timeline?.removeListener(_onTimelineChanged);
+      widget.timeline?.addListener(_onTimelineChanged);
+      _lastTimelineSupported = _canTimeline;
+    }
     if (oldWidget.controller != widget.controller) {
       // 換控制器時只撤回自己的登記，避免舊控制器持續輪詢或影響其他持有者。
       oldWidget.controller.clearVisibleFor(this);
@@ -152,7 +192,7 @@ class _TeamFlowViewState extends State<TeamFlowView> {
       _mobileMembersExpanded = false;
       _lastRenderedReqIds = const [];
       _loadPrefs();
-    } else if (oldWidget.prefs != widget.prefs) {
+    } else if (oldWidget.prefs != widget.prefs || oldWidget.serverId != widget.serverId) {
       _loadPrefs();
     }
     if (!oldWidget.leaderControlAvailable &&
@@ -165,9 +205,7 @@ class _TeamFlowViewState extends State<TeamFlowView> {
       _pinnedOrder = null;
       _expandedAtFreeze = null;
     }
-    if (oldWidget.visible != widget.visible || oldWidget.controller != widget.controller) {
-      widget.controller.setVisibleFor(this, widget.visible);
-    }
+    widget.controller.setVisibleFor(this, widget.visible && _effectiveMode == TeamFlowMode.byRequirement);
   }
 
   @override
@@ -175,6 +213,7 @@ class _TeamFlowViewState extends State<TeamFlowView> {
     // 元件拆掉時只撤回自己的可見登記；父層重構先建新元件再拆舊元件時不誤關共用控制器。
     widget.controller.clearVisibleFor(this);
     widget.controller.removeListener(_onControllerChanged);
+    widget.timeline?.removeListener(_onTimelineChanged);
     _highlightTimer?.cancel();
     _highlightTimer = null;
     _search.removeListener(_onSearchChanged);
@@ -185,12 +224,29 @@ class _TeamFlowViewState extends State<TeamFlowView> {
     super.dispose();
   }
 
+  void _onTimelineChanged() {
+    if (!mounted) return;
+    final nextSupported = _canTimeline;
+    if (nextSupported == _lastTimelineSupported) return;
+    _lastTimelineSupported = nextSupported;
+    widget.controller.setVisibleFor(this, widget.visible && _effectiveMode == TeamFlowMode.byRequirement);
+    setState(() {});
+  }
+
+  void _setMode(TeamFlowMode next) {
+    if (_mode == next) return;
+    setState(() => _mode = next);
+    widget.prefs?.setTeamFlowMode(widget.controller.teamId, next.name, serverId: widget.serverId);
+    widget.controller.setVisibleFor(this, widget.visible && _effectiveMode == TeamFlowMode.byRequirement);
+  }
+
   void _loadPrefs() {
     final prefs = widget.prefs;
     final teamId = widget.controller.teamId;
     if (prefs == null) return;
     _savedCompact = prefs.teamFlowCompact(teamId);
     _expanded = {...prefs.teamFlowExpanded(teamId)};
+    _mode = teamFlowModeFromName(prefs.teamFlowMode(teamId, serverId: widget.serverId));
   }
 
   /// 捲動閱讀中未凍結而背景重取造成排序變動時，以畫面上最上方可見需求列為錨點修正捲動偏移。
@@ -522,11 +578,47 @@ class _TeamFlowViewState extends State<TeamFlowView> {
     return !listEquals(naturalIds, currentIds);
   }
 
+  Widget? _buildModeSwitch() {
+    if (!_canTimeline) return null;
+    return _FlowModeSwitch(value: _effectiveMode, onSelect: _setMode);
+  }
+
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
     if (controller.unsupported) {
       return _UnsupportedFlowView(onOpenUpdate: widget.onOpenUpdate);
+    }
+    if (_effectiveMode == TeamFlowMode.byTime && widget.timeline != null) {
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          final wide = constraints.maxWidth >= 760;
+          final k = cssPx(context);
+          return SingleChildScrollView(
+            key: const ValueKey('team-flow-scroll'),
+            controller: _scroll,
+            padding: EdgeInsets.fromLTRB(12 * k, 8 * k, 12 * k, 20 * k),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 1180),
+                child: TeamTimelineView(
+                  controller: widget.timeline!,
+                  visible: widget.visible,
+                  wide: wide,
+                  prefs: widget.prefs,
+                  serverId: widget.serverId,
+                  leadingToolbar: _buildModeSwitch(),
+                  onOpenTask: widget.onOpenTask,
+                  onOpenProcess: widget.onOpenProcess,
+                  onOpenWait: widget.onOpenTimelineWait,
+                  onOpenVerify: widget.onOpenTimelineVerify,
+                  onOpenMember: widget.onOpenMember,
+                ),
+              ),
+            ),
+          );
+        },
+      );
     }
     if (controller.unauthorized && controller.snapshot == null) {
       return const _FlowMessageState(icon: TapIcon.shieldOff, title: '没有权限查看流程', body: '此网页来源未获允许查看该团队的流程。');
@@ -683,6 +775,7 @@ class _TeamFlowViewState extends State<TeamFlowView> {
                       ),
                     ),
                   _FlowToolbar(
+                    leading: _buildModeSwitch(),
                     totalCount: snapshot.requirements.length,
                     attentionCount: stats.attentionRequirements,
                     attentionOnly: _attentionOnly,
@@ -1649,6 +1742,7 @@ class _GapNotesDisclosure extends StatelessWidget {
 
 class _FlowToolbar extends StatelessWidget {
   const _FlowToolbar({
+    this.leading,
     required this.totalCount,
     required this.attentionCount,
     required this.attentionOnly,
@@ -1668,6 +1762,7 @@ class _FlowToolbar extends StatelessWidget {
     required this.onRefresh,
   });
 
+  final Widget? leading;
   final int totalCount;
   final int attentionCount;
   final bool attentionOnly;
@@ -1722,6 +1817,7 @@ class _FlowToolbar extends StatelessWidget {
       runSpacing: 6 * k,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
+        if (leading != null) ...[leading!, Container(width: k, height: 14 * k, color: c.border)],
         TeamChoice(label: '全部 ($totalCount)', selected: !attentionOnly, onTap: () => onAttentionChanged(false)),
         TeamChoice(label: '需要关注 ($attentionCount)', selected: attentionOnly, onTap: () => onAttentionChanged(true)),
         Container(width: k, height: 14 * k, color: c.border),
@@ -2127,6 +2223,73 @@ class _EndedRequirementRow extends StatelessWidget {
               compact: true,
             ),
         ],
+      ),
+    );
+  }
+}
+
+/// 流程頁「按需求／按时间」灰色軌道分段切換（外觀同面板卡片切換，品牌色只留給頂部主分頁）。
+class _FlowModeSwitch extends StatelessWidget {
+  const _FlowModeSwitch({required this.value, required this.onSelect});
+
+  final TeamFlowMode value;
+  final ValueChanged<TeamFlowMode> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = TapTheme.of(context);
+    final c = theme.colors;
+    final k = cssPx(context);
+    final touch = UiScale.touchOf(context);
+    final inner = innerRadius(TapSizes.radiusMd * k, 2 * k);
+    const options = [(TeamFlowMode.byRequirement, '按需求'), (TeamFlowMode.byTime, '按时间')];
+    return Semantics(
+      label: '流程视图模式',
+      explicitChildNodes: true,
+      child: Container(
+        key: const ValueKey('team-flow-mode-switch'),
+        padding: EdgeInsets.all(2 * k),
+        decoration: BoxDecoration(color: c.muted, borderRadius: BorderRadius.circular(TapSizes.radiusMd * k)),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 2 * k,
+          children: [
+            for (final (option, text) in options)
+              TeamTap(
+                key: ValueKey('team-flow-mode:${option.name}'),
+                label: text,
+                selected: option == value,
+                onTap: () => onSelect(option),
+                radius: inner,
+                minSize: touch ? 36 : null,
+                child: Container(
+                  padding: EdgeInsets.symmetric(horizontal: 8 * k, vertical: 2.5 * k),
+                  decoration: option == value
+                      ? BoxDecoration(
+                          color: theme.dark ? c.borderStrong : c.panelBg,
+                          borderRadius: BorderRadius.circular(inner),
+                          boxShadow: [
+                            BoxShadow(
+                              color: theme.dark ? const Color(0x33000000) : const Color(0x1a141413),
+                              offset: Offset(0, 1 * k),
+                              blurRadius: 2 * k,
+                            ),
+                          ],
+                        )
+                      : null,
+                  child: Text(
+                    text,
+                    style: TapText.sans(
+                      11.1429,
+                      height: 16.7143,
+                      weight: option == value ? FontWeight.w600 : FontWeight.w500,
+                      color: option == value ? c.fg : c.mutedFg,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }

@@ -15,13 +15,14 @@ import 'package:tap_code/logic/subagents.dart';
 import 'package:tap_code/logic/transcript.dart';
 import 'package:tap_code/pages/session/chat_search.dart';
 import 'package:tap_code/pages/session/conversation.dart';
+import 'package:tap_code/pages/session/turn_trace.dart' show TraceHead;
 import 'package:tap_code/state/transcript_feed.dart';
 import 'package:tap_code/theme/theme.dart';
 import 'package:tap_code/state/search_folding.dart';
 import 'package:tap_code/ui/markdown.dart';
 
 import 'composer_test.dart' show phone;
-import 'conversation_test.dart' show Fixed, conversation;
+import 'conversation_test.dart' show Fixed, conversation, traceHead;
 import 'golden_tones.dart';
 import 'login_test.dart' show wrap;
 
@@ -284,13 +285,13 @@ void main() {
     await tester.enterText(find.byType(CupertinoTextField), '测试');
     await tester.pump();
     expect(_count(), '');
-    expect(find.text('工作了 2s'), findsOneWidget);
-    expect(find.text('1 个步骤'), findsNothing);
+    expect(traceHead('2s'), findsOneWidget);
+    expect(find.text('运行测试'), findsNothing);
     await tester.testTextInput.receiveAction(TextInputAction.search);
     await tester.pumpAndSettle();
-    // 你的訊息、步驟的說明「运行测试」、回覆各一處；收起來的過程與步驟展開了。
+    // 你的訊息、步驟的說明「运行测试」、回覆各一處；收起來的過程展開了。
     expect(_count(), '1 / 3');
-    expect(find.text('1 个步骤'), findsOneWidget);
+    expect(tester.widget<TraceHead>(traceHead()).open, isTrue);
     expect(_hitTexts(tester), containsAll(['跑一下测试，看看哪里有问题', '运行测试']));
     await tester.tap(_named('更早的一处'));
     await tester.pumpAndSettle();
@@ -324,8 +325,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(ChatSearchBar), findsNothing);
     expect(find.byType(FindText), findsNothing);
-    expect(find.text('工作了 2s'), findsOneWidget);
-    expect(find.text('1 个步骤'), findsNothing);
+    expect(tester.widget<TraceHead>(traceHead('2s')).open, isFalse);
+    expect(find.text('运行测试'), findsNothing);
   });
 
   testWidgets('符合處在畫面外：捲過去（還沒畫出來的先往那邊捲，畫好再捲到它）', (tester) async {

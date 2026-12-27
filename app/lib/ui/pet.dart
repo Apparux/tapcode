@@ -453,6 +453,10 @@ class _PetState extends State<Pet> with SingleTickerProviderStateMixin {
     _measured = null;
     if (!mounted) return;
     _run();
+    // 往上翻時膠囊同時改寫目前的動作、變寬，那一格畫完才量得到新的寬度：馬上再量一次，不等下一步。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _run();
+    });
   }
 
   RenderBox? _box(GlobalKey? key) {
@@ -809,6 +813,12 @@ class _PetState extends State<Pet> with SingleTickerProviderStateMixin {
       if (switchedSide || (measured.leftSide && cur.pet > measured.target + cur.pill)) {
         final clampedPill = cur.pill.clamp(-measured.room, measured.room).toInt();
         cur = cur.copyWith(pet: measured.target + clampedPill, pill: clampedPill);
+        jumpEvade = true;
+      } else if (kept != null && _arrived && kept.pillWidth != measured.pillWidth && kept.target != measured.target) {
+        // 膠囊的字變長、變短（往上翻時改寫目前的動作）：牠貼著膠囊的邊，跟著一起移過去；一步一步走的話會被膠囊蓋住好幾秒。
+        final clampedPill = cur.pill.clamp(-measured.room, measured.room).toInt();
+        final pet = cur.pet + measured.target - kept.target + clampedPill - cur.pill;
+        cur = cur.copyWith(pet: safeMax == null ? pet : math.min(pet, safeMax), pill: clampedPill);
         jumpEvade = true;
       } else if (safeMax != null && cur.pet > safeMax) {
         cur = cur.copyWith(pet: safeMax);

@@ -158,7 +158,7 @@ void main() {
     expect(tester.getSize(box).height, lessThanOrEqualTo(320));
     final scroll = tester.state<ScrollableState>(find.descendant(of: box, matching: find.byType(Scrollable)).first);
     expect(scroll.position.maxScrollExtent, greaterThan(1000));
-    await expectLater(box, matchesGoldenFile('goldens/agy_command_scroll.png'));
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/agy_command_scroll.png'));
     scroll.position.jumpTo(scroll.position.maxScrollExtent);
     await tester.pump();
     expect(scroll.position.extentAfter, 0);
@@ -215,7 +215,7 @@ void main() {
         expect(find.text('无法确认命令中的空白或换行。请在允许前核对。'), findsOneWidget);
         expect(find.textContaining('终端仅显示部分内容'), findsNothing);
         await expectLater(
-          find.byKey(const ValueKey('agy-command-scroll')),
+          find.byType(MaterialApp),
           matchesGoldenFile('goldens/agy_command_${desktop ? "desktop" : "phone"}_${theme.name}.png'),
         );
       });
@@ -226,7 +226,8 @@ void main() {
     final fake = FakeApi();
     await tester.pumpWidget(screen(agy(approval: commandApproval(truncated: true)), fake));
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('Antigravity 在等你批准'), findsOneWidget);
+    expect(find.text('等待批准'), findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp('^Antigravity 等待批准')), findsOneWidget);
     expect(find.text('Yes, run command'), findsOneWidget);
     expect(find.text('Yes, and always allow in this conversation'), findsOneWidget);
     expect(find.text('Yes, and always allow (Persist to settings.json)（写入设置文件）'), findsOneWidget);
@@ -541,7 +542,7 @@ void main() {
       await tester.pumpWidget(screen(agy(approval: commandApproval(id: 'ap3')), fake));
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.byType(DockNote), findsNothing);
-      expect(find.text('Antigravity 在等你批准'), findsOneWidget);
+      expect(find.text('等待批准'), findsOneWidget);
     });
 
     testWidgets('要到终端处理：回应到之前卡片已收起（后端先以「结果未确认」收场），原因写在输入卡上方', (tester) async {

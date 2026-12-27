@@ -396,3 +396,93 @@ async fn only_the_owner_can_abandon_a_writeback() {
     assert_eq!(fs::read(src.join("hello.txt")).unwrap(), b"again");
     c.lab.clean_groups().await;
 }
+
+/// 逐個檔案選擇：先看得到兩邊的差異，一個採用 B、一個保留 A；A 被取代的版本留在恢復區。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn conflicts_can_be_compared_and_settled_file_by_file() {
+    let c = Conflict::new().await;
+    let source = source(&c.lab);
+    // 第二個衝突：B 新增的檔案，A 也建了一份。
+    fs::write(source.join("added.txt"), "added by A\nsecond\n").unwrap();
+    let rec = c.record().await;
+    let item = |path: &str| {
+        let items = rec["items"].as_array().unwrap();
+        items.iter().find(|i| i["path"] == path).unwrap().clone()
+    };
+    assert_eq!(item("hello.txt")["selectable"], true, "{rec}");
+    assert_eq!(item("added.txt")["selectable"], true, "{rec}");
+
+    let compare = |path: &str| {
+        let (lab, url) = (&c.lab, format!("{}/diff?path={path}", c.url));
+        async move { lab.a_call(Method::GET, &url, None).await }
+    };
+    let (code, body) = compare("hello.txt").await;
+    assert_eq!((code, &body["kind"]), (200, &json!("text")), "{body}");
+    let text = body["diff"].as_str().unwrap();
+    assert!(
+        text.contains("\n-local A\n") && text.contains("\n+version B\n"),
+        "{text}"
+    );
+    assert!(
+        !text.contains(c.lab.root.path().to_str().unwrap()),
+        "{text}"
+    );
+    assert_eq!(compare("not-in-this-push.txt").await.0, 404);
+    fs::write(source.join("hello.txt"), b"local\0binary").unwrap();
+    assert_eq!(compare("hello.txt").await.1["kind"], "binary");
+    fs::write(source.join("hello.txt"), "version B").unwrap();
+    assert_eq!(compare("hello.txt").await.1["kind"], "same");
+    fs::write(source.join("hello.txt"), vec![b'x'; 1024 * 1024 + 1]).unwrap();
+    assert_eq!(compare("hello.txt").await.1["kind"], "too_large");
+    fs::remove_file(source.join("hello.txt")).unwrap();
+    let (code, body) = compare("hello.txt").await;
+    assert_eq!((code, &body["kind"]), (200, &json!("text")), "{body}");
+    assert!(
+        body["diff"]
+            .as_str()
+            .unwrap()
+            .ends_with("@@ -0,0 +1 @@\n+version B\n\\ No newline at end of file\n"),
+        "{body}"
+    );
+    // 對照不留下暫存的內容。
+    let tx = paths(&c.lab).recovery_dir.join(&c.tx);
+    assert!(fs::read_dir(tx).unwrap().all(|entry| !entry
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .starts_with("compare-")));
+
+    fs::write(source.join("hello.txt"), "local A").unwrap();
+    let resolve = |action: &'static str, theirs: Value| {
+        let c = &c;
+        async move {
+            let seen = c.record().await["seen"].clone();
+            let body = json!({"action":action,"seen":seen,"theirs":theirs});
+            c.lab
+                .a_call(Method::POST, &format!("{}/resolve", c.url), Some(body))
+                .await
+        }
+    };
+    // 不是衝突的檔案，或配上別的處理方式時，一項都不動。
+    assert_eq!(resolve("keep_a", json!(["other.txt"])).await.0, 400);
+    assert_eq!(resolve("apply_b", json!(["hello.txt"])).await.0, 400);
+    assert_eq!(fs::read(source.join("hello.txt")).unwrap(), b"local A");
+
+    let (code, reply) = resolve("keep_a", json!(["hello.txt"])).await;
+    assert_eq!(code, 200, "{reply}");
+    assert_eq!(reply["state"], "resolved");
+    assert_eq!(reply["theirs"], json!(["hello.txt"]));
+    assert_eq!(reply["skipped"], json!(["added.txt"]));
+    assert_eq!(fs::read(source.join("hello.txt")).unwrap(), b"version B");
+    assert_eq!(
+        fs::read(source.join("added.txt")).unwrap(),
+        b"added by A\nsecond\n"
+    );
+    let replaced = paths(&c.lab).recovery_dir.join(&c.tx).join("replaced");
+    let dir = fs::read_dir(replaced).unwrap().next().unwrap().unwrap();
+    assert_eq!(fs::read(dir.path().join("hello.txt")).unwrap(), b"local A");
+    assert_eq!(c.record().await["theirs"], json!(["hello.txt"]));
+    c.verify_head(&c.head, true).await;
+    // 處理完就不再提供對照。
+    assert_eq!(compare("hello.txt").await.0, 409);
+}

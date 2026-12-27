@@ -28,10 +28,11 @@ def manifest(source):
 
 def prepare(app, target):
     target.mkdir(parents=True, exist_ok=True)
-    for name in ['lib', 'assets', 'web', 'tool', 'analysis_options.yaml']:
+    for name in ['lib', 'assets', 'shaders', 'web', 'tool', 'analysis_options.yaml']:
+        src = app / name
         link = target / name
-        if not link.exists():
-            link.symlink_to(app / name, target_is_directory=(app / name).is_dir())
+        if src.exists() and not link.exists():
+            link.symlink_to(src, target_is_directory=src.is_dir())
     (target / 'pubspec.yaml').write_text(manifest((app / 'pubspec.yaml').read_text()))
     shutil.copy2(app / 'pubspec.lock', target / 'pubspec.lock')
 

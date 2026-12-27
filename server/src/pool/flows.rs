@@ -66,6 +66,7 @@ pub struct Flows {
     changed: tokio::sync::Notify,
     changes: broadcast::Sender<PoolChange>,
     writing: Arc<Writing>,
+    pub(super) jobs: super::jobs::Jobs,
 }
 
 impl Default for Flows {
@@ -75,6 +76,7 @@ impl Default for Flows {
             changed: Default::default(),
             changes: broadcast::channel(32).0,
             writing: Default::default(),
+            jobs: Default::default(),
         }
     }
 }

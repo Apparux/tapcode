@@ -1,8 +1,9 @@
 // B 端共享副本同步詳情頁。
 // 電腦端位於設定右側分欄次級頁，手機端自右側推入整頁；
-// 涵蓋同步概覽（含本地狀態：未提交的改動、領先與落後）、恢復關聯確認條（needsConfirmation）、一鍵更新到最新（update）、
-// 一鍵推送本地改動（push）、檢查並拉取最新改動（fetch）、重新查詢寫回結果（GET /pushes?recheck=1，絕不重推）、
-// 推送紀錄與移除條目（保留本地檔案）。一鍵更新與推送只在新後端（副本帶 `local`、`sourceChanged`）出現。
+// 最上面是狀態與能做的事：恢復關聯確認條（needsConfirmation）、同步概覽（本地改動、來源有沒有新版本、最近推送）、同步操作
+// （一鍵更新 update、推送 push、檢查更新 fetch；有結果待確認的推送時才有重新查詢 GET /pushes?recheck=1，絕不重推）；接著是
+// 關聯會話與推送紀錄；路徑、分支與提交編號收在「详细信息」；最後是移除條目（保留本地檔案）。一鍵更新與推送只在新後端（副本帶
+// `local`、`sourceChanged`）出現。
 import 'dart:async';
 
 import 'package:flutter/services.dart';
@@ -59,6 +60,10 @@ class _PoolReplicaDetailPageState extends State<PoolReplicaDetailPage> {
   String? _pushesError;
 
   var _cloning = false;
+
+  /// 正在取得的進度：這一頁自己開始的，或打開時已經在進行的（[_followClone]）。
+  PoolTransfer? _transfer;
+  var _unfollowable = false;
   var _fetching = false;
   var _confirmingLink = false;
   var _rechecking = false;
@@ -73,7 +78,7 @@ class _PoolReplicaDetailPageState extends State<PoolReplicaDetailPage> {
   var _copied = false;
   Timer? _copiedTimer;
 
-  /// 推送前提交未提交改動的說明（可留空，留空時後端用預設說明）。
+  /// 推送前確認時填的提交說明（可留空，留空時後端用預設說明）；取消或推送沒成時留著。
   final _pushMessage = TextEditingController();
 
   /// 最近一次「更新到最新」或「推送本地改动」的結果（畫在「同步操作」上方，帶下一步）。
@@ -120,6 +125,7 @@ class _PoolReplicaDetailPageState extends State<PoolReplicaDetailPage> {
   void dispose() {
     _copiedTimer?.cancel();
     _pushMessage.dispose();
+    _transfer?.dispose();
     _unsubscribe();
     super.dispose();
   }
@@ -212,6 +218,7 @@ class _PoolReplicaDetailPageState extends State<PoolReplicaDetailPage> {
         }
         _loading = false;
         _loadError = null;
+        _followClone();
       });
     } catch (err) {
       if (!mounted || gen != _gen) return;
@@ -220,6 +227,32 @@ class _PoolReplicaDetailPageState extends State<PoolReplicaDetailPage> {
         _loadError = err is ApiError ? err.message : '$err';
       });
     }
+  }
+
+  /// 別的裝置、別的頁面開始的取得：跟著看進度，結束時重讀。
+  void _followClone() {
+    if (!_replica.isCloning || _transfer != null || _unfollowable) return;
+    final transfer = _transfer = PoolTransfer();
+    unawaited(
+      _poolApi()
+          .followClone(_replica.id, transfer)
+          .then(
+            (_) {},
+            onError: (Object error) {
+              if (!isPoolCancelled(error)) _unfollowable = true;
+            },
+          )
+          .whenComplete(() {
+            if (!mounted || !identical(_transfer, transfer)) return;
+            setState(_endTransfer);
+            unawaited(_load(silent: true));
+          }),
+    );
+  }
+
+  void _endTransfer() {
+    _transfer?.dispose();
+    _transfer = null;
   }
 
   Future<void> _copyPath() async {
@@ -234,18 +267,23 @@ class _PoolReplicaDetailPageState extends State<PoolReplicaDetailPage> {
 
   Future<void> _cloneReplica({PoolArchiveConfirm? archiveConfirm}) async {
     if (_anyBusy || !_writable) return;
+    final transfer = PoolTransfer();
     setState(() {
+      _endTransfer();
+      _transfer = transfer;
+      _unfollowable = false;
       _cloning = true;
       _actionError = null;
       _archiveError = null;
       _notice = null;
     });
     try {
-      final result = await _poolApi().cloneReplica(_replica.id, archiveConfirm: archiveConfirm);
+      final result = await _poolApi().cloneReplica(_replica.id, archiveConfirm: archiveConfirm, transfer: transfer);
       if (!mounted) return;
       setState(() {
         _replica = result.replica;
         _cloning = false;
+        _endTransfer();
         _archivePrompt = null;
         _archivePromptUpdated = false;
         _archiveError = null;
@@ -259,6 +297,7 @@ class _PoolReplicaDetailPageState extends State<PoolReplicaDetailPage> {
       final prompt = PoolArchivePrompt.fromApiError(err);
       setState(() {
         _cloning = false;
+        _endTransfer();
         if (prompt != null) {
           _archivePrompt = prompt;
           _archivePromptUpdated = archiveConfirm != null;
@@ -270,7 +309,7 @@ class _PoolReplicaDetailPageState extends State<PoolReplicaDetailPage> {
         } else if (_archivePrompt != null && archiveConfirm != null) {
           _archiveError = err is ApiError ? err.message : '$err';
           _actionError = null;
-        } else {
+        } else if (!isPoolCancelled(err)) {
           _actionError = err is ApiError ? err.message : '$err';
         }
       });
@@ -296,32 +335,18 @@ class _PoolReplicaDetailPageState extends State<PoolReplicaDetailPage> {
         _fetching = false;
         _confirmingLink = false;
         _noticeTone = MetricTone.success;
-        // 新後端能一鍵快進時指向「更新到最新」；與來源分叉時寫要在會話中合併；無共同歷史時引導切換分支；舊後端才引導拉取。
-        final branch = updated.displayBranch;
+        // 新後端能一鍵更新時指向「更新到最新」；與來源分叉時寫要在會話中合併；無共同歷史時引導切換分支；舊後端才引導拉取。
         final unrelated = updated.isUnrelated;
-        final diverged = poolDiverged(updated);
-        final quick = updated.quickSync && !diverged && !unrelated;
-        if (confirm) {
-          _notice = unrelated
-              ? '已恢复同步关联。${poolUnrelatedText(updated.effectiveSourceBranch)}'
-              : !updated.hasUpdate
-              ? '已恢复同步关联，当前已是最新快照。'
-              : quick
-              ? '已恢复同步关联，来源有新版本，可点击「更新到最新」快进本地副本。'
-              : diverged
-              ? '已恢复同步关联，来源有新版本。$poolDivergedText'
-              : '已恢复同步关联，来源有新版本（origin/$branch 已更新），请在会话或右侧栏「Git」中合并。';
-        } else {
-          _notice = unrelated
-              ? '已获取来源最新提交（origin/$branch 已更新）。${poolUnrelatedText(updated.effectiveSourceBranch)}'
-              : !updated.hasUpdate
-              ? '已同步至最新快照，来源暂无新改动。'
-              : quick
-              ? '已获取来源最新提交（origin/$branch 已更新），可点击「更新到最新」快进本地副本。'
-              : diverged
-              ? '已获取来源最新提交（origin/$branch 已更新）。$poolDivergedText'
-              : '已获取来源最新提交（origin/$branch 已更新），请在会话或右侧栏「Git」中拉取或合并，本地未提交改动未被覆盖。';
-        }
+        final text = unrelated
+            ? poolUnrelatedText(updated.effectiveSourceBranch)
+            : !updated.hasUpdate
+            ? '当前已是最新。'
+            : poolDiverged(updated)
+            ? '来源有新版本。$poolDivergedText'
+            : updated.quickSync
+            ? '来源有新版本，可点击「更新到最新」。'
+            : '来源有新版本，请在会话或右侧栏「Git」中拉取或合并，本地未提交的改动不会被覆盖。';
+        _notice = confirm ? '已恢复同步关联。$text' : text;
       });
       widget.onChanged?.call();
       unawaited(_load(silent: true));
@@ -414,7 +439,13 @@ class _PoolReplicaDetailPageState extends State<PoolReplicaDetailPage> {
           _pushing = false;
           _confirmingPush = true;
         });
-        final confirmed = await showPoolPushSheet(context, preview: preview, target: _serverName);
+        final confirmed = await showPoolPushSheet(
+          context,
+          preview: preview,
+          target: _serverName,
+          message: _pushMessage,
+          readDiff: (path) => _poolApi().remoteReplicaPushDiff(_replica.id, path),
+        );
         _confirmingPush = false;
         if (!mounted || !confirmed) return;
         setState(() => _pushing = true);
@@ -423,14 +454,16 @@ class _PoolReplicaDetailPageState extends State<PoolReplicaDetailPage> {
         _replica.id,
         message: _pushMessage.text,
         expect: preview?.fingerprint,
+        queue: _replica.queuesPush,
       );
       if (!mounted) return;
       setState(() {
         if (result.replica case final replica?) _replica = replica;
         if (result.push case final push?) _pushes = [push, ..._pushes.where((p) => p.stream != push.stream)];
         _pushing = false;
-        _outcome = poolPushOutcome(result, serverName: _serverName);
-        _outcomeUntilUpdate = _outcome!.ok && !_replica.hasUpdate;
+        // 記下等來源恢復連線時，「等待…」橫幅已寫明，不再重複。
+        _outcome = result.queued == null ? poolPushOutcome(result, serverName: _serverName) : null;
+        _outcomeUntilUpdate = (_outcome?.ok ?? false) && !_replica.hasUpdate;
         _pushMessage.clear();
       });
       widget.onChanged?.call();
@@ -443,6 +476,29 @@ class _PoolReplicaDetailPageState extends State<PoolReplicaDetailPage> {
       });
     }
     unawaited(_load(silent: true));
+  }
+
+  /// 取消等待恢復連線的推送，或關掉沒推成的原因。
+  Future<void> _cancelQueued() async {
+    if (_anyBusy || !_writable) return;
+    setState(() {
+      _pushing = true;
+      _outcome = null;
+      _actionError = null;
+    });
+    String? failed;
+    try {
+      await _poolApi().cancelQueuedPush(_replica.id);
+    } catch (err) {
+      failed = err is ApiError ? err.message : '$err';
+    }
+    await _load(silent: true);
+    if (!mounted) return;
+    setState(() {
+      _pushing = false;
+      _actionError = failed;
+    });
+    widget.onChanged?.call();
   }
 
   /// 關閉設定、打開工作目錄在這個副本裡的會話；沒有時帶著副本進入新會話首頁。
@@ -624,11 +680,13 @@ class _PoolReplicaDetailPageState extends State<PoolReplicaDetailPage> {
       small: true,
       onPressed: canSync ? _updateReplica : null,
     );
+    // 連不上來源：先記下，恢復連線後由執行內核送出。
+    final canQueue = _writable && !_anyBusy && replica.isDisconnected && poolCanQueuePush(replica);
     Widget pushButton({required bool primary}) => TapButton(
-      label: _pushing ? '正在推送…' : '推送本地改动',
+      label: _pushing ? '正在推送…' : (canQueue ? '恢复连接后推送' : '推送本地改动'),
       primary: primary,
       small: true,
-      onPressed: canSync ? _pushReplica : null,
+      onPressed: canSync || canQueue ? _pushReplica : null,
     );
     // 到該副本的會話處理（結果的下一步、分叉時的合併）：有會話時打開，沒有時新建。
     Widget openSessionButton({bool primary = false}) => TapButton(
@@ -637,6 +695,115 @@ class _PoolReplicaDetailPageState extends State<PoolReplicaDetailPage> {
       small: true,
       onPressed: _anyBusy ? null : () => _openReplicaSession(session),
     );
+
+    Widget line(String title, List<Widget> children) => Padding(
+      padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 10 * k),
+      child: Row(
+        spacing: 12 * k,
+        children: [
+          Text(title, style: settingsTitleStyle(c)),
+          Expanded(
+            child: Wrap(
+              spacing: 6 * k,
+              runSpacing: 4 * k,
+              alignment: WrapAlignment.end,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: children,
+            ),
+          ),
+        ],
+      ),
+    );
+    Widget value(String text) => Text(
+      text,
+      textAlign: TextAlign.end,
+      style: settingsNoteStyle(c).copyWith(color: c.fg2),
+    );
+    Widget detail(String title, Widget child) => Row(
+      spacing: 12 * k,
+      children: [
+        Text(title, style: settingsTitleStyle(c)),
+        Expanded(
+          child: Align(alignment: Alignment.centerRight, child: child),
+        ),
+      ],
+    );
+    Widget branchOr(String? branch, String head) => branch != null && branch.isNotEmpty
+        ? PoolBranchBadge(
+            branch: branch,
+            versioned: replica.sourceVersioned,
+            suffix: head.isNotEmpty ? ' · $head' : null,
+            compact: false,
+          )
+        : Text(head.isNotEmpty ? head : '已取得', style: TapText.mono(11.6071, height: 17.0, color: c.fg2));
+    Widget action(String description, Widget button) => Padding(
+      padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 12 * k),
+      child: _ActionLine(mobile: mobile, description: description, button: button),
+    );
+    final operations = <Widget>[
+      if (_transfer case final transfer?)
+        Padding(
+          padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 12 * k),
+          child: PoolTransferLine(transfer: transfer, fallback: '正在准备…', writable: _writable),
+        )
+      else if (!replica.isCloned || replica.isRebuilt) ...[
+        // 來源重建歷史時，「重新取得」已經在上面的橫幅裡，不再列一次。
+        if (!replica.isRebuilt)
+          action(
+            '从「$serverName」取得此共享文件夹，保存为本地副本。',
+            TapButton(
+              label: _cloning ? '正在取得…' : '取得本地副本',
+              primary: true,
+              small: true,
+              onPressed: canClone ? _cloneReplica : null,
+            ),
+          ),
+      ] else ...[
+        if (sourcePaused || showUpdate)
+          action('从「$serverName」取得最新版本并更新本地副本，不会覆盖本地未提交的改动。', updateButton(primary: updatePrimary)),
+        if (sourcePaused) action('将本地未提交或未推送的改动推送回「$serverName」。', pushButton(primary: false)),
+        // 本地與來源各有新的提交：更新與推送都完成不了，到該副本的會話合併。
+        if (diverged && canOpenSession)
+          action('在该副本的会话中合并来源的新提交，完成后可在本页推送本地改动。', openSessionButton(primary: !hasPendingPush)),
+        if (pushSummary != null && !replica.pushQueued)
+          action(
+            [
+              '将本地改动推送回「$serverName」：$pushSummary。',
+              if (local!.dirty > 0) '未提交的改动会先全部提交。',
+              if (canQueue) '当前未连接，会先记录，恢复连接后自动送出。',
+            ].join(),
+            pushButton(primary: !hasPendingPush && !updatePrimary),
+          ),
+        // 已知有新版本且能一鍵更新時不必再檢查；連不上、暫停或等待恢復關聯時檢查不了，原因寫在上面的橫幅。
+        if (!showUpdate && !sourcePaused && replica.isReady && !replica.needsConfirmation)
+          action(
+            '向「$serverName」查询有没有新版本，不会改动本地文件。',
+            TapButton(
+              label: _fetching ? '正在检查…' : '检查更新',
+              primary: !hasPendingPush && replica.hasUpdate && !diverged && switchTarget == null,
+              small: true,
+              onPressed: canFetch ? () => _fetchReplica(confirm: false) : null,
+            ),
+          ),
+        if (hasPendingPush)
+          action(
+            '有推送的写回结果尚未确认。此操作只查询结果，不会重新推送。',
+            Semantics(
+              container: true,
+              button: true,
+              label: latestCommit.isNotEmpty ? '重新查询提交 $latestCommit 的写回结果' : '重新查询写回结果',
+              excludeSemantics: true,
+              onTap: _anyBusy ? null : _recheckPushes,
+              child: TapButton(
+                label: _rechecking ? '正在查询写回结果…' : '重新查询写回结果',
+                primary: true,
+                small: true,
+                onPressed: _anyBusy ? null : _recheckPushes,
+              ),
+            ),
+          ),
+      ],
+    ];
 
     return wrap(
       SettingsSections(
@@ -681,8 +848,8 @@ class _PoolReplicaDetailPageState extends State<PoolReplicaDetailPage> {
             PoolNoticeBanner(
               tone: MetricTone.warning,
               icon: TapIcon.triangleAlert,
-              title: 'A 端有待处理的冲突',
-              body: '「$serverName」上的共享文件夹有待处理的写回冲突，拉取与推送已暂停。请前往「$serverName」处理冲突；处理前仍可在本地副本继续工作。',
+              title: '「$serverName」有待处理的冲突',
+              body: '写回时遇到冲突，拉取与推送已暂停。请前往「$serverName」处理；处理前仍可在本地副本继续工作。',
             )
           else if (replica.isRebuilt)
             PoolNoticeBanner(
@@ -712,8 +879,8 @@ class _PoolReplicaDetailPageState extends State<PoolReplicaDetailPage> {
               icon: TapIcon.info,
               title: '连接已断开',
               body: replica.error != null && replica.error!.isNotEmpty
-                  ? '${replica.error!}。离线期间本地副本不受影响，恢复连接后再检查或推送。'
-                  : '与「$serverName」的连接已断开。离线期间本地副本不受影响，恢复连接后再检查或推送。',
+                  ? '${replica.error!}。离线期间可继续使用本地副本${poolCanQueuePush(replica) ? '，推送会先记录，恢复连接后自动送出' : ''}。'
+                  : '与「$serverName」的连接已断开。离线期间可继续使用本地副本${poolCanQueuePush(replica) ? '，推送会先记录，恢复连接后自动送出' : ''}。',
             )
           else if (replica.state == 'paused' || replica.state == 'disabled' || replica.state == 'missing')
             PoolNoticeBanner(
@@ -780,225 +947,85 @@ class _PoolReplicaDetailPageState extends State<PoolReplicaDetailPage> {
           if (_notice != null) PoolNoticeBanner(tone: _noticeTone, icon: TapIcon.info, body: _notice!),
           if (_actionError != null) FormError(_actionError!),
 
-          // 同步概覽卡
+          if (replica.queuedPush case final queued?)
+            PoolNoticeBanner(
+              tone: queued.waiting ? MetricTone.brand : MetricTone.warning,
+              icon: queued.waiting ? TapIcon.clock : TapIcon.triangleAlert,
+              title: queued.waiting ? '等待「$serverName」恢复连接后推送' : '自动推送未完成',
+              body: queued.waiting ? '已记录提交 ${shortCommit(queued.commit)}，恢复连接后自动送出并通知结果。之后的改动不会一并推送。' : queued.error!,
+              trailing: _writable
+                  ? TapButton(
+                      label: queued.waiting ? '取消推送' : '关闭',
+                      small: true,
+                      onPressed: _anyBusy ? null : () => unawaited(_cancelQueued()),
+                    )
+                  : null,
+            ),
+          // 更新或推送的結果（帶下一步）。
+          if (_writable && _outcome != null)
+            _OutcomeBanner(
+              outcome: _outcome!,
+              next: _outcome!.reconfirm
+                  ? TapButton(label: '重新确认', small: true, onPressed: _anyBusy ? null : _pushReplica)
+                  : _outcome!.needsGit && canOpenSession
+                  ? openSessionButton()
+                  : null,
+            ),
+
           SettingsSection(
             title: '同步概览',
             children: [
-              Padding(
-                padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 12 * k),
-                child: Row(
-                  spacing: 8 * k,
-                  children: [
-                    Expanded(child: Text('来源执行内核', style: settingsTitleStyle(c))),
-                    Text(
-                      serverName,
-                      style: TapText.sans(12.5357, height: 18.8036, weight: FontWeight.w500, color: c.fg),
-                    ),
-                    MetricPill(
-                      text: sourceConnected ? '已连接' : '连接已断开',
-                      tone: sourceConnected ? MetricTone.success : MetricTone.neutral,
-                      dot: sourceConnected,
-                      compact: true,
-                    ),
-                  ],
+              line('来源执行内核', [
+                Text(
+                  serverName,
+                  style: TapText.sans(12.5357, height: 18.8036, weight: FontWeight.w500, color: c.fg),
                 ),
-              ),
-              Padding(
-                padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 12 * k),
-                child: Row(
-                  spacing: 8 * k,
-                  children: [
-                    Text('共享文件夹', style: settingsTitleStyle(c)),
-                    Expanded(
-                      child: Align(
-                        alignment: Alignment.centerRight,
-                        child: Wrap(
-                          spacing: 6 * k,
-                          runSpacing: 4 * k,
-                          alignment: WrapAlignment.end,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            Text(
-                              replica.name,
-                              style: TapText.sans(12.5357, height: 18.8036, weight: FontWeight.w500, color: c.fg),
-                            ),
-                            PoolReplicaPill(state: replica.state, serverName: serverName),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
+                MetricPill(
+                  text: sourceConnected ? '已连接' : '连接已断开',
+                  tone: sourceConnected ? MetricTone.success : MetricTone.neutral,
+                  dot: sourceConnected,
+                  compact: true,
                 ),
-              ),
-              Padding(
-                padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 12 * k),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  spacing: 6 * k,
-                  children: [
-                    Row(
-                      spacing: 8 * k,
-                      children: [
-                        Expanded(child: Text('本地副本路径', style: settingsTitleStyle(c))),
-                        TapButton(label: _copied ? '已复制' : '复制', small: true, onPressed: _copyPath),
-                      ],
-                    ),
-                    Text(replica.path, style: TapText.mono(11.6071, height: 17.5, color: c.fg2)),
-                  ],
-                ),
-              ),
-              Padding(
-                padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 12 * k),
-                child: Row(
-                  spacing: 8 * k,
-                  children: [
-                    Expanded(child: Text('本地分支与提交', style: settingsTitleStyle(c))),
-                    if (!replica.isCloned)
-                      Text('尚未取得本地副本', style: settingsNoteStyle(c))
-                    else if (replica.branch != null && replica.branch!.isNotEmpty)
-                      PoolBranchBadge(
-                        branch: replica.branch,
-                        versioned: replica.sourceVersioned,
-                        suffix: localHead.isNotEmpty ? ' · $localHead' : null,
-                        compact: false,
-                      )
+              ]),
+              if (!replica.isCloned)
+                line('本地副本', [PoolReplicaPill(state: replica.state, serverName: serverName)])
+              else ...[
+                if (replica.branch?.isNotEmpty ?? false)
+                  line('本地分支', [
+                    PoolBranchBadge(branch: replica.branch, versioned: replica.sourceVersioned, compact: false),
+                  ]),
+                if (localLines.isNotEmpty)
+                  line('本地状态', [for (final text in localLines) value(text)])
+                else
+                  line('来源更新', [
+                    if (sourcePaused)
+                      Text('已暂停同步', style: settingsNoteStyle(c).copyWith(color: c.warning))
+                    else if (replica.hasUpdate)
+                      const MetricPill(text: '有新版本', tone: MetricTone.brand, compact: true)
                     else
-                      Text(
-                        localHead.isNotEmpty ? localHead : '已取得',
-                        style: TapText.mono(11.6071, height: 17.0, color: c.fg2),
-                      ),
+                      value('暂无更新'),
+                  ]),
+                line('最近推送', [
+                  if (latestPush == null)
+                    value('尚未推送')
+                  else ...[
+                    PoolPushPill(state: latestPush.state, serverName: serverName, resolution: latestPush.resolution),
+                    if (latestPush.items != null) value('${latestPush.items} 项改动'),
                   ],
-                ),
-              ),
-              if (sourcePaused || (replica.sourceBranch != null && replica.sourceBranch!.isNotEmpty))
+                ]),
+              ],
+              // 不能一鍵完成時寫出要去哪裡處理（無共同歷史、已切換分支與暫停的說明在上面的橫幅）。
+              if (!sourcePaused && !unrelated && (diverged || (replica.hasUpdate && !replica.quickSync)))
                 Padding(
-                  padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 12 * k),
-                  child: Row(
-                    spacing: 8 * k,
-                    children: [
-                      Expanded(child: Text('来源分支', style: settingsTitleStyle(c))),
-                      if (sourcePaused)
-                        Text(
-                          isPoolSyncPausedNoGit(replica.sourceState)
-                              ? '未找到原 Git 仓库'
-                              : replica.sourceState != null && !isPoolSyncPausedDetachedOrRebase(replica.sourceState)
-                              ? '已暂停同步'
-                              : '不在任何分支上',
-                          style: settingsNoteStyle(c).copyWith(color: c.warning),
-                        )
-                      else
-                        PoolBranchBadge(
-                          branch: replica.sourceBranch,
-                          versioned: replica.sourceVersioned,
-                          compact: false,
-                        ),
-                    ],
+                  padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 10 * k),
+                  child: Text(
+                    diverged ? poolDivergedText : '来源有新版本，请在会话或右侧栏「Git」中拉取或合并，本地未提交的改动不会被覆盖。',
+                    style: settingsNoteStyle(c),
                   ),
                 ),
-              if (localLines.isNotEmpty)
-                Padding(
-                  padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 12 * k),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    spacing: 8 * k,
-                    children: [
-                      Text('本地状态', style: settingsTitleStyle(c)),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.end,
-                          spacing: 2 * k,
-                          children: [
-                            for (final line in localLines)
-                              Text(
-                                line,
-                                textAlign: TextAlign.end,
-                                style: settingsNoteStyle(c).copyWith(color: c.fg2),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              Padding(
-                padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 12 * k),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  spacing: 6 * k,
-                  children: [
-                    Row(
-                      spacing: 8 * k,
-                      children: [
-                        Expanded(child: Text('来源快照与更新', style: settingsTitleStyle(c))),
-                        if (remoteHead.isNotEmpty)
-                          Text(remoteHead, style: TapText.mono(11.6071, height: 17.0, color: c.fg2)),
-                        if (sourcePaused)
-                          Text('已暂停同步', style: settingsNoteStyle(c).copyWith(color: c.warning))
-                        else if (replica.hasUpdate)
-                          const MetricPill(text: '有新版本', tone: MetricTone.brand, compact: true)
-                        else if (replica.isCloned)
-                          Text('暂无更新', style: settingsNoteStyle(c)),
-                      ],
-                    ),
-                    // 只在不能一鍵完成時引導處理：無共同歷史（引導切換分支，不提示合併）、舊後端或已分叉；來源暫停已在頁首橫幅說明。
-                    if (unrelated)
-                      Text(poolUnrelatedText(replica.effectiveSourceBranch), style: settingsNoteStyle(c))
-                    else if (!sourcePaused && replica.hasUpdate && !replica.quickSync)
-                      Text(
-                        '来源有新版本（origin/${replica.displayBranch} 已更新），请在会话或右侧栏「Git」中拉取或合并，本页不会覆盖本地未提交的改动。',
-                        style: settingsNoteStyle(c),
-                      )
-                    else if (diverged)
-                      Text(poolDivergedText, style: settingsNoteStyle(c)),
-                  ],
-                ),
-              ),
-              if (replica.checkedAt != null && replica.checkedAt! > 0)
-                Padding(
-                  padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 12 * k),
-                  child: Row(
-                    spacing: 8 * k,
-                    children: [
-                      Expanded(child: Text('最近检查', style: settingsTitleStyle(c))),
-                      Text(formatPoolTime(replica.checkedAt!), style: settingsNoteStyle(c)),
-                    ],
-                  ),
-                ),
-              Padding(
-                padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 12 * k),
-                child: Row(
-                  spacing: 8 * k,
-                  children: [
-                    Text('最近推送', style: settingsTitleStyle(c)),
-                    Expanded(
-                      child: Align(
-                        alignment: Alignment.centerRight,
-                        child: latestPush == null
-                            ? Text('尚未推送', style: settingsNoteStyle(c))
-                            : Wrap(
-                                spacing: 6 * k,
-                                runSpacing: 4 * k,
-                                alignment: WrapAlignment.end,
-                                crossAxisAlignment: WrapCrossAlignment.center,
-                                children: [
-                                  if (latestCommit.isNotEmpty)
-                                    Text(latestCommit, style: TapText.mono(11.6071, height: 17.0, color: c.fg2)),
-                                  PoolPushPill(
-                                    state: latestPush.state,
-                                    serverName: serverName,
-                                    resolution: latestPush.resolution,
-                                  ),
-                                  if (latestPush.items != null)
-                                    Text('${latestPush.items} 项改动', style: settingsNoteStyle(c)),
-                                ],
-                              ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
             ],
           ),
+          if (_writable && operations.isNotEmpty) SettingsSection(title: '同步操作', children: operations),
 
           // 關聯會話卡（列出此副本底下的所有會話，可直接點擊開啟或新建）
           SettingsSection(
@@ -1042,128 +1069,6 @@ class _PoolReplicaDetailPageState extends State<PoolReplicaDetailPage> {
             ],
           ),
 
-          // 更新或推送的結果（帶下一步），緊貼在「同步操作」上方。
-          if (_writable && _outcome != null)
-            _OutcomeBanner(outcome: _outcome!, next: _outcome!.needsGit && canOpenSession ? openSessionButton() : null),
-
-          // 同步操作區
-          if (_writable)
-            SettingsSection(
-              title: '同步操作',
-              children: [
-                if (!replica.isCloned || replica.isRebuilt)
-                  Padding(
-                    padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 12 * k),
-                    child: _ActionLine(
-                      mobile: mobile,
-                      description: replica.isRebuilt
-                          ? '重新从「$serverName」取得共享文件夹，旧的本地副本目录会改名保留。'
-                          : '从「$serverName」取得此共享文件夹到本地受管副本目录。',
-                      button: TapButton(
-                        label: _cloning
-                            ? (replica.isRebuilt ? '正在重新取得…' : '正在取得…')
-                            : (replica.isRebuilt ? '重新取得' : '取得本地副本'),
-                        primary: true,
-                        small: true,
-                        onPressed: canClone ? _cloneReplica : null,
-                      ),
-                    ),
-                  )
-                else ...[
-                  if (sourcePaused) ...[
-                    Padding(
-                      padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 12 * k),
-                      child: _ActionLine(
-                        mobile: mobile,
-                        description: '从「$serverName」取得最新版本并快进本地副本，不会覆盖本地未提交的改动。',
-                        button: updateButton(primary: false),
-                      ),
-                    ),
-                    Padding(
-                      padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 12 * k),
-                      child: _ActionLine(
-                        mobile: mobile,
-                        description: '将本地未提交或未推送的改动推送回「$serverName」。',
-                        button: pushButton(primary: false),
-                      ),
-                    ),
-                  ],
-                  if (showUpdate)
-                    Padding(
-                      padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 12 * k),
-                      child: _ActionLine(
-                        mobile: mobile,
-                        description: '从「$serverName」取得最新版本并快进本地副本，不会覆盖本地未提交的改动。',
-                        button: updateButton(primary: updatePrimary),
-                      ),
-                    ),
-                  // 本地與來源各有新的提交：更新與推送都完成不了，到該副本的會話合併。
-                  if (diverged && canOpenSession)
-                    Padding(
-                      padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 12 * k),
-                      child: _ActionLine(
-                        mobile: mobile,
-                        description: '在该副本的会话中合并来源的新提交，完成后可在本页推送本地改动。',
-                        button: openSessionButton(primary: !hasPendingPush),
-                      ),
-                    ),
-                  if (pushSummary != null)
-                    Padding(
-                      padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 12 * k),
-                      child: _PushBlock(
-                        mobile: mobile,
-                        description: local!.dirty > 0
-                            ? '将本地改动推送回「$serverName」：$pushSummary。未提交的改动会先全部提交。'
-                            : '将本地改动推送回「$serverName」：$pushSummary。',
-                        message: local.dirty > 0 ? _pushMessage : null,
-                        button: pushButton(primary: !hasPendingPush && !updatePrimary),
-                      ),
-                    ),
-                  Padding(
-                    padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 12 * k),
-                    child: _ActionLine(
-                      mobile: mobile,
-                      description: '从来源获取最新提交到 origin/${replica.displayBranch} 并更新状态，不会覆盖本地工作区未提交的修改或分叉分支。',
-                      button: TapButton(
-                        label: _fetching ? '正在拉取最新改动…' : '检查并拉取最新改动',
-                        primary:
-                            !hasPendingPush &&
-                            replica.hasUpdate &&
-                            !showUpdate &&
-                            !diverged &&
-                            switchTarget == null &&
-                            !sourcePaused,
-                        small: true,
-                        onPressed: canFetch ? () => _fetchReplica(confirm: false) : null,
-                      ),
-                    ),
-                  ),
-                  Padding(
-                    padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 12 * k),
-                    child: _ActionLine(
-                      mobile: mobile,
-                      description: hasPendingPush
-                          ? '存在结果待确认的推送。此操作仅向来源查询写回状态，绝不自动重新推送。'
-                          : '向来源重新核对未确认推送的写回状态，绝不自动重新推送。',
-                      button: Semantics(
-                        container: true,
-                        button: true,
-                        label: latestCommit.isNotEmpty ? '重新查询提交 $latestCommit 的写回结果' : '重新查询写回结果',
-                        excludeSemantics: true,
-                        onTap: _anyBusy ? null : _recheckPushes,
-                        child: TapButton(
-                          label: _rechecking ? '正在查询写回结果…' : '重新查询写回结果',
-                          primary: hasPendingPush,
-                          small: true,
-                          onPressed: _anyBusy ? null : _recheckPushes,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ],
-            ),
-
           // 推送紀錄卡
           SettingsSection(
             title: _pushes.isEmpty ? '推送记录' : '推送记录（${_pushes.length}）',
@@ -1183,6 +1088,56 @@ class _PoolReplicaDetailPageState extends State<PoolReplicaDetailPage> {
                 const SettingsEmptyState('尚未向来源执行内核推送改动')
               else
                 for (final push in _pushes) _PushHistoryRow(push: push, serverName: serverName),
+            ],
+          ),
+
+          SettingsSection(
+            children: [
+              Padding(
+                padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 10 * k),
+                child: PoolFold(
+                  title: '详细信息',
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: 12 * k,
+                    children: [
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        spacing: 4 * k,
+                        children: [
+                          Row(
+                            spacing: 8 * k,
+                            children: [
+                              Expanded(child: Text('本地副本路径', style: settingsTitleStyle(c))),
+                              TapButton(label: _copied ? '已复制' : '复制', small: true, onPressed: _copyPath),
+                            ],
+                          ),
+                          Text(replica.path, style: TapText.mono(11.6071, height: 17.5, color: c.fg2)),
+                        ],
+                      ),
+                      if (replica.isCloned) detail('本地分支与提交', branchOr(replica.branch, localHead)),
+                      if (sourcePaused)
+                        detail(
+                          '来源分支',
+                          Text(
+                            isPoolSyncPausedNoGit(replica.sourceState)
+                                ? '未找到原 Git 仓库'
+                                : replica.sourceState != null && !isPoolSyncPausedDetachedOrRebase(replica.sourceState)
+                                ? '已暂停同步'
+                                : '不在任何分支上',
+                            style: settingsNoteStyle(c).copyWith(color: c.warning),
+                          ),
+                        )
+                      else if (remoteHead.isNotEmpty || (replica.sourceBranch?.isNotEmpty ?? false))
+                        detail('来源分支与提交', branchOr(replica.sourceBranch, remoteHead)),
+                      if (latestCommit.isNotEmpty)
+                        detail('最近推送的提交', Text(latestCommit, style: TapText.mono(11.6071, height: 17.0, color: c.fg2))),
+                      if (replica.checkedAt != null && replica.checkedAt! > 0)
+                        detail('最近检查', value(formatPoolTime(replica.checkedAt!))),
+                    ],
+                  ),
+                ),
+              ),
             ],
           ),
 
@@ -1306,33 +1261,6 @@ class _OutcomeBanner extends StatelessWidget {
   }
 }
 
-/// 「推送本地改动」：摘要、提交說明（有未提交的檔時才有，可留空）與按鈕；按鈕排在輸入框後面。
-class _PushBlock extends StatelessWidget {
-  const _PushBlock({required this.mobile, required this.description, required this.message, required this.button});
-
-  final bool mobile;
-  final String description;
-  final TextEditingController? message;
-  final Widget button;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = TapTheme.colorsOf(context);
-    final k = cssPx(context);
-    final field = message;
-    if (field == null) return _ActionLine(mobile: mobile, description: description, button: button);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: 8 * k,
-      children: [
-        Text(description, style: TapText.sans(12.0714, height: 18.0, color: c.fg2)),
-        LabeledField(label: '提交说明（可留空）', controller: field, placeholder: '留空时使用默认说明'),
-        Align(alignment: mobile ? Alignment.centerLeft : Alignment.centerRight, child: button),
-      ],
-    );
-  }
-}
-
 class _PushHistoryRow extends StatelessWidget {
   const _PushHistoryRow({required this.push, required this.serverName});
 
@@ -1347,7 +1275,7 @@ class _PushHistoryRow extends StatelessWidget {
     final time = formatPoolTime(push.updatedAt > 0 ? push.updatedAt : push.createdAt);
     final rawMsg = push.message?.trim() ?? '';
     final msg = push.state == 'not_received' && rawMsg.isNotEmpty && !rawMsg.contains('未改动')
-        ? '$rawMsg（A 端目录与提交未改动）'
+        ? '$rawMsg（来源目录与提交未改动）'
         : rawMsg;
     return Padding(
       padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 10 * k),

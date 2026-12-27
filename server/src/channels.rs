@@ -296,6 +296,10 @@ fn generic(message: &Message, link: Option<&str>) -> Value {
             "name": session.name,
             "cli": session.cli,
         })),
+        "folder": message.folder.as_ref().map(|folder| json!({
+            "id": folder.id,
+            "kind": folder.kind(),
+        })),
         "appUrl": link,
         "server": message.server.as_ref().map(|server| json!({"id": server.id, "name": server.name})),
         "at": message.at,
@@ -1160,6 +1164,7 @@ mod tests {
                 "title": "修复登录 · Claude Code",
                 "body": "等你批准 · 运行 npm ci",
                 "session": {"id": "6f1e3d2c-8b7a-4c69-9e58-1d2c3b4a5f60", "name": "修复登录", "cli": "Claude Code"},
+                "folder": null,
                 "appUrl": LINK,
                 "server": null,
                 "at": 1_764_000_000_123u64,

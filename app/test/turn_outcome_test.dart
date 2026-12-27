@@ -1,17 +1,19 @@
-// 這一輪的成果（TurnOutcome）：結論怎麼寫（搬自 web/src/TurnOutcome.tsx 的 outcomeTests，網頁端沒有測試，案例照它的每個分支）、
-// 點卡片打開交付卡、點「改动」看改動、無障礙的名稱，以及截圖（淺色、深色）。
-// 截圖只截摘要那一塊：六種結論由上往下排，每一格 402 寬、左右各留 12（對話清單的留白）、上留 12、下留 20（放得下陰影），
-// 跟網頁端參考圖一格一樣大，底色照主題。
+// 一輪做完那一行的零件（pages/session/turn_outcome.dart）：測試結論怎麼寫、六種結論在對話裡的樣子與點了做什麼、折行的排版。
+// 整行的排法（按鈕、滑過才出現、電腦與手機的大小）見 turn_footer_test.dart。
+import 'package:clock/clock.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tap_code/logic/transcript.dart';
 import 'package:tap_code/logic/turn_result.dart';
+import 'package:tap_code/pages/session/conversation.dart';
 import 'package:tap_code/pages/session/turn_outcome.dart';
 import 'package:tap_code/theme/theme.dart';
-import 'package:tap_code/ui/icon.dart';
-import 'package:tap_code/ui/ui_scale.dart';
 
+import 'composer_test.dart' show phone;
+import 'conversation_test.dart' show Fixed;
 import 'golden_tones.dart';
-import 'login_test.dart' show phone, wrap;
+import 'login_test.dart' show wrap;
+import 'turn_footer_test.dart' show at, label, today;
 
 const passFiles = RoundOutcome(
   files: 2,
@@ -36,210 +38,187 @@ const failSuites = RoundOutcome(files: 0, added: 0, removed: 0, tests: TestStatu
 const runningFiles = RoundOutcome(files: 3, added: 120, removed: 48, tests: TestStatus.running, suites: 1, failing: 0);
 const noneFiles = RoundOutcome(files: 12, added: 1024, removed: 768, tests: TestStatus.none, suites: 0, failing: 0);
 
-/// 跟網頁端參考圖同一組（名稱同 measure-outcome.mjs 的 variants）：有改檔案的都有「改动」。
-const variants = [passFiles, passPlain, failFiles, failSuites, runningFiles, noneFiles];
+/// 一步：[ok] 是 null 時還沒有結果。
+typedef Did = ({String tool, String on, bool? ok, String text, int added, int removed});
+Did edit(String path, int added, int removed) =>
+    (tool: 'Edit', on: path, ok: true, text: 'ok', added: added, removed: removed);
+Did run(String command, bool? ok, [String text = '']) =>
+    (tool: 'Bash', on: command, ok: ok, text: text, added: 0, removed: 0);
 
-const shot = ValueKey('turn-outcome-shot');
-
-Widget cells(List<RoundOutcome> list) => Align(
-  alignment: Alignment.topCenter,
-  child: RepaintBoundary(
-    key: shot,
-    child: Builder(
-      builder: (context) => ColoredBox(
-        color: TapTheme.colorsOf(context).bg,
-        child: SizedBox(
-          width: 402,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (final outcome in list)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 12, 12, 20),
-                  child: TurnOutcome(outcome: outcome, onOpen: () {}, onChanges: outcome.files > 0 ? () {} : null),
-                ),
-            ],
-          ),
-        ),
+/// 一輪：提問、[steps]、回覆、一輪結束。
+List<TranscriptEvent> turn(String id, int minute, String ask, List<Did> steps) => [
+  UserEvent(uuid: 'u$id', at: at(9, minute), text: ask),
+  for (final (index, step) in steps.indexed) ...[
+    ToolEvent(uuid: 't$id$index', at: at(9, minute, index * 2), id: '$id-$index', name: step.tool, summary: step.on),
+    if (step.ok case final ok?)
+      ResultEvent(
+        uuid: 'r$id$index',
+        at: at(9, minute, index * 2 + 1),
+        id: '$id-$index',
+        ok: ok,
+        text: step.text,
+        added: step.added,
+        removed: step.removed,
       ),
+  ],
+  AssistantEvent(uuid: 'a$id', at: at(9, minute, 40), text: '已完成。', model: 'claude-opus-5-5'),
+  TurnEvent(at: at(9, minute, 41), ms: 41000, cost: 0.21),
+];
+
+/// 六種結論各一輪：通過並改了檔案、只跑測試、未通過、兩套裡一套未通過、測試沒有跑完、改了檔案沒有跑測試。
+List<TranscriptEvent> variants() => [
+  ...turn('1', 0, '修正侧栏', [edit('a.ts', 4, 2), edit('b.ts', 2, 1), run('npm test', true, '12 passed (3.2s)')]),
+  ...turn('2', 1, '再跑一次测试', [run('npm test', true, 'ok')]),
+  ...turn('3', 2, '改排序', [edit('c.ts', 3, 1), run('npm test', false, '1 failed\n11 passed (3.4s)')]),
+  ...turn('4', 3, '两边都跑', [run('npm test', true, 'ok'), run('cargo test', false, 'error')]),
+  ...turn('5', 4, '重构', [edit('d.ts', 120, 48), run('npm test', null)]),
+  ...turn('6', 5, '改文案', [edit('e.md', 1024, 768)]),
+];
+
+Widget chat(List<TranscriptEvent> events, {ValueChanged<String>? onResult, ValueChanged<String>? onChanges}) => Builder(
+  builder: (context) => ColoredBox(
+    color: TapTheme.colorsOf(context).bg,
+    child: Conversation(
+      feed: Fixed(events),
+      agent: 'claude',
+      live: false,
+      onMissing: (_) {},
+      onResult: onResult ?? (_) {},
+      onTurnChanges: onChanges ?? (_) {},
     ),
   ),
 );
 
+/// 六輪一次放得下的高度。
+Future<void> tall(WidgetTester tester) async {
+  await phone(tester);
+  tester.view.physicalSize = const Size(390 * 3, 1900 * 3);
+}
+
+Future<void> show(WidgetTester tester, Widget child, [Brightness brightness = Brightness.light]) =>
+    withClock(Clock.fixed(today), () async {
+      await tester.pumpWidget(wrap(child, brightness));
+      await tester.pumpAndSettle();
+    });
+
 void main() {
-  test('結論怎麼寫：一套寫個數、好幾套寫套數，沒跑完、沒跑測試各有說法', () {
-    expect(outcomeTests(passFiles), '12 个测试通过');
+  test('測試那一段怎麼寫：一套寫項數、好幾套寫套數，沒跑完、沒跑測試各有說法', () {
+    expect(outcomeTests(passFiles), '测试 12 项通过');
     expect(outcomeTests(passPlain), '测试通过');
     expect(
       outcomeTests(const RoundOutcome(files: 0, added: 0, removed: 0, tests: TestStatus.pass, suites: 3, failing: 0)),
       '3 套测试通过',
     );
-    expect(outcomeTests(failFiles), '1 个测试未通过');
+    expect(outcomeTests(failFiles), '测试 1 项未通过');
     expect(outcomeTests(failSuites), '1/2 套测试未通过');
     expect(
       outcomeTests(const RoundOutcome(files: 0, added: 0, removed: 0, tests: TestStatus.fail, suites: 1, failing: 1)),
       '测试未通过',
     );
-    expect(outcomeTests(runningFiles), '测试没有跑完');
-    expect(outcomeTests(noneFiles), '未验证（没有跑测试）');
+    expect(outcomeTests(runningFiles), '测试尚未结束');
+    expect(outcomeTests(noneFiles), '未运行测试');
+  });
+
+  testWidgets('六種結論：改了幾個檔案、增減、測試各寫各的；沒有改檔案的一輪沒有「改了」與「查看改动」', (tester) async {
+    await tall(tester);
+    await show(tester, chat(variants()));
+    for (final text in [
+      '改了 2 个文件\u3000+6 −3',
+      '改了 1 个文件\u3000+3 −1',
+      '改了 1 个文件\u3000+120 −48',
+      '改了 1 个文件\u3000+1024 −768',
+    ]) {
+      expect(find.text(text, findRichText: true), findsOneWidget, reason: text);
+    }
+    for (final text in ['测试 12 项通过', '测试通过', '测试 1 项未通过', '1/2 套测试未通过', '测试尚未结束', '未运行测试']) {
+      expect(find.text(text), findsOneWidget, reason: text);
+    }
+    // 四輪改了檔案。
+    expect(find.text('查看改动'), findsNWidgets(4));
+  });
+
+  testWidgets('增減用標準的綠與紅，測試沒過是紅字；通過的不上色', (tester) async {
+    await tall(tester);
+    await show(tester, chat(variants()));
+    const c = TapColors.light;
+    final spans = <String, Color?>{};
+    tester.widget<RichText>(find.text('改了 2 个文件\u3000+6 −3', findRichText: true)).text.visitChildren((span) {
+      if (span is TextSpan && span.text != null) spans[span.text!] = span.style?.color;
+      return true;
+    });
+    expect(spans['+6'], c.success);
+    expect(spans['−3'], c.destructive);
+    Color? color(String text) => tester.widget<Text>(find.text(text)).style?.color;
+    expect(color('测试 1 项未通过'), c.destructive);
+    expect(color('1/2 套测试未通过'), c.destructive);
+    expect(color('测试 12 项通过'), c.fg2);
+    expect(color('未运行测试'), c.mutedFg);
+  });
+
+  testWidgets('點測試的結論看這一輪的結果，點「查看改动」看改動（都給這一輪提問的 key）', (tester) async {
+    await tall(tester);
+    final opened = <String>[];
+    final changed = <String>[];
+    await show(tester, chat(variants(), onResult: opened.add, onChanges: changed.add));
+    await tester.tap(find.text('测试 1 项未通过'));
+    expect(opened, ['u-u3']);
+    expect(changed, isEmpty);
+    await tester.tap(find.text('测试尚未结束'));
+    expect(opened, ['u-u3', 'u-u5']);
+    await tester.tap(find.text('查看改动').last);
+    expect(changed, hasLength(1));
+    // 沒有跑測試的那一段沒有結果可看，不能點。
+    await tester.tap(find.text('未运行测试'), warnIfMissed: false);
+    expect(opened, ['u-u3', 'u-u5']);
+  });
+
+  testWidgets('讀屏的名稱：測試寫結論與「查看结果」，改動寫增減的行數', (tester) async {
+    await tall(tester);
+    final handle = tester.ensureSemantics();
+    await show(tester, chat(variants()));
+    expect(label('测试 12 项通过，查看结果'), findsOneWidget);
+    expect(label('1/2 套测试未通过，查看结果'), findsOneWidget);
+    expect(label('这一轮新增 6 行、删除 3 行，查看改动'), findsOneWidget);
+    handle.dispose();
   });
 
   for (final brightness in lightOnly) {
     testWidgets('六種結論（${brightness.name}）', (tester) async {
-      await phone(tester);
-      await tester.pumpWidget(wrap(cells(variants), brightness));
-      // 沒跑完的徽章一直轉，等不到靜止：推到整秒（轉了整圈，圖示是正的）。
-      await tester.pump();
-      await tester.pump(const Duration(seconds: 1));
-      await expectLater(find.byKey(shot), matchesGoldenFile('goldens/turn_outcome_${brightness.name}.png'));
+      await tall(tester);
+      await show(tester, chat(variants()), brightness);
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/turn_outcome_${brightness.name}.png'));
     });
   }
 
-  testWidgets('點卡片打開交付卡，點「改动」看改動；沒改檔案時沒有「改动」', (tester) async {
-    await phone(tester);
-    var opened = 0;
-    var changes = 0;
-    await tester.pumpWidget(
-      wrap(
-        Center(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: TurnOutcome(outcome: passFiles, onOpen: () => opened++, onChanges: () => changes++),
-          ),
+  group('折行的排版（TrailingWrap）', () {
+    Widget box(double width, List<Widget> children) => Directionality(
+      textDirection: TextDirection.ltr,
+      child: Align(
+        alignment: Alignment.topLeft,
+        child: SizedBox(
+          width: width,
+          child: TrailingWrap(spacing: 10, runSpacing: 4, children: children),
         ),
-        Brightness.light,
       ),
     );
-    expect(find.text('12 个测试通过'), findsOneWidget);
-    expect(find.text('2 个文件'), findsOneWidget);
-    expect(find.text('+6'), findsOneWidget);
-    expect(find.text('−3'), findsOneWidget);
-    await tester.tap(find.text('12 个测试通过'));
-    expect((opened, changes), (1, 0));
-    await tester.tap(find.text('改动'));
-    expect((opened, changes), (1, 1));
+    const a = SizedBox(key: ValueKey('a'), width: 60, height: 20);
+    const b = SizedBox(key: ValueKey('b'), width: 60, height: 30);
+    const last = SizedBox(key: ValueKey('last'), width: 40, height: 20);
+    Rect of(WidgetTester tester, String key) => tester.getRect(find.byKey(ValueKey(key)));
 
-    await tester.pumpWidget(
-      wrap(
-        Center(
-          child: TurnOutcome(outcome: passPlain, onOpen: () => opened++),
-        ),
-        Brightness.light,
-      ),
-    );
-    expect(find.text('测试通过'), findsOneWidget);
-    expect(find.text('改动'), findsNothing);
-    // 只跑了測試、沒改檔案：只有標題那一行。
-    expect(find.textContaining('个文件'), findsNothing);
-  });
+    testWidgets('放得下時一行：前面的靠左、最後一個貼右緣，上下置中', (tester) async {
+      await tester.pumpWidget(box(300, const [a, b, last]));
+      expect(of(tester, 'a'), const Rect.fromLTWH(0, 5, 60, 20));
+      expect(of(tester, 'b'), const Rect.fromLTWH(70, 0, 60, 30));
+      expect(of(tester, 'last'), const Rect.fromLTWH(260, 5, 40, 20));
+      expect(tester.getSize(find.byType(TrailingWrap)), const Size(300, 30));
+    });
 
-  testWidgets('無障礙的名稱：整張「这一轮的成果」，卡片寫結論與改動，「查看改动」', (tester) async {
-    await phone(tester);
-    final handle = tester.ensureSemantics();
-    await tester.pumpWidget(wrap(cells([passFiles]), Brightness.light));
-    expect(find.bySemanticsLabel('这一轮的成果'), findsOneWidget);
-    expect(find.bySemanticsLabel('打开交付卡：12 个测试通过，2 个文件 +6 −3'), findsOneWidget);
-    expect(find.bySemanticsLabel('查看改动'), findsOneWidget);
-    await tester.pumpWidget(wrap(cells([failSuites]), Brightness.light));
-    expect(find.bySemanticsLabel('打开交付卡：1/2 套测试未通过'), findsOneWidget);
-    handle.dispose();
-  });
-
-  testWidgets('位置與大小照網頁端量的（手機深色「12 个测试通过」那張，容許 1）', (tester) async {
-    await phone(tester);
-    final handle = tester.ensureSemantics();
-    await tester.pumpWidget(wrap(cells([passFiles]), Brightness.dark));
-    final card = tester.getRect(find.byType(TurnOutcome));
-    Rect at(Finder finder) => tester.getRect(finder).shift(-card.topLeft);
-    void near(Rect rect, Rect expected) {
-      for (final (actual, want) in [
-        (rect.left, expected.left),
-        (rect.top, expected.top),
-        (rect.width, expected.width),
-        (rect.height, expected.height),
-      ]) {
-        expect(actual, closeTo(want, 1), reason: '$rect ≠ $expected');
-      }
-    }
-
-    // 網頁端 outcome-dark 的 section 在 (12, 331.2)，下面都減掉它。
-    expect(card.size, const Size(378, 66));
-    near(at(find.bySemanticsLabel('打开交付卡：12 个测试通过，2 个文件 +6 −3')), const Rect.fromLTWH(5, 5, 291.9, 56));
-    near(at(find.byType(TapIconView).first), const Rect.fromLTWH(22, 24, 18, 18));
-    // 字的寬度跟著字型走（測試裡是 Noto Sans CJK，網頁端參考圖是 Linux 的 Chromium），只比起點與行高。
-    final title = at(find.text('12 个测试通过'));
-    expect(title.left, closeTo(61, 1));
-    expect(title.top, closeTo(14.4, 1));
-    expect(title.height, closeTo(16.9, 1));
-    expect(at(find.text('2 个文件')).top, closeTo(35.3, 1));
-    near(at(find.bySemanticsLabel('查看改动')), const Rect.fromLTWH(300.9, 13, 70.1, 40));
-    handle.dispose();
-  });
-
-  // 網頁端電腦版（measure.mjs 的 turn 情境，share-round 那一輪「测试通过、1 个文件 +2 −1」）：section [377.9,536.9 786.2×65.7]、
-  // 卡片本身 [382.9,541.9 673.2×55.7]、徽章 [390.9,551.8 36×36]、「›」[1034.1,561.8 16×16]、「查看改动」[1060.1,553.8 97×32]。
-  testWidgets('電腦（滑鼠操作）：固定的 CSS 像素照 desktopPx 換算，位置與大小照網頁端量的', (tester) async {
-    tester.view.physicalSize = const Size(1280, 860);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
-    const round = RoundOutcome(files: 1, added: 2, removed: 1, tests: TestStatus.pass, suites: 1, failing: 0);
-    await tester.pumpWidget(
-      wrap(
-        UiScale(
-          touch: false,
-          child: Align(
-            alignment: Alignment.topLeft,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(377.9 * desktopPx, 536.9 * desktopPx, 0, 0),
-              child: SizedBox(
-                width: 786.2 * desktopPx,
-                child: TurnOutcome(outcome: round, touch: false, onOpen: () {}, onChanges: () {}),
-              ),
-            ),
-          ),
-        ),
-        Brightness.light,
-      ),
-    );
-    final card = tester.getRect(find.byType(TurnOutcome));
-    expect(card.left, closeTo(377.9, 0.1));
-    expect(card.width, closeTo(786.2, 0.1));
-    // 行高取整數（標題 18.2、統計 17.5 畫成 18.3、17.2）：高差不到 0.5。
-    expect(card.height, closeTo(65.7, 0.5));
-    final main = tester.getRect(find.bySemanticsLabel('打开交付卡：测试通过，1 个文件 +2 −1'));
-    expect(main.left, closeTo(382.9, 0.1));
-    expect(main.top, closeTo(541.9, 0.1));
-    expect(main.height, closeTo(55.7, 0.5));
-    final badge = find.byWidgetPredicate(
-      (widget) => widget is Container && widget.constraints?.maxWidth == 36 * desktopPx,
-    );
-    expect(tester.getRect(badge).left, closeTo(390.9, 0.1));
-    expect(tester.getRect(badge).width, closeTo(36, 0.01));
-    final chevron = find.descendant(
-      of: find.byType(TurnOutcome),
-      matching: find.byWidgetPredicate((widget) => widget is TapIconView && widget.icon == TapIcon.chevronRight),
-    );
-    expect(tester.getRect(chevron).width, closeTo(16, 0.01));
-    expect(tester.getRect(chevron).right, closeTo(1034.1 + 16, 0.1));
-    final diff = tester.getRect(find.bySemanticsLabel('查看改动'));
-    expect(diff.height, closeTo(32, 0.01));
-    expect(diff.right, closeTo(1060.1 + 97, 0.1));
-    // 「查看改动」的寬照字（13 的「查看改动」加圖示 15、隔 6、左右 11 13）：測試的字型跟網頁端的差不到 1。
-    expect(diff.width, closeTo(97, 1));
-    expect(diff.center.dy, closeTo(card.center.dy, 0.1));
-  });
-
-  testWidgets('按下卡片時淡一下（0.7），放開回來', (tester) async {
-    await phone(tester);
-    await tester.pumpWidget(wrap(cells([passPlain]), Brightness.light));
-    Opacity faded() =>
-        tester.widget<Opacity>(find.ancestor(of: find.text('测试通过'), matching: find.byType(Opacity)).first);
-    expect(faded().opacity, 1);
-    final gesture = await tester.startGesture(tester.getCenter(find.text('测试通过')));
-    await tester.pump();
-    expect(faded().opacity, 0.7);
-    await gesture.up();
-    await tester.pump();
-    expect(faded().opacity, 1);
+    testWidgets('放不下時折行，最後一個仍貼右緣；沒有大小的孩子不佔間隔', (tester) async {
+      await tester.pumpWidget(box(140, const [a, b, SizedBox.shrink(), last]));
+      expect(of(tester, 'b'), const Rect.fromLTWH(70, 0, 60, 30));
+      expect(of(tester, 'last'), const Rect.fromLTWH(100, 34, 40, 20));
+      expect(tester.getSize(find.byType(TrailingWrap)), const Size(140, 54));
+    });
   });
 }

@@ -2,7 +2,7 @@
 // 頂部統一標題列（品牌圓點 + CLI 額度 + 說明圖示 + 右側「N 个工作中」膠囊），
 // 主體為各時間窗雙刻度進度條（用量填色 + 垂直時間進度游標 `|`）與固定單行底部狀態列（重置前用不完／預計用完＋已花費），
 // 底部為貼邊扁平動作列（「查询重置次数」「用量统计」）。
-// 初始化時同步採用 widget.windows（由事件串流推送），並保證每組時間窗底部固定單行高度，徹底消除 GET /quota 返回後的高度跳動。
+// 數字與速度一直照 widget.windows（由事件串流推送），GET /quota 只補花費；每組時間窗底部固定單行高度，推送與 /quota 返回後都不跳動。
 import 'dart:async';
 
 import 'package:flutter/foundation.dart' show listEquals;
@@ -54,7 +54,7 @@ class OverviewPanel extends StatefulWidget {
   /// 這個會話的 CLI（只列它自己的額度）；終端與加進來的 CLI 是 null，列各 CLI 伺服器記著的。
   final String? agent;
 
-  /// 這個會話自己回報的額度（比伺服器記著的新）。
+  /// 這個會話的額度：伺服器記著的，加上它自己回報、伺服器還沒有的。
   final List<Limit> limits;
   final List<Pace> windows;
   final List<Session> sessions;
@@ -70,9 +70,39 @@ class OverviewPanel extends StatefulWidget {
 }
 
 class _OverviewPanelState extends State<OverviewPanel> {
-  /// 後端算的速度與花費：初始化時直接採用事件串流已送達的 widget.windows，避免打開首幀空白、/quota 返回後撐高跳動。
-  List<Pace>? _paces;
-  var _loadedFromApi = false;
+  /// 後端算的速度與花費：數字與速度一直照事件推來的 widget.windows（跟百分比是同一刻的，首幀就有，不會撐高跳動），
+  /// GET /quota 讀到的只補花費。
+  List<Pace>? get _paces {
+    final paces = withSpent(widget.windows, _loaded);
+    return paces.isEmpty ? null : paces;
+  }
+
+  /// 上一次 GET /quota 的結果。
+  List<Pace> _loaded = const [];
+  var _loading = false, _again = false;
+
+  /// 花費隨用量變動：百分比或時間窗變了就再讀一次。同時只讀一次，讀取期間又變了的，讀完再補一次。
+  void _load() {
+    if (_loading) {
+      _again = true;
+      return;
+    }
+    _loading = true;
+    widget.space.api
+        .get<Map<String, dynamic>>('/quota')
+        .then((json) {
+          final paces = pacesOf(json['windows']);
+          if (mounted && !listEquals(_loaded, paces)) setState(() => _loaded = paces);
+        })
+        .catchError((Object _) {})
+        .whenComplete(() {
+          _loading = false;
+          if (_again && mounted) {
+            _again = false;
+            _load();
+          }
+        });
+  }
 
   /// 第二層「重置次数」是哪個 CLI 的；null 是第一層。左上「‹ 整体状况」回到第一層；小框收起再打開也回到第一層。
   String? _resets;
@@ -102,20 +132,9 @@ class _OverviewPanelState extends State<OverviewPanel> {
   @override
   void initState() {
     super.initState();
-    _paces = widget.windows.isEmpty ? null : List<Pace>.of(widget.windows);
     cpaQuotaPlugin.addListener(_onPluginToggle);
     _syncCpa();
-    widget.space.api
-        .get<Map<String, dynamic>>('/quota')
-        .then((json) => pacesOf(json['windows']))
-        .then((paces) {
-          if (!mounted) return;
-          _loadedFromApi = true;
-          if (!listEquals(_paces, paces)) {
-            setState(() => _paces = paces);
-          }
-        })
-        .catchError((Object _) {});
+    _load();
   }
 
   @override
@@ -124,9 +143,11 @@ class _OverviewPanelState extends State<OverviewPanel> {
     if (old.agent != widget.agent || !identical(old.space, widget.space)) {
       _syncCpa();
     }
-    if (!_loadedFromApi && !listEquals(old.windows, widget.windows)) {
-      _paces = widget.windows.isEmpty ? null : List<Pace>.of(widget.windows);
-    }
+    List<(String, String, double, int?)> used(List<Pace> windows) => [
+      for (final window in windows) (window.agent, window.kind, window.usedPercent, window.resetsAt),
+    ];
+    if (!identical(old.space, widget.space)) _loaded = const [];
+    if (!identical(old.space, widget.space) || !listEquals(used(old.windows), used(widget.windows))) _load();
   }
 
   void _onPluginToggle() {

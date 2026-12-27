@@ -26,6 +26,7 @@ import '../../logic/transcript.dart' show ToolStep, toolLabel;
 import '../../plugins/composer_addons.dart' show prepareSendWith;
 import '../../theme/color_mix.dart' show MixSpace;
 import '../../theme/theme.dart';
+import '../../ui/code_tones.dart';
 import '../../ui/context_menu.dart' show contextMenuOpen;
 import '../../ui/controls.dart';
 import '../../ui/icon.dart';
@@ -34,6 +35,7 @@ import '../../ui/keyboard_bar.dart' show appInputFocused;
 import '../../ui/markdown.dart' show MarkdownView;
 import '../../ui/menu_focus.dart' show MenuFocus;
 import '../../ui/no_select_tap.dart';
+import '../../ui/outset.dart' show chatOutset;
 import '../../ui/page_sheet.dart' show showPageSheet;
 import '../../ui/sheet.dart' show showSheet;
 import '../../ui/shell_text.dart';
@@ -322,57 +324,25 @@ class _WaitingCardState extends State<WaitingCard> {
     final rawOnly = keys != null && approval == null && widget.menu == null && !trust && !trustHooks;
     final name = agentName(widget.agent);
     final title = isQuestion
-        ? '$name 在问你'
+        ? '等待回答'
         : isApproval
-        ? '$name 在等你批准'
+        ? '等待批准'
         : trust
-        ? '$name 要你确认是否信任这个文件夹'
+        ? '等待确认：是否信任此文件夹'
         : trustHooks
-        ? '$name 要你确认是否信任新的 hook'
-        : '$name 在等你';
+        ? '等待确认：是否信任新的 hook'
+        : '等待处理';
+    // 為什麼要批准：CLI 寫的說明，或是哪個工具要動什麼。下面有命令或改動的全文時才寫在標題右邊，不然它自己就是內容。
+    final bash = asked == null && approval != null ? _bashOf(approval) : null;
+    final reason = bash != null
+        ? bash.reason
+        : asked == null && approval != null
+        ? _reasonOf(approval)
+        : null;
     final body = TapText.sans(_text, height: _text * _line, color: c.fg);
     final px = _px(context);
-    final dark = TapTheme.of(context).dark;
-    final accent = isQuestion ? c.brand : c.warning;
-    final badgeText = isQuestion
-        ? '需回答'
-        : isApproval
-        ? '待批准'
-        : '待确认';
-    final badgeFg = mix(accent, dark ? 0.72 : 0.78, c.fg, space: MixSpace.oklab);
-    final badgeBg = mix(accent, dark ? 0.18 : 0.12, c.panelBg, space: MixSpace.oklab);
     final children = <Widget>[
-      // 標題列：左側圓角微底圖示＋加粗標題，右側精簡狀態微徽章。
-      Row(
-        children: [
-          Container(
-            width: 24 * px,
-            height: 24 * px,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(color: badgeBg, borderRadius: BorderRadius.circular(TapSizes.radiusSm * px)),
-            child: TapIconView(
-              isQuestion ? TapIcon.messageCircleQuestion : TapIcon.shieldQuestion,
-              size: 14 * px,
-              color: accent,
-            ),
-          ),
-          SizedBox(width: 8 * px),
-          Expanded(
-            child: Text(title, style: body.copyWith(fontWeight: tapWeight(FontWeight.w700))),
-          ),
-          SizedBox(width: 8 * px),
-          ExcludeSemantics(
-            child: Container(
-              padding: EdgeInsets.symmetric(horizontal: 7 * px, vertical: 2 * px),
-              decoration: BoxDecoration(color: badgeBg, borderRadius: BorderRadius.circular(TapSizes.radiusPill)),
-              child: Text(
-                badgeText,
-                style: TapText.sans(10.2143, height: 14, weight: FontWeight.w600, color: badgeFg),
-              ),
-            ),
-          ),
-        ],
-      ),
+      WaitingTitle(title: title, label: '$name $title', reason: reason),
       if (trust)
         _Trust(path: widget.startupPath, text: '第一次在这个文件夹里启动时会先问一次（换了机器、新的 worktree 也会）。信任之后它可以读、改、执行这里的文件。')
       else if (trustHooks)
@@ -437,6 +407,8 @@ class _WaitingCardState extends State<WaitingCard> {
       else if (approval != null)
         _Tool(
           approval: approval,
+          named: bash == null && reason == null,
+          command: bash?.command,
           onFullscreenPlan: _isPlanApproval(approval) && (approval.detail ?? '').isNotEmpty
               ? () => _openPlanFullscreen(approval)
               : null,
@@ -741,53 +713,14 @@ class _WaitingCardState extends State<WaitingCard> {
         ],
       ],
     ];
-    // 受保護的畫面（網頁端 `.chat-approval` 寫 data-protected，docs/extensions/security.md 的 S-09）：裡面的按鈕照核心的樣子，
-    // 主題的 theme.css 碰不到。採清爽面板底色、中性細框與左側語意色強調豎條（以 Stack + ClipRRect 繪製，避免不等邊框寬配圓角斷言）。
-    final outerRadius = TapSizes.radiusLg * px;
-    final radius = BorderRadius.circular(outerRadius);
-    final inner = BorderRadius.circular(innerRadius(outerRadius, px));
-    return ThemeProtected(
-      child: Semantics(
-        container: true,
-        liveRegion: true,
-        explicitChildNodes: true,
-        child: Container(
-          decoration: BoxDecoration(
-            color: c.panelBg,
-            borderRadius: radius,
-            border: Border.all(color: c.border, width: px),
-            boxShadow: scaledShadows(TapTheme.of(context).shadows.shadowFloat, px),
-          ).withInset(scaledShadows(TapTheme.of(context).shadows.floatInset, px)),
-          child: ClipRRect(
-            borderRadius: inner,
-            child: Stack(
-              fit: StackFit.passthrough,
-              children: [
-                Padding(
-                  padding: EdgeInsets.fromLTRB(14 * px, 12 * px, 14 * px, 13 * px),
-                  child: DefaultTextStyle.merge(
-                    style: body,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        for (final (index, child) in children.indexed) ...[
-                          if (index > 0) SizedBox(height: 10 * px),
-                          child,
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
-                Positioned(
-                  left: 0,
-                  top: 0,
-                  bottom: 0,
-                  width: 3.5 * px,
-                  child: IgnorePointer(child: ColoredBox(color: accent)),
-                ),
-              ],
-            ),
-          ),
+    return WaitingFrame(
+      child: DefaultTextStyle.merge(
+        style: body,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final (index, child) in children.indexed) ...[if (index > 0) SizedBox(height: 10 * px), child],
+          ],
         ),
       ),
     );
@@ -812,9 +745,9 @@ class _WaitingCardState extends State<WaitingCard> {
     final rule = approval.sessionRule;
     final isPlan = _isPlanApproval(approval);
     final touch = UiScale.touchOf(context);
-    // `.approval-actions .button`：圖示 14、與字隔 5（CSS 像素）；觸控端熱區與視覺高抬升至 38px。
+    // `.approval-actions .button`：圖示 14、與字隔 5（CSS 像素）；觸控端熱區與視覺高 42px。
     final px = _px(context);
-    final btnHeight = touch ? 38.0 : null;
+    final btnHeight = touch ? 42.0 : null;
     Widget button(
       String label,
       String key,
@@ -902,7 +835,7 @@ class _WaitingCardState extends State<WaitingCard> {
     final decide = widget.onDecide!;
     final touch = UiScale.touchOf(context);
     final px = _px(context);
-    final btnHeight = touch ? 38.0 : null;
+    final btnHeight = touch ? 42.0 : null;
     final choices = [
       for (final option in approval.options)
         if (optionDecision(option) case final decision?) (option: option, decision: decision),
@@ -1669,26 +1602,21 @@ class ApprovalActions extends StatelessWidget {
     final pane = ChatPane.widthOf(context);
     final wide = pane != null && pane > 540;
     final c = TapTheme.colorsOf(context);
-    // `.text-button` 至少 `--hit` 高：觸控 34、滑鼠 32（跟著介面大小，照觸控的數寫）；次要連結採 link 色與主按鈕拉開主次。
+    // `.text-button` 至少 `--hit` 高：觸控 42、滑鼠 32（跟著介面大小，照觸控的數寫）；次要連結採 link 色與主按鈕拉開主次。
     final link = TapTextButton(
       label: terminal,
       size: 11.6071,
       lineHeight: _line,
       fill: !wide,
-      height: touch ? 31.6 : 32 * 13 / 14,
+      height: touch ? 42 : 32 * 13 / 14,
       color: c.link,
       downFill: c.link.withValues(alpha: 0.10),
       onPressed: onTerminal,
     );
-    // 卡片說明可以複製，操作列的文字不能成為對話選取的端點；選完後整列可能移除。上方以極細分隔線切分內容與決策。
+    // 卡片說明可以複製，操作列的文字不能成為對話選取的端點；選完後整列可能移除。
     return SelectionContainer.disabled(
-      child: Container(
-        padding: EdgeInsets.only(top: 10 * px),
-        decoration: BoxDecoration(
-          border: Border(
-            top: BorderSide(color: mix(c.border, 0.72, const Color(0x00000000)), width: px),
-          ),
-        ),
+      child: Padding(
+        padding: EdgeInsets.only(top: 2 * px),
         child: wide
             ? _FlexRows(wide: true, gap: 8 * px, children: [...buttons, link])
             : Column(
@@ -1880,26 +1808,60 @@ class _ToolLine extends StatelessWidget {
 }
 
 /// 請求的內容（`.approval-tool`）：「运行 npm ci」，下面是參數、命令或改動。
+/// 標題右邊的原因：有命令時是 CLI 寫的說明；其他工具是「编辑 lib/a.dart」。說明就是命令本身、或下面沒有全文可看時是 null
+/// （改由內容自己寫）。
+String? _reasonOf(Approval approval) {
+  final detail = (approval.detail ?? '').trim(), summary = approval.summary.trim();
+  if (detail.isEmpty || summary.isEmpty) return null;
+  final said = summary.endsWith('…') ? summary.substring(0, summary.length - 1) : summary;
+  if (detail.startsWith(said)) return null;
+  return approval.tool == 'Bash' ? summary : '${toolLabel(approval.tool)} $summary';
+}
+
+/// 命令的批准拆成命令本身與說明：執行內核把 CLI 寫的說明接在命令後面（「# 说明」，命令只有一行時只有這一行）。命令放在框
+/// 裡、說明寫在標題右邊，不讓說明混在命令裡被當成要執行的內容。不是命令時是 null。
+({String command, String? reason})? _bashOf(Approval approval) {
+  if (approval.tool != 'Bash' || (approval.detailKind ?? 'command') != 'command') return null;
+  final summary = approval.summary.trim(), detail = (approval.detail ?? '').trim();
+  if (detail.isEmpty) return summary.isEmpty ? null : (command: summary, reason: null);
+  final said = summary.endsWith('…') ? summary.substring(0, summary.length - 1) : summary;
+  if (detail.startsWith('# ') && said.isNotEmpty && !detail.startsWith(said)) {
+    return (command: summary, reason: detail.substring(2).trim());
+  }
+  final at = detail.lastIndexOf('\n\n# ');
+  if (at > 0) return (command: detail.substring(0, at).trimRight(), reason: detail.substring(at + 4).trim());
+  return (command: detail, reason: said.isEmpty || detail.startsWith(said) ? null : summary);
+}
+
 class _Tool extends StatelessWidget {
-  const _Tool({required this.approval, this.onFullscreenPlan});
+  const _Tool({required this.approval, this.named = true, this.command, this.onFullscreenPlan});
 
   final Approval approval;
+
+  /// 要執行的命令（不含說明，見 [_bashOf]）；不是命令時是 null，照 [Approval.detail] 畫。
+  final String? command;
+
+  /// 先寫一行工具與摘要；標題右邊已經寫了時不重複。
+  final bool named;
   final VoidCallback? onFullscreenPlan;
 
   @override
   Widget build(BuildContext context) {
-    final detail = approval.detail;
-    final kind = approval.detailKind ?? (approval.tool == 'Bash' ? 'command' : 'diff');
+    final detail = command ?? approval.detail;
+    final kind = command != null ? 'command' : approval.detailKind ?? (approval.tool == 'Bash' ? 'command' : 'diff');
     final isPlan = _isPlanApproval(approval);
     // `.approval-tool`：一段一段隔 6（CSS 像素）。
     final gap = SizedBox(height: 6 * _px(context));
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _ToolLine(tool: approval.tool, summary: approval.summary),
-        if (approval.fields.isNotEmpty) ...[gap, ApprovalFields(approval.fields, warning: approval.sandboxBypass)],
+        if (named) _ToolLine(tool: approval.tool, summary: approval.summary),
+        if (approval.fields.isNotEmpty) ...[
+          if (named) gap,
+          ApprovalFields(approval.fields, warning: approval.sandboxBypass),
+        ],
         if (detail != null && detail.isNotEmpty) ...[
-          gap,
+          if (named || approval.fields.isNotEmpty) gap,
           ApprovalDetail(
             kind: kind,
             text: detail,
@@ -2093,8 +2055,11 @@ class ApprovalDetail extends StatelessWidget {
       );
     }
     final command = kind == 'command';
-    // 命令區塊改用代碼塊配色（codeBg / codeBorder / codeFg），避免關閉終端配色時冒出與主題割裂的深黑冷灰方塊。
-    final style = TapText.mono(11.1429, height: 17.2714, color: command ? c.codeFg : c.fg2);
+    // 命令是這張卡最要看清楚的一段：淡底細邊、字比步驟裡的大一號。
+    final code = codeTones(c, dark: TapTheme.of(context).dark);
+    final style = command
+        ? TapText.mono(13.5 * px, height: 21 * px, color: code.codeFg)
+        : TapText.mono(11.1429, height: 17.2714, color: c.fg2);
     final Widget content;
     if (kind == 'diff') {
       final numberedAdd = RegExp(r'^\s*\d+\s+\+\s');
@@ -2118,7 +2083,23 @@ class ApprovalDetail extends StatelessWidget {
         style: style,
       );
     } else if (command) {
-      content = Text.rich(TextSpan(children: shellSpans(text, c, code: true)), style: style);
+      content = Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // `$` 不算命令的一部分：選字、複製時不帶它。只有說明的（團隊頁的審批）不是命令，不寫。
+          if (!text.startsWith('# ')) ...[
+            SelectionContainer.disabled(
+              child: ExcludeSemantics(
+                child: Text(r'$', style: style.copyWith(color: code.hlMeta)),
+              ),
+            ),
+            SizedBox(width: 9 * px),
+          ],
+          Expanded(
+            child: Text.rich(TextSpan(children: shellSpans(text, code, code: true)), style: style),
+          ),
+        ],
+      );
     } else {
       content = Text(text, style: style);
     }
@@ -2132,11 +2113,11 @@ class ApprovalDetail extends StatelessWidget {
             ? commandCap
             : math.min(220 * px, availHeight * 0.35),
       ),
-      padding: EdgeInsets.symmetric(horizontal: 11 * px, vertical: 9 * px),
+      padding: EdgeInsets.symmetric(horizontal: 12 * px, vertical: 9 * px),
       decoration: BoxDecoration(
-        color: command ? c.codeBg : c.surface,
-        borderRadius: BorderRadius.circular(TapSizes.radiusMd * px),
-        border: Border.all(color: command ? c.codeBorder : c.border, width: px),
+        color: command ? code.codeBg : sunkOf(c),
+        borderRadius: BorderRadius.circular(TapSizes.radiusSm * px),
+        border: Border.all(color: command ? code.codeBorder : c.border, width: px),
       ),
       child: unbounded
           ? content
@@ -3284,7 +3265,7 @@ class QuestionFormState extends State<QuestionForm> {
     final touch = UiScale.touchOf(context);
     final wizard = _isWizard(context);
     final px = _px(context);
-    final btnHeight = touch ? 38.0 : null;
+    final btnHeight = touch ? 42.0 : null;
     final submitButton = Listener(
       behavior: HitTestBehavior.translucent,
       onPointerDown: !ready && !widget.busy && !_preparing ? (event) => _unansweredDown = event.position : null,
@@ -4041,4 +4022,97 @@ class _Tick extends CustomPainter {
 
   @override
   bool shouldRepaint(_Tick old) => old.color != color || old.scale != scale;
+}
+
+/// 等你處理的卡片外框（會話頁的批准與提問、團隊裡成員的批准與提問共用）：面板底色、琥珀色的細邊與輕微的陰影。整頁只有它需要
+/// 處理，用邊框的顏色分出來就夠了。
+///
+/// 受保護的畫面（網頁端 `.chat-approval` 寫 data-protected，docs/extensions/security.md 的 S-09）：裡面的按鈕照核心的樣子，
+/// 主題的 theme.css 碰不到。
+class WaitingFrame extends StatelessWidget {
+  const WaitingFrame({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = TapTheme.colorsOf(context);
+    final px = _px(context);
+    final shadows = TapTheme.of(context).shadows;
+    return ThemeProtected(
+      child: Semantics(
+        container: true,
+        liveRegion: true,
+        explicitChildNodes: true,
+        child: Container(
+          padding: EdgeInsets.fromLTRB(
+            chatOutset(context) - px,
+            14 * px,
+            chatOutset(context) - px,
+            (UiScale.mobileOf(context) ? 14 : 16) * px,
+          ),
+          decoration: BoxDecoration(
+            color: c.panelBg,
+            borderRadius: BorderRadius.circular(TapSizes.radiusLg * 13 / 12 * px),
+            // 邊框是冷灰的主題照色相混色會繞經粉紅，看起來像出錯：在 oklab 裡混。
+            border: Border.all(
+              color: mix(c.warning, 0.6, c.borderStrong, space: MixSpace.oklab),
+              width: px,
+            ),
+            boxShadow: scaledShadows(shadows.shadowFloat, px),
+          ).withInset(scaledShadows(shadows.floatInset, px)),
+          child: child,
+        ),
+      ),
+    );
+  }
+}
+
+/// 等你處理的卡片的標題列：琥珀圓點與「等待批准」「等待回答」，右邊是原因（長的換行，不截斷：批准之前要看得到完整的對象）。
+class WaitingTitle extends StatelessWidget {
+  const WaitingTitle({super.key, required this.title, required this.label, this.reason});
+
+  final String title;
+
+  /// 讀屏讀的名稱（帶上是哪個 CLI）。
+  final String label;
+  final String? reason;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = TapTheme.colorsOf(context);
+    final px = _px(context);
+    return Semantics(
+      label: label,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: EdgeInsets.only(top: 6 * px, right: 7 * px),
+            child: Container(
+              width: 8 * px,
+              height: 8 * px,
+              decoration: BoxDecoration(color: c.warning, shape: BoxShape.circle),
+            ),
+          ),
+          ExcludeSemantics(
+            child: Text(
+              title,
+              style: TapText.sans(13.5 * px, height: 20 * px, weight: FontWeight.w600, color: c.fg),
+            ),
+          ),
+          if (reason != null) ...[
+            SizedBox(width: 16 * px),
+            Expanded(
+              child: Text(
+                reason!,
+                textAlign: TextAlign.right,
+                style: TapText.sans(12 * px, height: 20 * px, color: c.mutedFg),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 }

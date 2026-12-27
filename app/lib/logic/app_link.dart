@@ -2,15 +2,28 @@
 // server/src/push.rs 的 Message::app_link 產生，放在 Bark 的 url、通用 Webhook 的 appUrl，供點擊通知直接開啟對應會話
 // （網頁端不能登記自訂協定，只有原生 App 有）。`server` 是發出通知的那台（設通知渠道的那台），`origin` 是會話所在的那台（從
 // 連上的其他伺服器轉來的才有）。伺服器照 backendId 認（記住的伺服器的 Server.id 就是它）。收到之後怎麼找、要不要切換見
-// [nextLinkStep]，畫面那一邊在 pages/workspace.dart 的 _followLink。
+// [nextLinkStep]，畫面那一邊在 pages/workspace.dart 的 _followLink。共享資料夾的通知是
+// `tapcode://pool/<share|replica>/<ID>?server=…[&origin=…]`，打開設定裡它的詳情。
 import 'package:flutter/foundation.dart';
 
-/// 網址說的那個會話，與照順序去找的伺服器（backendId）。
+import 'page_route.dart';
+
+/// 網址說的那個會話（或共享資料夾），與照順序去找的伺服器（backendId）。
 @immutable
 class AppLink {
-  const AppLink({required this.session, required this.servers, this.result = false});
+  const AppLink({required String this.session, required this.servers, this.result = false}) : pool = null;
 
-  final String session;
+  /// 共享資料夾：[servers] 裡沒有它所在的那台時補在最後。
+  AppLink.pool(PoolRoute this.pool, {List<String> servers = const []})
+    : session = null,
+      servers = [...servers, if (!servers.contains(pool.server)) pool.server],
+      result = false;
+
+  /// 會話；共享資料夾的是 null。
+  final String? session;
+
+  /// 共享資料夾；會話的是 null。
+  final PoolRoute? pool;
 
   /// 照順序找：發出通知的那台，再來是會話所在的那台（轉來的才有）。網頁版的網址（`#/s/<會話>`，見 logic/page_route.dart）不帶
   /// 伺服器，是空的：只在目前的工作區（給這個頁面的那台與它的中轉）裡找。
@@ -21,27 +34,40 @@ class AppLink {
 
   @override
   bool operator ==(Object other) =>
-      other is AppLink && other.session == session && listEquals(other.servers, servers) && other.result == result;
+      other is AppLink &&
+      other.session == session &&
+      other.pool == pool &&
+      listEquals(other.servers, servers) &&
+      other.result == result;
 
   @override
-  int get hashCode => Object.hash(session, Object.hashAll(servers), result);
+  int get hashCode => Object.hash(session, pool, Object.hashAll(servers), result);
 
   @override
-  String toString() => 'AppLink($session, $servers${result ? ', result' : ''})';
+  String toString() => 'AppLink(${session ?? pool}, $servers${result ? ', result' : ''})';
 }
 
-/// 解析網址；不是這種網址（不是 tapcode://session/、少了會話或伺服器）時是 null。
+/// 解析網址；不是這種網址（不是 tapcode://session/、tapcode://pool/，少了會話、共享或伺服器）時是 null。
 AppLink? parseAppLink(String text) {
   final uri = Uri.tryParse(text.trim());
-  if (uri == null || uri.scheme.toLowerCase() != 'tapcode' || uri.host.toLowerCase() != 'session') return null;
+  if (uri == null || uri.scheme.toLowerCase() != 'tapcode') return null;
   final segments = [
     for (final segment in uri.pathSegments)
       if (segment.isNotEmpty) segment,
   ];
   final server = uri.queryParameters['server'] ?? '';
-  if (segments.length != 1 || server.isEmpty) return null;
+  if (server.isEmpty) return null;
   final origin = uri.queryParameters['origin'] ?? '';
-  return AppLink(session: segments.single, servers: [server, if (origin.isNotEmpty && origin != server) origin]);
+  final servers = [server, if (origin.isNotEmpty && origin != server) origin];
+  return switch ((uri.host.toLowerCase(), segments)) {
+    ('session', [final session]) => AppLink(session: session, servers: servers),
+    // 共享只在它所在的那台：轉來的是 origin，否則就是發出通知的那台。
+    ('pool', [final kind && ('share' || 'replica'), final id]) => AppLink.pool(
+      PoolRoute(id, server: servers.last, replica: kind == 'replica'),
+      servers: servers,
+    ),
+    _ => null,
+  };
 }
 
 /// 收到網址之後這一刻要做的事（見 [nextLinkStep]）。

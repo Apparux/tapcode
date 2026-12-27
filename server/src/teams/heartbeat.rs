@@ -65,6 +65,21 @@ pub(super) fn clear_team_cache(team_id: &str) {
         .retain(|(tid, _)| tid != team_id);
 }
 
+pub(crate) const SQL_MAX_PROGRESS_SEQ: &str = "SELECT MAX(seq) FROM team_events
+             WHERE team_id = ?1 AND task_id = ?2 AND kind = 'task_progress'";
+
+pub(crate) const SQL_LATEST_PROGRESS: &str = "SELECT task_id, session_id, payload_json, created_at
+         FROM team_events
+         WHERE team_id = ?1 AND kind = 'task_progress' AND task_id IS NOT NULL
+         ORDER BY seq ASC";
+
+pub(crate) const SQL_REMINDED_ATTEMPTS: &str =
+    "SELECT task_id, json_extract(payload_json, '$.attemptId'), created_at
+         FROM team_events
+         WHERE team_id = ?1 AND kind = 'system'
+           AND json_valid(payload_json)
+           AND json_extract(payload_json, '$.heartbeatReminder') = 1";
+
 /// 在既有 SQLite 交易內寫入最新進度事件：先刪除同任務舊進度，再插入一筆新進度（取得新序號供前端增量同步）。
 pub(super) fn replace_task_progress_event(
     tx: &Connection,
@@ -77,12 +92,9 @@ pub(super) fn replace_task_progress_event(
 ) -> Result<TeamEvent> {
     // 走部分索引 idx_team_task_progress 取得被取代的舊序號，供前端增量合併識別。
     let replaced_seq: Option<i64> = tx
-        .query_row(
-            "SELECT MAX(seq) FROM team_events
-             WHERE team_id = ?1 AND task_id = ?2 AND kind = 'task_progress'",
-            params![team_id, task.id],
-            |row| row.get(0),
-        )
+        .query_row(SQL_MAX_PROGRESS_SEQ, params![team_id, task.id], |row| {
+            row.get(0)
+        })
         .optional()?
         .flatten();
     let attempt_id = classified
@@ -136,12 +148,7 @@ pub(super) fn load_latest_progress(
     team_id: &str,
 ) -> Result<HashMap<String, LatestProgress>> {
     // `kind = 'task_progress'` 須寫成字面常數以讓 SQLite 查詢規劃器命中部分索引。
-    let mut stmt = conn.prepare(
-        "SELECT task_id, session_id, payload_json, created_at
-         FROM team_events
-         WHERE team_id = ?1 AND kind = 'task_progress' AND task_id IS NOT NULL
-         ORDER BY seq ASC",
-    )?;
+    let mut stmt = conn.prepare(SQL_LATEST_PROGRESS)?;
     let mut map = HashMap::new();
     let rows = stmt.query_map(params![team_id], |row| {
         Ok((
@@ -499,13 +506,7 @@ impl RemindedIndex {
 
 /// 走部分索引 `idx_team_heartbeat_reminder` 讀取已提醒的派送集合。
 fn load_reminded_attempts(conn: &Connection, team_id: &str) -> Result<RemindedIndex> {
-    let mut stmt = conn.prepare(
-        "SELECT task_id, json_extract(payload_json, '$.attemptId'), created_at
-         FROM team_events
-         WHERE team_id = ?1 AND kind = 'system'
-           AND json_valid(payload_json)
-           AND json_extract(payload_json, '$.heartbeatReminder') = 1",
-    )?;
+    let mut stmt = conn.prepare(SQL_REMINDED_ATTEMPTS)?;
     let mut index = RemindedIndex::default();
     let rows = stmt.query_map([team_id], |row| {
         Ok((

@@ -4,7 +4,7 @@
 //! 以 Core-to-Core 請求在執行端 `B` 冪等建立／首次同步副本（`/pool/replicas/ensure`），再以同一個
 //! `idempotencyKey` 在 `B` 啟動會話並寫入來源項目關聯欄位，全程持久化於 `pool_executions`，杜絕重試重複開會話。
 
-use super::{frame, local_name, peers, proxy, reverse, shares, PoolError};
+use super::{frame, jobs::Transfer, local_name, peers, proxy, reverse, shares, PoolError};
 use crate::{
     servers::{self, Server},
     storage::now,
@@ -97,6 +97,14 @@ pub struct ExecuteInput {
     pub branch_choice: Option<BranchChoice>,
     #[serde(default)]
     pub archive_confirm: Option<ArchiveConfirm>,
+    /// 還沒做完就先回 202，之後查 `GET /pool/execute/{冪等鍵}`。
+    #[serde(default)]
+    pub background: bool,
+}
+
+/// 這次遠端執行的工作與進度的鍵（見 jobs.rs）。
+pub(super) fn job_key(idempotency_key: &str) -> String {
+    format!("execute:{idempotency_key}")
 }
 
 pub(super) fn plausible_branch_name(name: &str) -> bool {
@@ -421,6 +429,83 @@ fn map_remote_failure(server: &Server, status: StatusCode, payload: Option<&Valu
     )
 }
 
+/// 請執行端備妥副本。新版的執行端還在取得時先回 202：帶同樣的內容再問，期間轉達進度與取消；舊版的一次等到底。
+async fn ensure_on(
+    server: &Server,
+    secret: &str,
+    url: reqwest::Url,
+    payload: Vec<u8>,
+    transfer: &Transfer,
+) -> Result<(StatusCode, Option<Value>), PoolError> {
+    const AGAIN: Duration = Duration::from_millis(500);
+    /// 已經在取得時，短暫連不上再試這麼多次。
+    const RETRIES: usize = 5;
+    let mut started = false;
+    let mut failed = 0;
+    loop {
+        let sent = EXEC_HTTP
+            .post(url.clone())
+            .timeout(ENSURE_TIMEOUT)
+            .bearer_auth(secret)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(payload.clone())
+            .send()
+            .await;
+        let mut response = match sent {
+            Ok(response) => response,
+            Err(_) if started && failed < RETRIES => {
+                failed += 1;
+                tokio::time::sleep(AGAIN * 4).await;
+                continue;
+            }
+            Err(err) => {
+                return Err(PoolError::new(
+                    StatusCode::BAD_GATEWAY,
+                    "server_unreachable",
+                    format!(
+                        "无法连接「{}」：{}",
+                        server.name,
+                        if err.is_timeout() {
+                            "同步副本超时"
+                        } else {
+                            "网络请求失败"
+                        }
+                    ),
+                ))
+            }
+        };
+        failed = 0;
+        let status = response.status();
+        let body = read_body_bounded(&mut response)
+            .await
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        let Some(pending) = body
+            .as_ref()
+            .filter(|body| status == StatusCode::ACCEPTED && body["pending"] == true)
+        else {
+            return Ok((status, body));
+        };
+        started = true;
+        if let Ok(progress) = serde_json::from_value(pending["progress"].clone()) {
+            transfer.set(progress);
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(AGAIN) => {}
+            _ = transfer.cancelled() => {
+                if let Some(id) = pending["replicaId"].as_str().filter(|id| frame::valid_id(id)) {
+                    let _ = EXEC_HTTP
+                        .delete(endpoint(server, &format!("pool/replicas/{id}/clone"))?)
+                        .timeout(Duration::from_secs(10))
+                        .bearer_auth(secret)
+                        .send()
+                        .await;
+                }
+                return Err(PoolError::cancelled());
+            }
+        }
+    }
+}
+
 pub(super) async fn execute(
     state: Arc<AppState>,
     input: ExecuteInput,
@@ -538,6 +623,7 @@ pub(super) async fn execute(
         "ownerBackendId": owner_backend_id,
         "folderId": share.id,
         "name": project.name,
+        "background": true,
     });
     if let Some(ref choice) = input.branch_choice {
         ensure_req["branchChoice"] = json!(choice);
@@ -547,33 +633,12 @@ pub(super) async fn execute(
     }
     let ensure_payload =
         serde_json::to_vec(&ensure_req).map_err(|_| PoolError::internal("无法编码副本同步请求"))?;
-    let mut ensure_resp = EXEC_HTTP
-        .post(ensure_url)
-        .timeout(ENSURE_TIMEOUT)
-        .bearer_auth(&secret)
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .body(ensure_payload)
-        .send()
-        .await
-        .map_err(|err| {
-            PoolError::new(
-                StatusCode::BAD_GATEWAY,
-                "server_unreachable",
-                format!(
-                    "无法连接「{}」：{}",
-                    server.name,
-                    if err.is_timeout() {
-                        "同步副本超时"
-                    } else {
-                        "网络请求失败"
-                    }
-                ),
-            )
-        })?;
-    let ensure_status = ensure_resp.status();
-    let ensure_json = read_body_bounded(&mut ensure_resp)
-        .await
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    let transfer = state
+        .pool_flows
+        .jobs
+        .transfer(&job_key(&input.idempotency_key));
+    let (ensure_status, ensure_json) =
+        ensure_on(&server, &secret, ensure_url, ensure_payload, &transfer).await?;
     if !ensure_status.is_success() {
         return Err(map_remote_failure(
             &server,
@@ -942,6 +1007,7 @@ mod tests {
             context_window: Some(128000),
             branch_choice: None,
             archive_confirm: None,
+            background: false,
         };
         let fp_none = execute_fingerprint(&base).unwrap();
         assert_eq!(

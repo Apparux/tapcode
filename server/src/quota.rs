@@ -12,7 +12,7 @@ use crate::{push::Message, storage::now, AppState};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, SystemTime},
@@ -29,6 +29,20 @@ const RECENT_MS: u64 = 90 * 60_000;
 const MIN_SPAN_MS: u64 = 10 * 60_000;
 /// 兩次讀到的重設時間差這麼多以內算同一個時間窗（CLI 回報的秒數可能有一點出入）。
 const SAME_WINDOW_S: u64 = 120;
+/// 百分比差不到這麼多算同一個數字（存檔再讀回來，小數的最後一位可能不同）。
+const SAME_USED: f64 = 1e-6;
+/// 同一個來源的數字掉這麼多點以上才算額度重置：同一個會話的平行請求（子代理）回應順序顛倒時會差一兩點，
+/// 當成重置的話提醒過的級別會被清掉、重複推送。
+const RESET_DROP: f64 = 3.0;
+/// 別的來源剛回報的數字比記著的少這麼多，就是額度重置了（重置之後才開的新會話）；少得不多時可能只是回應
+/// 晚到，等記著的數字 [`LAG_MS`] 沒有新的回報再認。
+const RESET_GAP: f64 = 20.0;
+/// 請求送出到數字寫進來源，最多落後這麼久：重置或換時間窗之後這段時間內還可能收到舊的回應。
+const LAG_MS: u64 = 10 * 60_000;
+/// 不是 statusLine 的來源，名稱的開頭：CLI 的紀錄檔、紀錄裡「用完額度」那一句。它們的時間是 CLI 寫下那一行的
+/// 時間；statusLine 的是檔案寫入的時間，畫面重畫也會更新。
+const LOG_SOURCE: &str = "log:";
+const HIT_SOURCE: &str = "hit:";
 /// 太舊的數字（CLI 很久沒回報）不拿來提醒。
 const STALE_MS: u64 = 3 * 3_600_000;
 const LEVELS: [u8; 2] = [95, 80];
@@ -237,20 +251,61 @@ struct State {
     observed: HashMap<String, Observed>,
     /// 執行中的 Claude Code 會話紀錄檔裡「用完額度」那一句（檔案沒變就用上次的）。
     hits: HashMap<PathBuf, (Mark, Vec<Reading>)>,
-    /// 每個會話的 statusLine 上次回報的數字（看額度有沒有被手動重置，見 `settle`）。
-    sources: HashMap<(String, String), Source>,
+    /// 每個來源上次回報的內容與各時間窗現在這一段（見 `settle`）。
+    sources: Sources,
     /// 各支援帳號切換 CLI 目前已採計讀數對應的帳號與世代。
     account_slots: HashMap<String, AccountSlot>,
     loaded: bool,
 }
 
-/// 一個會話的 statusLine 上次回報的一個時間窗。
-#[derive(Debug, Clone, PartialEq)]
+/// 決定各時間窗現在是多少要記得的東西，存在資料目錄：重新啟動後，還帶著重置前數字的會話重畫時認得出來。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Sources {
+    /// 來源 →「CLI/時間窗」→ 上次回報的內容。
+    seen: BTreeMap<String, BTreeMap<String, Source>>,
+    /// 「CLI/時間窗」→ 現在這一段。
+    tracks: BTreeMap<String, Track>,
+    /// 啟動之後看過一輪：之後才出現的會話，第一次回報的一定是新的數字；啟動時就在的可能只是重畫。
+    #[serde(skip)]
+    ready: bool,
+}
+
+/// 一個來源上次回報的一個時間窗。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Source {
     resets_at: Option<u64>,
     used: f64,
-    /// 額度重置之後還帶著重置前的數字：數字有變動之前不採信。
-    stale: bool,
+    /// 內容（百分比或時間窗）最後一次變動的時間：CLI 重畫畫面會重寫同一份數字，那不算新的回報。
+    since: u64,
+}
+
+/// 一個時間窗現在這一段：從換了時間窗、或額度被重置開始。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Track {
+    resets_at: Option<u64>,
+    window_minutes: Option<u64>,
+    used: f64,
+    /// 這一段從何時開始：內容在這之前就沒變過的來源還帶著上一段的數字，不採信。
+    start: u64,
+    /// 採用的來源最後一次有新內容的時間。
+    last: u64,
+    /// `used` 最後一次有來源回報的時間。
+    peak: u64,
+    /// 上一段的時間窗：剛換過來時，晚到的舊回應不算又換回去。
+    left: Option<u64>,
+}
+
+impl Sources {
+    /// 切換帳號：這個 CLI 記得的都是上一個帳號的。
+    fn clear(&mut self, agent: &str) {
+        let prefix = format!("{agent}/");
+        self.tracks.retain(|key, _| !key.starts_with(&prefix));
+        for windows in self.seen.values_mut() {
+            windows.retain(|key, _| !key.starts_with(&prefix));
+        }
+        self.seen.retain(|_, windows| !windows.is_empty());
+    }
 }
 
 #[derive(Default)]
@@ -329,6 +384,11 @@ fn latest_file(state: &AppState) -> Option<PathBuf> {
 /// 這台機器看著的那幾段（推算「约可花」）存在哪。
 fn observed_file(state: &AppState) -> Option<PathBuf> {
     Some(alerts_file(state)?.with_file_name("quota-observed.json"))
+}
+
+/// 各來源上次回報的內容與各時間窗現在這一段（重新啟動後不跳回重置前的數字）存在哪。
+fn sources_file(state: &AppState) -> Option<PathBuf> {
+    Some(alerts_file(state)?.with_file_name("quota-sources.json"))
 }
 
 /// 各支援帳號切換的 CLI 上次存檔時的作用中帳號（避免重啟後把上個帳號的額度載回）。
@@ -413,6 +473,7 @@ fn clear_agent_state(quota: &mut State, agent: &str) -> bool {
     quota
         .observed
         .retain(|key, _| !key.starts_with(&observed_prefix));
+    quota.sources.clear(agent);
     let alert_prefix = format!("{agent}:");
     let before_alerts = quota.alerts.len();
     quota
@@ -431,6 +492,7 @@ pub fn notify_account_changed(state: &AppState, agent: &str) {
     let saved = latest_file(state);
     let observed_path = observed_file(state);
     let accounts_path = accounts_file(state);
+    let sources_path = sources_file(state);
     let cleared = {
         let mut quota = state.quota.state.lock().unwrap();
         let cleared = clear_agent_state(&mut quota, agent);
@@ -438,6 +500,9 @@ pub fn notify_account_changed(state: &AppState, agent: &str) {
             quota.account_slots.insert(agent.to_string(), slot.clone());
         }
         if quota.loaded {
+            if let (Some(path), Ok(text)) = (&sources_path, serde_json::to_vec(&quota.sources)) {
+                let _ = write_atomic(path, &text);
+            }
             if cleared {
                 let mut latest: Vec<&Reading> = quota.latest.values().collect();
                 latest.sort_by(|a, b| (&a.agent, &a.kind).cmp(&(&b.agent, &b.kind)));
@@ -469,7 +534,7 @@ pub fn notify_account_changed(state: &AppState, agent: &str) {
 
 fn check(state: &AppState, reload: bool) -> Option<u64> {
     let current_slots = active_account_slots(state);
-    let (mut readings, sources) = if reload {
+    let sources = if reload {
         let mut hits = std::mem::take(&mut state.quota.state.lock().unwrap().hits);
         let mut targets = crate::follow::Targets::default();
         let result = readings(state, &mut hits, &mut targets, &current_slots);
@@ -486,10 +551,11 @@ fn check(state: &AppState, reload: bool) -> Option<u64> {
     let saved = latest_file(state);
     let observed_path = observed_file(state);
     let accounts_path = accounts_file(state);
+    let sources_path = sources_file(state);
     let (alerts, segments, mut observed_changed, latest_changed) = {
         let mut quota = state.quota.state.lock().unwrap();
         let mut changed = false;
-        let first = !quota.loaded;
+        let mut remembered = quota.sources.clone();
         if !quota.loaded {
             quota.loaded = true;
             quota.alerts = file
@@ -507,6 +573,12 @@ fn check(state: &AppState, reload: bool) -> Option<u64> {
                 .and_then(|path| std::fs::read(path).ok())
                 .and_then(|bytes| serde_json::from_slice(&bytes).ok())
                 .unwrap_or_default();
+            quota.sources = sources_path
+                .as_deref()
+                .and_then(|path| std::fs::read(path).ok())
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_default();
+            remembered = quota.sources.clone();
             // 上次記下的：重新啟動後、會話都結束了也照樣有。
             let previous: Vec<Reading> = saved
                 .as_deref()
@@ -538,29 +610,30 @@ fn check(state: &AppState, reload: bool) -> Option<u64> {
                 let _ = write_atomic(path, &text);
             }
         }
-        // Claude Code 各會話的 statusLine：先看額度有沒有被手動重置，再取沒過時的那幾份裡最新的。
-        let (picked, mut resets) = if reload {
-            settle(&mut quota.sources, &sources)
-        } else {
-            Default::default()
-        };
-        if first {
-            // 剛啟動：上次存下的數字是重置前記的話，這裡認出來（之後照每個會話自己的數字看）。
-            resets.extend(unsupported(&quota.latest, &sources));
-        }
-        for reading in &resets {
-            restart(&mut quota, reading);
-            changed = true;
-        }
-        readings.extend(picked);
-        for reading in &readings {
-            changed |= record(&mut quota, reading);
+        let mut readings = Vec::new();
+        if reload {
+            let (picked, adopted) = adopt(&mut quota, &sources);
+            readings = picked;
+            changed |= adopted;
         }
         let before = quota.latest.len();
         quota
             .latest
             .retain(|_, reading| at.saturating_sub(reading.at) <= KEEP_LATEST_MS);
         changed |= quota.latest.len() != before;
+        let State {
+            latest, sources, ..
+        } = &mut *quota;
+        sources.tracks.retain(|key, _| {
+            latest
+                .values()
+                .any(|reading| reading_key(reading) == key.as_str())
+        });
+        if (&sources.seen, &sources.tracks) != (&remembered.seen, &remembered.tracks) {
+            if let (Some(path), Ok(text)) = (&sources_path, serde_json::to_vec(sources)) {
+                let _ = write_atomic(path, &text);
+            }
+        }
         if changed {
             let mut latest: Vec<&Reading> = quota.latest.values().collect();
             latest.sort_by(|a, b| (&a.agent, &a.kind).cmp(&(&b.agent, &b.kind)));
@@ -666,80 +739,275 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&temporary, path)
 }
 
-/// 各會話的 statusLine 這一次回報的數字（`sources`：會話、讀數）裡要採信的那幾筆，與被重置的時間窗。
-///
-/// 手動重置額度（Claude 的用量重置）不換時間窗：重設時間照舊，用量掉回去。只看「比記著的少」分不出
-/// 重置與別的會話帶著的舊數字（見 `record`），所以照同一個會話自己的數字看：同一個會話在同一個時間窗裡
-/// 回報的數字變小，只可能是重置。重置之後，其他還帶著重置前數字的會話在數字有變動（發過新的請求）之前
-/// 不採信，不然它們的 100% 又會把數字頂回去。避免手動重置後舊會話的 100% 讀數蓋過 CLI 回報的新比例。
-fn settle(
-    known: &mut HashMap<(String, String), Source>,
-    sources: &[(String, Reading)],
-) -> (Vec<Reading>, Vec<Reading>) {
-    // 哪些時間窗被重置了（各取最新的一筆）。
-    let mut resets: HashMap<String, Reading> = HashMap::new();
-    for (source, reading) in sources {
-        let dropped = known
-            .get(&(source.clone(), reading.kind.clone()))
-            .is_some_and(|before| {
-                // 已經知道帶著重置前數字的會話，數字掉下來只是它跟上了，不算又一次重置。
-                !before.stale
-                    && same_window(before.resets_at, reading.resets_at)
-                    && reading.used < before.used
+/// 採用這一輪各來源回報的數字：認出重置與換時間窗，記進 `latest`。傳回採用的那幾筆，與最新的數字有沒有變。
+fn adopt(quota: &mut State, sources: &[(String, Reading)]) -> (Vec<Reading>, bool) {
+    let mut resets = Vec::new();
+    if !quota.sources.ready {
+        if quota.sources.seen.is_empty() {
+            // 沒有上次記得的來源（剛升級）：存下的數字是不是重置前的，只能照現在各會話的 statusLine 看。
+            resets = unsupported(&quota.latest, sources);
+        }
+        for saved in quota.latest.values() {
+            let key = reading_key(saved);
+            let reset = resets.iter().find(|reading| reading_key(reading) == key);
+            let reading = reset.unwrap_or(saved);
+            quota.sources.tracks.entry(key).or_insert(Track {
+                start: reset.map_or(0, |reading| reading.at),
+                ..Track::new(reading, reading.at)
             });
-        if dropped
-            && resets
-                .get(&reading.kind)
-                .is_none_or(|found| reading.at > found.at)
-        {
-            resets.insert(reading.kind.clone(), reading.clone());
         }
     }
-    for ((_, kind), source) in known.iter_mut() {
-        if resets.contains_key(kind) {
-            source.stale = true;
+    let (mut picked, found) = settle(&mut quota.sources, sources);
+    resets.extend(found);
+    // 採用的來源換了一個時，它寫入的時間可能比上一個早一點：畫面上「什麼時候的數字」不倒退。
+    let forward = |reading: &mut Reading, latest: &HashMap<(String, String), Reading>| {
+        if let Some(latest) = latest.get(&(reading.agent.clone(), reading.kind.clone())) {
+            reading.at = reading.at.max(latest.at);
+        }
+    };
+    let mut changed = !resets.is_empty();
+    for reading in &mut resets {
+        forward(reading, &quota.latest);
+        restart(quota, reading);
+    }
+    for reading in &mut picked {
+        forward(reading, &quota.latest);
+        changed |= record(quota, reading);
+    }
+    (picked, changed)
+}
+
+impl Track {
+    fn new(reading: &Reading, since: u64) -> Self {
+        Self {
+            resets_at: reading.resets_at,
+            window_minutes: reading.window_minutes,
+            used: reading.used,
+            start: 0,
+            last: since,
+            peak: since,
+            left: None,
         }
     }
-    for (source, reading) in sources {
-        let key = (source.clone(), reading.kind.clone());
-        let stale = known.get(&key).is_some_and(|before| {
-            before.stale
-                && before.used == reading.used
-                && same_window(before.resets_at, reading.resets_at)
+
+    /// 換了時間窗或額度被重置：從這一筆開始新的一段。
+    fn next(&self, reading: &Reading, since: u64) -> Self {
+        Self {
+            start: since,
+            left: self.resets_at,
+            ..Self::new(reading, since)
+        }
+    }
+
+    /// 是不是現在這個時間窗的；沒寫重設時間的（算不出時刻的「用完額度」、還沒開始用的時間窗）在時間窗
+    /// 結束前都算。
+    fn covers(&self, resets_at: Option<u64>, at: u64) -> bool {
+        same_window(self.resets_at, resets_at)
+            || (self.resets_at.is_none() || resets_at.is_none()) && !passed(self.resets_at, at)
+    }
+}
+
+/// 重設時間已經過了。
+fn passed(resets_at: Option<u64>, at: u64) -> bool {
+    resets_at.is_some_and(|resets_at| resets_at.saturating_mul(1000) <= at)
+}
+
+/// 一個來源的內容變了。
+struct Change<'a> {
+    key: String,
+    reading: &'a Reading,
+    before: Option<Source>,
+    /// 確定是 CLI 剛收到的數字（剛啟動時第一次看到的 statusLine 可能只是重畫）。
+    fresh: bool,
+}
+
+/// 各來源這一次回報的數字（`sources`：來源、讀數）裡，每個時間窗要採信的那一筆，與被重置的時間窗。
+///
+/// 額度是整個帳號共用的，但每個會話只帶著自己上一次請求時的數字，畫面一重畫就再寫一次。所以只看內容真的
+/// 變動了的來源，照變動的時間依序處理；光是重畫不影響數字：
+/// - 同一個時間窗裡額度只會漲。明顯變少只可能是重置（手動重置不一定換重設時間），見 [`RESET_DROP`]、
+///   [`RESET_GAP`]。
+/// - 來源換到另一個時間窗：自然重置、連重設時間一起換的重置，或換了帳號（可能比較早）。已經過了重設時間的、
+///   剛離開的那個時間窗晚到的回應不採用。一直待在另一個時間窗的來源（還登入著別的帳號）也不採用，
+///   不然兩邊會輪流換；現在這個時間窗 [`LAG_MS`] 沒有新的回報之後才換過去。
+/// - 換了一段之後，內容在那之前就沒變過的來源一律不採信，直到它有新的內容。
+fn settle(known: &mut Sources, sources: &[(String, Reading)]) -> (Vec<Reading>, Vec<Reading>) {
+    let ready = std::mem::replace(&mut known.ready, true);
+    // 沒有上次記得的來源：分不出誰的內容比較新，每個時間窗只看最晚寫的那一份。
+    let bare = !ready && known.seen.is_empty();
+    let mut changes: Vec<Change> = Vec::new();
+    for (name, reading) in sources {
+        let key = reading_key(reading);
+        let hit = name.starts_with(HIT_SOURCE);
+        let windows = known.seen.entry(name.clone()).or_default();
+        let before = windows.get(&key).cloned();
+        let kept = before
+            .as_ref()
+            .filter(|before| same_window(before.resets_at, reading.resets_at));
+        let repaint = kept.is_some_and(|before| {
+            // 「用完額度」每一句都是 100%：看時間才知道是不是又用完一次。
+            (before.used - reading.used).abs() < SAME_USED && (!hit || before.since == reading.at)
         });
-        known.insert(
-            key,
+        if repaint {
+            continue;
+        }
+        // 剛重置時才收到的舊回應：還在同一個時間窗、比它自己上次的多，也遠多於現在的。
+        let late = !hit
+            && kept
+                .zip(known.tracks.get(&key))
+                .is_some_and(|(before, track)| {
+                    before.since < track.start
+                        && reading.at < track.start + LAG_MS
+                        && reading.used >= before.used
+                        && reading.used >= track.used + RESET_DROP
+                });
+        let since = match kept {
+            Some(before) if late => before.since,
+            _ => reading.at,
+        };
+        windows.insert(
+            key.clone(),
             Source {
                 resets_at: reading.resets_at,
                 used: reading.used,
-                stale,
+                since,
+            },
+        );
+        if !late {
+            let dated = hit || name.starts_with(LOG_SOURCE);
+            changes.push(Change {
+                key,
+                reading,
+                fresh: ready || dated || before.is_some(),
+                before,
+            });
+        }
+    }
+    if bare {
+        let rank = |change: &Change| {
+            let reading = change.reading;
+            (!passed(reading.resets_at, reading.at), reading.at)
+        };
+        let mut newest: BTreeMap<(String, bool), Change> = BTreeMap::new();
+        for change in changes {
+            let slot = (change.key.clone(), change.fresh);
+            if newest
+                .get(&slot)
+                .is_none_or(|found| rank(&change) > rank(found))
+            {
+                newest.insert(slot, change);
+            }
+        }
+        changes = newest.into_values().collect();
+    }
+    changes.sort_by_key(|change| change.reading.at);
+    let mut resets = BTreeMap::new();
+    for change in changes {
+        let reading = change.reading;
+        match known.tracks.get_mut(&change.key) {
+            Some(track) => {
+                if follow(track, &change) {
+                    resets.insert(change.key, reading.clone());
+                }
+            }
+            None => {
+                let track = Track::new(reading, reading.at);
+                known.tracks.insert(change.key, track);
+            }
+        }
+    }
+    // 來源暫時讀不到（換了最近的紀錄檔、會話剛結束）時照樣記得，回來時才認得是不是重畫；很久沒有的才忘掉。
+    let latest = sources.iter().map(|(_, reading)| reading.at).max();
+    known.seen.retain(|name, windows| {
+        sources.iter().any(|(source, _)| source == name)
+            || windows
+                .values()
+                .any(|source| latest.unwrap_or(0).saturating_sub(source.since) <= KEEP_LATEST_MS)
+    });
+    // 時間用採信的來源裡最晚寫的：重畫也表示這台機器還在看（速度與「约可花」照這個接起來）。
+    let mut picked: BTreeMap<String, Reading> = BTreeMap::new();
+    for (name, reading) in sources {
+        let key = reading_key(reading);
+        let (Some(track), Some(source)) = (
+            known.tracks.get(&key),
+            known.seen.get(name).and_then(|windows| windows.get(&key)),
+        ) else {
+            continue;
+        };
+        if source.since < track.start || !track.covers(reading.resets_at, reading.at) {
+            continue;
+        }
+        let at = picked
+            .get(&key)
+            .map_or(reading.at, |found| found.at.max(reading.at));
+        picked.insert(
+            key,
+            Reading {
+                used: track.used,
+                resets_at: track.resets_at,
+                window_minutes: track.window_minutes,
+                at,
+                ..reading.clone()
             },
         );
     }
-    known.retain(|(source, _), _| sources.iter().any(|(name, _)| name == source));
-    let mut newest: HashMap<String, Reading> = HashMap::new();
-    for (source, reading) in sources {
-        if known
-            .get(&(source.clone(), reading.kind.clone()))
-            .is_some_and(|source| source.stale)
-        {
-            continue;
-        }
-        if newest
-            .get(&reading.kind)
-            .is_none_or(|found| reading.at > found.at)
-        {
-            newest.insert(reading.kind.clone(), reading.clone());
-        }
-    }
-    let mut picked: Vec<Reading> = newest.into_values().collect();
-    picked.sort_by(|a, b| a.kind.cmp(&b.kind));
-    let mut resets: Vec<Reading> = resets.into_values().collect();
-    resets.sort_by(|a, b| a.kind.cmp(&b.kind));
-    (picked, resets)
+    (
+        picked.into_values().collect(),
+        resets.into_values().collect(),
+    )
 }
 
-/// 剛啟動時，上次存下的數字沒有任何一個會話的 statusLine 支持（同一個時間窗裡每一份都比它少）的時間窗：
+/// 照一個來源的新內容更新現在這一段；傳回是不是額度重置了（規則見 [`settle`]）。
+fn follow(track: &mut Track, change: &Change) -> bool {
+    let reading = change.reading;
+    let at = reading.at;
+    let newer = at > track.last;
+    // 第一次看到的來源比已經採用的還早：不知道它的數字是哪一段的。
+    if at < track.start || (change.before.is_none() && !newer) {
+        return false;
+    }
+    if track.covers(reading.resets_at, at) {
+        let drop = track.used - reading.used;
+        let own = change.before.as_ref().is_some_and(|before| {
+            // 還帶著上一段數字的來源變少，只是跟上了，不算又一次重置。
+            before.since >= track.start
+                && track.covers(before.resets_at, at)
+                && before.used - reading.used >= RESET_DROP
+        });
+        let other =
+            change.fresh && newer && (drop >= RESET_GAP || at.saturating_sub(track.peak) >= LAG_MS);
+        if drop >= RESET_DROP && (own || other) {
+            *track = track.next(reading, at);
+            return true;
+        }
+        if drop <= 0.0 {
+            track.used = reading.used;
+            track.peak = track.peak.max(at);
+        }
+        track.resets_at = reading.resets_at.or(track.resets_at);
+        track.window_minutes = reading.window_minutes.or(track.window_minutes);
+        track.last = track.last.max(at);
+        return false;
+    }
+    let over = passed(track.resets_at, at);
+    let later = reading.resets_at > track.resets_at;
+    if !newer || (passed(reading.resets_at, at) && !(over && later)) {
+        return false;
+    }
+    let moved = match &change.before {
+        Some(before) => !same_window(before.resets_at, reading.resets_at),
+        None => change.fresh || later,
+    };
+    let back = track.left.is_some()
+        && same_window(track.left, reading.resets_at)
+        && at < track.start + LAG_MS;
+    if over || at - track.last >= LAG_MS || (moved && !back) {
+        *track = track.next(reading, at);
+    }
+    false
+}
+
+/// 剛升級、還沒有 `Sources` 的存檔時，上次存下的數字沒有任何一個會話的 statusLine 支持（同一個時間窗裡每一份都比它少）的時間窗：
 /// 存下的是重置前的數字（重啟之後不知道各會話之前回報過什麼，`settle` 認不出來），照最新的一份重新開始。
 /// 只是別的會話帶著舊數字時，回報過那個數字的會話的 statusLine 還在，不會被當成重置。
 fn unsupported(
@@ -768,6 +1036,11 @@ fn unsupported(
     out
 }
 
+/// 「CLI/時間窗」：`Sources` 與 `observed` 的鍵。
+fn reading_key(reading: &Reading) -> String {
+    format!("{}/{}", reading.agent, reading.kind)
+}
+
 /// 額度被重置了：這個時間窗從這一筆重新開始（速度的樣本、「约可花」看著的那幾段、提醒過的級別都不留）。
 fn restart(state: &mut State, reading: &Reading) {
     let key = (reading.agent.clone(), reading.kind.clone());
@@ -783,7 +1056,7 @@ fn restart(state: &mut State, reading: &Reading) {
 
 /// 記一筆：數字比上一筆新，而且變了或隔了一陣子才記。傳回這個時間窗最新的數字有沒有變。
 /// 同一個時間窗裡額度只會漲：比記著的少的是別的會話帶著的舊數字（見 `observe`），照記著的算
-/// （手動重置由 `settle` 先認出來、`restart` 重新開始）。
+/// （該採用哪個來源、有沒有重置由 `settle` 先認出來，重置的由 `restart` 重新開始）。
 fn record(state: &mut State, reading: &Reading) -> bool {
     let key = (reading.agent.clone(), reading.kind.clone());
     let reading = &match state.latest.get(&key) {
@@ -1070,11 +1343,10 @@ fn readings(
     hits: &mut HashMap<PathBuf, (Mark, Vec<Reading>)>,
     targets: &mut crate::follow::Targets,
     account_slots: &HashMap<String, AccountSlot>,
-) -> (Vec<Reading>, Vec<(String, Reading)>) {
-    let mut out = Vec::new();
-    // 各會話的 statusLine 另外交回去：要照每個會話自己的數字看有沒有被重置（`settle`），
-    // 並對支援帳號切換的 CLI 只採計符合目前作用中帳號的讀數。
-    let sources = state
+) -> Vec<(String, Reading)> {
+    // 每個來源各自交回去：要照它自己的數字看有沒有變動、有沒有被重置（`settle`）。
+    // 支援帳號切換的 CLI 只採計符合目前作用中帳號的 statusLine。
+    let mut out = state
         .sessions
         .statusline_dir()
         .map(|directory| {
@@ -1107,37 +1379,49 @@ fn readings(
             .filter(|(id, _)| *id == agent)
             .map(|(_, path)| path)
             .collect();
-        // 寫著額度的紀錄：執行中會話的，加上最近寫過的（不是從 Tap-Code 開的、已經結束的）；取最新的一份。
+        // 寫著額度的紀錄：執行中會話的，加上最近寫過的（不是從 Tap-Code 開的、已經結束的）。
         let mut files: Vec<PathBuf> = live.iter().map(|path| (*path).clone()).collect();
         files.extend(harness.recent());
         files.sort();
         files.dedup();
-        let mut newest: Option<(u64, Vec<crate::transcript::Limit>)> = None;
         for path in &files {
             targets.file(path.clone());
-            if let Some((at, limits)) = harness.limits(path) {
-                if newest.as_ref().is_none_or(|(best, _)| at > *best) {
-                    newest = Some((at, limits));
-                }
-            }
-        }
-        if let Some((at, limits)) = newest {
-            out.extend(limits.into_iter().map(|limit| Reading {
-                agent: agent.into(),
-                kind: limit.kind,
-                used: limit.used_percent,
-                resets_at: limit.resets_at,
-                window_minutes: limit.window_minutes,
-                at,
+            let Some((at, limits)) = harness.limits(path) else {
+                continue;
+            };
+            let source = source_name(LOG_SOURCE, path);
+            out.extend(limits.into_iter().map(|limit| {
+                (
+                    source.clone(),
+                    Reading {
+                        agent: agent.into(),
+                        kind: limit.kind,
+                        used: limit.used_percent,
+                        resets_at: limit.resets_at,
+                        window_minutes: limit.window_minutes,
+                        at,
+                    },
+                )
             }));
         }
         // 用完額度的那一句：執行中會話的紀錄（記著上次讀的，檔案沒變就不再讀）。
         for path in live {
-            out.extend(limit_hits(harness, path, hits));
+            let source = source_name(HIT_SOURCE, path);
+            out.extend(
+                limit_hits(harness, path, hits)
+                    .into_iter()
+                    .map(|hit| (source.clone(), hit)),
+            );
         }
     }
     hits.retain(|path, _| records.iter().any(|(_, record)| record == path));
-    (out, sources)
+    out
+}
+
+/// 紀錄檔這個來源的名稱：只取檔名，存檔裡不留使用者目錄的路徑。
+fn source_name(prefix: &str, path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    format!("{prefix}{name}")
 }
 
 fn watch_source_dir(targets: &mut crate::follow::Targets, path: &Path, recursive: bool) {
@@ -1221,7 +1505,7 @@ fn statusline_sources(
 #[cfg(test)]
 fn claude_readings(directory: &Path) -> Vec<Reading> {
     settle(
-        &mut HashMap::new(),
+        &mut Sources::default(),
         &statusline_sources(
             directory,
             &crate::harness::Harnesses::new(Path::new(""), Path::new("")),
@@ -2156,5 +2440,362 @@ mod tests {
         assert!(!state.latest.keys().any(|(agent, _)| agent == "agy"));
         assert!(!state.alerts.keys().any(|key| key.starts_with("agy:")));
         assert!(state.latest.keys().any(|(agent, _)| agent == "claude"));
+    }
+
+    // ---- 額度數字不來回跳：照「內容真的變動」裁決 ----
+
+    const MIN: u64 = 60_000;
+    const START: u64 = 1_000 * HOUR;
+    /// 五小時時間窗的重設時間（Unix 秒）。
+    const WINDOW: u64 = (START + 4 * HOUR) / 1000;
+
+    /// 一台執行內核：每一次來源寫入事件餵一輪，重新啟動時只留下存檔的東西。
+    #[derive(Default)]
+    struct Kernel {
+        state: State,
+    }
+
+    impl Kernel {
+        fn reboot(self) -> Self {
+            let sources = serde_json::to_vec(&self.state.sources).unwrap();
+            Self {
+                state: State {
+                    latest: self.state.latest,
+                    alerts: self.state.alerts,
+                    sources: serde_json::from_slice(&sources).unwrap(),
+                    ..State::default()
+                },
+            }
+        }
+
+        /// 傳回這一輪之後顯示的百分比與推送的提醒則數。
+        fn tick(&mut self, sources: &[(&str, Reading)]) -> (f64, usize) {
+            let sources: Vec<(String, Reading)> = sources
+                .iter()
+                .map(|(name, reading)| (name.to_string(), reading.clone()))
+                .collect();
+            adopt(&mut self.state, &sources);
+            let at = sources.iter().map(|(_, reading)| reading.at).max().unwrap();
+            let alerts = decide(&mut self.state.alerts, &self.state.latest, at).len();
+            (self.latest().used, alerts)
+        }
+
+        fn latest(&self) -> &Reading {
+            self.state.latest.values().next().unwrap()
+        }
+    }
+
+    /// 開始後第幾分鐘回報的數字。
+    fn after(used: f64, minutes: u64, resets_at: u64) -> Reading {
+        reading(used, START + minutes * MIN, resets_at)
+    }
+
+    #[test]
+    fn repaints_of_two_sessions_never_swing_the_number() {
+        let mut kernel = Kernel::default();
+        kernel.tick(&[
+            ("a", after(100.0, 0, WINDOW)),
+            ("b", after(96.0, 0, WINDOW)),
+        ]);
+        // 手動重置：甲回報 3%。之後兩個會話輪流重畫，乙一直帶著重置前的 96%。
+        assert_eq!(
+            kernel
+                .tick(&[("a", after(3.0, 1, WINDOW)), ("b", after(96.0, 0, WINDOW))])
+                .0,
+            3.0
+        );
+        for minute in 2..20 {
+            let (a, b) = if minute % 2 == 0 {
+                (1, minute)
+            } else {
+                (minute, minute - 1)
+            };
+            let shown = kernel.tick(&[("a", after(3.0, a, WINDOW)), ("b", after(96.0, b, WINDOW))]);
+            assert_eq!(shown.0, 3.0, "第 {minute} 分鐘");
+        }
+        // 時間照樣往前：閒著的會話重畫也算這台機器還在看。
+        assert_eq!(kernel.latest().at, START + 19 * MIN);
+    }
+
+    #[test]
+    fn a_reset_that_also_moves_the_window_keeps_old_sessions_out() {
+        let mut kernel = Kernel::default();
+        let next = WINDOW + 3600;
+        kernel.tick(&[
+            ("a", after(100.0, 0, WINDOW)),
+            ("b", after(97.0, 0, WINDOW)),
+        ]);
+        assert_eq!(
+            kernel
+                .tick(&[("a", after(2.0, 1, next)), ("b", after(97.0, 0, WINDOW))])
+                .0,
+            2.0
+        );
+        // 乙重畫；接著它在途的舊回應晚到（舊時間窗、數字還變大）：都不採用。
+        assert_eq!(
+            kernel
+                .tick(&[("a", after(2.0, 1, next)), ("b", after(97.0, 2, WINDOW))])
+                .0,
+            2.0
+        );
+        assert_eq!(
+            kernel
+                .tick(&[("a", after(2.0, 1, next)), ("b", after(98.0, 3, WINDOW))])
+                .0,
+            2.0
+        );
+        // 甲自己的平行請求也有一個舊回應晚到。
+        assert_eq!(
+            kernel
+                .tick(&[
+                    ("a", after(100.0, 4, WINDOW)),
+                    ("b", after(98.0, 3, WINDOW))
+                ])
+                .0,
+            2.0
+        );
+        // 乙發了新的請求：跟上新的時間窗。
+        assert_eq!(
+            kernel
+                .tick(&[("a", after(2.0, 5, next)), ("b", after(4.0, 6, next))])
+                .0,
+            4.0
+        );
+        assert_eq!(kernel.latest().resets_at, Some(next));
+    }
+
+    #[test]
+    fn a_natural_rollover_ignores_repaints_and_late_answers_of_the_old_window() {
+        let mut kernel = Kernel::default();
+        let next = WINDOW + 5 * 3600;
+        kernel.tick(&[
+            ("a", after(80.0, 230, WINDOW)),
+            ("b", after(79.0, 230, WINDOW)),
+        ]);
+        assert_eq!(
+            kernel
+                .tick(&[
+                    ("a", after(1.0, 245, next)),
+                    ("b", after(79.0, 230, WINDOW))
+                ])
+                .0,
+            1.0
+        );
+        assert_eq!(
+            kernel
+                .tick(&[
+                    ("a", after(1.0, 245, next)),
+                    ("b", after(79.0, 250, WINDOW))
+                ])
+                .0,
+            1.0
+        );
+        // 過了重設時間才收到的舊回應：內容變了也不採用，隔多久都一樣。
+        assert_eq!(
+            kernel
+                .tick(&[
+                    ("a", after(1.0, 245, next)),
+                    ("b", after(81.0, 270, WINDOW))
+                ])
+                .0,
+            1.0
+        );
+    }
+
+    #[test]
+    fn restarting_does_not_bring_back_the_number_from_before_a_reset() {
+        for next in [WINDOW, WINDOW + 3600] {
+            let mut kernel = Kernel::default();
+            kernel.tick(&[
+                ("a", after(100.0, 0, WINDOW)),
+                ("b", after(97.0, 0, WINDOW)),
+            ]);
+            kernel.tick(&[("a", after(5.0, 1, next)), ("b", after(97.0, 0, WINDOW))]);
+            let mut kernel = kernel.reboot();
+            assert_eq!(
+                kernel
+                    .tick(&[("a", after(5.0, 1, next)), ("b", after(97.0, 30, WINDOW))])
+                    .0,
+                5.0
+            );
+            // 停著的期間甲又用了一點：照新的。
+            let mut kernel = kernel.reboot();
+            assert_eq!(
+                kernel
+                    .tick(&[("a", after(8.0, 40, next)), ("b", after(97.0, 41, WINDOW))])
+                    .0,
+                8.0
+            );
+        }
+    }
+
+    #[test]
+    fn upgrading_without_the_saved_sources_only_trusts_what_still_fits() {
+        let saved = |used: f64| Kernel {
+            state: State {
+                latest: HashMap::from([(
+                    ("claude".to_string(), "five_hour".to_string()),
+                    after(used, 10, WINDOW),
+                )]),
+                ..State::default()
+            },
+        };
+        // 存下的是重置前的，沒有會話支持它。
+        let shown =
+            saved(100.0).tick(&[("a", after(9.0, 12, WINDOW)), ("b", after(7.0, 11, WINDOW))]);
+        assert_eq!(shown.0, 9.0);
+        // 存下的是重置後的：更早的「用完額度」那一句與已經過期的時間窗不會頂回去。
+        let shown = saved(9.0).tick(&[
+            ("a", after(9.0, 12, WINDOW)),
+            ("b", after(97.0, 13, WINDOW - 5 * 3600)),
+            ("hit:a", after(100.0, 5, WINDOW)),
+        ]);
+        assert_eq!(shown.0, 9.0);
+    }
+
+    #[test]
+    fn saving_and_loading_fractions_is_not_a_change() {
+        let used = 13.513755999999999;
+        let mut kernel = Kernel::default();
+        kernel.tick(&[("a", after(used, 0, WINDOW))]);
+        let mut kernel = kernel.reboot();
+        let before = kernel.state.sources.clone();
+        kernel.tick(&[("a", after(used, 9, WINDOW))]);
+        // 只是重畫：記得的內容不變，也就不寫檔。
+        assert_eq!(kernel.state.sources.seen, before.seen);
+        assert_eq!(kernel.state.sources.tracks, before.tracks);
+        assert_eq!(kernel.latest().at, START + 9 * MIN);
+    }
+
+    #[test]
+    fn a_session_on_another_account_does_not_take_turns() {
+        let mut kernel = Kernel::default();
+        let other = WINDOW + 1800;
+        kernel.tick(&[("a", after(20.0, 0, WINDOW)), ("b", after(20.0, 0, WINDOW))]);
+        kernel.tick(&[("a", after(50.0, 1, other)), ("b", after(20.0, 0, WINDOW))]);
+        // 甲換了帳號；乙還用著原來的，兩邊都一直有新的內容。
+        for minute in 2..30 {
+            let a = after(50.0 + (minute / 2) as f64, minute, other);
+            let b = after(20.0 + (minute / 2) as f64, minute, WINDOW);
+            assert!(
+                kernel.tick(&[("a", a), ("b", b)]).0 >= 50.0,
+                "第 {minute} 分鐘"
+            );
+        }
+        // 甲不再用了：過一陣子改照乙的。
+        let a = after(64.0, 29, other);
+        assert_eq!(
+            kernel.tick(&[("a", a), ("b", after(40.0, 45, WINDOW))]).0,
+            40.0
+        );
+    }
+
+    #[test]
+    fn switching_accounts_adopts_an_earlier_window() {
+        let mut kernel = Kernel::default();
+        let earlier = WINDOW - 3600;
+        kernel.tick(&[("a", after(60.0, 0, WINDOW)), ("b", after(60.0, 0, WINDOW))]);
+        // 換了帳號：重設時間比較早，但還沒到。
+        assert_eq!(
+            kernel
+                .tick(&[
+                    ("a", after(20.0, 30, earlier)),
+                    ("b", after(60.0, 0, WINDOW))
+                ])
+                .0,
+            20.0
+        );
+        assert_eq!(kernel.latest().resets_at, Some(earlier));
+        assert_eq!(
+            kernel
+                .tick(&[
+                    ("a", after(20.0, 30, earlier)),
+                    ("b", after(60.0, 31, WINDOW))
+                ])
+                .0,
+            20.0
+        );
+    }
+
+    #[test]
+    fn codex_records_follow_a_reset_within_the_same_window() {
+        let codex = |used: f64, minutes: u64| Reading {
+            agent: "codex".into(),
+            ..after(used, minutes, WINDOW)
+        };
+        let mut kernel = Kernel::default();
+        kernel.tick(&[("log:a", codex(100.0, 0)), ("log:b", codex(90.0, 0))]);
+        assert_eq!(
+            kernel
+                .tick(&[("log:a", codex(4.0, 5)), ("log:b", codex(90.0, 0))])
+                .0,
+            4.0
+        );
+        assert_eq!(
+            kernel
+                .tick(&[("log:a", codex(4.0, 5)), ("log:b", codex(6.0, 6))])
+                .0,
+            6.0
+        );
+    }
+
+    #[test]
+    fn answers_out_of_order_are_not_a_reset_and_do_not_alert_twice() {
+        let mut kernel = Kernel::default();
+        assert_eq!(kernel.tick(&[("a", after(80.0, 0, WINDOW))]), (80.0, 1));
+        for (minute, used) in [(1, 79.0), (2, 80.0), (3, 78.0), (4, 80.0)] {
+            assert_eq!(
+                kernel.tick(&[("a", after(used, minute, WINDOW))]),
+                (80.0, 0),
+                "第 {minute} 分鐘"
+            );
+        }
+        assert_eq!(kernel.tick(&[("a", after(95.0, 5, WINDOW))]), (95.0, 1));
+        assert_eq!(kernel.tick(&[("a", after(94.0, 6, WINDOW))]), (95.0, 0));
+        assert_eq!(kernel.tick(&[("a", after(95.0, 7, WINDOW))]), (95.0, 0));
+    }
+
+    #[test]
+    fn a_session_opened_after_the_reset_reveals_it() {
+        let mut kernel = Kernel::default();
+        kernel.tick(&[("a", after(90.0, 0, WINDOW))]);
+        assert_eq!(
+            kernel
+                .tick(&[
+                    ("a", after(90.0, 1, WINDOW)),
+                    ("new", after(1.0, 2, WINDOW))
+                ])
+                .0,
+            1.0
+        );
+        // 只落後幾點的不算；記著的數字很久沒有新的回報之後才算。
+        let mut kernel = Kernel::default();
+        kernel.tick(&[("a", after(12.0, 0, WINDOW))]);
+        let idle = ("a", after(12.0, 1, WINDOW));
+        assert_eq!(
+            kernel
+                .tick(&[idle.clone(), ("new", after(7.0, 2, WINDOW))])
+                .0,
+            12.0
+        );
+        assert_eq!(kernel.tick(&[idle, ("new", after(8.0, 15, WINDOW))]).0, 8.0);
+    }
+
+    #[test]
+    fn the_used_up_message_from_before_a_reset_does_not_count() {
+        let mut kernel = Kernel::default();
+        let hit = |minutes: u64| ("hit:a", after(100.0, minutes, WINDOW));
+        kernel.tick(&[("a", after(99.0, 0, WINDOW))]);
+        assert_eq!(
+            kernel.tick(&[("a", after(99.0, 0, WINDOW)), hit(1)]).0,
+            100.0
+        );
+        assert_eq!(kernel.tick(&[("a", after(2.0, 5, WINDOW)), hit(1)]).0, 2.0);
+        assert_eq!(kernel.tick(&[("a", after(2.0, 6, WINDOW)), hit(1)]).0, 2.0);
+        // 重置之後又用完：新的那一句照樣算。
+        assert_eq!(
+            kernel.tick(&[("a", after(2.0, 6, WINDOW)), hit(90)]).0,
+            100.0
+        );
     }
 }

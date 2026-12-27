@@ -9,12 +9,13 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { click, fill, find, openApp, openSettings, run, startBackend, until, waitText } from './kit.mjs';
+import { click, fill, find, openApp, openSettings, replicaRow, run, startBackend, until, waitText } from './kit.mjs';
 
 const A_NAME = 'dev-linux';
 const B_NAME = '笔记本';
 const INTERVAL = 4;
 const HINT = `「${A_NAME}」上的共享文件夹有新版本`;
+const CONFIRM = '提交全部修改并推送';
 const DIVERGED = '本地与来源各有新的提交，无法直接更新或推送。请在会话中合并（例如执行 git pull --rebase）后再推送。';
 
 /// 節點所在捲動區的可見範圍（上下緣）：往上找有裁切的祖先，取交集（與 pool-invite.mjs 相同）。
@@ -99,7 +100,7 @@ await run(
       const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
       fs.writeFileSync(
         path.join(a.dirs.bin, 'git'),
-        `#!/bin/sh\nif [ "$1" = receive-pack ] && [ -f '${gate}.flag' ]; then\n  '${realGit}' "$@"; rc=$?\n  : > '${gate}.seen'\n` +
+        `#!/bin/sh\ncase " $* " in *' receive-pack '*) hit=1 ;; esac\nif [ -n "$hit" ] && [ -f '${gate}.flag' ]; then\n  '${realGit}' "$@"; rc=$?\n  : > '${gate}.seen'\n` +
           `  while [ -f '${gate}' ]; do sleep 0.05; done\n  exit $rc\nfi\nexec '${realGit}' "$@"\n`,
         { mode: 0o755 },
       );
@@ -181,7 +182,7 @@ await run(
         await page.waitForTimeout(600);
       }
 
-      /// 副本頁：設定 → 共享文件夹 → 同步状态。
+      /// 副本頁：設定 → 共享文件夹 → 那一列。
       async function openReplica(view) {
         const page = await openApp(browser, b, view);
         // 手機上頁面可能在載入後才自動進入上次的會話，「设置」隨側欄收起：等畫面穩定後再開一次。
@@ -190,7 +191,7 @@ await run(
           await openSettings(page, view);
         });
         await tap(page, view, '共享文件夹', { role: 'button', timeout: 20000 });
-        await tap(page, view, (n) => n.role === 'button' && /^查看 .+ 的同步状态$/.test(n.label), { timeout: 20000 });
+        await tap(page, view, replicaRow(), { timeout: 20000 });
         await waitText(page, '同步操作', { timeout: 20000 });
         return page;
       }
@@ -262,12 +263,13 @@ await run(
             await tap(detail, view, '更新到最新', { role: 'button', exact: true });
             await waitText(detail, '已更新到最新', { timeout: 30000 });
 
-            // 5. 推送本地改动：未提交的草稿先提交、帶提交說明，已寫回。
+            // 5. 推送本地改动：確認要提交的檔、填提交說明，未提交的草稿先提交，已寫回。
             await waitText(detail, '推送本地改动', { timeout: 15000 });
-            await scrollInto(detail, '提交说明（可留空）', { at: 0.5 });
+            await tap(detail, view, '推送本地改动', { role: 'button', exact: true });
+            await find(detail, CONFIRM, { role: 'button', exact: true, timeout: 20000 });
             await fill(detail, view, '提交说明（可留空）', '整理草稿');
             await snap('replica-push-form');
-            await tap(detail, view, '推送本地改动', { role: 'button', exact: true });
+            await click(detail, view, CONFIRM, { role: 'button', exact: true });
             await waitText(detail, `已推送并写回「${A_NAME}」`, { timeout: 60000 });
             check('A 的目錄收到草稿', fs.existsSync(path.join(current.source, 'draft.txt')));
             check('提交說明照填的寫', git(current.replica.path, 'log', '-1', '--format=%s') === '整理草稿');
@@ -320,6 +322,7 @@ await run(
             fs.writeFileSync(gate, '');
             try {
               await tap(detail, view, '推送本地改动', { role: 'button', exact: true });
+              await click(detail, view, CONFIRM, { role: 'button', exact: true, timeout: 20000 });
               await waitText(detail, '正在推送…', { timeout: 10000 });
               await scrollInto(detail, '正在推送…', { at: 0.5 });
               await snap('replica-pushing');

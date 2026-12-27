@@ -567,6 +567,7 @@ class _RunningTasksSection extends StatelessWidget {
           task: task,
           now: now,
           member: memberName(task.assignee),
+          team: team,
           agent: openTaskMemberAgent(task, team: team, members: dashboardMembers),
           secondary: overviewRunningSecondaryLine(task, team),
           onOpen: onOpenTask,
@@ -610,6 +611,7 @@ class _RunningTaskItem extends StatelessWidget {
     required this.task,
     required this.now,
     this.member,
+    this.team,
     this.agent,
     required this.secondary,
     this.onOpen,
@@ -618,6 +620,7 @@ class _RunningTaskItem extends StatelessWidget {
   final OpenTask task;
   final int now;
   final String? member;
+  final TeamSummary? team;
   final String? agent;
   final ({String text, bool isStep}) secondary;
   final ValueChanged<String>? onOpen;
@@ -674,15 +677,12 @@ class _RunningTaskItem extends StatelessWidget {
                     spacing: 4 * k,
                     children: [
                       if (agent != null)
-                        Container(
-                          width: 16 * k,
-                          height: 16 * k,
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: c.muted,
-                            borderRadius: BorderRadius.circular(TapSizes.radiusXs * k),
-                          ),
-                          child: AgentIcon(agent!, size: 11 * k),
+                        TeamSeatAvatar(
+                          sessionId: task.assignee ?? '',
+                          agent: agent!,
+                          team: team,
+                          size: 18 * k,
+                          surface: c.panelBg,
                         ),
                       if (rightMeta.isNotEmpty)
                         ConstrainedBox(

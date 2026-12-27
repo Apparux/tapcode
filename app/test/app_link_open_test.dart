@@ -5,7 +5,11 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tap_code/api/models.dart';
+import 'package:tap_code/logic/app_link.dart';
+import 'package:tap_code/logic/page_route.dart';
+import 'package:tap_code/logic/backend_info.dart';
 import 'package:tap_code/pages/session/session_screen.dart';
+import 'package:tap_code/pages/settings/pool_detail.dart';
 import 'package:tap_code/pages/workspace.dart';
 import 'package:tap_code/state/app_links.dart';
 import 'package:tap_code/state/prefs.dart';
@@ -47,6 +51,10 @@ class _LinkWorkspace extends Workspace {
         ..agents = [
           {'id': 'claude', 'name': 'Claude Code', 'available': true},
         ]
+        ..info = BackendInfo.fromJson({
+          'backendId': key,
+          'capabilities': {'kernelPool': true},
+        })
         ..sessions = value
         ..loaded = true,
   };
@@ -256,6 +264,42 @@ void main() {
     expect(workspace.switches, isEmpty);
     expect(find.text('未找到该会话，可能已删除。'), findsOneWidget);
     expect(_shown(tester), 'a1');
+    await _finish(tester, workspace);
+  });
+
+  testWidgets('共享資料夾的通知：打開設定裡它的詳情；在記住的另一台時先換過去；找不到那台時提示', (tester) async {
+    AppLinks.instance.receive('tapcode://pool/share/f1?server=${_a.id}');
+    final (workspace, prefs) = await _open(tester, last: 'a1');
+    await _settle(tester);
+    // 冷啟動：詳情蓋在上面，底下照常打開上次看的會話。
+    expect(tester.widget<PoolShareDetailPage>(find.byType(PoolShareDetailPage)).shareId, 'f1');
+    // 有待處理的寫回衝突時，由詳情接著打開處理頁（這裡的詳情讀不到，還沒問過），而且只給一次。
+    final take = tester.widget<PoolShareDetailPage>(find.byType(PoolShareDetailPage)).takeConflict!;
+    expect([take(), take()], [true, false]);
+    expect(prefs.lastSession, 'a1');
+    expect(AppLinks.instance.pending, isNull);
+
+    // 已開著時再點另一台的：先收起蓋著的頁、換過去，再打開。
+    AppLinks.instance.receive('tapcode://pool/share/f2?server=other-nas&origin=${_b.id}');
+    await _settle(tester);
+    await _settle(tester);
+    expect(workspace.switches, [_b.id]);
+    expect(tester.widget<PoolShareDetailPage>(find.byType(PoolShareDetailPage)).shareId, 'f2');
+
+    AppLinks.instance.receive('tapcode://pool/replica/r1?server=unknown');
+    await _settle(tester);
+    expect(find.text('无法打开该共享文件夹'), findsOneWidget);
+    expect(workspace.switches, [_b.id]);
+    await _finish(tester, workspace);
+  });
+
+  testWidgets('手機上已開著、沒有蓋著別的頁時點共享資料夾的通知：一樣直達詳情', (tester) async {
+    final (workspace, _) = await _open(tester, last: 'a1');
+    AppLinks.instance.open(AppLink.pool(PoolRoute('f1', server: _a.id)));
+    // 一格開連結，一格推入三層頁面。
+    await _settle(tester);
+    await _settle(tester);
+    expect(tester.widget<PoolShareDetailPage>(find.byType(PoolShareDetailPage)).shareId, 'f1');
     await _finish(tester, workspace);
   });
 

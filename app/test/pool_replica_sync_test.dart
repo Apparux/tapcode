@@ -4,10 +4,11 @@
 // - 「更新到最新」：只在本地沒有提交、單純落後時出現；成功寫改了幾個檔、已是最新；409 的 dirty、diverged、detached 都給
 //   「打开会话」（沒有會話時「新建会话」），diverged 不指向「推送本地改动」。
 // - 已分叉（本地有未推送的提交、來源有新版本）：不給「更新到最新」與「推送本地改动」，給到會話合併。
-// - 「推送本地改动」：摘要與可留空的提交說明、「正在推送…」、已寫回、nothing、behind 寫要先在會話中合併（不指向「更新到最新」）、
+// - 「推送本地改动」：摘要、確認時可留空的提交說明、「正在推送…」、已寫回、nothing、behind 寫要先在會話中合併（不指向「更新到最新」）、
 //   寫回衝突沿用「请前往「A 名称」处理冲突」的說明。
-// - 推送前确认：列出要提交的檔、已有的本地提交、同一副本裡的其他會話與疑似敏感檔；取消不推送，確認時帶回指紋，改動在確認後
-//   有變化時不推送；舊後端沒有這一步（404）時照舊直接推送。
+// - 推送前确认：列出要提交的檔（點開看差異）、已有的本地提交、同一副本裡的其他會話與疑似敏感檔；取消不推送並留著提交說明，
+//   確認時帶回指紋，改動在確認後有變化時不推送、給「重新确认」；舊後端沒有這一步（404）時照舊直接推送。
+// - 版面：狀態與操作在最上面，路徑、提交編號與檢查時間收在「详细信息」；沒有待確認的推送時不給「重新查询写回结果」。
 // - 經中轉查看（writable=false）時唯讀，不顯示這兩個按鈕。
 // - 「已更新到最新」「已推送并写回」之後來源又有新版本：收起這個結果，免得看起來像現在的狀態；寫回衝突仍留著。
 import 'dart:async';
@@ -186,8 +187,8 @@ Future<_PoolWorkspace> _open(
   await tester.pump(const Duration(milliseconds: 350));
   await tester.pump(const Duration(milliseconds: 100));
   beforeOpenDetail?.call(tester);
-  // 進入 B2 副本頁。
-  await _tap(tester, find.text('同步状态'));
+  // 進入 B2 副本頁：整列就是入口。
+  await _tap(tester, find.text('api-core').first);
   expect(find.byType(PoolReplicaDetailPage), findsOneWidget);
   return workspace;
 }
@@ -199,6 +200,9 @@ Future<void> _tap(WidgetTester tester, Finder finder) async {
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 300));
 }
+
+/// 展開「详细信息」（路徑、分支與提交、檢查時間）。
+Future<void> _openDetails(WidgetTester tester) => _tap(tester, _inPage(find.text('详细信息')));
 
 Finder _inPage(Finder finder) => find.descendant(of: find.byType(PoolReplicaDetailPage), matching: finder);
 
@@ -243,10 +247,20 @@ void main() {
     expect(_inPage(find.text('本地状态')), findsOneWidget);
     expect(_inPage(find.text('本地有 2 个未提交的改动')), findsOneWidget);
     expect(_inPage(find.text('落后来源 3 个提交')), findsOneWidget);
-    expect(_inPage(find.text('从「dev-linux」取得最新版本并快进本地副本，不会覆盖本地未提交的改动。')), findsOneWidget);
+    expect(_inPage(find.text('从「dev-linux」取得最新版本并更新本地副本，不会覆盖本地未提交的改动。')), findsOneWidget);
     expect(find.textContaining('请在会话或右侧栏「Git」中拉取或合并'), findsNothing);
-    // 「检查并拉取最新改动」保留。
-    expect(_inPage(find.text('检查并拉取最新改动')), findsOneWidget);
+    // 已知有新版本、能一鍵更新：不必再檢查；也沒有待確認的推送可查。
+    expect(_inPage(find.text('检查更新')), findsNothing);
+    expect(_inPage(find.text('重新查询写回结果')), findsNothing);
+    // 狀態與操作在最上面，路徑與提交編號收在「详细信息」。
+    expect(
+      tester.getTopLeft(_inPage(find.text('同步操作'))).dy,
+      lessThan(tester.getTopLeft(_inPage(find.text('关联会话'))).dy),
+    );
+    expect(_inPage(find.text(_path)), findsNothing);
+    await _openDetails(tester);
+    expect(_inPage(find.text(_path)), findsOneWidget);
+    expect(_inPage(find.text('main · 1111111')), findsOneWidget);
 
     await _tap(tester, _inPage(find.text('更新到最新')));
     expect(updates, 1);
@@ -259,7 +273,7 @@ void main() {
 
     // 來源又有改動（還不知道幾個提交），按下去後端回已是最新。剛才的「已更新到最新」在重讀到新版本時收起。
     hasUpdate = true;
-    await _tap(tester, _inPage(find.text('检查并拉取最新改动')));
+    await _tap(tester, _inPage(find.text('检查更新')));
     await tester.pump(const Duration(milliseconds: 100));
     expect(_inPage(find.text('已更新到最新，改动 4 个文件')), findsNothing);
     await _tap(tester, _inPage(find.text('更新到最新')));
@@ -378,13 +392,13 @@ void main() {
 
     expect(_inPage(find.text('领先来源 1 个提交')), findsOneWidget);
     expect(_inPage(find.text('落后来源 2 个提交')), findsOneWidget);
-    // 「来源快照与更新」寫要先在會話中合併；兩個一鍵按鈕都不出現。
+    // 概覽寫要先在會話中合併；兩個一鍵按鈕都不出現。
     expect(_inPage(find.text(poolDivergedText)), findsOneWidget);
     expect(_inPage(find.text('更新到最新')), findsNothing);
     expect(_inPage(find.text('推送本地改动')), findsNothing);
     expect(_inPage(find.text('提交说明（可留空）')), findsNothing);
     expect(_inPage(find.text('在该副本的会话中合并来源的新提交，完成后可在本页推送本地改动。')), findsOneWidget);
-    expect(_inPage(find.text('检查并拉取最新改动')), findsOneWidget);
+    expect(_inPage(find.text('检查更新')), findsOneWidget);
 
     await _tap(tester, _inPage(find.text('打开会话')));
     expect(opened?.id, 's-1');
@@ -407,6 +421,17 @@ void main() {
             updates.add(path);
             return {'replica': _replica(), 'result': 'updated', 'files': 1};
           }
+          if (method == 'POST' && path == '/pool/replicas/r-1/push-preview') {
+            return {
+              'files': [
+                {'path': 'README.md', 'change': 'modified'},
+              ],
+              'total': 3,
+              'modified': 3,
+              'ahead': 2,
+              'fingerprint': 'fp',
+            };
+          }
           if (method == 'POST' && path == '/pool/replicas/r-1/push') {
             bodies.add(body);
             step++;
@@ -428,30 +453,42 @@ void main() {
       );
 
       expect(_inPage(find.text('将本地改动推送回「dev-linux」：3 个未提交的文件、2 个未推送的提交。未提交的改动会先全部提交。')), findsOneWidget);
-      expect(find.bySemanticsLabel('提交说明（可留空）'), findsOneWidget);
-      // 沒有新版本：沒有「更新到最新」。
+      // 沒有新版本：沒有「更新到最新」；提交說明在確認時填。
       expect(_inPage(find.text('更新到最新')), findsNothing);
+      expect(find.bySemanticsLabel('提交说明（可留空）'), findsNothing);
+      Finder inSheet(Finder finder) => find.descendant(of: find.byType(PoolPushConfirm), matching: finder);
+      Future<void> push({String? message}) async {
+        await _tap(tester, _inPage(find.text('推送本地改动')));
+        if (message != null) await tester.enterText(inSheet(find.byType(EditableText)), message);
+        await _tap(tester, inSheet(find.text('提交全部修改并推送')));
+        await tester.pump(const Duration(milliseconds: 300));
+      }
 
-      final field = _inPage(find.byType(EditableText));
-      await tester.ensureVisible(field);
-      await tester.tap(field);
-      await tester.enterText(field, '修好登录');
+      // 填好說明再取消：沒有推送，下次打開還在。
       await _tap(tester, _inPage(find.text('推送本地改动')));
+      await tester.enterText(inSheet(find.byType(EditableText)), '修好登录');
+      await _tap(tester, inSheet(find.text('取消')));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(bodies, isEmpty);
+      await _tap(tester, _inPage(find.text('推送本地改动')));
+      expect(inSheet(find.text('修好登录')), findsOneWidget);
+      await _tap(tester, inSheet(find.text('提交全部修改并推送')));
+      await tester.pump(const Duration(milliseconds: 300));
       // 推送可能要幾十秒：按鈕寫「正在推送…」，其他動作停用。
       expect(_inPage(find.text('正在推送…')), findsOneWidget);
       gate.complete();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
-      expect(bodies.first, {'message': '修好登录'});
+      expect(bodies.first, {'message': '修好登录', 'expect': 'fp'});
       expect(_inPage(find.text('已推送并写回「dev-linux」（5 项改动）')), findsOneWidget);
 
-      // 留空：不送提交說明，由後端用預設說明；沒有可推送的改動時照後端的說明寫。
-      await _tap(tester, _inPage(find.text('推送本地改动')));
-      expect(bodies[1], <String, Object?>{});
+      // 推送後清掉說明；留空時不送，由後端用預設說明；沒有可推送的改動時照後端的說明寫。
+      await push();
+      expect(bodies[1], {'expect': 'fp'});
       expect(_inPage(find.text('没有可推送的改动')), findsOneWidget);
 
       // behind：推送已帶著本地提交、本地其實已分叉，寫要先在會話中合併，不指向「更新到最新」（快進同樣做不到）。
-      await _tap(tester, _inPage(find.text('推送本地改动')));
+      await push();
       expect(_inPage(find.text('无法推送')), findsOneWidget);
       expect(_inPage(find.text(poolDivergedText)), findsOneWidget);
       expect(_inPage(find.text('来源有新版本，请先更新到最新；刚才的本地提交已保留')), findsNothing);
@@ -459,7 +496,7 @@ void main() {
       expect(updates, isEmpty);
 
       // 寫回衝突也是 200：沿用「请前往「A 名称」处理冲突」的說明。
-      await _tap(tester, _inPage(find.text('推送本地改动')));
+      await push();
       expect(_inPage(find.text('「dev-linux」有待处理的写回冲突')), findsOneWidget);
       expect(_inPage(find.textContaining('请前往「dev-linux」处理冲突；处理前仍可在本地副本继续工作。')), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -528,8 +565,8 @@ void main() {
       expect(bodies.single, {'expect': 'fp-2'});
       expect(_inPage(find.text('改动有变化，未推送')), findsOneWidget);
 
-      // 再按一次重新列出，照新的指紋推送。
-      await _tap(tester, _inPage(find.text('推送本地改动')));
+      // 結果旁邊就能「重新确认」：重新列出，照新的指紋推送。
+      await _tap(tester, _inPage(find.text('重新确认')));
       await _tap(tester, inSheet(find.text('提交全部修改并推送')));
       await tester.pump(const Duration(milliseconds: 300));
       expect(bodies.last, {'expect': 'fp-3'});
@@ -537,6 +574,64 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('推送前确认點檔案就地展開差異：讀過不重讀，失敗可重試，已有變化時照後端的說明寫', (tester) async {
+    final asked = <String>[];
+    var broken = true;
+    await _open(
+      tester,
+      desktop: false,
+      replica: () => _replica(local: const {'dirty': 2, 'ahead': 0, 'behind': 0, 'canFastForward': false}),
+      handler: (method, path, body) {
+        if (method != 'POST' || path != '/pool/replicas/r-1/push-preview') return null;
+        final file = (body! as Map)['path'] as String?;
+        if (file == null) {
+          return {
+            'files': [
+              {'path': '新 目录/说明.md', 'change': 'modified'},
+              {'path': 'logo.png', 'change': 'added'},
+            ],
+            'total': 2,
+            'added': 1,
+            'modified': 1,
+            'fingerprint': 'fp',
+            'diffs': true,
+          };
+        }
+        asked.add(file);
+        if (file == 'logo.png') {
+          if (broken) throw _conflict('changed', '此文件的改动已有变化，请重新确认');
+          return {'path': file, 'kind': 'binary'};
+        }
+        return {
+          'path': file,
+          'kind': 'text',
+          'diff': '--- a/x\n+++ b/x\n@@ -1 +1 @@\n-旧的一行\n+新的一行\n',
+          'truncated': false,
+        };
+      },
+    );
+    await _tap(tester, _inPage(find.text('推送本地改动')));
+    await _tap(tester, find.bySemanticsLabel('修改：新 目录/说明.md，查看差异'));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(asked, ['新 目录/说明.md']);
+    expect(find.textContaining('新的一行', findRichText: true), findsAtLeastNWidgets(1));
+    // 收起再打開：不重讀。
+    await _tap(tester, find.bySemanticsLabel('修改：新 目录/说明.md，查看差异'));
+    expect(find.textContaining('新的一行', findRichText: true), findsNothing);
+    await _tap(tester, find.bySemanticsLabel('修改：新 目录/说明.md，查看差异'));
+    expect(asked.length, 1);
+
+    await _tap(tester, find.bySemanticsLabel('新增：logo.png，查看差异'));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.textContaining('此文件的改动已有变化，请重新确认'), findsOneWidget);
+    broken = false;
+    await _tap(tester, find.text('重试'));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.textContaining('此文件的改动已有变化，请重新确认'), findsNothing);
+    expect(find.textContaining('二进制'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('已推送并写回之後背景檢查發現來源有新版本：收起推送的結果；寫回衝突則留著', (tester) async {
     var hasUpdate = false;
@@ -599,7 +694,7 @@ void main() {
     expect(_inPage(find.text('本地有 2 个未提交的改动')), findsOneWidget);
     expect(_inPage(find.text('更新到最新')), findsNothing);
     expect(_inPage(find.text('推送本地改动')), findsNothing);
-    expect(_inPage(find.text('检查并拉取最新改动')), findsNothing);
+    expect(_inPage(find.text('检查更新')), findsNothing);
   });
 
   testWidgets('舊後端沒有 local 與 sourceChanged：不顯示本地狀態與一鍵更新，照舊引導到會話或「Git」', (tester) async {
@@ -607,11 +702,11 @@ void main() {
     expect(_inPage(find.text('本地状态')), findsNothing);
     expect(_inPage(find.text('更新到最新')), findsNothing);
     expect(_inPage(find.text('推送本地改动')), findsNothing);
-    expect(_inPage(find.text('来源有新版本（origin/main 已更新），请在会话或右侧栏「Git」中拉取或合并，本页不会覆盖本地未提交的改动。')), findsOneWidget);
-    expect(_inPage(find.text('检查并拉取最新改动')), findsOneWidget);
+    expect(_inPage(find.text('来源有新版本，请在会话或右侧栏「Git」中拉取或合并，本地未提交的改动不会被覆盖。')), findsOneWidget);
+    expect(_inPage(find.text('检查更新')), findsOneWidget);
   });
 
-  testWidgets('非 main 分支：不寫死 origin/main，改顯示實際分支名；sourceVersioned=false 顯示「本地」標籤與說明', (tester) async {
+  testWidgets('非 main 分支：顯示實際分支名，不出現 origin/…；檢查之後寫明到會話或「Git」合併', (tester) async {
     await _open(
       tester,
       replica: () => _replica(
@@ -634,12 +729,12 @@ void main() {
         return null;
       },
     );
-    expect(_inPage(find.textContaining('origin/main')), findsNothing);
-    expect(_inPage(find.textContaining('origin/feature-x')), findsAtLeastNWidgets(2));
+    expect(_inPage(find.text('feature-x')), findsOneWidget);
     expect(_inPage(find.text('本地')), findsNothing);
 
-    await _tap(tester, _inPage(find.text('检查并拉取最新改动')));
-    expect(_inPage(find.textContaining('origin/feature-x 已更新')), findsAtLeastNWidgets(1));
+    await _tap(tester, _inPage(find.text('检查更新')));
+    expect(_inPage(find.text('来源有新版本，请在会话或右侧栏「Git」中拉取或合并，本地未提交的改动不会被覆盖。')), findsNWidgets(2));
+    expect(_inPage(find.textContaining('origin/')), findsNothing);
   });
 
   testWidgets('非 Git 來源副本顯示「本地」標籤緊接分支名（在提交雜湊前），點擊顯示「来源文件夹未使用 Git」', (tester) async {
@@ -647,8 +742,11 @@ void main() {
       tester,
       replica: () => _replica(branch: 'main', sourceBranch: 'main', sourceVersioned: false),
     );
-    final localTagFinder = _inPage(find.bySemanticsLabel('本地，来源文件夹未使用 Git')).first;
-    final commitFinder = _inPage(find.text(' · 1111111'));
+    // 概覽就看得到標籤；提交雜湊在「详细信息」。
+    expect(_inPage(find.bySemanticsLabel('本地，来源文件夹未使用 Git')), findsOneWidget);
+    await _openDetails(tester);
+    final localTagFinder = _inPage(find.bySemanticsLabel('本地，来源文件夹未使用 Git')).at(1);
+    final commitFinder = _inPage(find.text(' · 1111111')).first;
     expect(localTagFinder, findsOneWidget);
     expect(commitFinder, findsOneWidget);
     // 「本地」標籤要緊接分支名，在提交雜湊左側。
@@ -669,10 +767,11 @@ void main() {
         local: const {'dirty': 1, 'ahead': 0, 'behind': 1, 'canFastForward': true, 'unrelated': false},
       ),
     );
-    // 暫停句只在頂部橫幅出現一次；「来源分支」寫「不在任何分支上」；「来源快照与更新」只留「已暂停同步」。
+    // 暫停句只在頂部橫幅出現一次；「详细信息」的「来源分支」寫「不在任何分支上」。
     expect(_inPage(find.text('「dev-linux」当前不在任何分支上，已暂停同步')), findsOneWidget);
+    expect(_inPage(find.text('不在任何分支上')), findsNothing);
+    await _openDetails(tester);
     expect(_inPage(find.text('不在任何分支上')), findsOneWidget);
-    expect(_inPage(find.text('已暂停同步')), findsOneWidget);
     final updateBtn = tester.getSemantics(_inPage(find.text('更新到最新')));
     final pushBtn = tester.getSemantics(_inPage(find.text('推送本地改动')));
     expect(updateBtn.flagsCollection.isEnabled.toString(), endsWith('isFalse'));
@@ -939,6 +1038,7 @@ void main() {
     );
     expect(_inPage(find.text('「dev-linux」未找到原 Git 仓库，已暂停同步')), findsOneWidget);
     expect(_inPage(find.textContaining('找不到 .git')), findsOneWidget);
+    await _openDetails(tester);
     expect(_inPage(find.text('未找到原 Git 仓库')), findsOneWidget);
     expect(_inPage(find.textContaining('游离状态')), findsNothing);
     final updateBtn = tester.getSemantics(_inPage(find.text('更新到最新')));
@@ -1012,6 +1112,60 @@ void main() {
     expect(_inPage(find.textContaining('来源已切换到')), findsNothing);
   });
 
+  testWidgets('來源離線：推送先記下並寫明，之後可取消；恢復連線後沒推成時寫明原因', (tester) async {
+    const commit = 'abcdef1234567890abcdef1234567890abcdef12';
+    Map<String, Object?> offline({int dirty = 1, int ahead = 0, Object? queued}) => {
+      ..._replica(),
+      'state': 'disconnected',
+      'head': commit,
+      'local': {'dirty': dirty, 'ahead': ahead, 'behind': 0, 'canFastForward': false},
+      'queuedPush': queued,
+    };
+    final queued = {'commit': commit, 'branch': 'main', 'createdAt': testNow, 'error': null};
+    var current = offline();
+    Object? pushed;
+    var cancels = 0;
+    final workspace = await _open(
+      tester,
+      replica: () => current,
+      handler: (method, path, body) {
+        if (path != '/pool/replicas/r-1/push') return null;
+        if (method == 'DELETE') {
+          cancels++;
+          current = offline(dirty: 0, ahead: 1);
+          return const <String, Object?>{};
+        }
+        pushed = body;
+        current = offline(dirty: 0, ahead: 1, queued: queued);
+        return {'replica': current, 'committed': true, 'push': null, 'queued': queued};
+      },
+    );
+    expect(_inPage(find.textContaining('当前未连接，会先记录')), findsOneWidget);
+    await _tap(tester, _inPage(find.text('恢复连接后推送')));
+    expect((pushed! as Map)['queue'], isTrue);
+    expect(_inPage(find.text('等待「dev-linux」恢复连接后推送')), findsOneWidget);
+    // 等待的橫幅已寫明，不另外顯示一則結果。
+    expect(find.textContaining('已记录这次推送'), findsNothing);
+    // 目前的改動都已記下：不再給推送。
+    expect(_inPage(find.text('恢复连接后推送')), findsNothing);
+    await _tap(tester, _inPage(find.text('取消推送')));
+    expect(cancels, 1);
+    expect(_inPage(find.text('等待「dev-linux」恢复连接后推送')), findsNothing);
+    expect(_inPage(find.text('恢复连接后推送')), findsOneWidget);
+
+    current = {
+      ...offline(dirty: 0, ahead: 1, queued: {...queued, 'error': '来源有新的版本'}),
+      'state': 'ready',
+    };
+    workspace.poolSpace.emit({'type': 'pool', 'replicaId': 'r-1', 'state': 'ready'});
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(_inPage(find.text('自动推送未完成')), findsOneWidget);
+    expect(_inPage(find.text('来源有新的版本')), findsOneWidget);
+    await _tap(tester, _inPage(find.text('关闭')));
+    expect(cancels, 2);
+  });
+
   testWidgets('B1 副本副行顯示會話數，B2 副本詳情列出「关联会话」且點擊可直接開啟會話', (tester) async {
     Session? openedSession;
     await _open(
@@ -1049,6 +1203,75 @@ void main() {
     expect(_inPage(find.text('补充测试')), findsOneWidget);
     await _tap(tester, _inPage(find.text('修复同步问题')));
     expect(openedSession?.id, 's-run');
+    await tester.pump(const Duration(milliseconds: 500));
+  });
+
+  testWidgets('B2 副本詳情的「关联会话」合併恢復接續的同一對話，只顯示最新一列與正確計數', (tester) async {
+    Session? openedSession;
+    await _open(
+      tester,
+      replica: () => _replica(branch: 'main', sourceBranch: 'main', sourceVersioned: true),
+      sessions: [
+        Session.fromJson({
+          'id': 's-1',
+          'projectId': 'p-1',
+          'agent': 'claude',
+          'status': 'exited',
+          'name': '同步调试（第 1 次）',
+          'title': '同步调试（第 1 次）',
+          'createdAt': testNow - 400000,
+          'agentSessionId': 'cli-chain-1',
+          'poolReplicaId': 'r-1',
+        }),
+        Session.fromJson({
+          'id': 's-2',
+          'projectId': 'p-1',
+          'agent': 'claude',
+          'status': 'exited',
+          'name': '同步调试（第 2 次）',
+          'title': '同步调试（第 2 次）',
+          'createdAt': testNow - 300000,
+          'replaces': 's-1',
+          'agentSessionId': 'cli-chain-1',
+          'poolReplicaId': 'r-1',
+        }),
+        Session.fromJson({
+          'id': 's-3',
+          'projectId': 'p-1',
+          'agent': 'claude',
+          'status': 'exited',
+          'name': '同步调试（第 3 次）',
+          'title': '同步调试（第 3 次）',
+          'createdAt': testNow - 200000,
+          'replaces': 's-2',
+          'agentSessionId': 'cli-chain-1',
+          'poolReplicaId': 'r-1',
+        }),
+        Session.fromJson({
+          'id': 's-4',
+          'projectId': 'p-1',
+          'agent': 'claude',
+          'status': 'running',
+          'name': '同步调试（最新）',
+          'title': '同步调试（最新）',
+          'createdAt': testNow - 100000,
+          'replaces': 's-3',
+          'agentSessionId': 'cli-chain-1',
+          'poolReplicaId': 'r-1',
+        }),
+      ],
+      onOpenSession: (s) => openedSession = s,
+      beforeOpenDetail: (t) {
+        expect(find.textContaining('1 个会话'), findsOneWidget);
+      },
+    );
+    expect(_inPage(find.text('关联会话（1）')), findsOneWidget);
+    expect(_inPage(find.text('同步调试（最新）')), findsOneWidget);
+    expect(_inPage(find.text('同步调试（第 1 次）')), findsNothing);
+    expect(_inPage(find.text('同步调试（第 2 次）')), findsNothing);
+    expect(_inPage(find.text('同步调试（第 3 次）')), findsNothing);
+    await _tap(tester, _inPage(find.text('同步调试（最新）')));
+    expect(openedSession?.id, 's-4');
     await tester.pump(const Duration(milliseconds: 500));
   });
 }

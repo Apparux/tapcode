@@ -2550,191 +2550,19 @@ void main() {
       expect(summarizeNoticeDetail('回报：\n\n本轮最后回复：\n'), isEmpty);
     });
 
-    test('teamLooseEventGroup：按 kind、ID 与结构化字段准确归组，不依赖自然语言', () {
-      expect(
-        teamLooseEventGroup(_ev(1, 'verify', {'jobId': 'j1', 'name': '后端测试', 'status': 'passed'}), team),
-        TeamDynamicGroup.members,
-      );
-      expect(
-        teamLooseEventGroup(_ev(2, 'approval', {'approvalId': 'ap1', 'tool': 'Bash'}, sid: 's_removed'), team),
-        TeamDynamicGroup.members,
-      );
-      expect(
-        teamLooseEventGroup(_ev(3, 'user_msg', {'text': '补个测试', 'targetSessionId': 's_removed'}), team),
-        TeamDynamicGroup.members,
-      );
-      expect(teamLooseEventGroup(_ev(4, 'reply', {'text': '好的'}, sid: 's_removed'), team), TeamDynamicGroup.members);
-      expect(
-        teamLooseEventGroup(_ev(5, 'member_update', {'text': '完成'}, sid: 's_removed'), team),
-        TeamDynamicGroup.members,
-      );
-      expect(
-        teamLooseEventGroup(_ev(6, 'task_blocked', {'text': '缺少凭证'}, sid: 's_removed'), team),
-        TeamDynamicGroup.members,
-      );
-      expect(
-        teamLooseEventGroup(_ev(7, 'team_watchdog', {'incidentId': 'i1', 'kind': 'noProgress'}, sid: 's_be'), team),
-        TeamDynamicGroup.notices,
-      );
-      expect(teamLooseEventGroup(_ev(8, 'recovery', {'text': '恢复任务'}, sid: 's_be'), team), TeamDynamicGroup.notices);
-      expect(teamLooseEventGroup(_ev(9, 'system', {'text': '团队规则已更新'}, sid: 's_be'), team), TeamDynamicGroup.notices);
-      expect(
-        teamLooseEventGroup(_ev(10, 'user_msg', {'text': '发给统筹', 'targetSessionId': 's_lead'}), team),
-        TeamDynamicGroup.notices,
-      );
-      expect(teamLooseEventGroup(_ev(11, 'reply', {'text': '无主事件'}), team), TeamDynamicGroup.notices);
-      expect(
-        teamLooseEventGroup(_ev(12, 'task_blocked', {'text': '统筹任务受阻'}, sid: 's_lead'), team),
-        TeamDynamicGroup.notices,
-      );
-      expect(teamLooseEventGroup(_ev(13, 'leader_plan', {'text': '团队计划'}), team), TeamDynamicGroup.notices);
-      expect(
-        teamLooseEventGroup(_ev(14, 'unknown_future_kind', {'text': '未来类型'}, sid: 's_be'), team),
-        TeamDynamicGroup.notices,
-      );
-    });
-
-    test('filterTeamSessionLayout：三组切换、「进行中与异常」并用开关与成员快筛在「团队通知」不生效', () {
-      final filterTeam = _team([
-        _member('s_lead', '统筹', role: 'leader', live: 'running', order: 0),
-        _member('s_be', '后端开发', live: 'running', taskId: 't_run'),
-        _member('s_fe', '前端开发', live: 'idle', order: 2),
-      ]);
-      final tasks = {
-        't_run': _task('t_run', 'T01', 's_be', status: 'running', created: 1000),
-        't_done': _task('t_done', 'T02', 's_fe', status: 'done', created: 2000),
-      };
-      final events = [
-        _ev(1, 'system', {'text': '已创建团队'}, at: 500),
-        _ev(
-          2,
-          'dispatch',
-          {
-            'assignments': [
-              {'code': 'T01', 'title': '后端接口', 'sessionId': 's_be'},
-            ],
-          },
-          sid: 's_lead',
-          task: 't_run',
-          at: 1000,
-        ),
-        _ev(
-          3,
-          'dispatch',
-          {
-            'assignments': [
-              {'code': 'T02', 'title': '前端样式', 'sessionId': 's_fe'},
-            ],
-          },
-          sid: 's_lead',
-          task: 't_done',
-          at: 2000,
-        ),
-        _ev(4, 'user_msg', {'text': '直发给已移出成员', 'targetSessionId': 's_old'}, at: 2500),
-        _ev(5, 'verify', {
-          'jobId': 'v_pass',
-          'name': '通过验证',
-          'status': 'passed',
-          'requesters': ['s_be'],
-        }, at: 3000),
-        _ev(6, 'verify', {
-          'jobId': 'v_fail',
-          'name': '失败验证',
-          'status': 'failed',
-          'requesters': ['s_fe'],
-        }, at: 3500),
-        _ev(7, 'approval', {'approvalId': 'ap_open', 'tool': 'Bash'}, sid: 's_old', at: 4000),
-        _ev(8, 'approval', {'approvalId': 'ap_done', 'tool': 'Bash', 'resolved': true}, sid: 's_old', at: 4100),
-        _ev(9, 'team_watchdog', {
-          'incidentId': 'w_open',
-          'change': 'opened',
-          'kind': 'noProgress',
-          'attention': {'id': 'w_open', 'kind': 'noProgress', 'since': 5000},
-        }, at: 5000),
-        _ev(10, 'team_watchdog', {'incidentId': 'w_done', 'change': 'resolved', 'kind': 'noProgress'}, at: 5500),
-        _ev(11, 'recovery', {'text': '已恢复'}, at: 6000),
-      ];
-      final layout = teamSessionLayout(events, tasks, filterTeam, watchdogEnabled: true);
-
-      final membersOnly = filterTeamSessionLayout(
-        layout,
-        filterTeam,
-        group: TeamDynamicGroup.members,
-        watchdogEnabled: true,
-      );
-      expect(membersOnly.cards.map((c) => c.taskId), ['t_run', 't_done']);
-      expect(membersOnly.loose.map((e) => e.seq), [4, 5, 6, 7, 8]);
-
-      final membersActive = filterTeamSessionLayout(
-        layout,
-        filterTeam,
-        group: TeamDynamicGroup.members,
-        activeAndIssues: true,
-        watchdogEnabled: true,
-      );
-      expect(membersActive.cards.map((c) => c.taskId), ['t_run']);
-      expect(membersActive.loose.map((e) => e.seq), [6, 7]);
-
-      final noticesOnly = filterTeamSessionLayout(
-        layout,
-        filterTeam,
-        group: TeamDynamicGroup.notices,
-        memberSessionId: 's_be',
-        watchdogEnabled: true,
-      );
-      expect(noticesOnly.cards, isEmpty);
-      expect(noticesOnly.loose.map((e) => e.seq), [1, 9, 10, 11]);
-
-      final noticesActive = filterTeamSessionLayout(
-        layout,
-        filterTeam,
-        group: TeamDynamicGroup.notices,
-        activeAndIssues: true,
-        watchdogEnabled: true,
-      );
-      expect(noticesActive.cards, isEmpty);
-      expect(noticesActive.loose.map((e) => e.seq), [9, 11]);
-
-      final allActive = filterTeamSessionLayout(
-        layout,
-        filterTeam,
-        group: TeamDynamicGroup.all,
-        activeAndIssues: true,
-        watchdogEnabled: true,
-      );
-      expect(allActive.cards.map((c) => c.taskId), ['t_run']);
-      expect(allActive.loose.map((e) => e.seq), [6, 7, 9, 11]);
-
-      final byBe = filterTeamSessionLayout(
-        layout,
-        filterTeam,
-        group: TeamDynamicGroup.members,
-        memberSessionId: 's_be',
-        watchdogEnabled: true,
-      );
-      expect(byBe.cards.map((c) => c.taskId), ['t_run']);
-      expect(byBe.loose.map((e) => e.seq), [5]);
-    });
-
-    test('teamNoticeRoundHasIssueOrActive：区分异常通知与常规进展通知', () {
+    test('teamNoticeRoundIsUrgent：区分异常通知与常规进展通知', () {
       UserItem msg(String key, String text, {String? originKind}) => UserItem(
         key: key,
         text: text,
         at: 1000,
         origin: originKind == null ? null : MessageOrigin(source: 'tapcode', kind: originKind),
       );
-      expect(teamNoticeRoundHasIssueOrActive(msg('n1', '$teamWatchdogHead以下任务需要关注', originKind: 'watchdog')), isTrue);
-      expect(teamNoticeRoundHasIssueOrActive(msg('n2', '$teamResourceHead内存达到上限', originKind: 'resource')), isTrue);
+      expect(teamNoticeRoundIsUrgent(msg('n1', '$teamWatchdogHead以下任务需要关注', originKind: 'watchdog')), isTrue);
+      expect(teamNoticeRoundIsUrgent(msg('n2', '$teamResourceHead内存达到上限', originKind: 'resource')), isTrue);
+      expect(teamNoticeRoundIsUrgent(msg('n3', '$teamVerifyHead后端测试 · 失败 · 用时 2 分钟', originKind: 'verify')), isTrue);
+      expect(teamNoticeRoundIsUrgent(msg('n4', '$teamVerifyHead后端测试 · 通过 · 用时 2 分钟', originKind: 'verify')), isFalse);
       expect(
-        teamNoticeRoundHasIssueOrActive(msg('n3', '$teamVerifyHead后端测试 · 失败 · 用时 2 分钟', originKind: 'verify')),
-        isTrue,
-      );
-      expect(
-        teamNoticeRoundHasIssueOrActive(msg('n4', '$teamVerifyHead后端测试 · 通过 · 用时 2 分钟', originKind: 'verify')),
-        isFalse,
-      );
-      expect(
-        teamNoticeRoundHasIssueOrActive(
+        teamNoticeRoundIsUrgent(
           msg('n5', '$teamNoticeHead成员有新的进展（由 Tap-Code 自动发送，不是用户的消息）：\n1. 「后端开发」报告任务 T01 受阻'),
           event: _ev(1, 'system', {
             'notice': true,
@@ -2746,7 +2574,7 @@ void main() {
         isTrue,
       );
       expect(
-        teamNoticeRoundHasIssueOrActive(
+        teamNoticeRoundIsUrgent(
           msg('n6', '$teamNoticeHead成员有新的进展（由 Tap-Code 自动发送，不是用户的消息）：\n1. 「后端开发」完成了任务 T01 的一轮工作。'),
           event: _ev(2, 'system', {
             'notice': true,
@@ -2759,138 +2587,7 @@ void main() {
       );
     });
 
-    test('computeTeamDynamicUnread：两组各自计未读、看哪组清哪组、合计与紧急琥珀色按组独立判定', () {
-      final tasks = {'t1': _task('t1', 'T01', 's_be', status: 'running', created: 1000)};
-      final initialEvents = [
-        _ev(
-          1,
-          'dispatch',
-          {
-            'assignments': [
-              {'code': 'T01', 'title': '初始化', 'sessionId': 's_be'},
-            ],
-          },
-          sid: 's_lead',
-          task: 't1',
-          at: 1000,
-        ),
-      ];
-      final initialLayout = teamSessionLayout(initialEvents, tasks, team, watchdogEnabled: true);
-
-      final u0 = computeTeamDynamicUnread(
-        layout: initialLayout,
-        summary: team,
-        allEvents: initialEvents,
-        tasks: tasks,
-        noticeTimes: const [1200],
-        watchdogEnabled: true,
-        activeTab: LeaderTab.chat,
-        activeGroup: TeamDynamicGroup.members,
-        seenMembersAt: null,
-        seenNoticesAt: null,
-      );
-      expect(u0.members, 0);
-      expect(u0.notices, 0);
-      expect(u0.total, 0);
-      expect(u0.anyUrgent, isFalse);
-
-      final nextEvents = [
-        ...initialEvents,
-        _ev(2, 'approval', {'approvalId': 'ap1', 'tool': 'Bash'}, sid: 's_removed', at: 2000),
-        _ev(3, 'system', {'text': '团队规则已更新'}, at: 2100),
-      ];
-      final nextLayout = teamSessionLayout(nextEvents, tasks, team, watchdogEnabled: true);
-      final u1 = computeTeamDynamicUnread(
-        layout: nextLayout,
-        summary: team,
-        allEvents: nextEvents,
-        tasks: tasks,
-        noticeTimes: const [1200, 2200],
-        watchdogEnabled: true,
-        activeTab: LeaderTab.chat,
-        activeGroup: TeamDynamicGroup.members,
-        seenMembersAt: u0.seenMembersAt,
-        seenNoticesAt: u0.seenNoticesAt,
-      );
-      expect(u1.members, 1);
-      expect(u1.notices, 2);
-      expect(u1.total, 3);
-      expect(u1.membersUrgent, isTrue);
-      expect(u1.noticesUrgent, isFalse);
-      expect(u1.anyUrgent, isTrue);
-
-      final u2 = computeTeamDynamicUnread(
-        layout: nextLayout,
-        summary: team,
-        allEvents: nextEvents,
-        tasks: tasks,
-        noticeTimes: const [1200, 2200],
-        watchdogEnabled: true,
-        activeTab: LeaderTab.team,
-        activeGroup: TeamDynamicGroup.members,
-        seenMembersAt: u1.seenMembersAt,
-        seenNoticesAt: u1.seenNoticesAt,
-      );
-      expect(u2.members, 0);
-      expect(u2.notices, 2);
-      expect(u2.total, 2);
-      expect(u2.membersUrgent, isFalse);
-      expect(u2.noticesUrgent, isFalse);
-      expect(u2.anyUrgent, isFalse);
-
-      final u3 = computeTeamDynamicUnread(
-        layout: nextLayout,
-        summary: team,
-        allEvents: nextEvents,
-        tasks: tasks,
-        noticeTimes: const [1200, 2200],
-        watchdogEnabled: true,
-        activeTab: LeaderTab.team,
-        activeGroup: TeamDynamicGroup.notices,
-        seenMembersAt: u2.seenMembersAt,
-        seenNoticesAt: u2.seenNoticesAt,
-      );
-      expect(u3.members, 0);
-      expect(u3.notices, 0);
-      expect(u3.total, 0);
-
-      final bothUnread = computeTeamDynamicUnread(
-        layout: nextLayout,
-        summary: team,
-        allEvents: nextEvents,
-        tasks: tasks,
-        noticeTimes: const [1200, 2200, 3000],
-        urgentNoticeTimes: const [3000],
-        watchdogEnabled: true,
-        activeTab: LeaderTab.chat,
-        activeGroup: TeamDynamicGroup.members,
-        seenMembersAt: u0.seenMembersAt,
-        seenNoticesAt: u0.seenNoticesAt,
-      );
-      expect(bothUnread.members, 1);
-      expect(bothUnread.notices, 3);
-      expect(bothUnread.noticesUrgent, isTrue);
-
-      final clearedAll = computeTeamDynamicUnread(
-        layout: nextLayout,
-        summary: team,
-        allEvents: nextEvents,
-        tasks: tasks,
-        noticeTimes: const [1200, 2200, 3000],
-        urgentNoticeTimes: const [3000],
-        watchdogEnabled: true,
-        activeTab: LeaderTab.team,
-        activeGroup: TeamDynamicGroup.all,
-        seenMembersAt: bothUnread.seenMembersAt,
-        seenNoticesAt: bothUnread.seenNoticesAt,
-      );
-      expect(clearedAll.members, 0);
-      expect(clearedAll.notices, 0);
-      expect(clearedAll.total, 0);
-      expect(clearedAll.anyUrgent, isFalse);
-    });
-
-    test('LeaderRounds.tabOf：通知卡片被当前分组隐藏时仍归属 LeaderTab.team，供跳转先切分组再定位', () {
+    test('LeaderRounds.tabOf：通知不在清单里时仍归属 LeaderTab.team，供跳转先切分页再定位', () {
       final rounds = LeaderRounds(
         chat: [
           UserItem(key: 'u1', text: '请拆分任务', at: 1000),
@@ -2905,7 +2602,7 @@ void main() {
       expect(rounds.tabOf('insert:task:t1'), LeaderTab.team);
     });
 
-    test('O2：進行中／排隊中的驗證通知保留於「进行中与异常」篩選，但不算作琥珀色緊急未讀；失敗與中斷才算緊急', () {
+    test('進行中與排隊中的驗證通知不算異常；失敗與中斷才算', () {
       final runningVerify = UserItem(
         key: 'v_run',
         text: '$teamVerifyHead集成测试（进行中）',
@@ -2913,15 +2610,12 @@ void main() {
         origin: MessageOrigin(source: 'tapcode', kind: 'verify'),
       );
       final runningEv = _ev(10, 'system', {'directVerification': true, 'status': 'running'}, sid: 's_lead', at: 2000);
-      expect(teamNoticeRoundHasIssueOrActive(runningVerify, event: runningEv), isTrue);
       expect(teamNoticeRoundIsUrgent(runningVerify, event: runningEv), isFalse);
 
       final queuedEv = _ev(11, 'system', {'directVerification': true, 'status': 'queued'}, sid: 's_lead', at: 2100);
-      expect(teamNoticeRoundHasIssueOrActive(runningVerify, event: queuedEv), isTrue);
       expect(teamNoticeRoundIsUrgent(runningVerify, event: queuedEv), isFalse);
 
       final failedEv = _ev(12, 'system', {'directVerification': true, 'status': 'failed'}, sid: 's_lead', at: 2200);
-      expect(teamNoticeRoundHasIssueOrActive(runningVerify, event: failedEv), isTrue);
       expect(teamNoticeRoundIsUrgent(runningVerify, event: failedEv), isTrue);
 
       final interruptedEv = _ev(
@@ -2931,7 +2625,6 @@ void main() {
         sid: 's_lead',
         at: 2300,
       );
-      expect(teamNoticeRoundHasIssueOrActive(runningVerify, event: interruptedEv), isTrue);
       expect(teamNoticeRoundIsUrgent(runningVerify, event: interruptedEv), isTrue);
     });
   });

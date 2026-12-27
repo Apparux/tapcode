@@ -11,13 +11,18 @@ import 'package:tap_code/logic/subagents.dart';
 import 'package:tap_code/logic/transcript.dart';
 import 'package:tap_code/logic/usage.dart';
 import 'package:tap_code/pages/session/conversation.dart';
+import 'package:tap_code/pages/session/turn_outcome.dart' show TrailingWrap;
+import 'package:tap_code/pages/session/turn_trace.dart' show TraceHead;
 import 'package:tap_code/state/transcript_feed.dart';
 import 'package:tap_code/theme/theme.dart';
 import 'package:tap_code/theme/theme_sizes.dart' show ThemeMetrics, ThemeMetricsScope;
+import 'package:tap_code/ui/code_tones.dart' show codeTones;
 import 'package:tap_code/ui/controls.dart' show Spinner, mix;
 import 'package:tap_code/ui/icon.dart';
+import 'package:tap_code/ui/key_focus.dart' show FocusTap;
 import 'package:tap_code/ui/markdown.dart' show MarkdownView;
 import 'package:tap_code/logic/view_prefs.dart' show ViewPrefsData;
+import 'package:tap_code/logic/yarn.dart' show WeaveDyes;
 import 'package:tap_code/ui/view_prefs.dart' show ViewPrefs;
 
 import 'approval_test.dart' show lineOf, styleIn;
@@ -61,6 +66,12 @@ final conversation = [
   AssistantEvent(uuid: 'a3', at: 5500, text: '收到。'),
 ];
 
+/// 步驟那一行（做完收起的過程、還在進行的步驟）；給 [text] 時只要寫著它的那一行，例如用時。
+Finder traceHead([String? text]) => text == null ? find.byType(TraceHead) : find.widgetWithText(TraceHead, text);
+
+/// 那一行點得到的地方：只有字那麼寬，不是一整列。
+Finder traceButton([String? text]) => find.descendant(of: traceHead(text), matching: find.byType(FocusTap));
+
 /// 計算對話讀取，確認捲動時只更新浮動控件。
 class CountingFixed extends Fixed {
   CountingFixed(super.list);
@@ -98,6 +109,7 @@ Widget view(
   bool live = false,
   bool markdown = false,
   String agent = 'claude',
+  WeaveDyes? weave,
 }) => Builder(
   // 底色照主題（會話畫面給的），截圖才看得出深色的樣子。
   builder: (context) => ColoredBox(
@@ -108,6 +120,7 @@ Widget view(
       live: live,
       onMissing: (_) {},
       footer: footer,
+      weave: weave,
       reply: markdown ? (text, image) => MarkdownView(text, image: image) : null,
     ),
   ),
@@ -259,19 +272,19 @@ void main() {
     });
   }
 
-  testWidgets('做完的一輪收起過程：「Opus 5.5 工作了 2s」，點了展開步驟', (tester) async {
+  testWidgets('做完的一輪收成一行「运行 1　2s」；點一次就看到逐條記錄，模型名稱在展開後與滑過的說明裡', (tester) async {
     await phone(tester);
     await tester.pumpWidget(wrap(view(Fixed(conversation)), Brightness.light));
     await tester.pumpAndSettle();
-    expect(find.text('工作了 2s'), findsOneWidget);
-    expect(find.text('Opus 5.5'), findsOneWidget);
-    expect(find.text('1 个步骤'), findsNothing);
-    await tester.tap(find.text('工作了 2s'));
+    expect(traceHead(), findsOneWidget);
+    expect(traceHead('运行 1'), findsOneWidget);
+    expect(traceHead('2s'), findsOneWidget);
+    expect(find.text('Opus 5.5'), findsNothing);
+    expect(tester.widget<TraceHead>(traceHead()).tip, 'Opus 5.5　1 个步骤');
+    expect(find.text('运行测试'), findsNothing);
+    await tester.tap(traceButton());
     await tester.pumpAndSettle();
-    // 展開過程後，最後一段步驟照預設收著（不是最後一項）；點了看到命令。
-    expect(find.text('1 个步骤'), findsOneWidget);
-    await tester.tap(find.text('1 个步骤'));
-    await tester.pumpAndSettle();
+    expect(traceHead('Opus 5.5'), findsOneWidget);
     expect(find.text('运行'), findsOneWidget);
     expect(find.text('运行测试'), findsOneWidget);
     expect(find.text('npm test'), findsOneWidget);
@@ -326,6 +339,8 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await tester.tap(traceButton());
+    await tester.pumpAndSettle();
     await tester.tap(find.text('file.txt', findRichText: true));
     await tester.pumpAndSettle();
     expect(find.textContaining('value=*literal*', findRichText: true), findsOneWidget);
@@ -339,16 +354,15 @@ void main() {
     await phone(tester);
     await tester.pumpWidget(wrap(view(Fixed(conversation)), Brightness.light));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('工作了 2s'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('1 个步骤'));
+    await tester.tap(traceButton());
     await tester.pumpAndSettle();
     await tester.tap(find.text('运行测试'));
     await tester.pumpAndSettle();
-    // 展開步驟命令區塊改用程式碼區塊語法色（`$ ` 為 hlMeta，`npm` 為 codeFg 加粗），淺底與深底主題皆維持高對比。
+    // 官方配色用淡底的一組（ui/code_tones.dart）：`$ ` 為 hlMeta，`npm` 為 codeFg 加粗。
+    final code = codeTones(TapColors.light, dark: false, bg: TapColors.light.bg);
     final block = lineOf(tester, r'$ npm test');
-    expect(styleIn(block, r'$ ')?.color, TapColors.light.hlMeta);
-    expect(styleIn(block, 'npm')?.color, TapColors.light.codeFg);
+    expect(styleIn(block, r'$ ')?.color, code.hlMeta);
+    expect(styleIn(block, 'npm')?.color, code.codeFg);
     expect(styleIn(block, 'npm')?.fontWeight, FontWeight.w600);
     expect(styleIn(block, ' test'), isNull);
   });
@@ -365,10 +379,12 @@ void main() {
         Conversation(feed: Fixed(events), agent: 'claude', live: true, onMissing: (_) {}, search: false);
     await tester.pumpWidget(wrap(live(run()), Brightness.light));
     await tester.pump(const Duration(milliseconds: 500));
-    if (find.text('运行了 2 条命令').evaluate().isEmpty) {
-      await tester.tap(find.text('2 个步骤'));
-      await tester.pump(const Duration(milliseconds: 500));
-    }
+    // 進行中也先收成一行，寫目前的動作；點了才展開。
+    expect(find.text('运行了 2 条命令'), findsNothing);
+    expect(find.descendant(of: traceHead(), matching: find.textContaining('npm test --silent')), findsOneWidget);
+    await tester.tap(traceButton());
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(traceHead('运行 2'), findsOneWidget);
     expect(find.text('运行了 2 条命令'), findsOneWidget);
     // 工作中最新的一組預設展開（一條一列）；點了收起，那一列才寫最後一條。
     expect(find.text('npm ci'), findsOneWidget);
@@ -390,9 +406,7 @@ void main() {
       await phone(tester);
       await tester.pumpWidget(wrap(view(Fixed(commandRound()), markdown: true), brightness));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('工作了 9s'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('3 个步骤'));
+      await tester.tap(traceButton());
       await tester.pumpAndSettle();
       if (brightness == Brightness.light) {
         await expectLater(find.byType(Conversation), matchesGoldenFile('goldens/steps_group_${brightness.name}.png'));
@@ -412,6 +426,8 @@ void main() {
         await phone(tester);
         await tester.pumpWidget(wrap(view(Fixed(commandRound(live: true, at: _later)), live: true), brightness));
         await tester.pump(const Duration(milliseconds: 500));
+        await tester.tap(traceButton());
+        await tester.pump(const Duration(milliseconds: 500));
         await expectLater(find.byType(Conversation), matchesGoldenFile('goldens/steps_latest_${brightness.name}.png'));
         await tester.pumpWidget(const SizedBox());
       });
@@ -422,9 +438,7 @@ void main() {
     await phone(tester);
     await tester.pumpWidget(wrap(view(Fixed(commandRound())), Brightness.light));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('工作了 9s'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('3 个步骤'));
+    await tester.tap(traceButton());
     await tester.pumpAndSettle();
     // 做完的一組照預設收著：一條一條不列出來，那一列寫每一條的說明（`.step-desc.is-list`，放不下就省略）。
     expect(find.text('检查代码风格'), findsNothing);
@@ -474,14 +488,12 @@ void main() {
     await tester.pumpWidget(wrap(view(Fixed(events)), Brightness.light));
     await tester.pumpAndSettle();
     SemanticsNode node(Pattern label) => find.semantics.byLabel(label).evaluate().single;
-    // 收起的過程、「N 个步骤」、命令組：都是按鈕，照語意點（網頁版的語意層、VoiceOver 都是送這個動作）。
-    expect(node(RegExp('工作了')), isSemantics(isButton: true, hasExpandedState: true, isExpanded: false));
-    tester.semantics.tap(find.semantics.byLabel(RegExp('工作了')));
+    // 步驟那一行、命令組：都是按鈕，照語意點（網頁版的語意層、VoiceOver 都是送這個動作）。
+    final head = RegExp('^步骤：读 1、运行 3，1 项失败，用时 9s，Opus 5.5\$');
+    expect(node(head), isSemantics(isButton: true, hasExpandedState: true, isExpanded: false));
+    tester.semantics.tap(find.semantics.byLabel(head));
     await tester.pumpAndSettle();
-    expect(node(RegExp('工作了')), isSemantics(isExpanded: true));
-    expect(node(RegExp('个步骤')), isSemantics(isButton: true, hasExpandedState: true, isExpanded: false));
-    tester.semantics.tap(find.semantics.byLabel(RegExp('个步骤')));
-    await tester.pumpAndSettle();
+    expect(node(head), isSemantics(isExpanded: true));
     final group = RegExp('^运行了 3 条命令');
     expect(node(group), isSemantics(isButton: true, hasExpandedState: true, isExpanded: false, hasTapAction: true));
     tester.semantics.tap(find.semantics.byLabel(group));
@@ -518,10 +530,9 @@ void main() {
     ];
     await tester.pumpWidget(wrap(view(Fixed(events)), Brightness.light));
     await tester.pumpAndSettle();
-    // 做完的一輪收成「工作过程」（不到一秒，不寫用時）。
-    await tester.tap(find.text('工作过程'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('2 个步骤'));
+    // 不到一秒，那一行不寫用時。
+    expect(tester.widget<TraceHead>(traceHead()).label, '步骤：运行 2');
+    await tester.tap(traceButton());
     await tester.pumpAndSettle();
     expect(find.text('运行了 2 条命令'), findsOneWidget);
     expect(find.textContaining('条失败'), findsNothing);
@@ -545,9 +556,7 @@ void main() {
       final c = brightness == Brightness.light ? TapColors.light : TapColors.dark;
       await tester.pumpWidget(wrap(view(Fixed(commandRound())), brightness));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('工作了 9s'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('3 个步骤'));
+      await tester.tap(traceButton());
       await tester.pumpAndSettle();
       await tester.tap(find.text('运行了 3 条命令'));
       await tester.pumpAndSettle();
@@ -560,18 +569,18 @@ void main() {
           .map((container) => container.decoration)
           .whereType<BoxDecoration>()
           .first;
-      // 成功的（`.code.is-output`）：網頁端量到淺色底 #fafafb、框 #e5e5e7、字 #41414a，深色 #090910、#25252d、#c3c3c9。
+      // 成功的（`.code.is-output`）：記錄已經是一塊淡底，結果用頁面的底色加細邊才分得開。
       final ok = tester.widget<Text>(find.text(_lint));
       expect(ok.style?.color, c.fg2);
       expect(ok.style?.fontSize, 11.1429);
       expect(ok.maxLines, isNull);
-      expect(box(_lint).color, c.surface);
+      expect(box(_lint).color, c.bg);
       expect((box(_lint).border as Border).top.color, c.border);
       // 失敗的（`.is-error`）：字是 destructive，框是 destructive 30% 混 border（淺色量到 #d4b3e0，深色 #553c60）；14 行先收成 10 行。
       final bad = tester.widget<Text>(find.text(_test));
       expect(bad.style?.color, c.destructive);
       expect(bad.maxLines, 10);
-      expect(box(_test).color, c.surface);
+      expect(box(_test).color, c.bg);
       final edge = (box(_test).border as Border).top.color;
       expect(edge, mix(c.destructive, 0.3, c.border));
       // oklch 混出來的跟這台 Chromium 的差在捨入（深色的紅差 1）。
@@ -593,16 +602,16 @@ void main() {
     Widget live(List<TranscriptEvent> events, {bool working = true}) => view(Fixed(events), live: working);
     await tester.pumpWidget(wrap(live(commandRound(live: true, at: _later)), Brightness.light));
     await tester.pump(const Duration(milliseconds: 500));
-    // 最後一段步驟展開，最新的那一組也展開：一條一列，還在跑的那一條轉圈。
+    await tester.tap(traceButton());
+    await tester.pump(const Duration(milliseconds: 500));
+    // 最新的那一組也展開：一條一列，還在跑的那一條轉圈。
     expect(find.text('检查代码风格'), findsOneWidget);
     expect(find.text('构建前端'), findsOneWidget);
     expect(find.text('检查代码风格、运行单元测试、构建前端'), findsNothing);
-    // 做完了（同一個對話視圖）：那一輪收成「工作了 9s」，展開之後那一組照預設收著。
+    // 做完了（同一個對話視圖）：那一輪收成一行，展開之後那一組照預設收著。
     await tester.pumpWidget(wrap(live(commandRound(at: _later), working: false), Brightness.light));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('工作了 9s'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('3 个步骤'));
+    await tester.tap(traceButton());
     await tester.pumpAndSettle();
     expect(find.text('检查代码风格'), findsNothing);
     expect(find.text('检查代码风格、运行单元测试、构建前端'), findsOneWidget);
@@ -610,6 +619,8 @@ void main() {
 
     // 工作中點了收起：照你點的收著，那一列寫還在跑的那一條（CLI 寫的說明）。
     await tester.pumpWidget(wrap(live(commandRound(live: true, at: _later)), Brightness.light));
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(traceButton());
     await tester.pump(const Duration(milliseconds: 500));
     await tester.tap(find.text('运行了 3 条命令'));
     await tester.pump(const Duration(milliseconds: 500));
@@ -628,6 +639,8 @@ void main() {
     ];
     await tester.pumpWidget(wrap(view(Fixed(events), live: true), Brightness.light));
     await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(traceButton());
+    await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('读取'), findsOneWidget);
     expect(find.text('检查代码风格'), findsNothing);
     expect(find.text('检查代码风格、运行单元测试、构建前端'), findsOneWidget);
@@ -637,10 +650,12 @@ void main() {
   testWidgets('還在跑的那一條：動詞與轉圈是強調色；組裡有一條失敗時也一樣（只有失敗那一條自己的圖示是紅的）', (tester) async {
     await phone(tester);
     const c = TapColors.light;
-    // 只看對話清單裡的（輸入卡上方的工作小卡另有一個轉圈，見 work_dock_test.dart）。
+    // 只看對話清單裡的（工作膠囊另有自己的動畫）。
     Iterable<Spinner> spinners() =>
         tester.widgetList<Spinner>(find.descendant(of: find.byType(CustomScrollView), matching: find.byType(Spinner)));
     await tester.pumpWidget(wrap(view(Fixed(commandRound(live: true, at: _later)), live: true), Brightness.light));
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(traceButton());
     await tester.pump(const Duration(milliseconds: 500));
     // 「构建前端」那一條的動詞「运行」（前兩條做完了，照常是 --fg-2）。
     final verbs = tester.widgetList<Text>(find.text('运行')).map((text) => text.style?.color).toList();
@@ -656,6 +671,8 @@ void main() {
             : event,
     ];
     await tester.pumpWidget(wrap(view(Fixed(passing), live: true), Brightness.light));
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(traceButton());
     await tester.pump(const Duration(milliseconds: 500));
     expect(spinners().map((spinner) => spinner.color), [c.fg2, c.brand]);
     await tester.pumpWidget(const SizedBox());
@@ -715,7 +732,7 @@ void main() {
     expect(find.text('收起'), findsOneWidget);
   });
 
-  testWidgets('你的訊息氣泡圓角：預設維持 14/14/14/4，主題設圓角時依 radiusLg 與 min(4, radiusLg)', (tester) async {
+  testWidgets('你的訊息氣泡圓角：四角一樣，照主題的 radiusLg（官方 12）', (tester) async {
     await phone(tester);
     addTearDown(() => ThemeMetrics.use(ThemeMetrics.official));
 
@@ -741,18 +758,10 @@ void main() {
       };
     }
 
-    // 1) 預設主題（radiusLg 未改動，等於官方 12）：維持 14/14/14/4。
+    // 1) 預設主題：四角 12。
     await tester.pumpWidget(wrap(view(Fixed(conversation)), Brightness.light));
     await tester.pumpAndSettle();
-    expect(
-      bubbleRadiusOf(),
-      const BorderRadius.only(
-        topLeft: Radius.circular(14),
-        topRight: Radius.circular(14),
-        bottomLeft: Radius.circular(14),
-        bottomRight: Radius.circular(4),
-      ),
-    );
+    expect(bubbleRadiusOf(), BorderRadius.circular(12));
 
     // 2) 圓角為 0 的主題（如構成主題）：氣泡四角全是 0。
     await tester.pumpWidget(
@@ -761,22 +770,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(bubbleRadiusOf(), BorderRadius.zero);
 
-    // 3) 大圓角主題（如量測主題 --radius-lg: 20px）：氣泡為 20/20/20/4。
+    // 3) 大圓角主題（如量測主題 --radius-lg: 20px）：四角 20。
     await tester.pumpWidget(
       wrap(ThemeMetricsScope(metrics: metricsWithRadius(20), child: view(Fixed(conversation))), Brightness.light),
     );
     await tester.pumpAndSettle();
-    expect(
-      bubbleRadiusOf(),
-      const BorderRadius.only(
-        topLeft: Radius.circular(20),
-        topRight: Radius.circular(20),
-        bottomLeft: Radius.circular(20),
-        bottomRight: Radius.circular(4),
-      ),
-    );
+    expect(bubbleRadiusOf(), BorderRadius.circular(20));
 
-    // 4) 小於 4 的圓角主題：尾巴角取 min(4, radiusLg)。
+    // 4) 小圓角主題：四角 2。
     await tester.pumpWidget(
       wrap(ThemeMetricsScope(metrics: metricsWithRadius(2), child: view(Fixed(conversation))), Brightness.light),
     );
@@ -818,8 +819,10 @@ void main() {
     await tester.pumpAndSettle();
     // 第二輪的紀錄沒寫一輪結束、CLI 也不在工作：補上的收尾列一樣能複製（見 turn_footer_test.dart）。
     expect(find.bySemanticsLabel('复制这一轮的回复'), findsNWidgets(2));
-    expect(find.text('2s'), findsOneWidget);
-    expect(find.text('<\$0.01'), findsOneWidget);
+    // 用時在步驟那一行與收尾列各寫一次。
+    Finder coda(String text) => find.descendant(of: find.byType(TrailingWrap), matching: find.text(text));
+    expect(coda('2s'), findsOneWidget);
+    expect(coda('<\$0.01'), findsOneWidget);
   });
 
   testWidgets('還沒讀到、沒有對話、還沒對上紀錄時的說明；等你的卡片照樣在下面', (tester) async {
@@ -895,18 +898,18 @@ void main() {
     await tester.pumpWidget(wrap(view(Fixed(events)), Brightness.light));
     await tester.pumpAndSettle();
     // 最後一輪的過程（清單從底部排起，`.first` 是最下面那一輪的）：展開後標題留在原處，步驟往下長出，不被踢出屏頂。
-    final firstFoldEl = find.textContaining(RegExp('^工作(了|过程)')).first.evaluate().single;
+    final firstFoldEl = traceButton().first.evaluate().single;
     final firstFold = find.byElementPredicate((element) => identical(element, firstFoldEl));
     final beforeBottom = tester.getRect(firstFold).top;
     await tester.tap(firstFold);
     await tester.pumpAndSettle();
-    expect(find.text('1 个步骤'), findsOneWidget);
+    expect(find.textContaining('npm test', findRichText: true), findsOneWidget);
     expect(tester.getRect(firstFold).top, closeTo(beforeBottom, 0.5));
     // 往上翻閱（離底部 48 以上）再展開：點的那一列同樣留在原處。
     await tester.drag(find.byType(CustomScrollView), const Offset(0, 300));
     await tester.pumpAndSettle();
     // 每一輪的那一列寫的一樣：認同一個元件。
-    final fold = find.textContaining(RegExp('^工作(了|过程)')).hitTestable().evaluate().first;
+    final fold = traceButton().hitTestable().evaluate().first;
     final same = find.byElementPredicate((element) => identical(element, fold));
     final before = tester.getRect(same).top;
     await tester.tap(same);
@@ -936,7 +939,7 @@ void main() {
     await tester.pumpWidget(
       wrap(
         Center(
-          child: LivePill(agent: 'claude', waiting: '等 2 个子代理回来', since: now - 5000, onTap: () {}),
+          child: LivePill(agent: 'claude', status: '等 2 个子代理回来', since: now - 5000, onTap: () {}),
         ),
         Brightness.light,
       ),

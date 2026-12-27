@@ -70,6 +70,7 @@ class TeamPendingItem {
     this.approval,
     this.task,
     this.attention,
+    this.note,
   });
 
   final String id;
@@ -99,6 +100,9 @@ class TeamPendingItem {
   final Approval? approval;
   final TeamTask? task;
   final TeamAttention? attention;
+
+  /// 暫停的原因；時間線上有自己的暫停卡（[event]）時照那一則的文字，這裡是 null。
+  final String? note;
 
   /// 是否可在統籌頁置頂提醒就地展開處理卡片（看守異常、統籌無法接收通知與畫面統籌自身審批點擊時改為定位）。
   bool get expandableInBar =>
@@ -425,18 +429,33 @@ List<TeamPendingItem> teamPendingItems({
       ? screenSessionId
       : summary.connectedLeaderMember?.sessionId;
   final bySessionId = <String, Session>{for (final s in sessions) s.id: s};
-  final actions = teamActionCards(events, tasks, watchdogEnabled: watchdogEnabled);
+  final waitings = teamMemberSessionWaitings(
+    summary: summary,
+    sessions: sessions,
+    events: events,
+    tasks: tasks,
+    watchdogEnabled: watchdogEnabled,
+    screenSessionId: screenSid,
+    nowMs: nowMs,
+    includeSessionApprovals: includeSessionApprovals,
+    answeredWaits: answeredWaits,
+    answeredApprovalIds: answeredApprovalIds,
+    localWaitFirstSeenMs: localWaitFirstSeenMs,
+  );
+  final open = teamOpenIssues(
+    events,
+    tasks,
+    watchdogEnabled: watchdogEnabled,
+    approvalIds: {...answeredApprovalIds, for (final item in waitings) ?item.approval?.id},
+  );
   final out = <TeamPendingItem>[];
-  final openApprovalIds = <String>{};
 
   // 1. 團隊時間線裡的未決審批與暫停任務（畫面統籌自身的未決審批標記 isScreenLeader，供置頂提醒對齊總數而不重複畫底部卡）。
   for (final ev in events) {
-    if (ev.isWatchdog || !actions.contains(ev.seq)) continue;
     final sid = ev.sessionId;
-    if (ev.kind == 'approval') {
+    if (ev.kind == 'approval' && !ev.approvalResolved) {
       final isScreenLead = sid != null && sid == screenSid;
       final approval = ev.approval;
-      if (ev.approvalId case final id? when id.isNotEmpty) openApprovalIds.add(id);
       final member = sid == null ? null : summary.memberBySession(sid);
       final task = ev.taskId == null ? null : tasks[ev.taskId];
       final asking = ev.approvalQuestions.isNotEmpty;
@@ -470,7 +489,7 @@ List<TeamPendingItem> teamPendingItems({
           task: task,
         ),
       );
-    } else if (ev.kind == 'recovery' || ev.kind == 'task_blocked') {
+    } else if (open.pauses.contains(ev.seq)) {
       final isScreenLead = sid != null && sid == screenSid;
       final member = sid == null ? null : summary.memberBySession(sid);
       final task = ev.taskId == null ? null : tasks[ev.taskId];
@@ -497,30 +516,37 @@ List<TeamPendingItem> teamPendingItems({
     }
   }
 
-  // 2. 成員會話快照裡的即時等待（啟動提示、終端等待、尚未投影進時間線的審批）。
-  out.addAll(
-    teamMemberSessionWaitings(
-      summary: summary,
-      sessions: sessions,
-      events: events,
-      tasks: tasks,
-      watchdogEnabled: watchdogEnabled,
-      screenSessionId: screenSid,
-      nowMs: nowMs,
-      includeSessionApprovals: includeSessionApprovals,
-      answeredWaits: answeredWaits,
-      answeredApprovalIds: answeredApprovalIds,
-      localWaitFirstSeenMs: localWaitFirstSeenMs,
-    ),
-  );
+  // 時間線上沒有暫停卡的已暫停任務（例如拒絕權限請求造成的）。
+  for (final task in open.tasks) {
+    final sid = task.assigneeSessionId;
+    final member = sid == null ? null : summary.memberBySession(sid);
+    final cause = events.where((ev) => ev.taskId == task.id && ev.approvalDecision == 'deny' && ev.resolvesApproval);
+    out.add(
+      TeamPendingItem(
+        id: 'paused:${task.id}',
+        kind: TeamPendingKind.pausedTask,
+        sessionId: sid,
+        memberName: leaderPendingMemberTitle(member),
+        agent: member?.agent ?? (sid == null ? '' : bySessionId[sid]?.agent ?? ''),
+        taskId: task.id,
+        taskCode: task.code,
+        taskTitle: task.title,
+        summary: task.code.isEmpty ? '任务已暂停' : '任务 ${task.code} 已暂停',
+        note: cause.lastOrNull?.text,
+        sinceMs: task.updatedAt,
+        tone: TeamPendingTone.critical,
+        session: sid == null ? null : bySessionId[sid],
+        task: task,
+      ),
+    );
+  }
 
-  // 3. 看守未解除的異常事故（已去重同 approvalId）與統籌無法接收通知。
+  // 2. 成員會話快照裡的即時等待（啟動提示、終端等待、尚未投影進時間線的審批）。
+  out.addAll(waitings);
+
+  // 3. 看守未解除的異常事故（已去重，見 [teamOpenIssues]）與統籌無法接收通知。
   if (watchdogEnabled) {
-    final attentions = unresolvedWatchdogAttentions(events, tasks, watchdogEnabled: true);
-    for (final att in attentions) {
-      if (att.kind == 'awaitingApproval' && att.approvalId != null && openApprovalIds.contains(att.approvalId)) {
-        continue;
-      }
+    for (final att in open.attentions) {
       final task = att.taskId.isNotEmpty ? tasks[att.taskId] : null;
       final sid = att.sessionId ?? task?.assigneeSessionId;
       final member = sid == null ? null : summary.memberBySession(sid);

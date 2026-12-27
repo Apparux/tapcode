@@ -4,6 +4,7 @@ import 'dart:async';
 
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoTextField;
 import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform, visibleForTesting;
+import 'package:flutter/gestures.dart' show TapGestureRecognizer;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData, TextCapitalization;
 import 'package:material_ui/material_ui.dart' show SelectableText;
 import 'package:flutter/widgets.dart';
@@ -14,6 +15,7 @@ import '../../api/events.dart' show Link;
 import '../../logic/backend_info.dart';
 import '../../logic/compat.dart';
 import '../../logic/github_client_releases.dart' show clientReleasePageUrl;
+import '../../logic/release_notes_links.dart';
 import '../../logic/settings_nav.dart' show agentLabel;
 import '../../logic/servers.dart' show systemText;
 import '../../logic/update.dart';
@@ -5227,21 +5229,122 @@ class _Compare extends StatelessWidget {
 }
 
 /// 一條更新記錄：第一行是簡體中文，接著的續行（英文）用說明灰寫在下面；舊的單語記錄只有一行。
-Text _noteText(String text, TextStyle style, Color secondary) {
-  final cut = text.indexOf('\n');
-  if (cut < 0) return Text(text, style: style);
-  return Text.rich(
-    TextSpan(
-      text: text.substring(0, cut),
-      style: style,
-      children: [
+/// 感謝語後緊接的 `@帳號` 轉為可點擊連結（連至 GitHub 主頁），其餘字樣維持純文字。
+Widget _noteText(String text, TextStyle style, Color secondary) =>
+    _NoteText(text: text, style: style, secondary: secondary);
+
+@visibleForTesting
+Widget buildReleaseNoteText(String text, TextStyle style, Color secondary) => _noteText(text, style, secondary);
+
+class _NoteText extends StatefulWidget {
+  const _NoteText({required this.text, required this.style, required this.secondary});
+
+  final String text;
+  final TextStyle style;
+  final Color secondary;
+
+  @override
+  State<_NoteText> createState() => _NoteTextState();
+}
+
+class _NoteTextState extends State<_NoteText> {
+  final _recognizers = <TapGestureRecognizer>[];
+  late List<ReleaseNotePart> _firstParts;
+  List<ReleaseNotePart>? _restParts;
+
+  @override
+  void initState() {
+    super.initState();
+    _rebuildSegments();
+  }
+
+  @override
+  void didUpdateWidget(_NoteText old) {
+    super.didUpdateWidget(old);
+    if (old.text != widget.text) _rebuildSegments();
+  }
+
+  @override
+  void dispose() {
+    _disposeRecognizers();
+    super.dispose();
+  }
+
+  void _disposeRecognizers() {
+    for (final recognizer in _recognizers) {
+      recognizer.dispose();
+    }
+    _recognizers.clear();
+  }
+
+  void _rebuildSegments() {
+    _disposeRecognizers();
+    final cut = widget.text.indexOf('\n');
+    if (cut < 0) {
+      _firstParts = parseReleaseNoteThanks(widget.text);
+      _restParts = null;
+    } else {
+      _firstParts = parseReleaseNoteThanks(widget.text.substring(0, cut));
+      _restParts = parseReleaseNoteThanks(widget.text.substring(cut));
+    }
+    void bind(List<ReleaseNotePart> parts) {
+      for (final part in parts) {
+        final url = part.url;
+        if (url == null) continue;
+        _recognizers.add(
+          TapGestureRecognizer()
+            ..onTap = () {
+              if (mounted) openUrl(context, url);
+            },
+        );
+      }
+    }
+
+    bind(_firstParts);
+    if (_restParts != null) bind(_restParts!);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rest = _restParts;
+    if (_recognizers.isEmpty) {
+      if (rest == null) return Text(widget.text, style: widget.style);
+      final cut = widget.text.indexOf('\n');
+      return Text.rich(
         TextSpan(
-          text: text.substring(cut),
-          style: style.copyWith(color: secondary),
+          text: widget.text.substring(0, cut),
+          style: widget.style,
+          children: [
+            TextSpan(
+              text: widget.text.substring(cut),
+              style: widget.style.copyWith(color: widget.secondary),
+            ),
+          ],
         ),
-      ],
-    ),
-  );
+      );
+    }
+
+    final linkColor = TapTheme.colorsOf(context).link;
+    var linkIndex = 0;
+
+    List<InlineSpan> spansOf(List<ReleaseNotePart> parts, TextStyle base) => [
+      for (final part in parts)
+        if (part.url != null)
+          TextSpan(
+            text: part.text,
+            style: base.copyWith(color: linkColor, decoration: TextDecoration.underline, decorationColor: linkColor),
+            recognizer: _recognizers[linkIndex++],
+          )
+        else
+          TextSpan(text: part.text, style: base),
+    ];
+
+    final children = <InlineSpan>[
+      ...spansOf(_firstParts, widget.style),
+      if (rest != null) ...spansOf(rest, widget.style.copyWith(color: widget.secondary)),
+    ];
+    return Text.rich(TextSpan(style: widget.style, children: children));
+  }
 }
 
 /// 更新說明（`.update-notes`）：一行一項，太長時在框裡捲；跨多個版本時每段寫版本標題，只有一個版本時不寫標題。

@@ -15,6 +15,7 @@ import 'package:tap_code/logic/subagents.dart';
 import 'package:tap_code/logic/transcript.dart';
 import 'package:tap_code/pages/session/chat_search.dart' show ChatSearchBar;
 import 'package:tap_code/pages/session/conversation.dart';
+import 'package:tap_code/pages/session/turn_trace.dart' show TraceHead;
 import 'package:tap_code/pages/session/inspector.dart';
 import 'package:tap_code/pages/session/subagent_preview.dart';
 import 'package:tap_code/theme/theme.dart';
@@ -174,6 +175,9 @@ Future<void> _open(
   await _settle(tester);
 }
 
+/// 過程頁裡步驟那一行。
+TraceHead _head(WidgetTester tester) => tester.widget<TraceHead>(_inPage(find.byType(TraceHead)));
+
 void main() {
   testWidgets('從卡片開啟縮圖，增量更新後仍能讀原圖；回覆的檔案以子代理定位', (tester) async {
     await _phone(tester);
@@ -223,11 +227,17 @@ void main() {
     });
 
     testWidgets('電腦：子代理的過程是置中的寬對話框（${brightness.name}）', (tester) async {
-      await _desktop(tester);
-      final (:space, :session) = _setup();
-      await _open(tester, space, session, [], brightness: brightness, touch: false);
-      await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/subproc_desktop_${brightness.name}.png'));
-      await tester.pumpWidget(const SizedBox());
+      // 你的話旁邊寫著幾點：時間固定，截圖才每次一樣。
+      await withClock(Clock.fixed(DateTime(2026, 11, 12, 12, 0)), () async {
+        await _desktop(tester);
+        final (:space, :session) = _setup();
+        await _open(tester, space, session, [], brightness: brightness, touch: false);
+        await expectLater(
+          find.byType(MaterialApp),
+          matchesGoldenFile('goldens/subproc_desktop_${brightness.name}.png'),
+        );
+        await tester.pumpWidget(const SizedBox());
+      });
     });
   }
 
@@ -235,7 +245,7 @@ void main() {
     testWidgets('右側欄的「子代理」：那一行上 10、左右 16，對話區不縮、上面留 46（照網頁端 .agents-detail，${brightness.name}）', (tester) async {
       final now = clock.now().millisecondsSinceEpoch;
       // 跟網頁端量的同一個樣子（inspector-agent-open）：做完的 Explore，60 次工具、1m 0s；紀錄是幾個工具與最後的
-      // 「已停止。」，收成「工作过程」。
+      // 「已停止。」，收成一行「读 1　搜 1」。
       final (:space, :session) = _setup(
         events: [
           tool('d1', 'Grep', 'loadConfig', now - 60000),
@@ -261,12 +271,13 @@ void main() {
         feed: session,
         available: true,
       );
-      Rect meta() => tester.getRect(_inPage(find.byType(Wrap)));
+      // 步驟那一行裡也有 Wrap：說明那一行排在最前面。
+      Rect meta() => tester.getRect(_inPage(find.byType(Wrap)).first);
       Rect chat() => tester.getRect(_inPage(find.byType(Conversation)));
       Rect text(String value) => tester.getRect(_inPage(find.text(value, findRichText: true)).first);
 
-      // 手機（網頁端 402 寬：上面一列 58 高；那一行從 (17, 68) 起，對話區從 93.8 起、撐滿；「工作过程」那一列 135.8、
-      // 「已停止。」161.3，左右留 12）。
+      // 手機（網頁端 402 寬：上面一列 58 高；那一行從 (17, 68) 起，對話區從 93.8 起、撐滿；步驟那一行在它
+      // 下面 9，「已停止。」再隔 5，左右留 22）。
       await _phone(tester);
       await tester.pumpWidget(
         _app(
@@ -286,19 +297,18 @@ void main() {
       expect(chat().right, 402);
       expect(chat().top, closeTo(68 + 17.83 + 8 + 1, 0.3));
       // C3：子代理對話沒有頂部搜尋圓鈕（search: false），清單頂部留白改為 14（不再白留 46），
-      // 排第一的收起過程照 `.chat-work` 的 -5 外距往上挪至 chat.top + 9。
-      final foldPhone = tester.getRect(
-        find.ancestor(of: _inPage(find.text('工作过程', findRichText: true)).first, matching: find.byType(Semantics)).first,
-      );
+      // 排第一的步驟那一行往上挪 5，從 chat.top + 9 開始；左緣跟正文對齊。
+      Rect fold() => tester.getRect(_inPage(find.byType(TraceHead)));
+      final foldPhone = fold();
       expect(foldPhone.top - chat().top, closeTo(9, 1));
-      expect(text('工作过程').left, 31);
+      expect(text('读 1　搜 1').left, 39);
       expect(text('已停止。').top - foldPhone.bottom, closeTo(5, 1));
-      expect(text('已停止。').left, 12);
+      expect(text('已停止。').left, 22);
       await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/inspector_agent_${brightness.name}.png'));
       await tester.pumpWidget(const SizedBox());
 
       // 電腦（畫面上就是網頁端的 CSS 像素：「全部子代理」那一列 38 高，它下面那一行從 (16, 10) 起、19 高，對話區從 38 起；
-      // 無搜尋圓鈕時捲動區上面留 14，比舊版 46 少 32px，左右留 18）。
+      // 無搜尋圓鈕時捲動區上面留 14，比舊版 46 少 32px，左右留 34：有底色的幾塊往外多出 16）。
       await _desktop(tester);
       await tester.pumpWidget(
         _app(
@@ -321,9 +331,9 @@ void main() {
       expect(meta().top - body.top, closeTo(10, 0.3));
       expect(chat().top - body.top, closeTo(175 - 137, 0.6));
       expect(chat().left, body.left);
-      expect(text('工作过程').top - body.top, closeTo(218.4 - 137 - 32, 1));
-      expect(text('已停止。').top - body.top, closeTo(245 - 137 - 32, 1));
-      expect(text('已停止。').left - body.left, closeTo(18, 0.3));
+      expect(fold().top - chat().top, closeTo(9, 1));
+      expect(text('已停止。').top - fold().bottom, closeTo(7, 1));
+      expect(text('已停止。').left - body.left, closeTo(34, 0.3));
       await expectLater(
         find.byType(MaterialApp),
         matchesGoldenFile('goldens/inspector_agent_desktop_${brightness.name}.png'),
@@ -385,7 +395,8 @@ void main() {
     expect(chat.top, closeTo(77.83 + 1, 0.2));
     expect(chat.bottom, 874);
     // 它的對話：11 個步驟（還在跑：最後一段展開、工具轉圈），工作中的膠囊；不放搜尋的圓鈕。
-    expect(_inPage(find.text('11 个步骤')), findsOneWidget);
+    expect(_head(tester).tip, '11 个步骤');
+    expect(_head(tester).open, isTrue);
     expect(_inPage(find.text('a.ts')), findsNWidgets(10));
     expect(_inPage(find.byType(LivePill)), findsOneWidget);
     expect(_inPage(find.bySemanticsLabel('搜索对话')), findsNothing);
@@ -408,7 +419,8 @@ void main() {
     // 紀錄寫進新的一段：推來接在後面。
     space.deliver(push(page(3000, 3200, [tool('peta-11', 'Read', 'b.ts', clock.now().millisecondsSinceEpoch)])));
     await tester.pump();
-    expect(_inPage(find.text('12 个步骤')), findsOneWidget);
+    expect(_head(tester).tip, '12 个步骤');
+    expect(_head(tester).open, isTrue);
     expect(_inPage(find.text('b.ts')), findsOneWidget);
     // 清單：用了 12 次工具，接著做完。
     final now = clock.now().millisecondsSinceEpoch;
@@ -447,7 +459,8 @@ void main() {
     expect(_inPage(find.text('正在读取对话记录…')), findsOneWidget);
     slow.space.fake.hold!.complete();
     await tester.pump();
-    expect(_inPage(find.text('11 个步骤')), findsOneWidget);
+    expect(_head(tester).tip, '11 个步骤');
+    expect(_head(tester).open, isTrue);
     await tester.pumpWidget(const SizedBox());
   });
 

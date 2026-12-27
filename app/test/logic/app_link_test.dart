@@ -2,6 +2,7 @@
 // （server/src/push.rs 的 Message::app_link，那邊的測試寫著同樣的網址），與收到之後要等、要換到哪一台、還是找不到。
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tap_code/logic/app_link.dart';
+import 'package:tap_code/logic/page_route.dart';
 
 const _a = '0b7e9c1a-5d2f-4e8b-9a61-3c4d5e6f7a8b';
 const _b = '5c6d7e8f-0a1b-4c2d-8e3f-9a0b1c2d3e4f';
@@ -9,6 +10,23 @@ const _session = '6f1e3d2c-8b7a-4c69-9e58-1d2c3b4a5f60';
 
 void main() {
   group('解析網址', () {
+    test('共享資料夾：轉來的在 origin 那台，否則在發出通知的那台', () {
+      expect(
+        parseAppLink('tapcode://pool/share/f1?server=$_a')!,
+        AppLink.pool(const PoolRoute('f1', server: _a), servers: const [_a]),
+      );
+      final relayed = parseAppLink('tapcode://pool/replica/r1?server=$_a&origin=$_b')!;
+      expect(relayed.pool, const PoolRoute('r1', server: _b, replica: true));
+      expect(relayed.servers, [_a, _b]);
+      for (final text in [
+        'tapcode://pool/share?server=$_a',
+        'tapcode://pool/other/f1?server=$_a',
+        'tapcode://pool/share/f1',
+      ]) {
+        expect(parseAppLink(text), isNull, reason: text);
+      }
+    });
+
     test('會話與發出通知的那台；轉來的另帶會話所在的那台', () {
       expect(parseAppLink('tapcode://session/$_session?server=$_a'), const AppLink(session: _session, servers: [_a]));
       expect(

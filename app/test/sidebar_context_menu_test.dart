@@ -255,7 +255,7 @@ void main() {
     // 1) 展開側欄內各位置全部屏蔽瀏覽器原生右鍵。
     expect(BrowserContextMenuGuard.debugWouldSuppressAt(const Offset(20, 20)), isTrue);
     expect(BrowserContextMenuGuard.debugWouldSuppressAt(tester.getCenter(find.text('新会话'))), isTrue);
-    expect(BrowserContextMenuGuard.debugWouldSuppressAt(tester.getCenter(find.text('会话'))), isTrue);
+    expect(BrowserContextMenuGuard.debugWouldSuppressAt(tester.getCenter(find.text('全部'))), isTrue);
     expect(BrowserContextMenuGuard.debugWouldSuppressAt(tester.getCenter(find.text('团队协作'))), isTrue);
     expect(BrowserContextMenuGuard.debugWouldSuppressAt(tester.getCenter(find.text('核心开发组'))), isTrue);
     expect(BrowserContextMenuGuard.debugWouldSuppressAt(tester.getCenter(find.text('前端开发'))), isTrue);
@@ -267,7 +267,7 @@ void main() {
     // 2) 無自訂選單的側欄位置按右鍵完全不浮出選單（contextMenuOpen 保持 false）。
     for (final pt in [
       tester.getCenter(find.text('新会话')),
-      tester.getCenter(find.text('会话')),
+      tester.getCenter(find.text('全部')),
       const Offset(120, 740),
       const Offset(24, 835),
     ]) {

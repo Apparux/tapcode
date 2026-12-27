@@ -16,6 +16,7 @@ import '../../logic/format.dart' show backgroundText, taskLabel;
 import '../../logic/transcript.dart' show duration;
 import '../../theme/color_mix.dart' show MixSpace;
 import '../../theme/theme.dart';
+import '../../ui/code_tones.dart' show codeTones;
 import '../../ui/controls.dart' show Spinner, TouchHitPad, mix;
 import '../../ui/float_portal.dart';
 import '../../ui/icon.dart';
@@ -387,6 +388,7 @@ class _TaskItem extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = TapTheme.colorsOf(context);
+    final code = codeTones(c, dark: TapTheme.of(context).dark);
     final hasDesc = task.description != null && task.description!.isNotEmpty;
     final label = taskLabel(task);
     final elapsed = duration(math.max(0, now - task.startedAt));
@@ -448,13 +450,13 @@ class _TaskItem extends StatelessWidget {
                         margin: EdgeInsets.only(top: 4 * k),
                         padding: EdgeInsets.symmetric(horizontal: 8 * k, vertical: 6 * k),
                         decoration: BoxDecoration(
-                          color: c.codeBg,
-                          border: Border.all(color: c.codeBorder, width: k),
+                          color: code.codeBg,
+                          border: Border.all(color: code.codeBorder, width: k),
                           borderRadius: BorderRadius.circular(TapSizes.radiusSm * k),
                         ),
                         child: Text(
                           task.command,
-                          style: TapText.mono(11.2 * _u, height: 11.2 * _u * 1.5, color: c.codeFg),
+                          style: TapText.mono(11.2 * _u, height: 11.2 * _u * 1.5, color: code.codeFg),
                         ),
                       ),
                   ],

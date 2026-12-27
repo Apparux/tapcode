@@ -83,6 +83,14 @@ class _PoolSectionEntryState extends State<_PoolSectionEntry> {
     super.didChangeDependencies();
     final pending = SettingsScope.of(context).takePendingPoolShare();
     if (pending != null && pending.id.isNotEmpty) {
+      // 只接著打開一次處理頁：電腦上從那裡返回時會重建詳情頁，不能又打開。
+      var conflict = pending.conflict;
+      bool takeConflict() {
+        final take = conflict;
+        conflict = false;
+        return take;
+      }
+
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         unawaited(
@@ -90,7 +98,7 @@ class _PoolSectionEntryState extends State<_PoolSectionEntry> {
             context,
             title: pending.name.isNotEmpty ? pending.name : '共享详情',
             back: '共享文件夹',
-            builder: (_) => PoolShareDetailPage(shareId: pending.id),
+            builder: (_) => PoolShareDetailPage(shareId: pending.id, takeConflict: takeConflict),
           ),
         );
       });

@@ -4,12 +4,12 @@
 #   倉庫接受哪一種由 TAG_KIND 決定：public（預設）是預覽版與正式版，dev 只收開發版（core-dev-0.0.4、app-dev-0.0.4）。
 # - 提交要在 main 上；版本號沒有用過，也不比已發佈的舊；release-source.json 的數字沒有倒退。同一個標籤的重跑不算用過。
 # - 這條線的內容要跟上一版不同，避免推錯邊；補齊上一版缺少的平台附件不算。確實要重發同樣的內容時，用附註標籤，
-#   訊息裡單獨一行寫 Release-Force: true。
+#   訊息裡單獨一行寫 Release-Force: true。只收開發版的倉庫不擋，只提醒。
 # - 用戶端需要的執行內核：同一個提交上有執行內核的標籤就用它的版本號，否則用已發佈、內容相符的那一版，都沒有就停止。
 # - 執行內核包裡的網頁版沿用最新已發佈的那一份，不等同時推送的用戶端標籤。
 # 環境變數：GH_TOKEN（唯讀即可）、GITHUB_REPOSITORY、GITHUB_EVENT_NAME、GITHUB_REF、LINE（工作流負責的版本線：core 或 app）、
 #   TAG_KIND、REPO_PRIVATE（私有倉庫為 true：建置號照提交數計算，不要求 release-source.json）。
-# 結果以「名稱=值」印到標準輸出，工作流把它接進 GITHUB_OUTPUT；兩條線的狀態與提醒寫進執行摘要。
+# 結果以「名稱=值」印到標準輸出，工作流把它接進 GITHUB_OUTPUT；兩條線的狀態與提醒寫進執行摘要，停止時也看得到。
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 cd "$here/../.."
@@ -36,12 +36,12 @@ case ${GITHUB_EVENT_NAME:-} in
     rehearsal=false
     tag=${GITHUB_REF#refs/tags/}
     [[ ${GITHUB_REF:-} == refs/tags/* && $tag =~ ^(core|app)-($stable_re|(pre|dev)-$number\.$number\.[1-9][0-9]*)$ && $tag != *-0.0 ]] ||
-      fail "版本标签格式不正确：${GITHUB_REF:-未知}（$examples）"
+      fail "版本标签格式不正确：${GITHUB_REF:-未知}（${examples}）"
     # 兩個工作流各收自己的標籤；觸發條件寫錯時在這裡停止，不發到另一條線。
     [[ ${tag%%-*} == "$line" ]] || fail "标签 $tag 不属于这个工作流，它只发布 $line-…"
     version=${tag#*-}
     if [[ ! $version =~ ^$numbered_re$ ]]; then
-      [[ $prefix == pre && $version =~ ^$stable_re$ ]] || fail "这个仓库不接受标签 $tag（$examples）"
+      [[ $prefix == pre && $version =~ ^$stable_re$ ]] || fail "这个仓库不接受标签 ${tag}（${examples}）"
       channel=stable
     fi
     printf -v "${line}_version" '%s' "$version"
@@ -81,7 +81,7 @@ core_available() {
   # published 認為號碼不能用時會直接結束子程序（結束碼也是 1），所以另外印出記號。
   [[ $( (published core "$1" "$commit" || echo usable) 2>/dev/null) == usable ]]
 }
-# plan <core|app|both> [執行內核版本] [用戶端版本]：規劃的結果放在 PLAN；失敗時回非 0，原因在 $plan_error。
+# plan <core|app|both> [執行內核版本] [用戶端版本]：規劃的結果放在 PLAN；失敗時回非 0，原因在 ${plan_error}。
 plan() {
   local args=(plan "$commit" --channel "$channel" --line "$1" --force)
   [[ $channel != stable || -z ${2:-} ]] || args+=(--core-version "$2")
@@ -94,29 +94,49 @@ plan_failed() {
 }
 value() { sed -n "s/^$1=//p" <<<"$PLAN" | tail -n 1; }
 
-other=''
+other='' publish=true
 if [[ $rehearsal == false ]]; then
   other=app
   [[ $line == core ]] || other=core
   if published "$line" "$version" "$commit"; then
     publish=false
     echo "::notice::$tag 已由这个提交发布，不再重复构建" >&2
-  else
-    publish=true
-    if ! has_changes "$line" && ! forced "$tag"; then
-      message="$(name_of "$line")没有改动，内容与 $(state "${line}_latest") 相同"
-      if has_changes "$other"; then
-        fail "$message；有未发布改动的是$(name_of "$other")，建议标签 $(state "${other}_next")"
-      fi
-      fail "$message；$(name_of "$other")也没有未发布的改动"
-    fi
   fi
+fi
+
+{
+  echo "## 版本状态"
+  echo
+  scripts/release-number.sh plan "$commit" --channel "$channel" --status
+  if [[ -n $other && $publish == true ]] && has_changes "$other" && [[ -z $(same_commit "$other") ]]; then
+    echo
+    echo "> [!WARNING]"
+    echo "> 这次只发布$(name_of "$line")；$(name_of "$other")也有尚未发布的改动，建议标签 \`$(state "${other}_next")\`。"
+    echo
+    echo "$(name_of "$other")尚未发布的更新记录："
+    echo
+    TAP_CODE_PUBLIC_NOTES=1 TAP_CODE_RELEASE_LINE=$other TAP_CODE_RELEASE_VERSION=$(next_version "$other") \
+      TAP_CODE_SINCE_COMMIT=$(state "${other}_since") scripts/release-notes.sh "$commit" |
+      sed -n '/^### 更新日志/,$p' | grep '^- ' || echo "- 没有可列出的更新记录"
+    echo "::warning::$(name_of "$other")也有尚未发布的改动，建议标签 $(state "${other}_next")" >&2
+  fi
+} >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+if [[ $rehearsal == false && $publish == true ]] && ! has_changes "$line" && ! forced "$tag"; then
+  message="$(name_of "$line")没有改动，内容与 $(state "${line}_latest") 相同"
+  if has_changes "$other"; then
+    message+="；有未发布改动的是$(name_of "$other")，建议标签 $(state "${other}_next")"
+  else
+    message+="；$(name_of "$other")也没有未发布的改动"
+  fi
+  [[ $prefix == dev ]] || fail "$message"
+  echo "::warning::$message" >&2
 fi
 
 publish_core=false publish_app=false build_web=false
 since='' web_version='' min_core='' web_source='' web_tag=''
 if [[ -n $core_version ]]; then
-  publish_core=${publish:-true}
+  publish_core=$publish
   if ! plan core "$core_version"; then
     # 第一個正式版：還沒有正式版的網頁包可以沿用。同一個提交也要發用戶端正式版時，這裡自己建一份，不等對方。
     [[ $channel == stable ]] && web_version=$(same_commit app | sed -n 1p) && [[ -n $web_version ]] &&
@@ -127,7 +147,7 @@ if [[ -n $core_version ]]; then
   web_version=${web_version:-$core_version}
 fi
 if [[ -n $app_version ]]; then
-  publish_app=${publish:-true}
+  publish_app=$publish
   if [[ $rehearsal == false ]]; then
     for candidate in $(same_commit core); do
       ! core_available "$candidate" || { min_core=$candidate; break; }
@@ -165,24 +185,6 @@ fi
 
 # 改由公開倉庫發佈之前的來源提交在這裡查不到，不當成更新說明的起點。
 [[ -n $since ]] && git cat-file -e "$since^{commit}" 2>/dev/null || since=''
-
-{
-  echo "## 版本状态"
-  echo
-  scripts/release-number.sh plan "$commit" --channel "$channel" --status
-  if [[ -n $other && $publish == true ]] && has_changes "$other" && [[ -z $(same_commit "$other") ]]; then
-    echo
-    echo "> [!WARNING]"
-    echo "> 这次只发布$(name_of "$line")；$(name_of "$other")也有尚未发布的改动，建议标签 \`$(state "${other}_next")\`。"
-    echo
-    echo "$(name_of "$other")尚未发布的更新记录："
-    echo
-    TAP_CODE_PUBLIC_NOTES=1 TAP_CODE_RELEASE_LINE=$other TAP_CODE_RELEASE_VERSION=$(next_version "$other") \
-      TAP_CODE_SINCE_COMMIT=$(state "${other}_since") scripts/release-notes.sh "$commit" |
-      sed -n '/^### 更新日志/,$p' | grep '^- ' || echo "- 没有可列出的更新记录"
-    echo "::warning::$(name_of "$other")也有尚未发布的改动，建议标签 $(state "${other}_next")" >&2
-  fi
-} >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
 
 build_name=${app_version#"$prefix"-}
 [[ ! $app_version =~ ^$stable_re$ ]] || build_name=$app_version.0

@@ -423,7 +423,7 @@ where
     let sent_data = std::sync::atomic::AtomicBool::new(false);
     let sent_data = &sent_data;
     // 分開驅動兩個方向；任何一側寫入受背壓時，另一側仍能轉送 WINDOW。
-    use super::super::pushes;
+    use super::super::{notices, pushes};
     let mut receipt: Option<String> = None;
     let mut final_exit = false;
     let mut notice = None;
@@ -493,8 +493,12 @@ where
                                     pushes::discard_empty(&state, row, stream);
                                     receipt = None;
                                 } else {
+                                    let synced = exit.state.as_deref() == Some("synced");
                                     let _ =
                                         pushes::exited(&state, row, stream, exit, notice.take());
+                                    if !synced && !unknown {
+                                        notices::rejected(&state, row, stream);
+                                    }
                                 }
                                 final_exit = !unknown;
                             }
@@ -513,6 +517,7 @@ where
                                 };
                                 if let Some(message) = message {
                                     pushes::rejected(&state, row, stream, message);
+                                    notices::rejected(&state, row, stream);
                                     final_exit = true;
                                 }
                             }

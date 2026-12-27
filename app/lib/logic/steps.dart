@@ -42,7 +42,8 @@ int? stepDurationMs(ToolStep step) {
   return end - start;
 }
 
-/// 彙整一組工具步驟的動作分佈、編輯增刪行數、進行中與失敗次數。
+/// 彙整一組工具步驟的動作分佈、編輯增刪行數、進行中與失敗次數。動作照固定的順序（读、搜、改、运行、子代理、其他）全部
+/// 列出：每一輪的同一類都在差不多的位置，往下掃的時候比得出哪一輪改了東西、哪一輪只是讀。
 StepSummary summarizeSteps(Iterable<ToolStep> steps, {bool live = false}) {
   var total = 0;
   var running = 0;
@@ -82,10 +83,10 @@ StepSummary summarizeSteps(Iterable<ToolStep> steps, {bool live = false}) {
     }
   }
   final parts = <String>[
-    if (edits > 0) '改 $edits',
-    if (runs > 0) '运行 $runs',
     if (reads > 0) '读 $reads',
     if (searches > 0) '搜 $searches',
+    if (edits > 0) '改 $edits',
+    if (runs > 0) '运行 $runs',
     if (agents > 0) '子代理 $agents',
     if (others > 0) '其他 $others',
   ];
@@ -95,7 +96,7 @@ StepSummary summarizeSteps(Iterable<ToolStep> steps, {bool live = false}) {
     failed: failed,
     added: added,
     removed: removed,
-    actions: parts.take(3).join(' · '),
+    actions: parts.join('\u3000'),
   );
 }
 
@@ -104,3 +105,16 @@ StepSummary summarizeFoldItems(Iterable<Item> items) => summarizeSteps([
   for (final item in items)
     if (item is StepsItem) ...item.steps.whereType<ToolStep>(),
 ]);
+
+/// 一步都沒有的過程寫什麼：想了幾次、說了幾段（「思考 2　说明 1」）。有步驟、或兩樣都沒有時是空的。
+String quietFoldSummary(Iterable<Item> items) {
+  var thoughts = 0;
+  var notes = 0;
+  for (final item in items) {
+    if (item is StepsItem && item.steps.any((step) => step is ToolStep)) return '';
+    if (item is ThoughtItem) thoughts++;
+    if (item is StepsItem) thoughts += item.steps.whereType<ThinkingStep>().length;
+    if (item is AssistantItem) notes++;
+  }
+  return [if (thoughts > 0) '思考 $thoughts', if (notes > 0) '说明 $notes'].join('\u3000');
+}

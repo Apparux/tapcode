@@ -902,6 +902,30 @@ void main() {
       expect(DirectClientUpdater.instance.setupNotice, isNull);
     });
 
+    test('最后的预览版之后改发开发版：装着预览版的客户端看得到并更新到开发版，之后不再提示', () async {
+      devBuild();
+      debugClientVersion = 'pre-0.0.20';
+      debugClientBuild = '920';
+      Future<http.StreamedResponse> releases(http.BaseRequest request) async => _json(request, [
+        // 保留着的预览版排在前面也一样。
+        _appRelease(ver: 'pre-0.0.20', build: 920, repo: 'example/tap-code', withMeta: false),
+        _appRelease(ver: 'dev-0.0.21', build: 921, repo: 'example/tap-code', withMeta: false),
+      ]);
+      DirectClientUpdater.debugSetHttpClientFactory(() => _MockHttpClient(releases));
+      DirectClientUpdater.instance.attach(prefs: Prefs.memory(), store: MemoryStore(null, null, 'ghp_saved'));
+      final updater = DirectClientUpdater.instance;
+
+      expect(updater.effectiveChannel, 'dev');
+      await updater.checkIfStale();
+      final offer = updater.offerFor(targetChannel: 'dev');
+      expect(offer?.kind, ClientOfferKind.upgrade);
+      expect(offer?.release.version, 'dev-0.0.21');
+
+      debugClientVersion = 'dev-0.0.21';
+      debugClientBuild = '921';
+      expect(updater.offerFor(targetChannel: 'dev'), isNull);
+    });
+
     test('正式版构建沿用旧的开发版频道但没有仓库：不请求 GitHub，记为缺少仓库并提示', () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
       debugClientBuild = '400';

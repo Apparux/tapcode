@@ -322,6 +322,16 @@ class _InspectorState extends State<Inspector> {
       );
       return;
     }
+    if (tab == InspectorTab.files && _filePreview.canPop) {
+      if (_guarding) return;
+      _guarding = true;
+      unawaited(
+        _filePreview.popHistory().whenComplete(() {
+          _guarding = false;
+        }),
+      );
+      return;
+    }
     if (tab == InspectorTab.files && _fileBackToDiff != null) {
       final origin = _fileBackToDiff!;
       _fileBackToDiff = null;
@@ -602,7 +612,7 @@ class _InspectorState extends State<Inspector> {
       InspectorTab.changes => current.diff == null ? null : splitPath(current.diff!).name,
       InspectorTab.files => switch (current.file) {
         null => null,
-        final file when !file.isPlan => splitPath(parsePreviewTarget(file.path!).path).name,
+        final file when !file.isPlan => splitPath(_filePreview.currentPath ?? parsePreviewTarget(file.path!).path).name,
         final file => files?.plans.where((plan) => plan.key == file.key).firstOrNull?.title ?? '计划',
       },
       _ => null,
@@ -637,6 +647,8 @@ class _InspectorState extends State<Inspector> {
                 ? '预览'
                 : tab == InspectorTab.git && current.commitFile != null
                 ? '提交'
+                : tab == InspectorTab.files && _filePreview.canPop
+                ? '上一页'
                 : tab == InspectorTab.files && _fileBackToDiff != null
                 ? '改动'
                 : tabLabel[tab]!,

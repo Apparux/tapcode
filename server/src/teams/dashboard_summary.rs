@@ -384,6 +384,7 @@ pub(crate) struct MemberInput {
     pub role: String,
     pub agent: String,
     pub profile: Option<String>,
+    pub color_index: Option<u8>,
     pub queued: usize,
     pub state: MemberStateView,
     /// `turn_task` 推出的這一輪的任務 ID（流程快照的執行證據沿用，不再重算）。
@@ -740,6 +741,7 @@ pub struct DashboardMemberView {
     pub role: String,
     pub agent: String,
     pub profile: Option<String>,
+    pub color_index: Option<u8>,
     pub load: MemberLoadView,
     pub done: usize,
     pub rework_done: usize,
@@ -1975,6 +1977,7 @@ pub(crate) fn compute_dashboard(
                 role: m.role.clone(),
                 agent: m.agent.clone(),
                 profile: m.profile.clone(),
+                color_index: m.color_index,
                 load: MemberLoadView {
                     open: open_n,
                     queued: m.queued,
@@ -2507,6 +2510,9 @@ pub(super) fn live_member_inputs(state: &AppState, team: &TeamRecord) -> Result<
                 window: context_window.or(s.context_window)?,
             })
         });
+        let color_index = (!leadership::is_leadership_seat(&member.role) && !effective)
+            .then_some(member.color_index)
+            .flatten();
         let role = member_effective_role(&member.role, effective);
         let member_att = watchdog::member_attention(&attention, &light_tasks, &member.session_id);
         let turn_task_id = assigned_task.map(|task| task.id.clone());
@@ -2516,6 +2522,7 @@ pub(super) fn live_member_inputs(state: &AppState, team: &TeamRecord) -> Result<
             role,
             agent,
             profile: member.profile,
+            color_index,
             queued,
             state: MemberStateView {
                 live_state,
@@ -3029,6 +3036,7 @@ mod tests {
             role: "worker".into(),
             agent: "codex".into(),
             profile: Some("default".into()),
+            color_index: Some(0),
             queued: 0,
             state: MemberStateView::default(),
             turn_task_id: None,

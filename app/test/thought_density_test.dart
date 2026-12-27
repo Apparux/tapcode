@@ -3,7 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:tap_code/logic/transcript.dart';
 import 'package:tap_code/ui/markdown.dart';
 
-import 'conversation_test.dart' show Fixed, view;
+import 'conversation_test.dart' show Fixed, traceButton, view;
 import 'login_test.dart' show wrap;
 
 void main() {
@@ -51,9 +51,11 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.textContaining(RegExp(r'^工作(了|过程)')).first);
+    await tester.tap(traceButton());
     await tester.pumpAndSettle();
-    expect(find.text('思考了 2s'), findsOneWidget);
+    // 電腦上展開記錄就看得到思考的內容，那一列寫著用時。
+    expect(find.text('思考'), findsOneWidget);
+    expect(find.text('2s'), findsWidgets);
     final blocks = tester.widgetList<MarkdownView>(find.byType(MarkdownView)).toList();
     expect(blocks.singleWhere((block) => block.text == thought).compact, isTrue);
     expect(blocks.singleWhere((block) => block.text == '回复正文。').compact, isFalse);

@@ -2003,6 +2003,7 @@ mod tests {
             requirements: summary_requirements(&all_reqs),
             batches: summary_batches(&all_batches),
             stats: TeamStats {
+                pending_items: 0,
                 attention_tasks: 0,
                 verify_running: 0,
                 verify_queued: 0,

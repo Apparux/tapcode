@@ -23,6 +23,7 @@ import 'package:tap_code/state/workspace.dart' show ServerSpace;
 import 'composer_test.dart' show phone;
 import 'login_test.dart' show wrap;
 import 'reconnect_test.dart' show FakeApi;
+import 'test_now.dart';
 
 /// 一台伺服器，請求都送到假的後端。
 class _Space extends ServerSpace {
@@ -223,7 +224,9 @@ void main() {
     await tester.pumpWidget(screen(menuWaiting(), fake));
     await tester.pump(const Duration(milliseconds: 300));
     // 先寫「正在读取选项…」（從等你起 1.5 秒——前 900 毫秒先讓 hook 的卡片到——還讀不到才算讀不到）。
-    expect(find.text('Claude Code 在等你'), findsOneWidget);
+    // 不知道是哪一種請求：標題不說成「批准」，讀屏先聽到是誰在等。
+    expect(find.text('等待处理'), findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp('^Claude Code 等待处理')), findsOneWidget);
     expect(find.text('正在读取选项…'), findsOneWidget);
     expect(find.bySemanticsLabel('在终端中处理'), findsNothing);
     expect(find.byType(TerminalStage), findsNothing);
@@ -357,6 +360,68 @@ void main() {
     await tester.pump(const Duration(seconds: 11));
   });
 
+  testWidgets('處理完批准後接著寫「下一个待处理」：點了打開那一個；還沒處理、又離開再回來時不寫', (tester) async {
+    await phone(tester);
+    final fake = FakeApi()
+      ..answer = (method, path) => path.startsWith('/sessions/s1/transcript')
+          ? {
+              'available': true,
+              'agentSessionId': 'c1',
+              'start': 0,
+              'cursor': 2,
+              'size': 2,
+              'events': [
+                {'kind': 'user', 'uuid': 'u1', 'at': testNow - 20000, 'text': '装好依赖'},
+                {'kind': 'tool', 'uuid': 't1', 'at': testNow - 10000, 'id': 'b', 'name': 'Bash', 'summary': 'npm ci'},
+              ],
+            }
+          : null;
+    var opened = 0;
+    Widget page(Session session, {bool visible = true}) => wrap(
+      SessionScreen(
+        session: session,
+        space: _Space(fake),
+        now: 10,
+        waiting: 1,
+        visible: visible,
+        nextWaiting: () => (title: '整理发布说明', open: () => opened++),
+        onMenu: () {},
+        onMissing: (_) {},
+      ),
+      Brightness.light,
+    );
+    final line = find.text('下一个待处理：整理发布说明');
+    await tester.pumpWidget(page(waiting('claude')));
+    await tester.pump(const Duration(milliseconds: 300));
+    // 還在等你處理這一個：不催下一個。
+    expect(line, findsNothing);
+    await tester.tap(find.bySemanticsLabel('允许'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(fake.requests, contains(('POST', '/sessions/s1/approvals/p1')));
+    final working = Session.fromJson({
+      'id': 's1',
+      'projectId': 'p1',
+      'title': '安装依赖',
+      'agent': 'claude',
+      'createdAt': 1,
+      'status': 'running',
+      'cli': {'state': 'busy', 'since': 6},
+    });
+    await tester.pumpWidget(page(working));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(line, findsOneWidget);
+    await tester.tap(line);
+    expect(opened, 1);
+    // 切到別的會話再回來：剛才處理過的那一次已經過去了。
+    await tester.pumpWidget(page(working, visible: false));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpWidget(page(working));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(line, findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 11));
+  });
+
   for (final agent in ['claude', 'codex']) {
     testWidgets('$agent：在终端里选切到終端畫面，「对话」切回來；${agent == 'codex' ? '先交回 terminal' : '不交回決定'}', (tester) async {
       await phone(tester);
@@ -378,12 +443,12 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 300));
       final name = agent == 'claude' ? 'Claude Code' : 'Codex';
-      expect(find.text('$name 在等你批准'), findsOneWidget);
+      expect(find.bySemanticsLabel(RegExp('^$name 等待批准')), findsOneWidget);
       await tester.tap(find.bySemanticsLabel('在终端里选'));
       await tester.pump(const Duration(milliseconds: 300));
       // 終端畫面，卡片不在了。（輸入卡上方的「… 在等你」要拿著輸入權才寫，測試裡沒有串流，看不到。）
       expect(find.byType(TerminalStage), findsOneWidget);
-      expect(find.text('$name 在等你批准'), findsNothing);
+      expect(find.bySemanticsLabel(RegExp('^$name 等待批准')), findsNothing);
       expect(missing, isEmpty);
       final released = fake.requests.where((request) => request.$2.endsWith('/approvals/p1')).toList();
       expect(released, agent == 'codex' ? [('POST', '/sessions/s1/approvals/p1')] : isEmpty);
@@ -394,7 +459,7 @@ void main() {
       await tester.tap(find.bySemanticsLabel('对话'));
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.byType(TerminalStage), findsNothing);
-      expect(find.text('$name 在等你批准'), findsOneWidget);
+      expect(find.bySemanticsLabel(RegExp('^$name 等待批准')), findsOneWidget);
       // 從對話點「终端」：切到終端畫面，不提示。
       await tester.tap(find.bySemanticsLabel('终端'));
       await tester.pump(const Duration(milliseconds: 300));

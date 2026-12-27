@@ -37,12 +37,17 @@ void main() {
     expect(sessionKey(press('0', ctrl: true), mac: false), isNull);
   });
 
-  test('⌘K 搜尋面板、⌘⇧F 搜索所有对话、⌘B 側欄（只在電腦版）；其他系統終端有焦點時 Ctrl 組合鍵屬於 CLI', () {
+  test('⌘K 搜尋面板、⌘⇧F 搜索所有对话、⌘B 側欄、⌘E 標籤頁總覽（只在電腦版）；其他系統終端有焦點時 Ctrl 組合鍵屬於 CLI', () {
     expect(appKey(press('k', meta: true), mac: true), AppKey.palette);
     expect(appKey(press('f', meta: true, shift: true), mac: true), AppKey.searchAll);
     expect(appKey(press('f', ctrl: true, shift: true), mac: false), AppKey.searchAll);
     expect(appKey(press('b', ctrl: true), mac: false), AppKey.sidebar);
     expect(appKey(press('b', ctrl: true), mac: false, desktop: false), isNull);
+    expect(appKey(press('e', meta: true), mac: true), AppKey.tabOverview);
+    expect(appKey(press('e', ctrl: true), mac: false), AppKey.tabOverview);
+    expect(appKey(press('e', ctrl: true), mac: false, desktop: false), isNull);
+    expect(appKey(press('e', ctrl: true), mac: false, terminal: true), isNull);
+    expect(appKey(press('e', meta: true), mac: true, terminal: true), AppKey.tabOverview);
     expect(appKey(press('k', ctrl: true), mac: false, terminal: true), isNull);
     // Mac 的 ⌘ 不是終端的組合鍵：終端有焦點時照樣作用。
     expect(appKey(press('k', meta: true), mac: true, terminal: true), AppKey.palette);

@@ -10,7 +10,7 @@ import 'package:tap_code/theme/theme.dart';
 import 'package:tap_code/ui/markdown.dart';
 import 'package:tap_code/ui/ui_scale.dart';
 
-import 'conversation_test.dart' show Fixed;
+import 'conversation_test.dart' show Fixed, traceButton;
 
 StaticSelectionContainerDelegate _selection(WidgetTester tester) => tester
     .widgetList<SelectionContainer>(
@@ -78,37 +78,39 @@ void main() {
     await tester.pumpWidget(_app(events: _sampleEvents()));
     await tester.pumpAndSettle();
 
-    // 1. 滑鼠微移 6px 點擊「工作了」折疊列：應展開且無文字選取。
-    final fold = find.textContaining('工作了');
+    // 1. 滑鼠微移 6px 點擊步驟那一行：應展開且無文字選取。
+    final fold = traceButton();
     expect(fold, findsOneWidget);
     final foldCenter = tester.getCenter(fold);
     await _mouseClick(tester, foldCenter, delta: const Offset(6, 2));
-    expect(find.textContaining('3 个步骤'), findsOneWidget);
+    expect(find.textContaining('2 条命令'), findsOneWidget);
+    expect(_selectedText(tester), isNull);
+    await _mouseClick(tester, foldCenter, delta: const Offset(-6, 1));
+    expect(find.textContaining('2 条命令'), findsNothing);
     expect(_selectedText(tester), isNull);
 
-    // 2. 快速連點兩次（展開 → 收起 → 展開，間隔 50ms）：不應觸發雙擊選詞。
-    final steps = find.textContaining('3 个步骤');
-    final stepsCenter = tester.getCenter(steps);
+    // 2. 快速連點兩次（展開 → 收起，間隔 50ms）：不應觸發雙擊選詞。
+    final stepsCenter = foldCenter;
     final g1 = await tester.startGesture(stepsCenter, kind: PointerDeviceKind.mouse, buttons: kPrimaryMouseButton);
     await tester.pump();
     await g1.up();
     await tester.pump(const Duration(milliseconds: 50));
-    expect(find.textContaining('运行了 2 条命令'), findsOneWidget);
+    expect(find.textContaining('2 条命令'), findsOneWidget);
     expect(_selectedText(tester), isNull);
 
     final g2 = await tester.startGesture(stepsCenter, kind: PointerDeviceKind.mouse, buttons: kPrimaryMouseButton);
     await tester.pump();
     await g2.up();
     await tester.pumpAndSettle();
-    expect(find.textContaining('运行了 2 条命令'), findsNothing);
+    expect(find.textContaining('2 条命令'), findsNothing);
     expect(_selectedText(tester), isNull);
 
-    // 再次展開步驟並微移點擊「运行了 2 条命令」與單一步驟列。
+    // 再次展開步驟並微移點擊「2 条命令」與單一步驟列。
     await _mouseClick(tester, stepsCenter, delta: const Offset(-5, 1));
-    expect(find.textContaining('运行了 2 条命令'), findsOneWidget);
+    expect(find.textContaining('2 条命令'), findsOneWidget);
     expect(_selectedText(tester), isNull);
 
-    final cmdGroup = find.textContaining('运行了 2 条命令');
+    final cmdGroup = find.textContaining('2 条命令');
     await _mouseClick(tester, tester.getCenter(cmdGroup), delta: const Offset(5, -2));
     expect(find.text('第一条命令'), findsOneWidget);
     expect(_selectedText(tester), isNull);
@@ -179,15 +181,15 @@ void main() {
     await tester.pumpWidget(_app(events: events, touch: true));
     await tester.pumpAndSettle();
 
-    final fold = find.textContaining('工作了');
+    final fold = traceButton();
     expect(fold, findsOneWidget);
     final scrollable = tester.state<ScrollableState>(find.byType(Scrollable).first);
     final beforePixels = scrollable.position.pixels;
     await tester.dragFrom(tester.getCenter(fold), const Offset(0, 160));
     await tester.pumpAndSettle();
 
-    // 觸控垂直滑動應該帶動清單捲動且不誤觸展開「3 个步骤」。
-    expect(find.textContaining('3 个步骤'), findsNothing);
+    // 觸控垂直滑動應該帶動清單捲動且不誤觸展開逐條記錄。
+    expect(find.textContaining('2 条命令'), findsNothing);
     expect(scrollable.position.pixels, greaterThan(beforePixels));
   });
 }

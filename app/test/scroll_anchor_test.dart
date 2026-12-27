@@ -378,4 +378,59 @@ void main() {
       expect(controller.position.pixels, closeTo(120.0, 0.5));
     });
   });
+
+  testWidgets('keepTop：反转清单在可见范围中间插入新的一则时，最上面看得见的一则不移动；默认则留住最下面的', (tester) async {
+    Future<double> moved({required bool keepTop}) async {
+      final controller = ScrollController();
+      addTearDown(controller.dispose);
+      // 由下往上排：最下面兩項是固定在底部的，新的一則插在它們上面。
+      Widget list(List<String> ids) => Directionality(
+        textDirection: TextDirection.ltr,
+        child: Align(
+          alignment: Alignment.topLeft,
+          child: SizedBox(
+            width: 240,
+            height: 300,
+            child: CustomScrollView(
+              key: ValueKey(keepTop),
+              controller: controller,
+              reverse: true,
+              shrinkWrap: true,
+              slivers: [
+                SliverScrollAnchor(
+                  minScrollOffset: 48,
+                  keepTop: keepTop,
+                  sliver: SliverList(
+                    delegate: SliverChildBuilderDelegate(
+                      (_, i) => ScrollAnchorBox(
+                        key: ValueKey(ids[i]),
+                        child: SizedBox(height: 60, child: Text(ids[i])),
+                      ),
+                      childCount: ids.length,
+                      findChildIndexCallback: (key) => switch (ids.indexOf((key as ValueKey<String>).value)) {
+                        < 0 => null,
+                        final at => at,
+                      },
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      final rows = [for (var i = 12; i > 0; i--) 'm$i'];
+      await tester.pumpWidget(list(['wait', 'working', ...rows]));
+      controller.jumpTo(60);
+      await tester.pump();
+      final before = tester.getTopLeft(find.text('m9')).dy;
+      expect(before, 0, reason: '最上面看得见的一则');
+      await tester.pumpWidget(list(['wait', 'working', 'new', ...rows]));
+      await tester.pump();
+      return tester.getTopLeft(find.text('m9', skipOffstage: false)).dy - before;
+    }
+
+    expect(await moved(keepTop: true), 0);
+    expect(await moved(keepTop: false), -60);
+  });
 }

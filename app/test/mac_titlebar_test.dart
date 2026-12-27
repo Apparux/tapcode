@@ -416,11 +416,11 @@ void main() {
     expect(brandRect.left, closeTo(110.0, 0.5));
     expect((brandRect.center.dy - WindowChrome.instance.metrics.centerY).abs(), lessThanOrEqualTo(2.0));
 
-    // 側欄展開時，右側標籤列緊接側欄右緣（272.0），第一個標籤在 272 + 8 = 280.0，中心亦與紅黃綠對齊。
+    // 側欄展開時，右側標籤列緊接側欄右緣（272.0），第一個標籤在 272 + 16 = 288.0（留給頁面左上角的圓角），中心亦與紅黃綠對齊。
     final firstTab = find.descendant(of: find.byType(SessionTabs), matching: find.bySemanticsLabel('重构窗口顶栏布局'));
     expect(firstTab, findsOneWidget);
     final firstTabOpenRect = tester.getRect(firstTab);
-    expect(firstTabOpenRect.left, closeTo(280.0, 1.5));
+    expect(firstTabOpenRect.left, closeTo(288.0, 1.5));
     expect((firstTabOpenRect.center.dy - WindowChrome.instance.metrics.centerY).abs(), lessThanOrEqualTo(2.0));
 
     final openNewQuickTop = tester
@@ -458,10 +458,10 @@ void main() {
         .top;
     expect(railNewQuickTop, closeTo(openNewQuickTop, 0.5));
 
-    // 展開側欄按鈕寬 32（70..102），SessionTabs 左留白 8，第一個標籤左緣在 110.0，與按鈕不重疊且垂直置中。
+    // 展開側欄按鈕寬 32（70..102），SessionTabs 左留白 16，第一個標籤左緣在 118.0，與按鈕不重疊且垂直置中。
     final firstTabCollapsedRect = tester.getRect(firstTab);
     expect(firstTabCollapsedRect.left, gtOrEq(expandRect.right + 6.0));
-    expect(firstTabCollapsedRect.left, closeTo(110.0, 1.5));
+    expect(firstTabCollapsedRect.left, closeTo(118.0, 1.5));
     expect((firstTabCollapsedRect.center.dy - WindowChrome.instance.metrics.centerY).abs(), lessThanOrEqualTo(2.0));
 
     await _saveShotIfRequested(tester, shotKey, 'mac-titlebar-collapsed-dark');
@@ -484,7 +484,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
 
     expect(tester.getRect(expandToggle).left, closeTo(8.0, 0.5));
-    expect(tester.getRect(firstTab).left, closeTo(56.0, 1.5));
+    expect(tester.getRect(firstTab).left, closeTo(64.0, 1.5));
 
     prefs.sidebar = true;
     await tester.pump(const Duration(milliseconds: 100));

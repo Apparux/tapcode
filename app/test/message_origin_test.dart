@@ -16,10 +16,13 @@ import 'package:tap_code/logic/team.dart' show TeamSummary;
 import 'package:tap_code/logic/team_session.dart';
 import 'package:tap_code/logic/transcript.dart';
 import 'package:tap_code/logic/turn_rail.dart' show railPrompts;
+import 'package:tap_code/pages/session/turn_rail.dart' show TurnList;
 import 'package:tap_code/pages/session/conversation.dart' show Conversation;
 import 'package:tap_code/pages/session/session_screen.dart';
 import 'package:tap_code/pages/session/transcript_peek.dart';
+import 'package:tap_code/pages/team/team_chat.dart' show TeamChatProcessView;
 import 'package:tap_code/pages/team/team_lead.dart' show TeamLeadSetup;
+import 'package:tap_code/pages/team/team_tap.dart' show TeamTap;
 import 'package:tap_code/pages/team/team_notice.dart' show TeamNoticeCard, TeamNoticeLine, TeamPrefaceNote;
 import 'package:tap_code/state/servers.dart' show Server;
 import 'package:tap_code/state/steer_watch.dart';
@@ -105,7 +108,8 @@ Future<void> _mountSession(
   required Session session,
   TeamLeadSetup? teamLead,
 }) async {
-  tester.view.physicalSize = const Size(1280, 860);
+  // 清單只建看得到的幾項：高一些，整段對話才都在樹上。
+  tester.view.physicalSize = const Size(1280, 1400);
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.reset);
   await tester.pumpWidget(
@@ -129,10 +133,41 @@ Future<void> _mountSession(
   }
 }
 
+/// 「团队动态」只看團隊通知，並把每一則展開成卡片。
+Future<void> _openNotices(WidgetTester tester) async {
+  Future<void> settle() async {
+    for (var i = 0; i < 8; i++) {
+      await tester.pump(const Duration(milliseconds: 60));
+    }
+  }
+
+  await tester.tap(find.byKey(const ValueKey('team-chat-filter')));
+  await settle();
+  await tester.tap(find.text('团队通知').last);
+  await settle();
+  final rows = find.byType(TeamChatProcessView);
+  expect(rows, findsWidgets);
+  for (var i = 0; i < rows.evaluate().length; i++) {
+    if (find.descendant(of: rows.at(i), matching: find.byType(TeamNoticeCard)).evaluate().isNotEmpty) continue;
+    await tester.ensureVisible(rows.at(i));
+    await settle();
+    await tester.tap(find.descendant(of: rows.at(i), matching: find.byType(TeamTap)).first);
+    await settle();
+  }
+}
+
 Future<void> _unmount(WidgetTester tester, _OriginSpace space) async {
   await tester.pumpWidget(const SizedBox());
   await tester.pump(const Duration(seconds: 12));
   space.dispose();
+}
+
+/// 把視窗壓矮，讓內容超過一頁：不滿一頁時不顯示對話縮影（每一輪都看得到，不必導覽）。
+Future<void> _shorten(WidgetTester tester, {double share = 0.4}) async {
+  tester.view.physicalSize = Size(tester.view.physicalSize.width, tester.view.physicalSize.height * share);
+  addTearDown(tester.view.resetPhysicalSize);
+  await tester.pump();
+  await tester.pump();
 }
 
 void main() {
@@ -677,11 +712,12 @@ void main() {
 
       // 使用者自打的 sameText 原樣顯示為氣泡，不被收合，且輪次導覽第 3 輪與第 4 輪各自正確顯示（無快取碰撞）。
       expect(find.textContaining(sameText, findRichText: true), findsOneWidget);
-      expect(find.bySemanticsLabel(RegExp('^第 1 轮：角色说明已更新')), findsOneWidget);
-      expect(find.bySemanticsLabel(RegExp('^第 2 轮：\\[团队任务 T01\\] 接入消息来源')), findsOneWidget);
-      expect(find.bySemanticsLabel(RegExp('^第 3 轮：验证结果 · 后端测试 · 通过')), findsOneWidget);
-      expect(find.bySemanticsLabel(RegExp('^第 4 轮：${RegExp.escape(sameText)}')), findsOneWidget);
-      expect(find.bySemanticsLabel(RegExp('^第 5 轮：资源提醒')), findsOneWidget);
+      await _shorten(tester);
+      expect(find.semantics.byLabel(RegExp('^第 1 轮：角色说明已更新')), findsOne);
+      expect(find.semantics.byLabel(RegExp('^第 2 轮：\\[团队任务 T01\\] 接入消息来源')), findsOne);
+      expect(find.semantics.byLabel(RegExp('^第 3 轮：验证结果 · 后端测试 · 通过')), findsOne);
+      expect(find.semantics.byLabel(RegExp('^第 4 轮：${RegExp.escape(sameText)}')), findsOne);
+      expect(find.semantics.byLabel(RegExp('^第 5 轮：资源提醒')), findsOne);
 
       await _unmount(tester, space);
     });
@@ -740,8 +776,9 @@ void main() {
       await tester.pump();
       expect(tester.widget<TeamNoticeCard>(find.byType(TeamNoticeCard)).title, '资源提醒');
       expect(find.textContaining('$teamNoticeHead这是用户自己输入的文字', findRichText: true), findsOneWidget);
-      expect(find.bySemanticsLabel(RegExp('^第 1 轮：资源提醒')), findsOneWidget);
-      expect(find.bySemanticsLabel(RegExp('^第 2 轮：${RegExp.escape(teamNoticeHead)}这是用户自己输入的文字')), findsOneWidget);
+      await _shorten(tester, share: 0.2);
+      expect(find.semantics.byLabel(RegExp('^第 1 轮：资源提醒')), findsOne);
+      expect(find.semantics.byLabel(RegExp('^第 2 轮：${RegExp.escape(teamNoticeHead)}这是用户自己输入的文字')), findsOne);
     });
 
     testWidgets('統籌頁依 origin 分頁與呈現：使用者自打【Tap-Code 與交接包是「对话」的訊息，tapcode 通知是「团队动态」的卡片、「对话」裡一行小字', (tester) async {
@@ -827,15 +864,12 @@ void main() {
       expect(tester.widget<TeamPrefaceNote>(find.byType(TeamPrefaceNote)).label, '附带团队说明');
       expect(tester.widget<TeamNoticeCard>(find.byType(TeamNoticeCard)).title, '团队交接包');
 
-      // 切到「团队动态」→「团队通知」分組：只有「团队通知」卡片，沒有統籌的回覆。
+      // 切到「团队动态」只看團隊通知：只有「团队通知」卡片，沒有統籌的回覆。
       await tester.tap(find.text('团队动态'));
       for (var i = 0; i < 4; i++) {
         await tester.pump(const Duration(milliseconds: 50));
       }
-      await tester.tap(find.byKey(const ValueKey('team-dynamic-group:notices')));
-      for (var i = 0; i < 4; i++) {
-        await tester.pump(const Duration(milliseconds: 50));
-      }
+      await _openNotices(tester);
       expect(find.textContaining('已收到前端进度', findRichText: true), findsNothing);
       expect(tester.widgetList<TeamNoticeCard>(find.byType(TeamNoticeCard)).any((c) => c.title == '团队通知'), isTrue);
 
@@ -895,13 +929,20 @@ void main() {
       expect(promptCalls.any((c) => c.$1 == legacyInsert), isFalse);
       expect(promptCalls.any((c) => c.$1 == originInsert && c.$2?.kind == 'notice'), isTrue);
 
-      // 懸停電腦端輪次導覽第 1 輪：插入列顯示原文而非「团队通知 · 1 条成员进展」。
+      await _shorten(tester);
+      // 打開縮影旁的提問清單、滑到第 1 輪：詳情裡的插入列顯示原文而非「团队通知 · 1 条成员进展」。
+      expect(find.semantics.byLabel(RegExp('^第 1 轮：第一轮问题')), findsOne);
+      expect(find.semantics.byLabel(RegExp('^第 2 轮：第二轮问题')), findsOne);
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
       await mouse.addPointer(location: Offset.zero);
       addTearDown(mouse.removePointer);
-      final tick1 = find.bySemanticsLabel(RegExp('^第 1 轮：第一轮问题'));
-      expect(tick1, findsOneWidget);
-      await mouse.moveTo(tester.getCenter(tick1));
+      final open = tester.getCenter(find.bySemanticsLabel('提问清单'));
+      await mouse.moveTo(open);
+      await mouse.down(open);
+      await mouse.up();
+      await tester.pump(const Duration(milliseconds: 300));
+      Finder row(String text) => find.descendant(of: find.byType(TurnList), matching: find.text(text));
+      await mouse.moveTo(tester.getCenter(row('第一轮问题')));
       await tester.pump(const Duration(milliseconds: 300));
       expect(
         find.text('【Tap-Code 团队通知】成员有新的进展（由 Tap-Code 自动发送，不是用户的消息）： 1. 「前端开发」完成了 T01 的一轮工作'),
@@ -910,9 +951,7 @@ void main() {
       expect(find.text('团队通知 · 1 条成员进展'), findsNothing);
 
       // 移到第 2 輪：帶 origin 的插入列改寫成「团队通知 · 2 条成员进展」。
-      final tick2 = find.bySemanticsLabel(RegExp('^第 2 轮：第二轮问题'));
-      expect(tick2, findsOneWidget);
-      await mouse.moveTo(tester.getCenter(tick2));
+      await mouse.moveTo(tester.getCenter(row('第二轮问题')));
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.textContaining('团队通知 · 2 条成员进展', findRichText: true), findsAtLeastNWidgets(1));
 
@@ -993,15 +1032,12 @@ void main() {
       expect(find.textContaining(draftPrompt, findRichText: true), findsOneWidget);
       expect(tester.widgetList<TeamNoticeCard>(find.byType(TeamNoticeCard)).any((c) => c.title == '团队交接包'), isFalse);
 
-      // 切到「团队动态」→「团队通知」分組：派工與通知本身，沒有統籌的回覆與你中途插入的訊息。
+      // 切到「团队动态」只看團隊通知：派工與通知本身，沒有統籌的回覆與你中途插入的訊息。
       await tester.tap(find.text('团队动态'));
       for (var i = 0; i < 4; i++) {
         await tester.pump(const Duration(milliseconds: 50));
       }
-      await tester.tap(find.byKey(const ValueKey('team-dynamic-group:notices')));
-      for (var i = 0; i < 4; i++) {
-        await tester.pump(const Duration(milliseconds: 50));
-      }
+      await _openNotices(tester);
       expect(find.textContaining('[团队任务 T99] 内部测试派工', findRichText: true), findsOneWidget);
       expect(find.textContaining('已收到内部测试派工', findRichText: true), findsNothing);
       expect(find.textContaining('中途补充：先合并这一项', findRichText: true), findsNothing);

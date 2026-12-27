@@ -454,6 +454,7 @@ impl Lab {
         let input = resolve::Input {
             action,
             seen: detail["seen"].as_str().map(Into::into),
+            theirs: Vec::new(),
         };
         resolve::resolve_with_hook(&self.state, &self.id, tx, input, |point, _| {
             reached(&format!("{point:?}"));
@@ -1131,6 +1132,7 @@ async fn restart_in_another_branch_writes_nothing_and_can_finish_after_switching
             let input = resolve::Input {
                 action,
                 seen: Some("x".into()),
+                theirs: Vec::new(),
             };
             let error = resolve::resolve(&lab.state, &lab.id, &tx, input).unwrap_err();
             assert_eq!(error.code, "waiting_branch", "{point} {action:?}");
@@ -2022,6 +2024,7 @@ impl Lab {
         let input = resolve::Input {
             action: Action::Retry,
             seen: None,
+            theirs: Vec::new(),
         };
         resolve::resolve(&self.state, &self.id, tx, input)
     }
@@ -2612,6 +2615,7 @@ fn waiting_details_describe_progress_without_the_current_files() {
     let input = |seen: &serde_json::Value| resolve::Input {
         action: Action::KeepA,
         seen: seen.as_str().map(Into::into),
+        theirs: Vec::new(),
     };
     assert_eq!((files(&lab.repo), lab.kept()), (files_before, kept.clone()));
     lab.head_to("main");

@@ -59,7 +59,7 @@ rev=$(git rev-parse --verify --quiet "${1:-HEAD}^{commit}") || {
   echo "release-notes: not a commit: ${1:-HEAD}" >&2
   exit 1
 }
-# 過渡相容（第 3 批未切公開倉 release-public.yml 前）：未設 TAP_CODE_RELEASE_LINE 時沿用舊版滾動說明格式。
+# 未設 TAP_CODE_RELEASE_LINE 時沿用舊版的滾動說明格式。
 if [[ -z ${TAP_CODE_RELEASE_LINE:-} ]]; then
 LIMIT=${TAP_CODE_NOTES_LIMIT:-40}
 # 限筆數一律交給 git log --max-count，不接 head：pipefail 下 head 先結束時 git log 會收到 SIGPIPE（141）。

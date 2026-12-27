@@ -22,7 +22,6 @@ import '../../logic/settings_nav.dart' show agentLabel;
 import '../../logic/team.dart';
 import '../../logic/team_member_detail.dart';
 import '../../theme/theme.dart';
-import '../../ui/agent_icon.dart';
 import '../../ui/controls.dart';
 import '../../ui/float_portal.dart' show RouteBackScope;
 import '../../ui/form.dart' show cssPx;
@@ -34,6 +33,7 @@ import 'team_lead.dart' show TeamLeadScope;
 import 'team_member_progress.dart';
 import 'team_member_reviews.dart';
 import 'team_member_status.dart';
+import 'team_member_avatar.dart';
 import 'team_role_prompt.dart' show teamRolePromptNote;
 import 'team_tap.dart';
 import 'team_vacation_pickers.dart';
@@ -779,7 +779,10 @@ class _TeamMemberDetailState extends State<TeamMemberDetail> {
                     mainAxisAlignment: MainAxisAlignment.end,
                     spacing: 6 * k,
                     children: [
-                      Opacity(opacity: member.needsWake ? 0.65 : 1.0, child: AgentIcon(member.agent, size: 15)),
+                      Opacity(
+                        opacity: member.needsWake ? 0.65 : 1.0,
+                        child: TeamMemberAvatar(member: member, team: summary, size: 20 * k, surface: c.panelBg),
+                      ),
                       Flexible(
                         child: Text(
                           title,

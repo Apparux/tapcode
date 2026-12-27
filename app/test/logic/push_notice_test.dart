@@ -95,6 +95,12 @@ void main() {
         NoticeTap.fromChannel({'action': 'open', 'info': noticeInfo(done, 'backend-a')})!.link,
         const AppLink(session: 's1', servers: ['backend-a'], result: true),
       );
+      final folder = PushNotice.parse('{"title":"共享","url":"/#/pool/share/f1?server=nas"}')!;
+      expect(folder.waitingSession, isNull);
+      expect(
+        NoticeTap.fromChannel({'action': 'open', 'info': noticeInfo(folder, 'backend-a')})!.link,
+        AppLink.pool(const PoolRoute('f1', server: 'nas'), servers: const ['backend-a']),
+      );
       final test = PushNotice.parse('{"title":"Tap-Code","url":"/"}')!;
       expect(NoticeTap.fromChannel({'action': 'open', 'info': noticeInfo(test, 'backend-a')})!.link, isNull);
     });

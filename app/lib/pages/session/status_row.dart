@@ -148,7 +148,7 @@ class OverviewInfo {
   });
 
   /// 有自己額度的 CLI 的會話（SessionOptions.tsx 的 part === 'status'）：額度是整個帳號共用的，這個會話自己回報的
-  /// （statusLine、Codex 的紀錄）與伺服器記著的（事件連線的 `quota`，`windows`）每個時間窗取新的，會話剛開、很久
+  /// （statusLine、Codex 的紀錄）只補伺服器（事件連線的 `quota`，`windows`）沒有記著的時間窗，會話剛開、很久
   /// 沒動也照樣顯示。`model` 是輸入卡上寫的模型（statusLine 有模型 ID 時用 ID）；`sessions` 是整個工作區的會話
   /// （數幾個在工作、在等你）；`costUsd` 是今天的花費（GET /usage?days=1 的 totals.today.costUsd，還沒讀到是 null）。
   factory OverviewInfo.session({
@@ -1419,6 +1419,8 @@ class _OverviewButton extends StatelessWidget {
             )
           else if (numbers.length == 1)
             Text('${_round(numbers.first.limit.usedPercent)}%', style: _text(color)),
+          // 沒有額度可畫（還沒回報、用金鑰）又有會話在等你時要有本體，不然只剩角上那個點
+          if (!hasQuota && info.waiting > 0) TapIconView(TapIcon.gauge, size: 14 * px, color: color),
         ],
       ),
     );

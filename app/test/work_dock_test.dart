@@ -1,7 +1,6 @@
-// 輸入卡上方的工作小卡（pages/session/work_dock.dart，網頁端 Conversation.tsx 的 WorkDock）：這一輪最新的命令（還在跑時轉圈、
-// 寫跑了多久，點了展開完整的命令）、想好的下一步、任務進度（點了展開每一項）；工作膠囊浮在它上緣上面 2。會話畫面裡接在
-// 輸入卡上：輸入區上面不留白、輸入卡上面兩角變直角，像素寵物蹲在小卡上（session_screen.dart）。
-// 什麼時候寫什麼見 test/logic/work_dock_test.dart。
+// 輸入卡上方的工作小卡（pages/session/work_dock.dart）：任務進度（點了展開每一項）與派出去的工作。正在執行的動作只寫在對話最後
+// 那一行（turn_trace_test.dart），小卡不重複；工作膠囊浮在它上緣上面 2。會話畫面裡接在輸入卡上：輸入區上面不留白、輸入卡上面
+// 兩角變直角，像素寵物蹲在小卡上（session_screen.dart）。什麼時候列任務見 test/logic/work_dock_test.dart。
 import 'package:clock/clock.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -14,6 +13,7 @@ import 'package:tap_code/pages/session/composer.dart';
 import 'package:tap_code/pages/session/conversation.dart';
 import 'package:tap_code/pages/session/dispatch_dock.dart';
 import 'package:tap_code/pages/session/session_screen.dart';
+import 'package:tap_code/pages/session/turn_trace.dart';
 import 'package:tap_code/pages/session/work_dock.dart';
 import 'package:tap_code/pages/team/team_lead.dart' show TeamLeadSetup;
 import 'package:tap_code/state/servers.dart' show Server;
@@ -137,16 +137,23 @@ const _prompt = '检查远程项目的测试结果';
 
 void _expectChatHeight(WidgetTester tester, {double minimum = 500}) {
   expect(tester.takeException(), isNull);
-  final dock = tester.getRect(find.byType(WorkDock));
-  expect(dock.height, closeTo(34 * 13 / 14 + 1, 0.01));
+  // 正在執行的動作在對話裡，小卡沒有任務可列時不佔位置。
+  expect(find.byType(WorkDock), findsNothing);
+  // 思考把步驟分成前後兩段：前一段自己收成一行，正在執行的在最下面那一行。每一行都只佔一列。
+  expect(_head, findsWidgets);
+  for (final line in _head.evaluate()) {
+    expect(line.size!.height, closeTo(28, 0.01));
+  }
   final viewport = tester.getRect(find.ancestor(of: find.byType(LivePill), matching: find.byType(Stack)).first);
   expect(viewport.height, greaterThan(minimum));
   expect(tester.getRect(find.text(_prompt)).overlaps(viewport), isTrue);
-  expect(dock.top - tester.getRect(find.byType(LivePill)).bottom, closeTo(2, 0.01));
 }
 
+/// 對話最後那一行：最後一項是步驟時是步驟自己的那一行，不然是接在下面的一行。
+final _head = find.byWidgetPredicate((widget) => widget is TraceHead || widget is DoingLine);
+
 void main() {
-  testWidgets('長命令開始跑馬燈時保留對話高度，工作膠囊仍在小卡上方', (tester) async {
+  testWidgets('長命令在對話最後那一行只佔一列，保留對話的高度', (tester) async {
     await phone(tester);
     final events = [
       UserEvent(uuid: 'long-u', at: _now + 3600000, text: _prompt),
@@ -156,7 +163,6 @@ void main() {
       await tester.pumpWidget(wrap(chat(events), Brightness.dark));
       await tester.pump(const Duration(milliseconds: 500));
     });
-    expect(find.descendant(of: find.byType(LiveTool), matching: find.byType(OverflowBox)), findsOneWidget);
     _expectChatHeight(tester, minimum: 700);
     await tester.pumpWidget(const SizedBox());
   });
@@ -183,21 +189,19 @@ void main() {
           ThinkingEvent(uuid: 'k1', at: _now - 1000, text: 'Reviewing the results', title: _longThought),
           ToolEvent(uuid: 't3', at: _now, id: 'next', name: 'Bash', summary: 'pwd'),
         ];
-        for (final (index, update) in updates.indexed) {
+        for (final update in updates) {
           feed.append(update);
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 1600));
           expect(tester.state(find.byType(Conversation)), same(state));
           _expectChatHeight(tester);
-          final marquee = find.descendant(of: find.byType(LiveTool), matching: find.byType(OverflowBox));
-          expect(marquee, index == 0 || index == 4 ? findsNothing : findsOneWidget);
         }
       });
       await tester.pumpWidget(const SizedBox());
     });
   }
 
-  testWidgets('視窗變窄而啟用跑馬燈、停用動畫時，工作卡都維持單列高度', (tester) async {
+  testWidgets('視窗變窄、停用動畫時，對話最後那一行都維持一列', (tester) async {
     await phone(tester);
     tester.view.physicalSize = const Size(1280 * 3, 860 * 3);
     final events = [
@@ -208,32 +212,27 @@ void main() {
       await tester.pumpWidget(wrap(chat(events, agent: 'codex'), Brightness.dark));
       await tester.pump(const Duration(milliseconds: 500));
       _expectChatHeight(tester);
-      expect(find.descendant(of: find.byType(LiveTool), matching: find.byType(OverflowBox)), findsNothing);
       tester.view.physicalSize = const Size(390 * 3, 844 * 3);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 1600));
       _expectChatHeight(tester);
-      expect(find.descendant(of: find.byType(LiveTool), matching: find.byType(OverflowBox)), findsOneWidget);
       tester.platformDispatcher.accessibilityFeaturesTestValue = FakeAccessibilityFeatures(disableAnimations: true);
       addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
       await tester.pump();
       _expectChatHeight(tester);
-      expect(find.descendant(of: find.byType(LiveTool), matching: find.byType(OverflowBox)), findsNothing);
     });
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('還在跑的命令：轉圈、寫「运行 npm run build」，跑了 3 秒以上寫用時；點了展開完整的命令', (tester) async {
+  testWidgets('命令在跑、想好了下一步：小卡只列任務，寬與輸入卡一樣，工作膠囊的底邊在它上緣上面 2', (tester) async {
     await phone(tester);
     await withClock(Clock.fixed(now), () async {
-      await tester.pumpWidget(wrap(chat(building()), Brightness.light));
+      await tester.pumpWidget(wrap(chat(building(tasks: true)), Brightness.light));
       await tester.pump(const Duration(milliseconds: 500));
     });
     expect(find.byType(WorkDock), findsOneWidget);
-    expect(words('运行 npm run build'), findsOneWidget);
-    expect(find.descendant(of: find.byType(WorkDock), matching: find.byType(Spinner)), findsOneWidget);
-    expect(find.descendant(of: find.byType(WorkDock), matching: find.text('5s')), findsOneWidget);
-    // 手機：跟輸入卡一樣寬（左右各留 6），貼著對話區的底；工作膠囊的底邊在小卡上緣上面 2。
+    expect(words('npm run build'), findsNothing);
+    expect(find.descendant(of: find.byType(WorkDock), matching: find.byType(Spinner)), findsNothing);
     final dock = tester.getRect(find.byType(WorkDock));
     expect(dock.left, 6);
     expect(dock.width, 390);
@@ -241,75 +240,22 @@ void main() {
     // 一列 34×縮放 高，加上上面的框線 1。
     expect(dock.height, closeTo(34 * 13 / 14 + 1, 0.01));
     expect(dock.top - tester.getRect(find.byType(LivePill)).bottom, closeTo(2, 0.01));
-    await withClock(Clock.fixed(now), () async {
-      await tester.tap(words('运行 npm run build'));
-      await tester.pump(const Duration(milliseconds: 300));
-    });
-    // 展開：下面一段等寬的完整命令。
-    expect(
-      find.descendant(of: find.byType(WorkDock), matching: find.text('npm run build', findRichText: true)),
-      findsOneWidget,
-    );
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('有 CLI 寫的說明就寫說明（一般的字）；命令跑完、下一個還沒開始時字淡一點、圖示換成工具', (tester) async {
-    await phone(tester);
-    await withClock(Clock.fixed(now), () async {
-      await tester.pumpWidget(wrap(chat(building(description: '构建前端')), Brightness.light));
-      await tester.pump(const Duration(milliseconds: 500));
-    });
-    expect(words('运行 构建前端'), findsOneWidget);
-    await withClock(Clock.fixed(now), () async {
-      await tester.pumpWidget(
-        wrap(
-          chat([...building(), ResultEvent(uuid: 'r2', at: _now - 1000, id: 'build', ok: true, text: 'built')]),
-          Brightness.light,
-        ),
-      );
-      await tester.pump(const Duration(milliseconds: 500));
-    });
-    expect(words('运行 npm run build'), findsOneWidget);
-    expect(find.descendant(of: find.byType(WorkDock), matching: find.byType(Spinner)), findsNothing);
-    expect(
-      find.descendant(
-        of: find.byType(WorkDock),
-        matching: find.byWidgetPredicate((widget) => widget is TapIconView && widget.icon == TapIcon.squareTerminal),
-      ),
-      findsOneWidget,
-    );
-    expect(
-      tester
-          .widget<Opacity>(find.ancestor(of: words('运行 npm run build'), matching: find.byType(Opacity)).first)
-          .opacity,
-      0.6,
-    );
-    await tester.pumpWidget(const SizedBox());
-  });
-
-  testWidgets('任務清單：手機預設收合為單行「任务 1/3」，點擊展開後顯示在做的那一項、再點展開每一項並劃掉已完成', (tester) async {
+  testWidgets('任務清單：一列寫「任务 1/3」與在做的那一項，點了展開每一項並劃掉已完成，再收回一列', (tester) async {
     await phone(tester);
     await withClock(Clock.fixed(now), () async {
       await tester.pumpWidget(wrap(chat(building(tasks: true)), Brightness.light));
       await tester.pump(const Duration(milliseconds: 500));
     });
-    // 手機多行預設收合為單行摘要列：顯示命令與「任务 1/3」徽章，不顯示任務主題。
-    expect(find.byKey(const ValueKey('work-dock-collapsed')), findsOneWidget);
-    expect(find.text('任务 1/3'), findsOneWidget);
-    expect(find.text('查第 2 部分'), findsNothing);
-    expect(find.text('查第 1 部分'), findsNothing);
-    expect(tester.getRect(find.byType(WorkDock)).height, closeTo(34 * 13 / 14 + 1, 0.01));
-
-    // 點擊單行摘要列展開為完整多行明細。
-    await withClock(Clock.fixed(now), () async {
-      await tester.tap(find.byKey(const ValueKey('work-dock-collapsed')));
-      await tester.pump(const Duration(milliseconds: 300));
-    });
+    // 只有一列，沒有東西可以再收：直接就是任務那一列。
     expect(find.byKey(const ValueKey('work-dock-collapsed')), findsNothing);
-    expect(find.byKey(const ValueKey('work-dock-collapse-button')), findsOneWidget);
+    expect(find.byKey(const ValueKey('work-dock-collapse-button')), findsNothing);
     expect(find.text('任务 1/3'), findsOneWidget);
     expect(find.text('查第 2 部分'), findsOneWidget);
     expect(find.text('查第 1 部分'), findsNothing);
+    expect(tester.getRect(find.byType(WorkDock)).height, closeTo(34 * 13 / 14 + 1, 0.01));
 
     await withClock(Clock.fixed(now), () async {
       await tester.tap(find.text('任务 1/3'));
@@ -319,14 +265,16 @@ void main() {
     expect(find.text('查第 3 部分'), findsOneWidget);
     expect(tester.widget<Text>(find.text('查第 1 部分')).style?.decoration, TextDecoration.lineThrough);
 
-    // 點擊「收起为单行」按鈕一鍵收回單行摘要列（同時收起任務清單）。
+    // 點擊「收起为单行」一併收起任務清單；點擊熱區至少 32×32。
+    final collapse = find.byKey(const ValueKey('work-dock-collapse-button'));
+    expect(tester.getSize(collapse).width, greaterThanOrEqualTo(32));
+    expect(tester.getSize(collapse).height, greaterThanOrEqualTo(32));
     await withClock(Clock.fixed(now), () async {
       await tester.tap(find.bySemanticsLabel('收起为单行'));
       await tester.pump(const Duration(milliseconds: 300));
     });
-    expect(find.byKey(const ValueKey('work-dock-collapsed')), findsOneWidget);
     expect(find.text('查第 1 部分'), findsNothing);
-    expect(find.text('查第 2 部分'), findsNothing);
+    expect(collapse, findsNothing);
     await tester.pumpWidget(const SizedBox());
   });
 
@@ -378,20 +326,6 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('想好了下一步（Codex 思考的標題）：寫「思考 <標題>」', (tester) async {
-    await phone(tester);
-    final events = [
-      UserEvent(uuid: 'u1', at: _now + 3600000, text: '跑一下测试'),
-      ThinkingEvent(uuid: 'k1', at: _now - 1000, text: '想一想', title: 'Running tests'),
-    ];
-    await withClock(Clock.fixed(now), () async {
-      await tester.pumpWidget(wrap(chat(events), Brightness.light));
-      await tester.pump(const Duration(milliseconds: 500));
-    });
-    expect(words('思考 Running tests'), findsOneWidget);
-    await tester.pumpWidget(const SizedBox());
-  });
-
   testWidgets('這一輪做完、任務也都做完了：不佔位置；下面不是輸入卡時浮成一張完整的卡（離下面 8）', (tester) async {
     await phone(tester);
     final done = [
@@ -403,7 +337,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(WorkDock), findsNothing);
     await withClock(Clock.fixed(now), () async {
-      await tester.pumpWidget(wrap(chat(building(), floats: true), Brightness.light));
+      await tester.pumpWidget(wrap(chat(building(tasks: true), floats: true), Brightness.light));
       await tester.pump(const Duration(milliseconds: 500));
     });
     expect(tester.widget<WorkDock>(find.byType(WorkDock)).floats, isTrue);
@@ -417,7 +351,7 @@ void main() {
     await phone(tester);
     final link = LayerLink();
     await withClock(Clock.fixed(now), () async {
-      await tester.pumpWidget(wrap(chat(building(), pet: link), Brightness.light));
+      await tester.pumpWidget(wrap(chat(building(tasks: true), pet: link), Brightness.light));
       await tester.pump(const Duration(milliseconds: 500));
     });
     final target = find.descendant(of: find.byType(WorkDock), matching: find.byType(CompositedTransformTarget));
@@ -462,6 +396,13 @@ void main() {
               'size': 4,
               'events': [
                 {'kind': 'user', 'uuid': 'u1', 'at': _now + 3600000, 'text': '构建前端'},
+                {
+                  'kind': 'tasks',
+                  'at': _now - 9000,
+                  'items': [
+                    {'id': '1', 'subject': '构建前端', 'status': 'in_progress'},
+                  ],
+                },
                 {
                   'kind': 'tool',
                   'uuid': 't1',
@@ -521,7 +462,7 @@ void main() {
     await tester.pump(const Duration(minutes: 1));
   });
 
-  testWidgets('R63 手機整合單行收合：命令＋任務＋子代理預設收為單行並隱藏 DispatchDock，點開顯示完整明細再一鍵收回', (tester) async {
+  testWidgets('R63 手機整合單行收合：任務＋子代理預設收為單行並隱藏 DispatchDock，點開顯示完整明細再一鍵收回', (tester) async {
     await phone(tester);
     final fake = FakeApi()
       ..answer = (method, path) => path.startsWith('/sessions/s1/transcript')
@@ -620,10 +561,11 @@ void main() {
       });
       await tester.pump(const Duration(milliseconds: 300));
 
-      // 1. 手機預設收合為單行：約 1 列高，顯示命令＋任务 1/3＋子代理 2＋派工 1，隱藏下方獨立 DispatchDock。
+      // 1. 手機預設收合為單行：約 1 列高，顯示在做的任務＋任务 1/3＋子代理 2＋派工 1，隱藏下方獨立 DispatchDock。
       expect(find.byKey(const ValueKey('work-dock-collapsed')), findsOneWidget);
       expect(tester.getRect(find.byType(WorkDock)).height, closeTo(34 * 13 / 14 + 1, 0.5));
-      expect(words('运行 npm run build'), findsOneWidget);
+      expect(words('查第 2 部分'), findsOneWidget);
+      expect(words('npm run build'), findsNothing);
       expect(find.text('任务 1/3'), findsOneWidget);
       expect(find.text('子代理 2'), findsOneWidget);
       expect(find.text('派工 1'), findsOneWidget);
@@ -631,7 +573,7 @@ void main() {
       expect(tester.widget<WorkDock>(find.byType(WorkDock)).floats, isFalse);
       expect(tester.widget<Composer>(find.byType(Composer)).flatTop, isTrue);
 
-      // 2. 點擊單行摘要列展開：顯示命令列、任務進度列與下方 DispatchDock，卡片以獨立浮卡銜接不直角懸空。
+      // 2. 點擊單行摘要列展開：顯示任務進度列與下方 DispatchDock，卡片以獨立浮卡銜接不直角懸空。
       await tester.tap(find.byKey(const ValueKey('work-dock-collapsed')));
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.byKey(const ValueKey('work-dock-collapsed')), findsNothing);
@@ -642,7 +584,7 @@ void main() {
       expect(tester.widget<WorkDock>(find.byType(WorkDock)).floats, isTrue);
       expect(tester.widget<Composer>(find.byType(Composer)).flatTop, isFalse);
 
-      // 3. 點擊「收起为单行」恢復單行且不誤展開完整命令詳情。
+      // 3. 點擊「收起为单行」恢復單行且不誤展開任務清單。
       await tester.tap(find.bySemanticsLabel('收起为单行'));
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.byKey(const ValueKey('work-dock-collapsed')), findsOneWidget);
@@ -910,7 +852,7 @@ void main() {
       expect(find.byKey(const ValueKey('work-dock-collapse-button')), findsOneWidget);
       await tester.tap(find.text('团队动态').first);
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('暂无成员动态。成员的任务进展与直接消息将显示在这里。'), findsOneWidget);
+      expect(find.text('暂无团队动态。派工、回报与需要你处理的事项将显示在这里。'), findsOneWidget);
       expect(find.byKey(const ValueKey('work-dock-collapse-button')), findsOneWidget);
       expect(find.byKey(const ValueKey('work-dock-collapsed')), findsNothing);
       await tester.tap(find.text('对话').first);
@@ -979,8 +921,27 @@ void main() {
       expect(find.byKey(const ValueKey('work-dock-collapse-button')), findsOneWidget);
       await tester.pumpWidget(buildFor(s2));
       await tester.pump(const Duration(milliseconds: 400));
-      expect(find.byKey(const ValueKey('work-dock-collapsed')), findsOneWidget);
       expect(find.text('子代理 1'), findsNothing);
+      // 只有任務那一行時沒有東西好收；它自己的子代理開始後才有兩行，照預設收成單行，不沿用 s1 展開的狀態。
+      // 工作區以會話編號作 key，實際上換會話就換了整個畫面；這裡沿用同一個畫面只看狀態有沒有重置，事件照舊從 s1 的來源來。
+      expect(find.byKey(const ValueKey('work-dock-collapse-button')), findsNothing);
+      space.emit({
+        'id': 's1',
+        'type': 'subagents',
+        'subagents': [
+          {
+            'id': 'b1',
+            'agentType': 'Explore',
+            'description': '另一个会话的子代理',
+            'startedAt': _now + 17000,
+            'updatedAt': _now + 17000,
+            'tools': 1,
+            'state': 'running',
+          },
+        ],
+      });
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.byKey(const ValueKey('work-dock-collapsed')), findsOneWidget);
     });
 
     await tester.pump(const Duration(seconds: 11));
@@ -1001,7 +962,6 @@ void main() {
         ToolEvent(uuid: 't1', at: _now - 5000, id: 'b', name: 'Bash', summary: 'npm run build -- --production'),
       ]),
       live: true,
-      pending: false,
     )!;
     const dispatch = WorkDockDispatchSummary(tasks: 10, asides: 10, subagents: 12, runningSubagents: 10);
 
@@ -1032,8 +992,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 200));
       expect(tester.takeException(), isNull);
       expect(find.byKey(const ValueKey('work-dock-collapsed')), findsOneWidget);
-      // 左側主步驟文字保有可讀寬度，不被多徽章壓縮至 0px。
-      expect(tester.getSize(find.byType(LiveTool)).width, greaterThanOrEqualTo(72));
+      // 左側主文字保有可讀寬度，不被多徽章壓縮至 0px。
+      expect(tester.getSize(words('待做 0')).width, greaterThanOrEqualTo(72));
       // 放不下的尾部徽章摺疊為緊湊「+N」。
       expect(find.textContaining(RegExp(r'^\+\d+$')), findsOneWidget);
       // 讀屏語意仍完整保留全部四項徽章資訊。
@@ -1183,7 +1143,7 @@ void main() {
     await tester.pump(const Duration(minutes: 1));
   });
 
-  testWidgets('R63 手機單行命令展開明細與收起不改寫會話預設收合，且收合鈕點擊熱區至少 32×32', (tester) async {
+  testWidgets('R63 手機展開任務清單與收起不改寫會話預設收合，且收合鈕點擊熱區至少 32×32', (tester) async {
     await phone(tester);
     final fake = FakeApi()
       ..answer = (method, path) => path.startsWith('/sessions/s1/transcript')
@@ -1196,13 +1156,12 @@ void main() {
               'events': [
                 {'kind': 'user', 'uuid': 'u1', 'at': _now + 3600000, 'text': '构建前端'},
                 {
-                  'kind': 'tool',
-                  'uuid': 't1',
-                  'at': _now - 5000,
-                  'id': 'b',
-                  'name': 'Bash',
-                  'summary': 'npm run build',
-                  'detail': 'npm run build -- --mode production',
+                  'kind': 'tasks',
+                  'at': _now - 9000,
+                  'items': [
+                    {'id': '1', 'subject': '查第 1 部分', 'status': 'completed'},
+                    {'id': '2', 'subject': '查第 2 部分', 'status': 'in_progress'},
+                  ],
                 },
               ],
             }
@@ -1237,24 +1196,24 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 300));
 
-      // 只有單一命令列且未展開時不顯示收合鈕。
+      // 只有任務一列且未展開時不顯示收合鈕。
       expect(find.byKey(const ValueKey('work-dock-collapsed')), findsNothing);
       expect(find.byKey(const ValueKey('work-dock-collapse-button')), findsNothing);
 
-      // 點擊命令列展開完整明細：右側出現「收起为单行」，點擊熱區至少 32×32px。
-      await tester.tap(words('npm run build'));
+      // 點擊任務列展開每一項：右側出現「收起为单行」，點擊熱區至少 32×32px。
+      await tester.tap(words('任务 1/2'));
       await tester.pump(const Duration(milliseconds: 200));
-      expect(words('--mode production'), findsOneWidget);
+      expect(words('查第 1 部分'), findsOneWidget);
       final collapseBtn = find.byKey(const ValueKey('work-dock-collapse-button'));
       expect(collapseBtn, findsOneWidget);
       final btnSize = tester.getSize(collapseBtn);
       expect(btnSize.width, greaterThanOrEqualTo(32));
       expect(btnSize.height, greaterThanOrEqualTo(32));
 
-      // 點擊「收起为单行」收回明細，回到單行命令列。
+      // 點擊「收起为单行」收回清單，回到一列。
       await tester.tap(collapseBtn);
       await tester.pump(const Duration(milliseconds: 200));
-      expect(words('--mode production'), findsNothing);
+      expect(words('查第 1 部分'), findsNothing);
       expect(collapseBtn, findsNothing);
 
       // 隨後新增子代理進入多列狀態：因方才操作未覆寫會話預設收合，手機端仍預設呈現單行摘要列。

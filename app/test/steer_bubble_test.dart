@@ -17,7 +17,7 @@ import 'package:tap_code/theme/theme.dart';
 import 'package:tap_code/ui/ui_scale.dart';
 import 'package:tap_code/ui/view_prefs.dart' show ChatColumn;
 
-import 'conversation_test.dart' show Fixed;
+import 'conversation_test.dart' show Fixed, traceHead;
 import 'golden_tones.dart';
 import 'login_test.dart' show wrap;
 
@@ -94,7 +94,7 @@ void main() {
     expect(tester.widget<Opacity>(bubble).opacity, 0.6);
     expect(
       tester.getRect(find.text('also check the logs')).top,
-      greaterThan(tester.getRect(find.textContaining('npm ls', findRichText: true).last).bottom),
+      greaterThan(tester.getRect(traceHead('运行  列出依赖')).bottom),
     );
 
     await tester.pumpWidget(wrap(_chat(slowRound(), pending: [steer]), Brightness.light));

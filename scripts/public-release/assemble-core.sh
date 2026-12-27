@@ -2,7 +2,7 @@
 # 以 Linux 的執行內核包為底，換上 macOS 與 Windows 的執行檔，組出另外兩個平台的包（在 Linux 執行）。
 # 用法：scripts/public-release/assemble-core.sh <Linux 包的資料夾> <macOS 執行檔> <Windows 執行檔> <輸出資料夾>
 #   Linux 包的資料夾是 package-release.sh 的輸出；Windows 執行檔旁邊有 git-remote-tap-pool.exe 時一起打包。
-# 環境變數：CORE_VERSION、RELEASE_COMMIT（完整提交）、GITHUB_REPOSITORY；RELEASE_AUDIT_EXTRA_DENY 交給掃描。
+# 環境變數：CORE_VERSION、RELEASE_COMMIT（完整提交）、GITHUB_REPOSITORY、REPO_PRIVATE（私有倉庫為 true）。
 # 打包、格式核對與掃描都由 macos-release.sh、windows-release.sh 做，跟其他發佈流程是同一套；它們要的 Release 由
 # staging-server.mjs 在本機提供。
 set -euo pipefail
@@ -11,6 +11,7 @@ scripts=$(cd "$here/.." && pwd)
 [[ $# -eq 4 ]] || { echo "usage: assemble-core.sh LINUX_DIR MACOS_BINARY WINDOWS_BINARY OUT_DIR" >&2; exit 2; }
 linux=$1 macos=$2 windows=$3 out=$4
 : "${CORE_VERSION:?}" "${RELEASE_COMMIT:?}" "${GITHUB_REPOSITORY:?}"
+. "$here/audit-env.sh"
 
 rm -rf "$out"
 mkdir -p "$out"

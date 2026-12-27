@@ -73,6 +73,7 @@ const sections = <SectionId, SectionMeta>{
       SettingItem('chat-width', '对话宽度', 'chat width 适中 较宽 跟随页面'),
       SettingItem('term-size', '终端字号', 'terminal size 双指'),
       SettingItem('mono-font', '等宽字体', 'mono font terminal 终端字体 代码'),
+      SettingItem('weave', '织线', 'weave ribbon cloth 编织 布面 织带 团队流程'),
     ],
   ),
   SectionId.input: SectionMeta(

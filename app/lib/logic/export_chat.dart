@@ -20,7 +20,8 @@ class ExportMeta {
 /// 一輪裡的一塊（網頁端 ExportBlock 的 `kind`，一種一個子類別）。
 sealed class ExportBlock {}
 
-/// 回覆的文字。[last]：這一輪最後的回答（最後連續的幾則非過程旁白，後面的通知不算，網頁端的 `final`）；其他是工作中途說的話。
+/// 回覆的文字。[last]：這一輪留在摺疊外面的回答（最後連續的幾則非過程旁白，後面的通知不算；以及途中有份量的說明）；其他是工作
+/// 中途說的話。
 /// [uuid] 是紀錄那一行，回覆引用的本機圖檔照它向伺服器要。
 class ReplyBlock extends ExportBlock {
   ReplyBlock(this.text, {this.uuid, this.phase});
@@ -165,8 +166,11 @@ List<ExportTurn> exportTurns(List<Item> items) {
 }
 
 /// 標出最後的回答：從後面往前，跳過通知，連續的非過程旁白（`phase != 'commentary'`）回覆文字都算
-/// （跟對話裡摺起過程的判斷一樣）。
+/// （跟對話裡摺起過程的判斷一樣）；途中有份量的說明（[standsAlone]）在對話裡留在外面，匯出成圖片時也算回答。
 void _markFinal(List<ExportBlock> blocks) {
+  for (final block in blocks) {
+    if (block is ReplyBlock && standsAlone(block.text)) block.last = true;
+  }
   var at = blocks.length - 1;
   while (at >= 0 && (blocks[at] is NoticeBlock || blocks[at] is CompactBlock)) {
     at -= 1;

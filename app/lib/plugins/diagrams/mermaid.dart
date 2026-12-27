@@ -14,6 +14,7 @@ import 'package:mermaid_core/mermaid_core.dart' as core;
 import 'package:mermaid_flutter/mermaid_flutter.dart';
 
 import '../../theme/theme.dart';
+import '../../ui/code_tones.dart' show codeTones;
 import '../../ui/controls.dart' show Spinner;
 import '../../ui/icon.dart';
 import '../../ui/key_focus.dart';
@@ -212,6 +213,7 @@ class _MermaidFigureState extends State<MermaidFigure> {
     required core.RenderScene scene,
     required bool updating,
   }) {
+    final code = codeTones(c, dark: TapTheme.of(context).dark);
     final radius = BorderRadius.circular(TapSizes.radiusMd);
     final mono = widget.size * 0.84;
     void open() => _openFullscreen(context, scene);
@@ -346,11 +348,11 @@ class _MermaidFigureState extends State<MermaidFigure> {
             ),
             if (_showSource)
               Container(
-                color: c.codeBg,
+                color: code.codeBg,
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                 child: Text(
                   widget.source,
-                  style: TapText.mono(mono, height: mono * 1.55, color: c.codeFg),
+                  style: TapText.mono(mono, height: mono * 1.55, color: code.codeFg),
                 ),
               )
             else
@@ -954,7 +956,7 @@ class _Broken extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final c = TapTheme.colorsOf(context);
+    final c = codeTones(TapTheme.colorsOf(context), dark: TapTheme.of(context).dark);
     final mono = size * 0.84;
     if (!tools) {
       return Column(

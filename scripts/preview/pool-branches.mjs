@@ -10,7 +10,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { click, find, openApp, openSettings, run, sleep, startBackend, until, waitText } from './kit.mjs';
+import { click, find, openApp, openSettings, replicaRow, run, sleep, startBackend, until, waitText } from './kit.mjs';
 
 const A_NAME = 'dev-linux';
 const B_NAME = '笔记本';
@@ -25,7 +25,8 @@ async function popoverHasText(page, headerText, needle) {
   return page.evaluate(({ headerText, needle }) => {
     const all = [...document.querySelectorAll('flt-semantics')];
     const textOf = (el) => (el.getAttribute('aria-label') || el.textContent || '').trim();
-    const header = all.find((el) => textOf(el).includes(headerText));
+    // 外層節點的文字含裡面全部的字：取最裡面那一個，範圍才是浮層，不會把上方的提示算進去。
+    const header = all.filter((el) => textOf(el).includes(headerText)).at(-1);
     if (!header) return false;
     const hr = header.getBoundingClientRect();
     const footer = all.find((el) => {
@@ -201,7 +202,7 @@ await run(
             await openSettings(page, view);
           });
           await tap(page, view, '共享文件夹', { role: 'button', timeout: 20000 });
-          await tap(page, view, `查看 ${name} 的同步状态`, { role: 'button', exact: true, timeout: 20000 });
+          await tap(page, view, replicaRow(name), { timeout: 20000 });
           await waitText(page, '同步概览', { timeout: 20000 });
           return page;
         }

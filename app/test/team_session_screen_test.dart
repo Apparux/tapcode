@@ -7,6 +7,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show min;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -18,11 +19,13 @@ import 'package:tap_code/api/stream.dart' show SessionStream;
 import 'package:tap_code/logic/format.dart' as format show clock;
 import 'package:tap_code/logic/team.dart' show teamVacationMentionHint;
 import 'package:tap_code/logic/team_session.dart'
-    show LeaderTab, TeamDynamicGroup, teamBriefingHead, teamNoticeHead, teamUserLine, teamVerifyHead, teamWatchdogHead;
+    show LeaderTab, teamBriefingHead, teamNoticeHead, teamUserLine, teamVerifyHead, teamWatchdogHead;
 import 'package:tap_code/logic/view_prefs.dart' show ViewPrefsData;
 import 'package:tap_code/pages/session/composer.dart' show Composer;
 import 'package:tap_code/pages/session/conversation.dart' show Conversation, LivePill;
+import 'package:tap_code/pages/session/goal.dart' show GoalBar;
 import 'package:tap_code/pages/session/session_screen.dart';
+import 'package:tap_code/pages/session/turn_trace.dart' show TraceHead;
 import 'package:tap_code/pages/session/work_dock.dart' show WorkDock;
 import 'package:tap_code/logic/team_dashboard.dart' show DashboardTab;
 import 'package:tap_code/pages/team/team_dashboard.dart' show TeamDashboardView;
@@ -33,7 +36,8 @@ import 'package:tap_code/pages/team/team_lead.dart';
 import 'package:tap_code/pages/team/team_member_detail.dart' show debugVacationNowMs, debugVacationUtcOffset;
 import 'package:tap_code/pages/team/team_notice.dart' show TeamNoticeCard, TeamNoticeLine, TeamPrefaceNote;
 import 'package:tap_code/pages/team/team_pill.dart' show TeamPill;
-import 'package:tap_code/pages/team/team_work_card.dart' show TeamWorkCardView;
+import 'package:tap_code/pages/team/team_chat.dart';
+import 'package:tap_code/pages/team/team_tap.dart' show TeamTap;
 import 'package:tap_code/platform/platform.dart' show TapSocket;
 import 'package:tap_code/plugins/host.dart' show cpaQuotaPlugin;
 import 'package:tap_code/state/prefs.dart' show Prefs;
@@ -298,10 +302,11 @@ Session _leader({String status = 'running', String cli = 'idle'}) => Session.fro
   'hooks': ['approvals', 'statusline', 'display'],
 });
 
-_Api _api({String backend = 'claude'}) => _Api()
+_Api _api({String backend = 'claude', Map<String, Object?>? detail}) => _Api()
   ..answer = (method, path) => switch ((method, path)) {
     ('GET', '/sessions/s_lead/transcript') => _transcript(),
-    ('GET', final p) when p.startsWith('/teams/team_1') && !p.contains('afterSeq') => _detail(backend: backend),
+    ('GET', final p) when p.startsWith('/teams/team_1') && !p.contains('afterSeq') =>
+      detail ?? _detail(backend: backend),
     ('GET', final p) when p.startsWith('/teams/team_1') => {..._detail(backend: backend), 'events': const <Object>[]},
     // 經 CPA 的 Codex 成員，帳號池的額度（插件啟用時讀一次，不帶 refresh）。
     ('GET', '/agents/codex/cpa/quota') => {
@@ -369,8 +374,9 @@ Widget _screen(
   ),
 );
 
-void _size(WidgetTester tester, {required bool desktop}) {
-  tester.view.physicalSize = desktop ? const Size(1280, 860) : const Size(402, 874);
+/// [tall] 時電腦的視窗高一些：對話清單只建看得到的幾項，要比較前後幾輪的位置時整段都得在畫面上。
+void _size(WidgetTester tester, {required bool desktop, bool tall = false}) {
+  tester.view.physicalSize = desktop ? Size(1280, tall ? 1200 : 860) : const Size(402, 874);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
 }
@@ -384,16 +390,42 @@ Future<void> _settle(WidgetTester tester) async {
 
 double _top(WidgetTester tester, Finder finder) => tester.getTopLeft(finder).dy;
 
+/// 統籌自己的任務清單：工作小卡列的是它（正在執行的命令寫在對話最後一行與工作膠囊）。
+Map<String, Object?> _ownTasks(int at) => {
+  'kind': 'tasks',
+  'at': at,
+  'items': [
+    {'id': '1', 'subject': '拆分任务', 'status': 'completed'},
+    {'id': '2', 'subject': '核对接口', 'status': 'in_progress'},
+  ],
+};
+
 /// 換到統籌頁的分頁：點分頁列上的那一格。
 Future<void> _tab(WidgetTester tester, LeaderTab tab) async {
   await tester.tap(find.byKey(ValueKey('leader-tab:${tab.name}')));
   await _settle(tester);
 }
 
-/// 切換「团队动态」頂部的分組：成员／团队通知／全部。
-Future<void> _group(WidgetTester tester, TeamDynamicGroup group) async {
-  await tester.tap(find.byKey(ValueKey('team-dynamic-group:${group.name}')));
+/// 「团队动态」的「筛选」選一項。
+Future<void> _filter(WidgetTester tester, String label) async {
+  await tester.tap(find.byKey(const ValueKey('team-chat-filter')));
   await _settle(tester);
+  await tester.tap(find.text(label).last);
+  await _settle(tester);
+}
+
+/// 只看團隊通知，並把畫面上收成一行的都展開成卡片。
+Future<void> _notices(WidgetTester tester) async {
+  await _filter(tester, '团队通知');
+  final rows = find.byType(TeamChatProcessView);
+  for (var i = 0; i < rows.evaluate().length; i++) {
+    final row = rows.at(i);
+    if (find.descendant(of: row, matching: find.byType(TeamNoticeCard)).evaluate().isNotEmpty) continue;
+    await tester.ensureVisible(row);
+    await _settle(tester);
+    await tester.tap(find.descendant(of: row, matching: find.byType(TeamTap)).first);
+    await _settle(tester);
+  }
 }
 
 void main() {
@@ -432,40 +464,29 @@ void main() {
     expect(find.byKey(const ValueKey('team-pending-pinned-bar')), findsNothing);
     await _tab(tester, LeaderTab.team);
     expect(find.text('请拆分任务', findRichText: true), findsNothing);
-    // 「团队动态」只有卡片：統籌的回覆在「对话」；預設顯示「成员」分組，切到「全部」混排同時檢視通知卡片與成員卡片。
+    // 「团队动态」是一份群聊：統籌的回覆在「对话」；通知收在執行紀錄那一行，待處理的卡片在最下面的泡泡裡，不另放置頂提醒。
     expect(find.text('已检查，接口还在补全。', findRichText: true), findsNothing);
     expect(find.byType(TeamNoticeLine), findsNothing);
-    expect(find.byKey(const ValueKey('team-pending-pinned-bar')), findsOneWidget);
+    expect(find.byKey(const ValueKey('team-pending-pinned-bar')), findsNothing);
     expect(find.byType(TeamNoticeCard), findsNothing);
-    await _group(tester, TeamDynamicGroup.all);
-    // 只有通知的那一則：「团队通知」卡片，標頭寫团队发送，一條進展一列，連到成員的卡片。
-    final notice = find.byType(TeamNoticeCard);
-    expect(notice, findsOneWidget);
-    expect(find.textContaining('团队发送', findRichText: true), findsOneWidget);
-    expect(find.textContaining('Tap-Code', findRichText: true), findsNothing);
-    expect(find.bySemanticsLabel('后端开发 T01 补全 teams 接口，完成一轮工作'), findsOneWidget);
-    // 成員卡片排在分派的時間（通知之前）：「团队动态」比畫面高，往上捲一段才畫出來（上方另有一條置頂提醒）。
-    expect(_top(tester, notice), lessThan(300));
-    await tester.drag(
-      find.descendant(of: find.byType(Conversation), matching: find.byType(Scrollable)).first,
-      const Offset(0, 400),
+    expect(find.text('1 项等你处理'), findsOneWidget);
+    // 派工、你直接發給前端開發的訊息，與在等你批准的泡泡，照時間由上到下。
+    final dispatched = find.descendant(
+      of: find.byType(TeamChatMessageView),
+      matching: find.textContaining('补全 teams 接口', findRichText: true),
     );
-    await _settle(tester);
-    final card = find.text('补全 teams 接口');
-    expect(card, findsOneWidget);
-    expect(_top(tester, card), lessThan(_top(tester, notice)));
-    // 你直接發給前端開發的訊息：照你的訊息畫，底下寫發給誰，接著他的卡片；他的審批在對話最下面。
-    expect(find.text('@前端开发 先看登录页', findRichText: true), findsOneWidget);
-    expect(find.text('发给 @前端开发'), findsOneWidget);
-    expect(find.text('等你批准 · 在下方处理'), findsOneWidget);
-    expect(find.text('前端开发'), findsWidgets);
-    expect(find.text('允许'), findsOneWidget);
-    expect(_top(tester, find.text('允许')), greaterThan(_top(tester, find.text('发给 @前端开发'))));
+    expect(dispatched, findsOneWidget);
+    final direct = find.text('@前端开发 先看登录页', findRichText: true);
+    expect(direct, findsOneWidget);
+    expect(_top(tester, dispatched), lessThan(_top(tester, direct)));
+    expect(find.descendant(of: find.byType(TeamChatWaitingView), matching: find.text('允许')), findsOneWidget);
+    expect(_top(tester, find.text('允许')), greaterThan(_top(tester, direct)));
     expect(find.bySemanticsLabel(RegExp('【Tap-Code ')), findsNothing);
-    // 點成員名稱進入他的會話（鎖定對話內卡片，避開頂部在場成員微晶片）。
-    await tester.ensureVisible(find.text('补全 teams 接口'));
+    // 後端開發正在執行的那一行：展開後可以進入他的會話。
+    final working = find.byType(TeamChatWorkingView);
+    await tester.tap(find.descendant(of: working, matching: find.byType(TeamTap)).first);
     await _settle(tester);
-    await tester.tap(find.descendant(of: find.byType(Conversation), matching: find.text('后端开发')).first);
+    await tester.tap(find.descendant(of: working, matching: find.text('进入会话')));
     await tester.pump();
     expect(opened, ['s_be']);
     if (Platform.environment['TAP_TEAM_SHOTS'] case final dir?) {
@@ -519,7 +540,7 @@ void main() {
     expect(find.byType(TeamNoticeCard), findsNothing);
     expect(find.text('请拆分任务', findRichText: true), findsOneWidget);
     await _tab(tester, LeaderTab.team);
-    expect(find.byKey(const ValueKey('team-dynamic-filter-bar')), findsOneWidget);
+    expect(find.byType(TeamChatGlanceBar), findsOneWidget);
     // 在「团队动态」送出的一般訊息一樣是給統籌的提問：送出後停留在原分頁，手動切回「对话」可照常查看。
     await tester.tap(field);
     await tester.enterText(field, '继续推进');
@@ -533,9 +554,9 @@ void main() {
     expect(toLeader.containsKey('attachmentId'), isFalse);
     expect((toLeader['page'] as String).isNotEmpty, isTrue);
     expect((toLeader['ownerKey'] as String).isNotEmpty, isTrue);
-    expect(find.byKey(const ValueKey('team-dynamic-filter-bar')), findsOneWidget);
+    expect(find.byType(TeamChatGlanceBar), findsOneWidget);
     await _tab(tester, LeaderTab.chat);
-    expect(find.byKey(const ValueKey('team-dynamic-filter-bar')), findsNothing);
+    expect(find.byType(TeamChatGlanceBar), findsNothing);
     expect(find.text('请拆分任务', findRichText: true), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
@@ -570,7 +591,7 @@ void main() {
     expect(find.byType(TeamNoticeCard), findsNothing);
     expect(find.text('请拆分任务', findRichText: true), findsOneWidget);
     await _tab(tester, LeaderTab.team);
-    expect(find.byKey(const ValueKey('team-dynamic-filter-bar')), findsOneWidget);
+    expect(find.byType(TeamChatGlanceBar), findsOneWidget);
     expect(find.bySemanticsLabel('切换到这台'), findsOneWidget);
 
     // 2. 點「切换到这台」→「确认切换」取得輸入權後，可發給統籌並附帶非公開 page 與 ownerKey。
@@ -581,7 +602,7 @@ void main() {
     await _settle(tester);
     expect(find.bySemanticsLabel('切换到这台'), findsNothing);
     // 交接不換分頁：仍在「团队动态」。
-    expect(find.byKey(const ValueKey('team-dynamic-filter-bar')), findsOneWidget);
+    expect(find.byType(TeamChatGlanceBar), findsOneWidget);
 
     await tester.tap(field);
     await tester.enterText(field, '交接后发给统筹');
@@ -594,9 +615,9 @@ void main() {
     expect((leaderMsg['page'] as String).isNotEmpty, isTrue);
     expect((leaderMsg['ownerKey'] as String).isNotEmpty, isTrue);
     // 在「团队动态」送給統籌後停留原分頁，不強行跳回「对话」；手動切回可查看。
-    expect(find.byKey(const ValueKey('team-dynamic-filter-bar')), findsOneWidget);
+    expect(find.byType(TeamChatGlanceBar), findsOneWidget);
     await _tab(tester, LeaderTab.chat);
-    expect(find.byKey(const ValueKey('team-dynamic-filter-bar')), findsNothing);
+    expect(find.byType(TeamChatGlanceBar), findsNothing);
     expect(find.text('请拆分任务', findRichText: true), findsOneWidget);
 
     // 3. 連上舊後端（無 teamLeaderControl）時不附帶 page 與 ownerKey；統籌已結束（exited）時無輸入權也能送出恢復。
@@ -628,6 +649,23 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('状态栏的「待处理」照 stats.pendingItems；没有时用清单的项数', (tester) async {
+    _size(tester, desktop: true);
+    final detail = _detail();
+    final fake = _api(
+      detail: {
+        ...detail,
+        'stats': {...detail['stats']! as Map, 'pendingItems': 3},
+      },
+    );
+    await tester.pumpWidget(_screen(fake, desktop: true));
+    await _settle(tester);
+    expect(find.text('3 待处理'), findsOneWidget);
+    await tester.pumpWidget(_screen(_api(), screenKey: const ValueKey('legacy'), desktop: true));
+    await _settle(tester);
+    expect(find.text('1 待处理'), findsOneWidget);
+  });
+
   testWidgets('状态列的团队项目：活跃人数、任务、待处理；团队现场点成员定位卡片；任务打开右侧栏的团队分页', (tester) async {
     _size(tester, desktop: true);
     final fake = _api();
@@ -646,11 +684,14 @@ void main() {
     await tester.tap(find.bySemanticsLabel(RegExp('^聚焦「后端开发」的视图')));
     await _settle(tester);
     expect(find.text('2 人活跃 · 1 人等你'), findsNothing);
-    final card = find.text('补全 teams 接口');
+    final card = find.descendant(
+      of: find.byType(TeamChatWorkingView),
+      matching: find.textContaining('补全 teams 接口', findRichText: true),
+    );
     expect(card, findsOneWidget);
     expect(tester.getTopLeft(card).dy, inInclusiveRange(0, 860));
-    // 他的卡片上寫著正在執行的命令。
-    expect(find.text('cargo test --lib teams'), findsWidgets);
+    // 那一行寫著正在執行的命令。
+    expect(find.textContaining('cargo test --lib teams', findRichText: true), findsWidgets);
     // 「任务 0/1」：打開右側欄的「团队」分頁。
     await tester.tap(find.text('任务 0/1'));
     await _settle(tester);
@@ -686,15 +727,12 @@ void main() {
     await tester.pumpWidget(_screen(fake, desktop: true));
     await _settle(tester);
     await _tab(tester, LeaderTab.team);
-    // 「团队动态」比畫面高：往上捲到成員卡片。
-    await tester.drag(find.byType(Scrollable).first, const Offset(0, 400));
+    // 「团队动态」裡後端開發正在執行的那一行：展開後有額度圖示，點了看詳情，照帳號池（平均剩 37%，已用 63%）。
+    final working = find.byType(TeamChatWorkingView);
+    expect(working, findsOneWidget);
+    await tester.tap(find.descendant(of: working, matching: find.byType(TeamTap)).first);
     await _settle(tester);
-    // 對話裡後端開發的卡片：額度圖示照帳號池（平均剩 37%，已用 63%）。
-    final card = find.bySemanticsLabel(RegExp('^后端开发 状态.*额度 63%'));
-    expect(card, findsWidgets);
-    await tester.ensureVisible(card.first);
-    await _settle(tester);
-    await tester.tap(card.first);
+    await tester.tap(find.descendant(of: working, matching: find.bySemanticsLabel(RegExp('^后端开发 状态.*额度 63%'))));
     await _settle(tester);
     expect(find.text('账号池额度'), findsOneWidget);
     expect(find.text('平均已用 63%'), findsOneWidget);
@@ -844,19 +882,18 @@ void main() {
     expect(find.ancestor(of: role, matching: find.byType(TeamNoticeCard)), findsNothing);
     // 輪次導覽也照你的字寫：你貼上的通知原文不寫成「团队通知 · 1 条成员进展」。「对话」照時間順序是每一輪：
     // 第一則提問、Tap-Code 送的進展通知與驗證結果、貼上的原文、打的「【角色说明】」。
-    expect(find.bySemanticsLabel(RegExp('^第 2 轮：团队通知 · 1 条成员进展')), findsOneWidget);
-    expect(find.bySemanticsLabel(RegExp('^第 3 轮：验证结果 · 后端测试 · 失败')), findsOneWidget);
-    expect(find.bySemanticsLabel(RegExp('^第 4 轮：${RegExp.escape(teamNoticeHead)}成员有新的进展')), findsOneWidget);
-    expect(find.bySemanticsLabel(RegExp('^第 5 轮：${RegExp.escape(typedRole)}')), findsOneWidget);
-    // 驗證結果在「团队动态」的「团队通知」：一張卡片，標題「验证结果」，一列寫失敗與用時；日誌尾段收在原文裡。
+    expect(find.semantics.byLabel(RegExp('^第 2 轮：团队通知 · 1 条成员进展')), findsOne);
+    expect(find.semantics.byLabel(RegExp('^第 3 轮：验证结果 · 后端测试 · 失败')), findsOne);
+    expect(find.semantics.byLabel(RegExp('^第 4 轮：${RegExp.escape(teamNoticeHead)}成员有新的进展')), findsOne);
+    expect(find.semantics.byLabel(RegExp('^第 5 轮：${RegExp.escape(typedRole)}')), findsOne);
+    // 驗證結果在「团队动态」只看团队通知時：一張卡片，標題「验证结果」，一列寫失敗與用時；日誌尾段收在原文裡。
     await _tab(tester, LeaderTab.team);
-    await _group(tester, TeamDynamicGroup.notices);
+    await _notices(tester);
     final verify = find.byWidgetPredicate((widget) => widget is TeamNoticeCard && widget.title == '验证结果');
     expect(verify, findsOneWidget);
     expect(find.bySemanticsLabel('验证失败 · 后端测试 · 用时 4 分钟'), findsOneWidget);
     expect(find.textContaining('error: 断言失败'), findsNothing);
     expect(find.textContaining('这条是什么意思？', findRichText: true), findsNothing);
-    expect(find.bySemanticsLabel(RegExp('^第 2 轮：验证结果 · 后端测试 · 失败')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -914,23 +951,25 @@ void main() {
     await _settle(tester);
     // 紀錄裡換行變成空白的你的訊息：照空白壓成一格比對，泡泡與輪次導覽仍照你的字，放在「对话」；前面兩輪是
     // Tap-Code 送的通知。
-    expect(find.bySemanticsLabel(RegExp('^第 3 轮：团队通知 · 2 条成员进展')), findsOneWidget);
-    expect(find.bySemanticsLabel(RegExp('^第 4 轮：${RegExp.escape(teamNoticeHead)}成员有新的进展')), findsOneWidget);
+    expect(find.semantics.byLabel(RegExp('^第 3 轮：团队通知 · 2 条成员进展')), findsOne);
+    expect(find.semantics.byLabel(RegExp('^第 4 轮：${RegExp.escape(teamNoticeHead)}成员有新的进展')), findsOne);
     final asked = find.textContaining('这条是什么意思？', findRichText: true);
     expect(asked, findsOneWidget);
     expect(find.ancestor(of: asked, matching: find.byType(TeamNoticeCard)), findsNothing);
-    // 兩則通知在「团队动态」的「团队通知」：小標與輪次導覽的條數照事件。
+    // 兩則通知在「团队动态」只看团队通知時：小標的條數照事件。
     await _tab(tester, LeaderTab.team);
-    await _group(tester, TeamDynamicGroup.notices);
+    await _notices(tester);
     final card = find.byWidgetPredicate((widget) => widget is TeamNoticeCard && widget.label == '团队通知 · 2 条成员进展');
     expect(card, findsOneWidget);
-    expect(find.bySemanticsLabel(RegExp('^第 2 轮：团队通知 · 2 条成员进展')), findsOneWidget);
     // 沒有事件時照原文：前一則通知仍是 1 條（照它自己的事件）。
-    expect(find.bySemanticsLabel(RegExp('^第 1 轮：团队通知 · 1 条成员进展')), findsOneWidget);
+    expect(
+      find.byWidgetPredicate((widget) => widget is TeamNoticeCard && widget.label == '团队通知 · 1 条成员进展'),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('两个分页各自有轮次导览（「对话」有每一轮，「团队动态」只有通知）；团队动态有新内容时写未读数，看过就清掉', (tester) async {
+  testWidgets('轮次导览只在「对话」；团队动态有新内容时写未读数，打开就清掉', (tester) async {
     _size(tester, desktop: true);
     final fake = _api();
     final base = fake.answer!;
@@ -953,15 +992,15 @@ void main() {
     await tester.pumpWidget(_screen(fake, desktop: true));
     await _settle(tester);
     // 「对话」的輪次導覽照時間順序是每一輪：你的兩則提問，以及統籌處理通知、驗證結果的那兩輪。
-    expect(find.bySemanticsLabel(RegExp('^第 1 轮：请拆分任务')), findsOneWidget);
-    expect(find.bySemanticsLabel(RegExp('^第 2 轮：团队通知 · 1 条成员进展')), findsOneWidget);
-    expect(find.bySemanticsLabel(RegExp('^第 3 轮：先做登录页')), findsOneWidget);
-    expect(find.bySemanticsLabel(RegExp('^第 4 轮：验证结果 · 后端测试 · 通过')), findsOneWidget);
+    expect(find.semantics.byLabel(RegExp('^第 1 轮：请拆分任务')), findsOne);
+    expect(find.semantics.byLabel(RegExp('^第 2 轮：团队通知 · 1 条成员进展')), findsOne);
+    expect(find.semantics.byLabel(RegExp('^第 3 轮：先做登录页')), findsOne);
+    expect(find.semantics.byLabel(RegExp('^第 4 轮：验证结果 · 后端测试 · 通过')), findsOne);
     // 打開時已有的團隊動態不算未讀。
     expect(find.byKey(const ValueKey('team-lead-unread')), findsNothing);
-    // 新的團隊提示進來（送出訊息後重讀團隊事件）：「团队动态」旁寫 1。
+    // 新的回報進來（送出訊息後重讀團隊事件）：「团队动态」旁寫 1。
     newer = [
-      _ev(21, 'system', {'text': '「前端开发」已加入团队'}, at: _now - 1000),
+      _ev(21, 'task_done', {'text': '接口已补全'}, sid: 's_be', task: 'task_1', at: _now - 1000),
     ];
     final field = find.byType(EditableText).last;
     await tester.tap(field);
@@ -971,21 +1010,16 @@ void main() {
     await _settle(tester);
     expect(find.byKey(const ValueKey('team-lead-unread')), findsOneWidget);
     expect(find.bySemanticsLabel('团队动态，1 条未读'), findsOneWidget);
-    // 「团队动态」預設「成员」組不顯示通知輪次也不清「团队通知」組未讀；切到「团队通知」後顯示兩則通知輪次並清零未讀。
+    // 「团队动态」是一份清單：打開就看得到新的內容，未讀歸零；沒有輪次導覽。
     await _tab(tester, LeaderTab.team);
-    expect(find.byKey(const ValueKey('team-dynamic-unread:notices')), findsOneWidget);
-    expect(find.byKey(const ValueKey('team-lead-unread')), findsOneWidget);
-    await _group(tester, TeamDynamicGroup.notices);
-    expect(find.bySemanticsLabel(RegExp('^第 1 轮：团队通知 · 1 条成员进展')), findsOneWidget);
-    expect(find.bySemanticsLabel(RegExp('^第 2 轮：验证结果 · 后端测试 · 通过')), findsOneWidget);
-    expect(find.bySemanticsLabel(RegExp('^第 \\d 轮：(请拆分任务|先做登录页)')), findsNothing);
+    expect(find.textContaining('接口已补全', findRichText: true), findsOneWidget);
     expect(find.byKey(const ValueKey('team-lead-unread')), findsNothing);
-    expect(find.byKey(const ValueKey('team-dynamic-unread:notices')), findsNothing);
+    expect(find.semantics.byLabel(RegExp('^第 \\d 轮：')), findsNothing);
     // 回到「对话」：看過的不再算，輪次導覽換回每一輪。
     await _tab(tester, LeaderTab.chat);
     expect(find.byKey(const ValueKey('team-lead-unread')), findsNothing);
-    expect(find.bySemanticsLabel(RegExp('^第 3 轮：先做登录页')), findsOneWidget);
-    expect(find.bySemanticsLabel(RegExp('^第 2 轮：团队通知')), findsOneWidget);
+    expect(find.semantics.byLabel(RegExp('^第 3 轮：先做登录页')), findsOne);
+    expect(find.semantics.byLabel(RegExp('^第 2 轮：团队通知')), findsOne);
     expect(tester.takeException(), isNull);
   });
 
@@ -1125,7 +1159,7 @@ void main() {
   });
 
   testWidgets('「对话」往前读照轮数读、不带 own=（后端支持也一样），读到的通知那几轮画成小字并接着统筹的回复，读到开头为止', (tester) async {
-    _size(tester, desktop: true);
+    _size(tester, desktop: true, tall: true);
     final fake = _api();
     final base = fake.answer!;
     Map<String, Object> user(String uuid, String text, int at) => {
@@ -1210,13 +1244,16 @@ void main() {
       const Offset(0, 3000),
     );
     await _settle(tester);
-    final earliest = find.text('最早的提问', findRichText: true);
+    final earliest = find.descendant(
+      of: find.byType(CustomScrollView),
+      matching: find.text('最早的提问', findRichText: true),
+    );
     expect(earliest, findsOneWidget);
     expect(_top(tester, earliest), lessThan(_top(tester, second)));
     expect(find.textContaining('读取更早的内容', findRichText: true), findsNothing);
     // 「团队动态」的「团队通知」：同一份紀錄，只有兩張通知卡片，不再另外往前讀。
     await _tab(tester, LeaderTab.team);
-    await _group(tester, TeamDynamicGroup.notices);
+    await _notices(tester);
     expect(find.byType(TeamNoticeCard), findsNWidgets(2));
     expect(find.text('已处理第一则进展。', findRichText: true), findsNothing);
     expect(fake.requests.where((r) => r.$2.contains('transcript?before=')), hasLength(3));
@@ -1370,6 +1407,7 @@ void main() {
         ..._transcript(),
         'events': [
           ...(_transcript()['events']! as List),
+          _ownTasks(_now - 11000),
           {
             'kind': 'tool',
             'uuid': 't_team',
@@ -1399,15 +1437,20 @@ void main() {
     expect(find.byType(WorkDock), findsOneWidget);
     expect(tester.widget<LivePill>(find.byType(LivePill)).elsewhereLabel, isNull);
     expect(find.bySemanticsLabel(RegExp('查看团队动态中的当前进展')), findsNothing);
+    // 正在執行的命令寫在對話最後一行，工作小卡只列任務清單。
     expect(
-      find.descendant(of: find.byType(WorkDock), matching: find.textContaining('cargo test --lib', findRichText: true)),
+      find.descendant(
+        of: find.byType(TraceHead),
+        matching: find.textContaining('cargo test --lib', findRichText: true),
+      ),
       findsOneWidget,
     );
+    expect(find.descendant(of: find.byType(WorkDock), matching: find.textContaining('核对接口')), findsOneWidget);
     expect(tester.widget<Composer>(find.byType(Composer)).flatTop, isTrue);
 
-    // 切到「团队动态」：切到「团队通知」只有通知卡片、沒有統籌的回覆；同一個膠囊與命令小卡不消失、不重建，膠囊標示「对话」。
+    // 切到「团队动态」：切到「团队通知」只有通知卡片、沒有統籌的回覆；同一個膠囊與任務小卡不消失、不重建，膠囊標示「对话」。
     await _tab(tester, LeaderTab.team);
-    await _group(tester, TeamDynamicGroup.notices);
+    await _notices(tester);
     expect(find.byType(TeamNoticeCard), findsOneWidget);
     expect(find.text('已检查，接口还在补全。', findRichText: true), findsNothing);
     expect(find.byType(LivePill), findsOneWidget);
@@ -1416,9 +1459,10 @@ void main() {
     expect(identical(tester.state(find.byType(WorkDock)), dockBefore), isTrue);
     expect(tester.widget<LivePill>(find.byType(LivePill)).elsewhereLabel, '对话');
     expect(find.bySemanticsLabel(RegExp('查看对话中的当前进展')), findsOneWidget);
+    // 看不到對話的最後一行：命令改寫在膠囊上。
     expect(
-      find.descendant(of: find.byType(WorkDock), matching: find.textContaining('cargo test --lib', findRichText: true)),
-      findsOneWidget,
+      find.descendant(of: find.byType(LivePill), matching: find.textContaining('cargo test --lib', findRichText: true)),
+      findsWidgets,
     );
 
     // 點擊膠囊切回「对话」：同一實例仍在，不再標示。
@@ -1434,7 +1478,7 @@ void main() {
   });
 
   testWidgets('「对话」里通知那一行小字写通知与时间，点击或用键盘按 Enter 切到「团队动态」并定位到那张卡片；筛选藏起卡片时先恢复全部', (tester) async {
-    _size(tester, desktop: true);
+    _size(tester, desktop: true, tall: true);
     final fake = _api();
     final base = fake.answer!;
     fake.answer = (method, path) => switch ((method, path)) {
@@ -1455,7 +1499,8 @@ void main() {
     // 照時間順序：你的提問、通知的小字、統籌處理通知的回覆、你的下一則提問。
     final line = find.text('收到团队通知：1 条成员进展');
     expect(line, findsOneWidget);
-    final asked = find.text('请拆分任务', findRichText: true);
+    // 只看清單裡的（捲出頁頂的那一句另外停一份在頁頂）。
+    final asked = find.descendant(of: find.byType(CustomScrollView), matching: find.text('请拆分任务', findRichText: true));
     final handled = find.text('已检查，接口还在补全。', findRichText: true);
     final next = find.text('先做登录页', findRichText: true);
     expect(_top(tester, asked), lessThan(_top(tester, line)));
@@ -1475,10 +1520,8 @@ void main() {
     final view = tester.getRect(find.byType(Conversation));
     expect(view.overlaps(tester.getRect(card)), isTrue);
 
-    // 切回「成员」並開啟「进行中与异常」藏起通知卡片，回到「对话」用鍵盤按小字：切到「团队通知」並關掉「进行中与异常」後定位到那張卡片。
-    await _group(tester, TeamDynamicGroup.members);
-    await tester.tap(find.byKey(const ValueKey('team-dynamic-active-toggle')));
-    await _settle(tester);
+    // 只看後端開發時通知不在清單裡；回到「对话」用鍵盤按小字：恢復全部動態後定位到那則通知。
+    await _filter(tester, '后端开发');
     expect(find.byType(TeamNoticeCard), findsNothing);
     await _tab(tester, LeaderTab.chat);
     final focus = Focus.of(tester.element(find.text('收到团队通知：1 条成员进展')));
@@ -1523,7 +1566,7 @@ void main() {
     await tester.pumpWidget(_screen(fake, desktop: true));
     await _settle(tester);
     await _tab(tester, LeaderTab.team);
-    expect(find.byKey(const ValueKey('team-dynamic-filter-bar')), findsOneWidget);
+    expect(find.byType(TeamChatGlanceBar), findsOneWidget);
     final field = find.byType(EditableText).last;
     // 後端回失敗：留在「团队动态」。
     _submitFails = true;
@@ -1533,7 +1576,7 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await _settle(tester);
     expect(_submits, ['/zzz-check']);
-    expect(find.byKey(const ValueKey('team-dynamic-filter-bar')), findsOneWidget);
+    expect(find.byType(TeamChatGlanceBar), findsOneWidget);
     // 送成功：命令直接送進統籌的 CLI，不經團隊的發送接口，且停留在「团队动态」不強行跳回「对话」。
     _submitFails = false;
     await tester.tap(field);
@@ -1542,10 +1585,10 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await _settle(tester);
     expect(_submits, ['/zzz-check', '/zzz-check']);
-    expect(find.byKey(const ValueKey('team-dynamic-filter-bar')), findsOneWidget);
+    expect(find.byType(TeamChatGlanceBar), findsOneWidget);
     expect(fake.posts.where((post) => post.$1 == '/teams/team_1/messages'), isEmpty);
     await _tab(tester, LeaderTab.chat);
-    expect(find.byKey(const ValueKey('team-dynamic-filter-bar')), findsNothing);
+    expect(find.byType(TeamChatGlanceBar), findsNothing);
     expect(find.text('请拆分任务', findRichText: true), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
@@ -1556,7 +1599,7 @@ void main() {
     await tester.pumpWidget(_screen(fake, desktop: true, session: _leader(cli: 'busy')));
     await _settle(tester);
     await _tab(tester, LeaderTab.team);
-    expect(find.byKey(const ValueKey('team-dynamic-filter-bar')), findsOneWidget);
+    expect(find.byType(TeamChatGlanceBar), findsOneWidget);
     final field = find.byType(EditableText).last;
     await tester.tap(field);
     await tester.enterText(field, '顺便检查日志');
@@ -1566,17 +1609,18 @@ void main() {
     expect(_submits, ['顺便检查日志']);
     expect(fake.posts.where((post) => post.$1 == '/teams/team_1/messages'), isEmpty);
     // 送出後留在「团队动态」不強行跳頁；手動切回「对话」看得到待插入的那一則，共用工作膠囊照常顯示且不標示「团队动态」。
-    expect(find.byKey(const ValueKey('team-dynamic-filter-bar')), findsOneWidget);
+    expect(find.byType(TeamChatGlanceBar), findsOneWidget);
     await _tab(tester, LeaderTab.chat);
-    expect(find.byKey(const ValueKey('team-dynamic-filter-bar')), findsNothing);
-    expect(find.text('请拆分任务', findRichText: true), findsOneWidget);
+    expect(find.byType(TeamChatGlanceBar), findsNothing);
+    // 問的那句已經捲出頁頂時，頁頂另停著一份。
+    expect(find.text('请拆分任务', findRichText: true), findsWidgets);
     expect(find.text('顺便检查日志', findRichText: true), findsOneWidget);
     expect(find.byType(LivePill), findsOneWidget);
     expect(find.descendant(of: find.byType(LivePill), matching: find.text('团队动态')), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('统筹在「对话」那一轮执行命令时，两个分页共用同一个工作胶囊与同一张命令小卡，在「团队动态」标示「对话」且点击切回', (tester) async {
+  testWidgets('统筹在「对话」那一轮执行命令时，两个分页共用同一个工作胶囊与同一张任务小卡，胶囊在「团队动态」写目前的命令并标示「对话」，点击切回', (tester) async {
     _size(tester, desktop: true);
     final fake = _api();
     final base = fake.answer!;
@@ -1586,6 +1630,7 @@ void main() {
         'events': [
           ...(_transcript()['events']! as List),
           {'kind': 'user', 'uuid': 'u3', 'at': _now - 30000, 'text': '先做登录页'},
+          _ownTasks(_now - 29500),
           {'kind': 'tool', 'uuid': 't3', 'at': _now - 29000, 'id': 'ls', 'name': 'Bash', 'summary': 'npm ls'},
         ],
       },
@@ -1598,13 +1643,16 @@ void main() {
     final dockState = tester.state(find.byType(WorkDock));
     expect(find.byType(LivePill), findsOneWidget);
     expect(find.byType(WorkDock), findsOneWidget);
-    expect(find.text('先做登录页', findRichText: true), findsOneWidget);
+    // 對話上方的目標列也寫著同一句：兩處各一則，切走再切回來不會多出一則。
+    final asked = find.text('先做登录页', findRichText: true);
+    expect(asked, findsExactly(2));
+    expect(find.descendant(of: find.byType(GoalBar), matching: asked), findsOneWidget);
     expect(find.descendant(of: find.byType(LivePill), matching: find.text('对话')), findsNothing);
     expect(tester.widget<Composer>(find.byType(Composer)).flatTop, isTrue);
 
-    // 切到「团队动态」：同一個工作膠囊與同一張目前命令小卡保持存在且不重置，膠囊標示「对话」，輸入卡維持平頂。
+    // 切到「团队动态」：同一個工作膠囊與同一張任務小卡保持存在且不重置，膠囊標示「对话」，輸入卡維持平頂。
     await _tab(tester, LeaderTab.team);
-    expect(find.byKey(const ValueKey('team-dynamic-filter-bar')), findsOneWidget);
+    expect(find.byType(TeamChatGlanceBar), findsOneWidget);
     expect(find.byType(LivePill), findsOneWidget);
     expect(find.byType(WorkDock), findsOneWidget);
     expect(identical(tester.state(find.byType(LivePill)), pillState), isTrue);
@@ -1612,9 +1660,10 @@ void main() {
     expect(tester.widget<LivePill>(find.byType(LivePill)).elsewhereLabel, '对话');
     expect(find.bySemanticsLabel(RegExp('查看对话中的当前进展')), findsOneWidget);
     expect(find.descendant(of: find.byType(LivePill), matching: find.text('对话')), findsAtLeastNWidgets(1));
+    // 看不到對話的最後一行：命令改寫在膠囊上。
     expect(
-      find.descendant(of: find.byType(WorkDock), matching: find.textContaining('npm ls', findRichText: true)),
-      findsOneWidget,
+      find.descendant(of: find.byType(LivePill), matching: find.textContaining('npm ls', findRichText: true)),
+      findsWidgets,
     );
     expect(tester.widget<Composer>(find.byType(Composer)).flatTop, isTrue);
 
@@ -1622,7 +1671,7 @@ void main() {
     await tester.tap(find.byType(LivePill));
     await _settle(tester);
     expect(find.byType(TeamNoticeCard), findsNothing);
-    expect(find.text('先做登录页', findRichText: true), findsOneWidget);
+    expect(asked, findsExactly(2));
     expect(identical(tester.state(find.byType(LivePill)), pillState), isTrue);
     expect(identical(tester.state(find.byType(WorkDock)), dockState), isTrue);
     expect(tester.widget<LivePill>(find.byType(LivePill)).elsewhereLabel, isNull);
@@ -1631,7 +1680,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('空分页（「团队动态」尚无记录）在统筹处理「对话」一轮时仍显示共用工作胶囊与当前命令小卡', (tester) async {
+  testWidgets('空分页（「团队动态」尚无记录）在统筹处理「对话」一轮时仍显示共用工作胶囊与任务小卡', (tester) async {
     _size(tester, desktop: false);
     final fake = _api();
     final base = fake.answer!;
@@ -1647,6 +1696,7 @@ void main() {
         'more': false,
         'events': [
           {'kind': 'user', 'uuid': 'u1', 'at': _now - 10000, 'text': '请先检查依赖'},
+          _ownTasks(_now - 9500),
           {'kind': 'tool', 'uuid': 't1', 'at': _now - 9000, 'id': 'ls', 'name': 'Bash', 'summary': 'npm ls'},
         ],
       },
@@ -1658,7 +1708,7 @@ void main() {
     final dockState = tester.state(find.byType(WorkDock));
 
     await _tab(tester, LeaderTab.team);
-    expect(find.text('暂无成员动态。成员的任务进展与直接消息将显示在这里。'), findsOneWidget);
+    expect(find.text('暂无团队动态。派工、回报与需要你处理的事项将显示在这里。'), findsOneWidget);
     expect(find.byType(LivePill), findsOneWidget);
     expect(find.byType(WorkDock), findsOneWidget);
     expect(identical(tester.state(find.byType(LivePill)), pillState), isTrue);
@@ -1738,7 +1788,7 @@ void main() {
     // 「对话」分頁只保留使用者的提問，四則自動通知全部歸入「团队动态」。
     expect(find.byType(TeamNoticeCard), findsNothing);
     await _tab(tester, LeaderTab.team);
-    await _group(tester, TeamDynamicGroup.notices);
+    await _notices(tester);
 
     Finder cardWithTitle(String t) => find.byWidgetPredicate((w) => w is TeamNoticeCard && w.title == t);
     expect(cardWithTitle('团队看守'), findsOneWidget);
@@ -1846,7 +1896,7 @@ void main() {
     await tester.pumpWidget(_screen(fake, desktop: true, visible: true));
     await _settle(tester);
     await _tab(tester, LeaderTab.team);
-    await _group(tester, TeamDynamicGroup.notices);
+    await _notices(tester);
 
     // 「团队动态」的「团队通知」只有卡片，一屏畫得下好幾張：照原文挑出最新那則通知的卡片，不靠建出來的先後。
     final latestFinder = find.byWidgetPredicate((w) => w is TeamNoticeCard && w.text.contains('补全 teams 接口'));
@@ -2226,7 +2276,7 @@ void main() {
 
     // 停留在「流程」時，新的團隊事件進來後「团队动态」出現未讀角標且不清零；從「流程」送出給統籌後停留並彈提示。
     newer = [
-      _ev(21, 'system', {'text': '「前端开发」已加入团队'}, at: _now - 1000),
+      _ev(21, 'task_done', {'text': '接口已补全'}, sid: 's_be', task: 'task_1', at: _now - 1000),
     ];
     await tester.enterText(find.byType(EditableText).last, '请更新流程进展');
     await tester.pump();
@@ -2405,8 +2455,8 @@ void main() {
       expect(find.text('请拆分任务', findRichText: true), findsOneWidget);
       expect(find.byType(TeamNoticeCard), findsNothing);
       await _tab(tester, LeaderTab.team);
-      expect(find.byKey(const ValueKey('team-dynamic-filter-bar')), findsOneWidget);
-      await _group(tester, TeamDynamicGroup.notices);
+      expect(find.byType(TeamChatGlanceBar), findsOneWidget);
+      await _notices(tester);
       expect(find.byType(TeamNoticeCard), findsOneWidget);
       expect(tester.takeException(), isNull);
       if (Platform.environment['TAP_TEAM_SHOTS'] case final dir?) {
@@ -2418,110 +2468,61 @@ void main() {
     });
   }
 
-  testWidgets('团队动态默认「成员」分组、切换保留不跨会话记忆、成员快筛与即时槽在「团队通知」隐藏、跨组跳转与双组独立未读', (tester) async {
+  testWidgets('团队动态只有一份清单：概况列、筛选与跳转；跳转的目标被筛选藏起时先恢复全部，筛选不跨会话记住', (tester) async {
     _size(tester, desktop: true);
     final fake = _api();
-    final base = fake.answer!;
-    var extraEvents = const <Object>[];
-    fake.answer = (method, path) => switch ((method, path)) {
-      ('GET', final p) when p.startsWith('/teams/team_1') && p.contains('afterSeq') => {
-        ..._detail(),
-        'events': extraEvents,
-      },
-      _ => base(method, path),
-    };
     await tester.pumpWidget(_screen(fake, desktop: true, visible: true));
     await _settle(tester);
-
-    // 1. 切到「团队动态」預設為「成员」分組：看到成員卡片、成員快篩、即時槽與置頂待處理，不顯示通知卡片。
     await _tab(tester, LeaderTab.team);
-    expect(find.byKey(const ValueKey('team-dynamic-group:members')), findsOneWidget);
-    expect(find.byKey(const ValueKey('team-dynamic-group:notices')), findsOneWidget);
-    expect(find.byKey(const ValueKey('team-dynamic-group:all')), findsOneWidget);
-    expect(find.byKey(const ValueKey('team-dynamic-active-toggle')), findsOneWidget);
-    expect(find.byKey(const ValueKey('team-dynamic-member-filter')), findsOneWidget);
-    expect(find.byKey(const ValueKey('team-dynamic-live-slot')), findsOneWidget);
-    expect(find.byKey(const ValueKey('team-pending-pinned-bar')), findsOneWidget);
-    expect(find.byType(TeamNoticeCard), findsNothing);
-    expect(find.text('补全 teams 接口'), findsOneWidget);
-    expect(find.text('仅看成员产出'), findsNothing);
+    final dispatched = find.descendant(
+      of: find.byType(TeamChatMessageView),
+      matching: find.textContaining('补全 teams 接口', findRichText: true),
+    );
+    expect(dispatched, findsOneWidget);
+    expect(find.byType(TeamChatWaitingView), findsOneWidget);
 
-    // 2. 切到「团队通知」：顯示通知卡片，隱藏成員卡片、成員快篩與即時槽，但置頂待處理與底部待處理卡仍保留。
-    await _group(tester, TeamDynamicGroup.notices);
+    // 1. 概況列：只看等你處理的，再點一次還原。
+    await tester.tap(find.text('1 项等你处理'));
+    await _settle(tester);
+    expect(dispatched, findsNothing);
+    expect(find.byType(TeamChatWaitingView), findsOneWidget);
+    await tester.tap(find.text('1 项等你处理'));
+    await _settle(tester);
+    expect(dispatched, findsOneWidget);
+
+    // 2. 只看團隊通知：沒有成員的往來；換到「对话」再回來時照舊。
+    await _notices(tester);
     expect(find.byType(TeamNoticeCard), findsOneWidget);
-    expect(find.text('补全 teams 接口'), findsNothing);
-    expect(find.byKey(const ValueKey('team-dynamic-member-filter')), findsNothing);
-    expect(find.byKey(const ValueKey('team-dynamic-live-slot')), findsNothing);
-    expect(find.byKey(const ValueKey('team-pending-pinned-bar')), findsOneWidget);
-    expect(find.text('允许'), findsOneWidget);
-
-    // 3. 同一個團隊頁內切換「对话」再切回「团队动态」：維持剛選的「团队通知」分組不重設。
+    expect(find.byType(TeamChatMessageView), findsNothing);
     await _tab(tester, LeaderTab.chat);
     await _tab(tester, LeaderTab.team);
-    expect(find.byType(TeamNoticeCard), findsOneWidget);
-    expect(find.byKey(const ValueKey('team-dynamic-member-filter')), findsNothing);
+    expect(find.byType(TeamChatMessageView), findsNothing);
 
-    // 4. 在「团队通知」點擊通知卡片裡的成員進度列：自動切換到「成员」分組並定位到成員卡片。
+    // 3. 點通知裡的成員進度：派工被篩選藏起，先恢復全部再定位。
     await tester.tap(find.bySemanticsLabel('后端开发 T01 补全 teams 接口，完成一轮工作'));
     await _settle(tester);
-    expect(find.byType(TeamNoticeCard), findsNothing);
-    expect(find.text('补全 teams 接口'), findsOneWidget);
-    expect(find.byKey(const ValueKey('team-dynamic-member-filter')), findsOneWidget);
+    expect(dispatched, findsOneWidget);
+    expect(find.text('筛选'), findsOneWidget);
 
-    // 5. 在「成员」開啟「进行中与异常」後，經搜尋跳轉到通知卡片：先切到「团队通知」並關掉「进行中与异常」再定位。
-    await tester.tap(find.byKey(const ValueKey('team-dynamic-active-toggle')));
-    await _settle(tester);
+    // 4. 只看一位成員時經搜尋跳到通知：恢復全部，收著的那則通知展開。
+    await _filter(tester, '前端开发');
+    expect(dispatched, findsNothing);
     SessionRequests.instance.requestJump('s_lead', (at: null, uuid: 'u2', kind: 'prompt'));
     await _settle(tester);
     expect(find.byType(TeamNoticeCard), findsOneWidget);
-    expect(find.byKey(const ValueKey('team-dynamic-member-filter')), findsNothing);
+    expect(dispatched, findsOneWidget);
 
-    // 6. 在「全部」分組跳轉到成員卡片或通知卡片時不切離「全部」。
-    await _group(tester, TeamDynamicGroup.all);
-    expect(find.byType(TeamNoticeCard), findsOneWidget);
-    expect(find.byKey(const ValueKey('team-dynamic-member-filter')), findsOneWidget);
-    await tester.tap(find.bySemanticsLabel('后端开发 T01 补全 teams 接口，完成一轮工作'));
-    await _settle(tester);
-    expect(find.byType(TeamNoticeCard), findsOneWidget);
-    expect(find.byKey(const ValueKey('team-dynamic-member-filter')), findsOneWidget);
-
-    // 7. 回到「对话」，同時收到 1 條成員組新事件（驗證）與 1 條通知組新事件（系統提示）：
-    //    「团队动态」分頁顯示合計 2；切回「成员」組只清成員組未讀（留通知組 1 與合計 1），切到「团队通知」再歸零。
-    await _group(tester, TeamDynamicGroup.members);
-    await _tab(tester, LeaderTab.chat);
-    extraEvents = [
-      _ev(30, 'verify', {'jobId': 'v_new', 'name': '前端测试', 'status': 'passed'}, at: _now - 2000),
-      _ev(31, 'system', {'text': '团队规则已更新'}, at: _now - 1000),
-    ];
-    final field = find.byType(EditableText).last;
-    await tester.tap(field);
-    await tester.enterText(field, '刷新事件');
-    await _settle(tester);
-    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-    await _settle(tester);
-    expect(find.bySemanticsLabel('团队动态，2 条未读'), findsOneWidget);
-
-    await _tab(tester, LeaderTab.team);
-    // 預設停留在剛才選的「成员」分組：成員未讀已清、通知未讀剩 1、分頁合計剩 1。
-    expect(find.byKey(const ValueKey('team-dynamic-unread:members')), findsNothing);
-    expect(find.byKey(const ValueKey('team-dynamic-unread:notices')), findsOneWidget);
-    expect(find.bySemanticsLabel('团队动态，1 条未读'), findsOneWidget);
-    expect(find.bySemanticsLabel('团队通知，1 条未读'), findsOneWidget);
-
-    await _group(tester, TeamDynamicGroup.notices);
-    expect(find.byKey(const ValueKey('team-dynamic-unread:notices')), findsNothing);
-    expect(find.byKey(const ValueKey('team-lead-unread')), findsNothing);
-
-    // 8. 重新打開團隊頁（不同 ValueKey 模擬切換會話後重開）：分組恢復為預設「成员」，不跨會話記住。
+    // 5. 重新打開團隊頁：篩選不保留。
+    await _filter(tester, '前端开发');
     await tester.pumpWidget(_screen(fake, screenKey: const ValueKey('reopen-team'), desktop: true, visible: true));
     await _settle(tester);
     await _tab(tester, LeaderTab.team);
-    expect(find.byType(TeamNoticeCard), findsNothing);
-    expect(find.byKey(const ValueKey('team-dynamic-member-filter')), findsOneWidget);
+    expect(find.text('筛选'), findsOneWidget);
+    expect(dispatched, findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('統籌長紀錄首頁 more=true 時，「成员」分組正常呈現成員卡片，切組來回、流程定位與狀態列待處理跳轉皆不空白', (tester) async {
+  testWidgets('統籌長紀錄首頁 more=true 時，團隊動態照常顯示；篩選來回、流程定位與狀態列待處理跳轉皆不空白', (tester) async {
     _size(tester, desktop: true);
     final fake = _api();
     final base = fake.answer!;
@@ -2737,42 +2738,44 @@ void main() {
     );
     await _settle(tester);
 
-    // 1. 切到「团队动态」預設「成员」分組：即使首頁 more=true，成員卡片必須照常顯示，且不觸發往前讀。
+    // 1. 即使首頁 more=true，派工與看守異常照常顯示，且不觸發往前讀；最上面給一個往前讀的按鈕。
     await _tab(tester, LeaderTab.team);
-    expect(find.text('补全 teams 接口'), findsOneWidget);
-    expect(find.text('读取更早的内容'), findsNothing);
+    final dispatched = find.descendant(
+      of: find.byType(TeamChatMessageView),
+      matching: find.textContaining('补全 teams 接口', findRichText: true),
+    );
+    expect(dispatched, findsOneWidget);
+    expect(find.byType(TeamChatIssueView), findsOneWidget);
     expect(find.textContaining('暂无'), findsNothing);
     expect(beforeReads, 0);
 
-    // 2. 切到「团队通知」「全部」再切回「成员」：「成员」仍照常呈現成員卡片。
-    await _group(tester, TeamDynamicGroup.notices);
+    // 2. 只看團隊通知再恢復全部。
+    await _notices(tester);
     expect(find.byType(TeamNoticeCard), findsOneWidget);
-    await _group(tester, TeamDynamicGroup.all);
-    expect(find.byType(TeamNoticeCard), findsOneWidget);
-    await _group(tester, TeamDynamicGroup.members);
-    expect(find.text('补全 teams 接口'), findsOneWidget);
+    await _filter(tester, '全部动态');
+    expect(dispatched, findsOneWidget);
 
-    // 3. 切到「流程」，點擊待決定橫條的「定位」：自動切回「团队动态 → 成员」並顯示成員卡片。
+    // 3. 切到「流程」，點擊待決定橫條的「定位」：回到「团队动态」並顯示那一項異常。
     await _tab(tester, LeaderTab.flow);
     expect(find.byType(TeamFlowView), findsOneWidget);
     final locateBtn = find.byKey(const ValueKey('flow-wait-action:watchdog:inc_m1'));
     expect(locateBtn, findsOneWidget);
     await tester.tap(locateBtn);
     await _settle(tester);
-    expect(find.text('补全 teams 接口'), findsOneWidget);
+    expect(find.byType(TeamChatIssueView), findsOneWidget);
 
-    // 4. 在「团队通知」點擊狀態列「1 待处理」：切回「成员」並顯示成員卡片。
-    await _group(tester, TeamDynamicGroup.notices);
-    expect(find.text('补全 teams 接口'), findsNothing);
+    // 4. 只看團隊通知時點狀態列「1 待处理」：恢復全部並定位到異常。
+    await _notices(tester);
+    expect(find.byType(TeamChatIssueView), findsNothing);
     final pendingStatus = find.bySemanticsLabel('1 项待处理');
     expect(pendingStatus, findsOneWidget);
     await tester.tap(pendingStatus);
     await _settle(tester);
-    expect(find.text('补全 teams 接口'), findsOneWidget);
+    expect(find.byType(TeamChatIssueView), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('「成员」「团队通知」「全部」各自空狀態與開啟「进行中与异常」空狀態文字區分', (tester) async {
+  testWidgets('團隊動態的空狀態：沒有任何動態、只看團隊通知時各寫各的說明', (tester) async {
     _size(tester, desktop: true);
     final fake = _api();
     final base = fake.answer!;
@@ -2830,28 +2833,16 @@ void main() {
     await _settle(tester);
 
     await _tab(tester, LeaderTab.team);
-    expect(find.text('暂无成员动态。成员的任务进展与直接消息将显示在这里。'), findsOneWidget);
+    expect(find.text('暂无团队动态。派工、回报与需要你处理的事项将显示在这里。'), findsOneWidget);
 
-    await _group(tester, TeamDynamicGroup.notices);
-    expect(find.text('暂无团队通知。进展通知、看守告警与系统提示将显示在这里。'), findsOneWidget);
-
-    await _group(tester, TeamDynamicGroup.all);
-    expect(find.text('暂无团队动态。成员的进展与团队通知将显示在这里。'), findsOneWidget);
-
-    // 開啟「进行中与异常」：三組各有對應的篩選空狀態。
-    await tester.tap(find.byKey(const ValueKey('team-dynamic-active-toggle')));
-    await _settle(tester);
-    expect(find.text('暂无进行中或异常的团队动态。'), findsOneWidget);
-
-    await _group(tester, TeamDynamicGroup.members);
-    expect(find.text('暂无进行中或异常的成员动态。'), findsOneWidget);
-
-    await _group(tester, TeamDynamicGroup.notices);
-    expect(find.text('暂无进行中或异常的团队通知。'), findsOneWidget);
+    await _filter(tester, '团队通知');
+    expect(find.text('已读取的对话记录中没有团队通知。'), findsOneWidget);
+    await _filter(tester, '团队通知（仅异常）');
+    expect(find.text('已读取的对话记录中没有异常通知。'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('手机「成员」分组无纪录项目时不画搜索圆钮且不预留 46 顶距，「团队通知」有纪录项目时照常预留 46', (tester) async {
+  testWidgets('手机「团队动态」不画搜索圆钮，顶端不预留圆钮的空间', (tester) async {
     _size(tester, desktop: false);
     final fake = _api();
     final base = fake.answer!;
@@ -2902,20 +2893,13 @@ void main() {
     await tester.pumpWidget(_screen(fake, desktop: false, visible: true));
     await _settle(tester);
 
-    // 切到「团队动态」，預設「成员」分組：沒有紀錄項目，不畫搜尋圓鈕，第一張成員卡頂距為 14（不多預留 32px）。
+    // 「团队动态」只畫插入的項目，沒有可搜尋的紀錄項目：第一列靠上放。
     await _tab(tester, LeaderTab.team);
     final convFinder = find.byType(Conversation).last;
-    final convTop = tester.getRect(convFinder).top;
     expect(find.descendant(of: convFinder, matching: find.bySemanticsLabel('搜索对话')), findsNothing);
-    final memberCard = find.descendant(of: convFinder, matching: find.byType(TeamWorkCardView)).first;
-    expect(tester.getRect(memberCard).top - convTop, closeTo(14.0, 2.0));
-
-    // 切到「团队通知」分組：有通知紀錄項目，畫出搜尋圓鈕且第一張通知卡頂距預留 46。
-    await _group(tester, TeamDynamicGroup.notices);
-    final noticeConvTop = tester.getRect(convFinder).top;
-    expect(find.descendant(of: convFinder, matching: find.bySemanticsLabel('搜索对话')), findsOneWidget);
-    final noticeCard = find.descendant(of: convFinder, matching: find.byType(TeamNoticeCard)).first;
-    expect(tester.getRect(noticeCard).top - noticeConvTop, closeTo(46.0, 2.0));
+    final rows = find.descendant(of: convFinder, matching: find.byType(TeamChatEnter));
+    final top = [for (var i = 0; i < rows.evaluate().length; i++) tester.getRect(rows.at(i)).top].reduce(min);
+    expect(top - tester.getRect(convFinder).top, lessThan(24));
     expect(tester.takeException(), isNull);
   });
 

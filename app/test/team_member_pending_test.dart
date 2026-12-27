@@ -15,8 +15,10 @@ import 'package:tap_code/logic/answered_wait.dart' show AnsweredWait;
 import 'package:tap_code/logic/team.dart';
 import 'package:tap_code/logic/team_pending.dart';
 import 'package:tap_code/logic/view_prefs.dart' show ViewPrefsData;
+import 'package:tap_code/pages/session/conversation.dart' show Conversation;
 import 'package:tap_code/pages/session/session_screen.dart';
 import 'package:tap_code/pages/team/team_approval_card.dart';
+import 'package:tap_code/pages/team/team_chat.dart' show TeamChatWaitingView;
 import 'package:tap_code/pages/team/team_lead.dart';
 import 'package:tap_code/pages/team/team_ops.dart' show TeamOps;
 import 'package:tap_code/pages/team/team_pending_bar.dart';
@@ -40,6 +42,9 @@ class _TestApi extends FakeApi {
   List<Map<String, Object?>> sessionsPayload = const [];
   var approvalResolved = false;
 
+  /// 統籌的對話紀錄；要往上捲出置頂提醒時給 [_longTranscript]。
+  Map<String, Object?>? transcript;
+
   @override
   Future<T> get<T>(String path, {Duration wait = Api.timeout}) async {
     if (path.startsWith('/teams/team_1')) {
@@ -55,7 +60,7 @@ class _TestApi extends FakeApi {
         ],
       } as T;
     }
-    if (path.contains('/transcript')) return {'items': <Object?>[], 'hasMore': false} as T;
+    if (path.contains('/transcript')) return (transcript ?? {'items': <Object?>[], 'hasMore': false}) as T;
     if (path.contains('/commands')) return {'commands': <Object?>[]} as T;
     if (path.contains('/git')) return {'repo': false, 'dir': '/srv/web-app'} as T;
     if (path == '/plugins') return {'plugins': <Object?>[]} as T;
@@ -75,6 +80,35 @@ class _TestApi extends FakeApi {
     }
     return <String, Object?>{} as T;
   }
+}
+
+/// 比畫面高的對話紀錄。
+final _longTranscript = <String, Object?>{
+  'parser': 1,
+  'available': true,
+  'agentSessionId': 'a1',
+  'start': 0,
+  'cursor': 100,
+  'size': 100,
+  'more': false,
+  'events': [
+    for (var i = 0; i < 30; i++) ...[
+      {'kind': 'user', 'uuid': 'u$i', 'at': testNow - 900000 + i * 2000, 'text': '问题 $i'},
+      {'kind': 'assistant', 'uuid': 'a$i', 'at': testNow - 899000 + i * 2000, 'text': '回答 $i\n\n第二段\n\n第三段'},
+      {'kind': 'turn', 'at': testNow - 898500 + i * 2000, 'ms': 500},
+    ],
+  ],
+};
+
+/// 「对话」往上捲離底部：頂端浮出收成一行的置頂提醒，再點開成清單。
+Future<void> _openPinned(WidgetTester tester) async {
+  await tester.drag(find.byType(Conversation).last, const Offset(0, 400));
+  for (var i = 0; i < 4; i++) {
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+  expect(find.byKey(const ValueKey('leader-pinned-pending-slot')), findsOneWidget);
+  await tester.tap(find.bySemanticsLabel(RegExp(r'^展开 \d+ 项待处理提醒')).first);
+  await tester.pump();
 }
 
 class _TestSpace extends ServerSpace {
@@ -814,21 +848,25 @@ void main() {
     expect(find.text('信任此文件夹'), findsOneWidget);
     expect(find.textContaining('不会自动选择'), findsOneWidget);
 
-    // 切到「团队动态」分頁：頂部出現置頂提醒「待处理 (3)」。
+    // 切到「团队动态」分頁：概況列寫「3 项等你处理」，不放置頂提醒；點它只看這三項，全部展開。
     await tester.tap(find.byKey(const ValueKey('leader-tab:team')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
-    expect(find.byKey(const ValueKey('team-pending-pinned-bar')), findsOneWidget);
-    expect(find.text('待处理 (3)'), findsOneWidget);
+    expect(find.byKey(const ValueKey('team-pending-pinned-bar')), findsNothing);
+    await tester.tap(find.text('3 项等你处理'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    Future<void> press(String label) async {
+      final button = find.descendant(of: find.byType(TeamChatWaitingView), matching: find.text(label));
+      await tester.ensureVisible(button);
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(button);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+    }
 
-    // 在置頂提醒中點擊「后端开发」就地展開並按「信任此文件夹」：送出 POST /sessions/s_be/trust。
-    await tester.tap(find.byKey(const ValueKey('team-pending-row:startup:s_be:trust')));
-    await tester.pump();
-    final expandedBe = find.byKey(const ValueKey('team-pending-expanded:startup:s_be:trust'));
-    expect(expandedBe, findsOneWidget);
-    await tester.tap(find.descendant(of: expandedBe, matching: find.text('信任此文件夹')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
+    // 在「后端开发」的泡泡裡按「信任此文件夹」：送出 POST /sessions/s_be/trust。
+    await press('信任此文件夹');
     final trustPost = api.posts.firstWhere((req) => req.$1 == '/sessions/s_be/trust');
     expect(
       trustPost.$2,
@@ -837,23 +875,13 @@ void main() {
           .having((m) => m['ownerKey'], 'ownerKey', isA<String>().having((s) => s.isNotEmpty, '非空', isTrue)),
     );
 
-    // 點擊「审查验证」（choice）並按「打开成员会话」：跳轉到成員 s_qa 會話。
-    await tester.tap(find.byKey(const ValueKey('team-pending-row:startup:s_qa:choice')));
-    await tester.pump();
-    final expandedQa = find.byKey(const ValueKey('team-pending-expanded:startup:s_qa:choice'));
-    await tester.tap(find.descendant(of: expandedQa, matching: find.text('打开成员会话')));
-    await tester.pump();
+    // 「审查验证」（choice）的泡泡按「打开成员会话」：跳轉到成員 s_qa 會話。
+    await press('打开成员会话');
     expect(opened, ['s_qa']);
 
-    // 先收起展開卡回到清單，再處理成員 A 審批，並直接斷言送出 /approvals/ap_fe_1。
-    await tester.tap(find.bySemanticsLabel('收起当前待处理卡片').first);
-    await tester.pump();
+    // 處理成員 A 的審批，直接斷言送出 /approvals/ap_fe_1。
     api.teamPayload = makeTeamPayload(approvalResolved: true);
-    await tester.tap(find.byKey(const ValueKey('team-pending-row:approval:ap_fe_1')));
-    await tester.pump();
-    final expandedFe = find.byKey(const ValueKey('team-pending-expanded:approval:ap_fe_1'));
-    await tester.tap(find.descendant(of: expandedFe, matching: find.text('允许')));
-    await tester.pump();
+    await press('允许');
     expect(api.posts.any((req) => req.$1 == '/sessions/s_fe/approvals/ap_fe_1'), isTrue);
     space.setSessions([
       leadSession,
@@ -864,8 +892,8 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 
-    // 全部處理完成後，置頂提醒自動消失，狀態列不再顯示待處理數字。
-    expect(find.byKey(const ValueKey('team-pending-pinned-bar')), findsNothing);
+    // 全部處理完成後泡泡都不在了，狀態列不再顯示待處理數字。
+    expect(find.byType(TeamChatWaitingView), findsNothing);
     expect(find.text('3 待处理'), findsNothing);
     expect(find.text('1 待处理'), findsNothing);
     expect(find.text('信任此文件夹'), findsNothing);
@@ -886,6 +914,7 @@ void main() {
     final space = _TestSpace(api);
     addTearDown(space.dispose);
 
+    api.transcript = _longTranscript;
     api.teamPayload = {
       'id': 'team_1',
       'projectId': 'p1',
@@ -997,11 +1026,8 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 
-    // 切到「团队动态」分頁：只能開會話的 choice 項列尾寫「查看」，可就地處理的審批與信任寫「处理」。
-    await tester.tap(find.byKey(const ValueKey('leader-tab:team')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 200));
-    expect(find.byKey(const ValueKey('leader-pinned-pending-slot')), findsOneWidget);
+    // 「对话」往上捲時的置頂提醒：只能開會話的 choice 項列尾寫「查看」，可就地處理的審批與信任寫「处理」。
+    await _openPinned(tester);
     final qaRow = find.byKey(const ValueKey('team-pending-row:startup:s_qa:choice'));
     expect(find.descendant(of: qaRow, matching: find.text('查看')), findsOneWidget);
 
@@ -1287,20 +1313,15 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
 
-    await tester.tap(find.byKey(const ValueKey('team-pending-row:approval:ap_tall')));
-    await tester.pump();
-
-    // 展開後其餘清單列隱藏，「允许」「拒绝」位於置頂提醒可視範圍內且無須捲動即可點擊送出。
-    expect(find.byKey(const ValueKey('team-pending-row:startup:s_be:trust')), findsNothing);
-    final pinnedBox = tester.getRect(find.byKey(const ValueKey('team-pending-pinned-bar')));
-    final expanded = find.byKey(const ValueKey('team-pending-expanded:approval:ap_tall'));
-    final allowBtn = find.descendant(of: expanded, matching: find.text('允许'));
-    final denyBtn = find.descendant(of: expanded, matching: find.text('拒绝'));
+    // 內容很長的審批：最早的一項已展開，捲到「允许」「拒绝」就能點，不被輸入卡蓋住。
+    final bubble = find.byType(TeamChatWaitingView);
+    final allowBtn = find.descendant(of: bubble, matching: find.text('允许'));
+    final denyBtn = find.descendant(of: bubble, matching: find.text('拒绝'));
     expect(allowBtn, findsOneWidget);
     expect(denyBtn, findsOneWidget);
-    expect(tester.getRect(allowBtn).bottom, lessThanOrEqualTo(pinnedBox.bottom));
-    expect(tester.getRect(denyBtn).bottom, lessThanOrEqualTo(pinnedBox.bottom));
-
+    await tester.ensureVisible(allowBtn);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(allowBtn.hitTestable(), findsOneWidget);
     await tester.tap(allowBtn);
     await tester.pump();
     expect(api.posts.any((req) => req.$1 == '/sessions/s_fe/approvals/ap_tall'), isTrue);
@@ -1323,6 +1344,7 @@ void main() {
     space.capabilities = const {'teamLeaderControl': true, 'teamWatchdog': true, 'teamLeaderLeave': true};
     addTearDown(space.dispose);
 
+    api.transcript = _longTranscript;
     api.teamPayload = {
       'id': 'team_1',
       'projectId': 'p1',
@@ -1434,9 +1456,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 
-    await tester.tap(find.byKey(const ValueKey('leader-tab:team')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 200));
+    await _openPinned(tester);
 
     // 確認雙橫幅外層存在，且置頂提醒在下方獨立 body-slot 中（高度依實際剩餘空間分配）。
     expect(find.byKey(const ValueKey('leader-banner-slot')), findsOneWidget);

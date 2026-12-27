@@ -108,6 +108,7 @@ class _TranscriptPeekState extends State<TranscriptPeek> {
         live: widget.running,
         running: widget.running,
         search: widget.search,
+        stepsOpen: true,
         stepTarget: widget.stepTarget,
         onMissing: widget.onMissing,
         onSubagent: widget.onSubagent,

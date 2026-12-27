@@ -61,13 +61,22 @@ class ViewPrefsData {
     required this.enterSends,
     required this.keybar,
     this.mascots = true,
-    this.chatWidth = 'full',
+    this.weave = false,
+    this.weaveCloth = true,
+    this.chatWidth = 'readable',
     this.shellDock = 'side',
   });
 
   /// 沒有設定過時（網頁端 storage.ts 的 defaultPrefs）。
-  const ViewPrefsData.defaults({required bool touch})
-    : this(uiSize: touch ? 13 : 14, chatSize: touch ? 14 : 15, enterSends: !touch, keybar: touch);
+  const ViewPrefsData.defaults({required bool touch, bool weave = false, bool weaveCloth = true})
+    : this(
+        uiSize: touch ? 13 : 14,
+        chatSize: touch ? 14 : 15,
+        enterSends: !touch,
+        keybar: touch,
+        weave: weave,
+        weaveCloth: weaveCloth,
+      );
 
   /// 介面字號與對話字號（網頁端的像素）。
   final int uiSize;
@@ -80,6 +89,11 @@ class ViewPrefsData {
   final bool enterSends;
   final bool keybar;
   final bool mascots;
+
+  /// 织线（設定「外观」）。[weave]：對話裡每輪工作上面多一條織帶，預設關——每輪的步驟平時只佔一行小字，帶子會搶走
+  /// 回答的位置。[weaveCloth]：團隊流程「按时间」畫成布，預設開——那一頁看的就是誰在什麼時候做了什麼。
+  final bool weave;
+  final bool weaveCloth;
 
   /// 電腦上對話欄的寬度（readable、wide、full）與另開的終端放哪裡（side、bottom）。
   final String chatWidth;
@@ -97,11 +111,14 @@ class ViewPrefsData {
       other.enterSends == enterSends &&
       other.keybar == keybar &&
       other.mascots == mascots &&
+      other.weave == weave &&
+      other.weaveCloth == weaveCloth &&
       other.chatWidth == chatWidth &&
       other.shellDock == shellDock;
 
   @override
-  int get hashCode => Object.hash(uiSize, chatSize, chatFont, enterSends, keybar, mascots, chatWidth, shellDock);
+  int get hashCode =>
+      Object.hash(uiSize, chatSize, chatFont, enterSends, keybar, mascots, weave, weaveCloth, chatWidth, shellDock);
 }
 
 /// 電腦上輸入框提示裡怎麼送出（網頁端 SessionView.tsx、NewDraft.tsx 的 hint）：[mac] 是蘋果的裝置（⌘），其餘是 Ctrl。

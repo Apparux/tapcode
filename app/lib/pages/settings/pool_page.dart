@@ -97,7 +97,41 @@ class _PoolPageState extends State<PoolPage> {
   @override
   void dispose() {
     _boundSpace?.unlisten(_onPoolMessage);
+    for (final transfer in _transfers.values) {
+      transfer.dispose();
+    }
     super.dispose();
+  }
+
+  /// 正在取得的副本的進度；這一頁自己開始的，與打開時已經在進行的（[_followClones]）。
+  final _transfers = <String, PoolTransfer>{};
+
+  /// 跟不上進度的（舊版後端）：不再每次重讀清單都問一遍。
+  final _unfollowable = <String>{};
+
+  void _endTransfer(String id) => _transfers.remove(id)?.dispose();
+
+  /// 別的裝置、別的頁面開始的取得：跟著看進度，結束時重讀清單。
+  void _followClones(List<PoolReplica> replicas) {
+    for (final replica in replicas) {
+      if (!replica.isCloning || _transfers.containsKey(replica.id) || _unfollowable.contains(replica.id)) continue;
+      final transfer = _transfers[replica.id] = PoolTransfer();
+      unawaited(
+        _poolApi
+            .followClone(replica.id, transfer)
+            .then(
+              (_) {},
+              onError: (Object error) {
+                if (!isPoolCancelled(error)) _unfollowable.add(replica.id);
+              },
+            )
+            .whenComplete(() {
+              if (!mounted || !identical(_transfers[replica.id], transfer)) return;
+              setState(() => _endTransfer(replica.id));
+              unawaited(_loadReplicas(silent: true));
+            }),
+      );
+    }
   }
 
   PoolApi get _poolApi => PoolApi(_boundApi ?? SettingsScope.of(context).scopedApi);
@@ -181,6 +215,7 @@ class _PoolPageState extends State<PoolPage> {
         _replicasWritable = list.writable && !(controller?.viewingRelay ?? false);
         _replicasLoading = false;
         _replicasError = null;
+        _followClones(list.replicas);
       });
       final pendingId = controller?.takePendingPoolReplicaId();
       if (pendingId != null && pendingId.isNotEmpty) {
@@ -284,17 +319,22 @@ class _PoolPageState extends State<PoolPage> {
 
   Future<void> _cloneReplica(PoolReplica replica, {PoolArchiveConfirm? archiveConfirm}) async {
     if (_cloningIds.contains(replica.id) || !_replicasWritable) return;
+    final transfer = PoolTransfer();
     setState(() {
+      _endTransfer(replica.id);
+      _transfers[replica.id] = transfer;
+      _unfollowable.remove(replica.id);
       _cloningIds.add(replica.id);
       _bActionError = null;
       _bNotice = null;
       _archiveError = null;
     });
     try {
-      final result = await _poolApi.cloneReplica(replica.id, archiveConfirm: archiveConfirm);
+      final result = await _poolApi.cloneReplica(replica.id, archiveConfirm: archiveConfirm, transfer: transfer);
       if (!mounted) return;
       setState(() {
         _cloningIds.remove(replica.id);
+        _endTransfer(replica.id);
         if (_archiveReplica?.id == replica.id) {
           _archiveReplica = null;
           _archivePrompt = null;
@@ -309,6 +349,7 @@ class _PoolPageState extends State<PoolPage> {
       final prompt = PoolArchivePrompt.fromApiError(err);
       setState(() {
         _cloningIds.remove(replica.id);
+        _endTransfer(replica.id);
         if (prompt != null) {
           _archiveReplica = replica;
           _archivePrompt = prompt;
@@ -321,10 +362,11 @@ class _PoolPageState extends State<PoolPage> {
         } else if (_archiveReplica?.id == replica.id && archiveConfirm != null) {
           _archiveError = err is ApiError ? err.message : '$err';
           _bActionError = null;
-        } else {
+        } else if (!isPoolCancelled(err)) {
           _bActionError = err is ApiError ? err.message : '$err';
         }
       });
+      unawaited(_loadReplicas(silent: true));
     }
   }
 
@@ -432,57 +474,64 @@ class _PoolPageState extends State<PoolPage> {
     open(replica);
   }
 
+  /// 同一台來源可能登記兩次（自己添加的伺服器，與它主動連回來的通道）：照執行內核的識別合成一組，同一份共享只列一次。
   List<_RemoteServerGroup> _buildRemoteGroups() {
     final serversById = {for (final s in _servers) s.id: s};
-    final orderedIds = <String>[];
-    final seen = <String>{};
+    final machines = <String, List<PoolSourceServer>>{};
     for (final s in _servers) {
-      if (seen.add(s.id)) orderedIds.add(s.id);
+      (machines[s.machine] ??= []).add(s);
     }
+    String machineOf(PoolReplica r) => serversById[r.serverId]?.machine ?? r.serverId;
     for (final r in _replicas) {
-      if (seen.add(r.serverId)) orderedIds.add(r.serverId);
+      machines[machineOf(r)] ??= [];
     }
+
+    String stateOf(PoolReplica r) => effectiveReplicaState(
+      r,
+      server: serversById[r.serverId],
+      available: _availableByServer[r.serverId],
+      availableErrorCode: _availableErrorByServer[r.serverId]?.code,
+    );
 
     final groups = <_RemoteServerGroup>[];
-    for (final serverId in orderedIds) {
-      final server = serversById[serverId];
-      final rawReplicas = [
+    for (final MapEntry(key: machine, value: servers) in machines.entries) {
+      final replicas = sortPoolReplicas([
         for (final r in _replicas)
-          if (r.serverId == serverId) r,
+          if (machineOf(r) == machine) r,
+      ], stateOf: stateOf);
+      // 已有副本的不再列「添加」；只有那份副本的來源登記已經不在（添加時會另取一份）才列。
+      final covered = {
+        for (final r in replicas)
+          if (serversById[r.serverId] case final server? when !server.isReverse || server.connected) r.folderId,
+      };
+      final unadded = <({PoolSourceServer server, PoolAvailableShare share})>[];
+      for (final server in servers) {
+        for (final share in _availableByServer[server.id] ?? const <PoolAvailableShare>[]) {
+          if (covered.add(share.id)) unadded.add((server: server, share: share));
+        }
+      }
+      final failed = [
+        for (final server in servers)
+          if (_availableErrorByServer[server.id] case final error? when error.code != 'disabled')
+            (server: server, error: error),
       ];
-      final available = _availableByServer[serverId];
-      final availErr = _availableErrorByServer[serverId];
-      final existingFolderIds = {for (final r in rawReplicas) r.folderId};
-      final unadded = [
-        if (available != null)
-          for (final share in available)
-            if (!existingFolderIds.contains(share.id)) share,
-      ];
-      final showErr = availErr != null && availErr.code != 'disabled';
-      if (rawReplicas.isEmpty && unadded.isEmpty && !showErr) continue;
+      final answered = servers.any((server) => _availableByServer.containsKey(server.id));
+      if (replicas.isEmpty && unadded.isEmpty && (answered || failed.isEmpty)) continue;
 
-      String stateOf(PoolReplica r) =>
-          effectiveReplicaState(r, server: server, available: available, availableErrorCode: availErr?.code);
-      final sortedReplicas = sortPoolReplicas(rawReplicas, stateOf: stateOf);
-      final displayName = server != null && server.name.isNotEmpty
-          ? server.name
-          : (sortedReplicas.isNotEmpty && sortedReplicas.first.serverName.isNotEmpty
-                ? sortedReplicas.first.serverName
-                : serverId);
-      final isOnline =
-          server != null &&
-          server.connected &&
-          (availErr == null || (availErr.code != 'server_unreachable' && availErr.code != 'server_disconnected'));
-
+      final named = servers.where((s) => !s.isReverse).followedBy(servers).where((s) => s.name.isNotEmpty).firstOrNull;
       groups.add(
         _RemoteServerGroup(
-          serverId: serverId,
-          server: server,
-          serverName: displayName,
-          online: isOnline,
-          replicas: [for (final r in sortedReplicas) (replica: r, effectiveState: stateOf(r))],
+          serverName:
+              named?.name ?? replicas.map((r) => r.serverName).where((name) => name.isNotEmpty).firstOrNull ?? machine,
+          online: servers.any((server) {
+            final code = _availableErrorByServer[server.id]?.code;
+            return server.connected && code != 'server_unreachable' && code != 'server_disconnected';
+          }),
+          replicas: [
+            for (final r in replicas) (replica: r, effectiveState: stateOf(r), server: serversById[r.serverId]),
+          ],
           unadded: unadded,
-          error: showErr ? availErr : null,
+          failed: answered ? const [] : failed,
         ),
       );
     }
@@ -499,7 +548,8 @@ class _PoolPageState extends State<PoolPage> {
       return const SettingsEmpty('当前执行内核暂不支持共享文件夹。', inCard: false);
     }
 
-    if (_loading && _shares.isEmpty && _replicasLoading && _replicas.isEmpty) {
+    // 兩段都讀到才排版：哪一段在前面看本機有沒有共享、有沒有別台的副本。
+    if ((_loading && _shares.isEmpty) || (_replicasLoading && _replicas.isEmpty)) {
       return Padding(
         padding: EdgeInsets.symmetric(vertical: 40 * k),
         child: Row(
@@ -524,6 +574,165 @@ class _PoolPageState extends State<PoolPage> {
         _replicasError == null &&
         _shares.isEmpty &&
         _replicas.isEmpty;
+
+    // 本机共享出去
+    final localSection = <Widget>[
+      if (_error != null && _shares.isEmpty)
+        PoolNoticeBanner(
+          tone: MetricTone.destructive,
+          icon: TapIcon.circleAlert,
+          title: '无法读取共享文件夹列表',
+          body: _error!,
+          trailing: TapButton(label: '重试', small: true, onPressed: _loadShares),
+        )
+      else if (_shares.isEmpty)
+        SettingsSection(
+          title: '本机共享出去',
+          children: [
+            Padding(
+              padding: EdgeInsets.all(16 * k),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 10 * k,
+                children: [
+                  Text(
+                    '尚未共享任何文件夹',
+                    style: TapText.sans(13.0, height: 19.5, weight: FontWeight.w500, color: c.fg),
+                  ),
+                  Text('选择本机目录并确认排除规则与文件预览后，即可授权本机已连接的远程执行内核访问（或直接连接新的远程执行内核）。', style: settingsNoteStyle(c)),
+                  if (_writable)
+                    TapButton(label: '共享本地文件夹', primary: true, onPressed: () => unawaited(_openCreateWizard(context))),
+                ],
+              ),
+            ),
+          ],
+        )
+      else
+        SettingsSection(
+          title: '本机共享出去（${_shares.length}）',
+          children: [
+            for (final share in _shares)
+              _ShareOverviewRow(
+                share: share,
+                peersById: peersById,
+                writable: _writable,
+                onOpenDetail: () => _openDetail(context, share),
+                onOpenConflict: () => _openConflict(context, share),
+              ),
+            if (_writable)
+              SettingsEntry(icon: TapIcon.plus, title: '共享本地文件夹', onTap: () => unawaited(_openCreateWizard(context))),
+          ],
+        ),
+    ];
+
+    // 来自其他执行内核
+    final remoteSection = <Widget>[
+      if (_bNotice != null)
+        PoolNoticeBanner(tone: MetricTone.success, icon: TapIcon.circleCheck, body: _bNotice!, live: true),
+      if (_archivePrompt != null && _archiveReplica != null && _replicasWritable)
+        PoolBranchChoiceCard.archive(
+          archivePrompt: _archivePrompt!,
+          archiveUpdated: _archivePromptUpdated,
+          busy: _cloningIds.contains(_archiveReplica!.id),
+          error: _archiveError,
+          onArchiveConfirm: () =>
+              unawaited(_cloneReplica(_archiveReplica!, archiveConfirm: _archivePrompt!.toConfirm())),
+          onCancel: () => setState(() {
+            _archiveReplica = null;
+            _archivePrompt = null;
+            _archivePromptUpdated = false;
+            _archiveError = null;
+          }),
+        ),
+      if (_bActionError != null) FormError(_bActionError!),
+      if (_replicasError != null && _replicas.isEmpty)
+        PoolNoticeBanner(
+          tone: MetricTone.destructive,
+          icon: TapIcon.circleAlert,
+          title: '无法查询远端共享列表',
+          body: _replicasError!,
+          trailing: TapButton(label: '重试', small: true, onPressed: _loadReplicas),
+        )
+      else if (remoteGroups.isEmpty)
+        SettingsSection(
+          title: '来自其他执行内核',
+          children: [
+            Padding(
+              padding: EdgeInsets.all(16 * k),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 6 * k,
+                children: [
+                  Text(
+                    '尚无来自其他执行内核的共享文件夹',
+                    style: TapText.sans(13.0, height: 19.5, weight: FontWeight.w500, color: c.fg),
+                  ),
+                  Text(
+                    '可在主导端项目的「远程执行授权」或来源执行内核的「设置 → 执行内核 → 共享文件夹」中授权本机，无需在远程机器手动填写主导端网址。',
+                    style: settingsNoteStyle(c),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        )
+      else
+        SettingsSection(
+          title: remoteTotal > 0 ? '来自其他执行内核（$remoteTotal）' : '来自其他执行内核',
+          children: [
+            for (final group in remoteGroups) ...[
+              _RemoteServerHeader(
+                name: group.serverName,
+                online: group.online,
+                error: group.failed.firstOrNull?.error,
+                onRetry: () {
+                  for (final item in group.failed) {
+                    unawaited(_retryServerAvailable(item.server));
+                  }
+                },
+              ),
+              for (final item in group.replicas)
+                _ReplicaOverviewRow(
+                  replica: item.replica,
+                  effectiveState: item.effectiveState,
+                  serverName: group.serverName,
+                  sessionCount: _boundSpace == null
+                      ? 0
+                      : poolReplicaSessions(
+                          item.replica,
+                          _boundSpace!.sessions,
+                          (s) => sessionWorkPath(
+                            s.worktree,
+                            _boundSpace!.projects.where((p) => p.id == s.projectId).firstOrNull?.path,
+                            s.directory,
+                          ),
+                        ).length,
+                  writable: _replicasWritable,
+                  cloning: _cloningIds.contains(item.replica.id) || item.effectiveState == 'cloning',
+                  transfer: _transfers[item.replica.id],
+                  confirmingRemove: _confirmRemoveId == item.replica.id,
+                  removing: _removing && _confirmRemoveId == item.replica.id,
+                  onOpenDetail: () => _openReplicaDetail(context, item.replica, item.server),
+                  onNewSession: controller.onNewReplicaSession == null || controller.viewingRelay
+                      ? null
+                      : () => _startReplicaSession(context, item.replica),
+                  onClone: () => unawaited(_cloneReplica(item.replica)),
+                  onAskRemove: () => setState(() => _confirmRemoveId = item.replica.id),
+                  onCancelRemove: () => setState(() => _confirmRemoveId = null),
+                  onConfirmRemove: () => unawaited(_removeReplica(item.replica)),
+                ),
+              for (final (:server, :share) in group.unadded)
+                _AvailableShareRow(
+                  share: share,
+                  serverName: group.serverName,
+                  writable: _replicasWritable,
+                  adding: _addingKeys.contains('${server.id}:${share.id}'),
+                  onAdd: () => unawaited(_addReplica(server, share)),
+                ),
+            ],
+          ],
+        ),
+    ];
 
     return SettingsSections(
       children: [
@@ -570,175 +779,14 @@ class _PoolPageState extends State<PoolPage> {
                 : '仅直接连接该执行内核时可管理共享文件夹，当前为只读查看。',
           ),
 
-        // A1：本机共享出去
-        if (_error != null && _shares.isEmpty)
-          PoolNoticeBanner(
-            tone: MetricTone.destructive,
-            icon: TapIcon.circleAlert,
-            title: '无法读取共享文件夹列表',
-            body: _error!,
-            trailing: TapButton(label: '重试', small: true, onPressed: _loadShares),
-          )
-        else if (_shares.isEmpty)
-          SettingsSection(
-            title: '本机共享出去',
-            children: [
-              Padding(
-                padding: EdgeInsets.all(16 * k),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  spacing: 10 * k,
-                  children: [
-                    Text(
-                      '尚未共享任何文件夹',
-                      style: TapText.sans(13.0, height: 19.5, weight: FontWeight.w500, color: c.fg),
-                    ),
-                    Text('选择本机目录并确认排除规则与文件预览后，即可授权本机已连接的远程执行内核访问（或直接连接新的远程执行内核）。', style: settingsNoteStyle(c)),
-                    if (_writable)
-                      TapButton(
-                        label: '共享本地文件夹',
-                        primary: true,
-                        onPressed: () => unawaited(_openCreateWizard(context)),
-                      ),
-                  ],
-                ),
-              ),
-            ],
-          )
-        else
-          SettingsSection(
-            title: '本机共享出去（${_shares.length}）',
-            children: [
-              for (final share in _shares)
-                _ShareOverviewRow(
-                  share: share,
-                  peersById: peersById,
-                  writable: _writable,
-                  onOpenDetail: () => _openDetail(context, share),
-                  onOpenConflict: () => _openConflict(context, share),
-                ),
-              if (_writable)
-                SettingsEntry(icon: TapIcon.plus, title: '共享本地文件夹', onTap: () => unawaited(_openCreateWizard(context))),
-            ],
-          ),
-
-        // 来自其他执行内核
-        if (_bNotice != null)
-          PoolNoticeBanner(tone: MetricTone.success, icon: TapIcon.circleCheck, body: _bNotice!, live: true),
-        if (_archivePrompt != null && _archiveReplica != null && _replicasWritable)
-          PoolBranchChoiceCard.archive(
-            archivePrompt: _archivePrompt!,
-            archiveUpdated: _archivePromptUpdated,
-            busy: _cloningIds.contains(_archiveReplica!.id),
-            error: _archiveError,
-            onArchiveConfirm: () =>
-                unawaited(_cloneReplica(_archiveReplica!, archiveConfirm: _archivePrompt!.toConfirm())),
-            onCancel: () => setState(() {
-              _archiveReplica = null;
-              _archivePrompt = null;
-              _archivePromptUpdated = false;
-              _archiveError = null;
-            }),
-          ),
-        if (_bActionError != null) FormError(_bActionError!),
-        if (_replicasLoading && _replicas.isEmpty)
-          SettingsSection(
-            title: '来自其他执行内核',
-            children: [
-              Padding(
-                padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 16 * k),
-                child: Row(
-                  spacing: 8 * k,
-                  children: [
-                    Spinner(size: 14 * k, color: c.mutedFg),
-                    Text('正在查询来自其他执行内核的共享文件夹…', style: settingsNoteStyle(c)),
-                  ],
-                ),
-              ),
-            ],
-          )
-        else if (_replicasError != null && _replicas.isEmpty)
-          PoolNoticeBanner(
-            tone: MetricTone.destructive,
-            icon: TapIcon.circleAlert,
-            title: '无法查询远端共享列表',
-            body: _replicasError!,
-            trailing: TapButton(label: '重试', small: true, onPressed: _loadReplicas),
-          )
-        else if (remoteGroups.isEmpty)
-          SettingsSection(
-            title: '来自其他执行内核',
-            children: [
-              Padding(
-                padding: EdgeInsets.all(16 * k),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  spacing: 6 * k,
-                  children: [
-                    Text(
-                      '尚无来自其他执行内核的共享文件夹',
-                      style: TapText.sans(13.0, height: 19.5, weight: FontWeight.w500, color: c.fg),
-                    ),
-                    Text(
-                      '可在主导端项目的「远程执行授权」或来源执行内核的「设置 → 执行内核 → 共享文件夹」中授权本机，无需在远程机器手动填写主导端网址。',
-                      style: settingsNoteStyle(c),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          )
-        else
-          SettingsSection(
-            title: remoteTotal > 0 ? '来自其他执行内核（$remoteTotal）' : '来自其他执行内核',
-            children: [
-              for (final group in remoteGroups) ...[
-                _RemoteServerHeader(
-                  name: group.serverName,
-                  online: group.online,
-                  error: group.error,
-                  onRetry: group.server == null ? null : () => unawaited(_retryServerAvailable(group.server!)),
-                ),
-                for (final item in group.replicas)
-                  _ReplicaOverviewRow(
-                    replica: item.replica,
-                    effectiveState: item.effectiveState,
-                    serverName: group.serverName,
-                    sessionCount: _boundSpace == null
-                        ? 0
-                        : poolReplicaSessions(
-                            item.replica,
-                            _boundSpace!.sessions,
-                            (s) => sessionWorkPath(
-                              s.worktree,
-                              _boundSpace!.projects.where((p) => p.id == s.projectId).firstOrNull?.path,
-                              s.directory,
-                            ),
-                          ).length,
-                    writable: _replicasWritable,
-                    cloning: _cloningIds.contains(item.replica.id) || item.effectiveState == 'cloning',
-                    confirmingRemove: _confirmRemoveId == item.replica.id,
-                    removing: _removing && _confirmRemoveId == item.replica.id,
-                    onOpenDetail: () => _openReplicaDetail(context, item.replica, group.server),
-                    onNewSession: controller.onNewReplicaSession == null || controller.viewingRelay
-                        ? null
-                        : () => _startReplicaSession(context, item.replica),
-                    onClone: () => unawaited(_cloneReplica(item.replica)),
-                    onAskRemove: () => setState(() => _confirmRemoveId = item.replica.id),
-                    onCancelRemove: () => setState(() => _confirmRemoveId = null),
-                    onConfirmRemove: () => unawaited(_removeReplica(item.replica)),
-                  ),
-                for (final share in group.unadded)
-                  _AvailableShareRow(
-                    share: share,
-                    serverName: group.serverName,
-                    writable: _replicasWritable,
-                    adding: _addingKeys.contains('${group.serverId}:${share.id}'),
-                    onAdd: group.server == null ? null : () => unawaited(_addReplica(group.server!, share)),
-                  ),
-              ],
-            ],
-          ),
+        // 本機還沒有共享、但已有別台的副本時，副本排在前面。
+        if (_shares.isEmpty && _error == null && _replicas.isNotEmpty) ...[
+          ...remoteSection,
+          ...localSection,
+        ] else ...[
+          ...localSection,
+          ...remoteSection,
+        ],
       ],
     );
   }
@@ -746,22 +794,20 @@ class _PoolPageState extends State<PoolPage> {
 
 class _RemoteServerGroup {
   const _RemoteServerGroup({
-    required this.serverId,
-    required this.server,
     required this.serverName,
     required this.online,
     required this.replicas,
     required this.unadded,
-    required this.error,
+    required this.failed,
   });
 
-  final String serverId;
-  final PoolSourceServer? server;
   final String serverName;
   final bool online;
-  final List<({PoolReplica replica, String effectiveState})> replicas;
-  final List<PoolAvailableShare> unadded;
-  final ({String? code, String message})? error;
+  final List<({PoolReplica replica, String effectiveState, PoolSourceServer? server})> replicas;
+  final List<({PoolSourceServer server, PoolAvailableShare share})> unadded;
+
+  /// 查不到可用共享的登記；同一台有一筆查得到時是空的。
+  final List<({PoolSourceServer server, ({String? code, String message}) error})> failed;
 }
 
 class _RemoteServerHeader extends StatelessWidget {
@@ -828,6 +874,7 @@ class _ReplicaOverviewRow extends StatelessWidget {
     this.sessionCount = 0,
     required this.writable,
     required this.cloning,
+    this.transfer,
     required this.confirmingRemove,
     required this.removing,
     required this.onOpenDetail,
@@ -844,6 +891,7 @@ class _ReplicaOverviewRow extends StatelessWidget {
   final int sessionCount;
   final bool writable;
   final bool cloning;
+  final PoolTransfer? transfer;
   final bool confirmingRemove;
   final bool removing;
   final VoidCallback onOpenDetail;
@@ -949,8 +997,11 @@ class _ReplicaOverviewRow extends StatelessWidget {
           )
         : null;
 
+    final transferLine = !cloning || transfer == null
+        ? null
+        : PoolTransferLine(transfer: transfer!, fallback: isRebuilt ? '正在重新取得…' : '正在准备…', writable: writable);
     final actions = <Widget>[
-      if (writable && (isNotCloned || cloning))
+      if (transferLine == null && writable && (isNotCloned || cloning))
         Semantics(
           container: true,
           button: true,
@@ -991,15 +1042,6 @@ class _ReplicaOverviewRow extends StatelessWidget {
             small: true,
             onPressed: removing ? null : onAskRemove,
           ),
-        ),
-      if (!isRevoked || !writable)
-        Semantics(
-          container: true,
-          button: true,
-          label: '查看 ${replica.name} 的同步状态',
-          excludeSemantics: true,
-          onTap: onOpenDetail,
-          child: TapButton(label: '同步状态', small: true, onPressed: onOpenDetail),
         ),
       ?newSessionBtn,
     ];
@@ -1068,12 +1110,14 @@ class _ReplicaOverviewRow extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: TapText.mono(11.6071, height: 17.0, color: c.fg2),
                       ),
-                    Text(
-                      _subtitle(),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TapText.sans(11.1429, height: 16.5, color: c.mutedFg),
-                    ),
+                    // 取得中：下面那一行已經寫著進度。
+                    if (transferLine == null)
+                      Text(
+                        _subtitle(),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TapText.sans(11.1429, height: 16.5, color: c.mutedFg),
+                      ),
                   ],
                 ),
               ),
@@ -1125,6 +1169,11 @@ class _ReplicaOverviewRow extends StatelessWidget {
                       ),
                     ),
                   ],
+                ),
+              if (transferLine != null)
+                Padding(
+                  padding: EdgeInsets.only(left: 26 * k),
+                  child: transferLine,
                 ),
               if (confirmingRemove)
                 Container(

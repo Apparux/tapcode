@@ -10,6 +10,7 @@ import 'package:tap_code/plugins/code_highlight/spans.dart';
 import 'package:tap_code/plugins/diagrams/math.dart';
 import 'package:tap_code/plugins/diagrams/mermaid.dart';
 import 'package:tap_code/theme/theme.dart';
+import 'package:tap_code/ui/code_tones.dart' show codeTones;
 import 'package:tap_code/ui/markdown.dart';
 import 'package:tap_code/ui/markdown_plugins.dart';
 
@@ -102,7 +103,8 @@ void main() {
       if (span is TextSpan && span.text == 'const') colored.add(span.style?.color);
       return true;
     });
-    expect(colored, [TapColors.light.hlKeyword]);
+    // 官方配色用淡底的一組語法色（ui/code_tones.dart）。
+    expect(colored, [codeTones(TapColors.light, dark: false).hlKeyword]);
   });
 
   testWidgets('接上「图表与公式」：公式畫成數學式，寫法有誤時照原文、紅字', (tester) async {

@@ -41,6 +41,16 @@ List<TranscriptEvent> _longEvents({bool working = false, bool withWorkDock = fal
     list.add(StatusEvent(CliStatus(model: 'claude-opus-5-5')));
     list.add(UserEvent(uuid: 'u-live', at: now - 12000, text: '继续处理当前任务'));
     if (withWorkDock) {
+      // 工作小卡只列任務清單：正在執行的動作在對話最後那一行。
+      list.add(
+        TasksEvent(
+          at: now - 11800,
+          items: [
+            Task(id: '1', subject: '检查布局', status: 'completed'),
+            Task(id: '2', subject: '运行宠物布局测试', status: 'in_progress'),
+          ],
+        ),
+      );
       list.add(
         ToolEvent(
           uuid: 't-live',

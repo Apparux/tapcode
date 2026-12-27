@@ -267,8 +267,16 @@ fn block(state: &AppState, paths: &SharePaths, id: &str) -> Result<(), PoolError
         })
         .unwrap_or("active");
     let body = format!("{prior}\n");
+    let newly_blocked = shares::load_share(&state.store, id)
+        .ok()
+        .flatten()
+        .is_some_and(|share| share.state != "blocked");
     let mark = shadow::write_file_atomic(&blocked_path, body.as_bytes(), 0o600);
     let record = state_of(state, id, "blocked");
+    // 資料庫沒寫成時狀態還是舊的，下一次會再送：不送，免得重複。
+    if newly_blocked && record.is_ok() {
+        super::notices::blocked(state, id);
+    }
     if mark.is_ok() || record.is_ok() {
         Ok(())
     } else {
@@ -1401,6 +1409,7 @@ mod snapshot_tests {
         let t = Test::new();
         let file = &t.paths.snapshot_intent;
         journal::save_json(file,&serde_json::json!({"old":"1".repeat(40),"new":"2".repeat(40),"tree":"3".repeat(40),"at":1})).unwrap();
+        let mut notices = t.state.push.subscribe();
         for _ in 0..2 {
             assert!(checkpoint_snapshot(&t.state, &t.share, &t.paths).is_err());
             assert!(file.exists());
@@ -1412,6 +1421,14 @@ mod snapshot_tests {
                 "blocked"
             );
         }
+        // 只在轉為封鎖的那一次通知。
+        let notice: serde_json::Value = serde_json::from_str(&notices.try_recv().unwrap()).unwrap();
+        assert_eq!(notice["event"], "shared_folder");
+        assert!(notice["url"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("/#/pool/share/{}?server=", t.share.id)));
+        assert!(notices.try_recv().is_err());
     }
 
     #[tokio::test]

@@ -87,6 +87,9 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  shaders:
+    # 團隊「按时间」那塊布的紗線光照（lib/ui/weave/）。
+    - shaders/yarn.frag
   assets:
     # 只列圖檔：列整個資料夾時同一層的 README.md（素材的出處說明）也會打進安裝包。
     - assets/brands/antigravity.png

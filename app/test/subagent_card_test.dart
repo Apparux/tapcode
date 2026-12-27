@@ -10,10 +10,12 @@ import 'package:tap_code/logic/chat_images.dart';
 import 'package:tap_code/logic/subagents.dart';
 import 'package:tap_code/logic/transcript.dart';
 import 'package:tap_code/pages/session/conversation.dart';
+import 'package:tap_code/pages/session/turn_trace.dart' show TraceHead;
 import 'package:tap_code/state/transcript_feed.dart';
 import 'package:tap_code/theme/theme.dart';
 
 import 'composer_test.dart' show phone;
+import 'conversation_test.dart' show traceButton;
 import 'golden_tones.dart';
 import 'login_test.dart' show wrap;
 
@@ -155,11 +157,11 @@ void main() {
     final events = [..._events(), AssistantEvent(uuid: 'a9', at: 7000, text: '等子代理回来。')];
     await tester.pumpWidget(wrap(_view(_Feed(events, _agents(now)), []), Brightness.light));
     await tester.pump(const Duration(milliseconds: 100));
-    expect(find.text('4 个步骤'), findsOneWidget);
+    expect(tester.widget<TraceHead>(find.byType(TraceHead)).open, isFalse);
     expect(find.text('查看过程'), findsNWidgets(3));
     expect(find.text('子代理'), findsOneWidget);
     // 展開步驟：卡片在步驟裡，不會出現兩份。
-    await tester.tap(find.text('4 个步骤'));
+    await tester.tap(traceButton());
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('查看过程'), findsNWidgets(3));
     await tester.pumpWidget(const SizedBox());

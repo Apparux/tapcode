@@ -59,4 +59,16 @@ void main() {
       expect(ids(list), ['new', 'watching']);
     });
   });
+
+  test('圖示下面的短名：漢字兩個，其他取第一個詞的前三個字母；開頭的符號不算', () {
+    expect(railShort('首页改版'), '首页');
+    expect(railShort('「读书笔记」的封面'), '读书');
+    expect(railShort('Fix login flow'), 'Fix');
+    expect(railShort('refactor/tabs'), 'ref');
+    expect(railShort('A 方案'), 'A');
+    expect(railShort('  发布 1.0'), '发布');
+    expect(railShort('🎉 上线'), '上线');
+    expect(railShort('…'), '…');
+    expect(railShort(''), '');
+  });
 }

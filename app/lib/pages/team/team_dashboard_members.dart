@@ -119,6 +119,15 @@ class _MembersState extends State<_Members> {
     final cardsMode = layout.phone || layout.width < 640 * k;
     final lead = TeamLeadScope.read(context);
 
+    Widget avatarOf(DashboardMember member) => TeamSeatAvatar(
+      sessionId: member.sessionId,
+      agent: member.agent,
+      isLeader: member.isLeader,
+      team: widget.team,
+      size: 20 * k,
+      surface: c.panelBg,
+    );
+
     (TapIcon, Color) statusVisual(MemberStatusDisplay status) {
       final color = switch (status.tone) {
         MemberVisualTone.success => c.success,
@@ -469,6 +478,7 @@ class _MembersState extends State<_Members> {
             mainAxisSize: MainAxisSize.min,
             spacing: 4 * k,
             children: [
+              avatarOf(member),
               Flexible(
                 child: Text(
                   member.displayName,
@@ -652,10 +662,12 @@ class _MembersState extends State<_Members> {
                   builder: (context, rowBox) {
                     // 長成員名限寬並以 Flexible 截斷，避免擠壓右側狀態徽章。
                     final namePart = ConstrainedBox(
-                      constraints: BoxConstraints(maxWidth: math.max(88 * k, rowBox.maxWidth * 0.44)),
+                      constraints: BoxConstraints(maxWidth: math.max(112 * k, rowBox.maxWidth * 0.5)),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
+                        spacing: 6 * k,
                         children: [
+                          avatarOf(member),
                           Flexible(
                             child: widget.onOpenMember == null
                                 ? nameText

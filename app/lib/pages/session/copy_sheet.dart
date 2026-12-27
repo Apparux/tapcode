@@ -13,6 +13,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../../theme/theme.dart';
+import '../../ui/code_tones.dart' show codeTones;
 import '../../ui/controls.dart';
 import '../../ui/icon.dart';
 import '../../ui/key_focus.dart';
@@ -556,9 +557,10 @@ class _ChatCopySheetState extends State<ChatCopySheet> {
     final collapsible = lineCount > 10 || text.length > 480;
     final expanded = !collapsible || _expanded.contains(index);
     final copied = _copiedBlock == index;
-    final bg = isCode ? c.codeBg : c.surface;
-    final border = isCode ? c.codeBorder : c.border;
-    final fg = isCode ? c.codeFg : c.fg;
+    final code = codeTones(c, dark: TapTheme.of(context).dark);
+    final bg = isCode ? code.codeBg : c.surface;
+    final border = isCode ? code.codeBorder : c.border;
+    final fg = isCode ? code.codeFg : c.fg;
     final bodyStyle = isMono
         ? TapText.mono(11.6, height: 11.6 * 1.55, color: fg)
         : TapText.sans(12.8, height: 12.8 * 1.55, color: fg);

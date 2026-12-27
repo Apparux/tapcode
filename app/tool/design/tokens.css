@@ -8,8 +8,8 @@
   --muted: oklch(0.965 0.003 285.82);
   --muted-fg: oklch(0.52 0.014 285.82);
   /* 你的訊息：帶一點紫的泡泡，與回覆正文、深色程式碼區塊與灰色行內程式碼都分得開。 */
-  --bubble: oklch(0.935 0.04 283);
-  --bubble-fg: oklch(0.27 0.05 283);
+  --bubble: oklch(0.956 0.005 285.82);
+  --bubble-fg: oklch(0.145 0.014 285.82);
   --bubble-link: var(--brand);
   --border: oklch(0.922 0.003 285.82);
   --border-strong: oklch(0.87 0.005 285.82);
@@ -139,8 +139,8 @@
   --fg-2: oklch(0.82 0.008 285.82);
   --muted: oklch(0.24 0.014 285.82);
   --muted-fg: oklch(0.708 0.014 285.82);
-  --bubble: oklch(0.33 0.075 283);
-  --bubble-fg: oklch(0.97 0.012 283);
+  --bubble: oklch(0.26 0.015 285.82);
+  --bubble-fg: oklch(0.985 0 0);
   --bubble-link: oklch(0.84 0.08 285);
   --border: oklch(0.269 0.014 285.82);
   --border-strong: oklch(0.34 0.014 285.82);

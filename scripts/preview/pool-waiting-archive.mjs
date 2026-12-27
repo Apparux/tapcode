@@ -6,7 +6,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { enableSemantics, find, openApp, openSettings, run, sleep, startBackend, until, waitText } from './kit.mjs';
+import { enableSemantics, find, openApp, openSettings, replicaRow, run, sleep, startBackend, until, waitText } from './kit.mjs';
 
 const A_NAME = 'dev-linux';
 const B_NAME = '笔记本';
@@ -107,7 +107,7 @@ await run(
       server: opts.server,
       app: opts.app,
       keep: opts.keep,
-      env: { TAP_CODE_POOL: '1', TAP_CODE_POOL_CHECK_INTERVAL: '4' },
+      env: { TAP_CODE_POOL: '1' },
     });
     const wantedViews = opts.views.length
       ? opts.views
@@ -328,7 +328,7 @@ await run(
         try {
           await openSettings(pageB, view);
           await tap(pageB, view, '共享文件夹', { role: 'button', timeout: 20000 });
-          await tap(pageB, view, `查看 ${shareName} 的同步状态`, { role: 'button', exact: true, timeout: 20000 });
+          await tap(pageB, view, replicaRow(shareName), { timeout: 20000 });
           await waitText(pageB, '重新取得', { timeout: 15000 });
           await tap(pageB, view, '重新取得', { role: 'button', exact: true, nth: 0 });
           await waitText(pageB, '封存并重新取得', { timeout: 15000 });
@@ -363,5 +363,6 @@ await run(
       a.cleanup();
     }
   },
-  { env: { TAP_CODE_POOL: '1', TAP_CODE_POOL_CHECK_INTERVAL: '4' } },
+  // B 的背景檢查一連上 A，等待中的寫回就會自己接著做完：拉長間隔，讓「继续写回」那一步由頁面來按。
+  { env: { TAP_CODE_POOL: '1', TAP_CODE_POOL_FETCH_INTERVAL_SECS: '3600' } },
 );

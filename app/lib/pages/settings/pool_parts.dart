@@ -1,5 +1,6 @@
 // 核心池 A／B 端畫面共用零件：狀態膠囊、提示橫幅、排除規則編輯器與對端名稱／時間顯示。
 // 所有色值皆由目前主題的 TapTheme.colorsOf(context) 與 oklab 混色衍生，不寫死色值。
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:clock/clock.dart' as sys_clock;
@@ -12,10 +13,10 @@ import '../../theme/theme.dart';
 import '../../theme/theme_paint.dart';
 import '../../ui/controls.dart';
 import '../../ui/float_portal.dart';
-import '../../ui/form.dart' show cssPx;
+import '../../ui/form.dart' show cssPx, Disclosure;
 import '../../ui/icon.dart';
 import '../../ui/key_focus.dart';
-import '../../ui/metric_cards.dart' show MetricPill, MetricTone;
+import '../../ui/metric_cards.dart' show MetricPill, MetricTone, MiniProgress;
 import '../../ui/theme_surface.dart';
 import '../../ui/ui_scale.dart';
 import 'parts.dart';
@@ -924,4 +925,88 @@ String formatPoolTime(int ms) {
     }
   }
   return (presets: selected, customText: custom.join('\n'));
+}
+
+/// 正在取得副本：進度條、目前的階段與已接收的大小，右邊「取消」。還沒讀到進度（或舊版後端）時只寫 [fallback]。
+class PoolTransferLine extends StatelessWidget {
+  const PoolTransferLine({super.key, required this.transfer, required this.fallback, this.writable = true});
+
+  final PoolTransfer transfer;
+  final String fallback;
+  final bool writable;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = TapTheme.colorsOf(context);
+    final k = cssPx(context);
+    return ListenableBuilder(
+      listenable: transfer,
+      builder: (context, _) {
+        final progress = transfer.value;
+        final label = transfer.cancelling ? '正在取消…' : progress?.label ?? fallback;
+        return Row(
+          spacing: 10 * k,
+          children: [
+            Expanded(
+              child: Semantics(
+                container: true,
+                liveRegion: true,
+                label: label,
+                excludeSemantics: true,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: 5 * k,
+                  children: [
+                    Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TapText.sans(
+                        11.6071,
+                        height: 17.0,
+                        color: c.fg2,
+                      ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                    ),
+                    LayoutBuilder(
+                      builder: (context, box) =>
+                          MiniProgress(share: progress?.share ?? 0, width: box.maxWidth / k, height: 4, color: c.brand),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (writable && (transfer.cancellable || transfer.cancelling))
+              TapButton(
+                label: '取消',
+                small: true,
+                onPressed: transfer.cancelling ? null : () => unawaited(transfer.cancel()),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// 收起的次要內容，點標題展開；自己記著開合。
+class PoolFold extends StatefulWidget {
+  const PoolFold({super.key, required this.title, required this.child});
+
+  final String title;
+  final Widget child;
+
+  @override
+  State<PoolFold> createState() => _PoolFoldState();
+}
+
+class _PoolFoldState extends State<PoolFold> {
+  var _open = false;
+
+  @override
+  Widget build(BuildContext context) => Disclosure(
+    summary: widget.title,
+    open: _open,
+    onToggle: () => setState(() => _open = !_open),
+    child: widget.child,
+  );
 }

@@ -38,7 +38,9 @@ import '../ui/glyph.dart';
 import '../ui/harness_theme.dart';
 import '../ui/icon.dart';
 import '../ui/key_focus.dart' show RingStyle;
+import '../ui/notch_frame.dart';
 import '../ui/pixel_seam.dart';
+import '../ui/state_mark.dart';
 import '../ui/theme_surface.dart';
 import '../ui/toast.dart' show showToast;
 import '../ui/ui_scale.dart';
@@ -51,6 +53,9 @@ const railWidth = 48 * desktopPx;
 /// 一格的高度與間隔（`--hit` 與 gap 1）。
 const _cell = 32 * desktopPx;
 const _gap = 1 * desktopPx;
+
+/// 會話那一格的高：圖示下面一行短名。
+const _tall = 42 * desktopPx;
 
 class SidebarRail extends StatelessWidget {
   const SidebarRail({
@@ -178,7 +183,10 @@ class SidebarRail extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = TapTheme.colorsOf(context);
     // 右緣的接縫對齊實體像素畫（ui/pixel_seam.dart）；Container 照舊留 1 的位置。
-    final seam = Border(right: BorderSide(color: c.sidebarBorder));
+    // 底與右緣的線由外框畫時（ui/notch_frame.dart），這裡是透明的，位置照留。
+    final framed = NotchScope.of(context) != null;
+    const clear = Color(0x00000000);
+    final seam = Border(right: BorderSide(color: framed ? clear : c.sidebarBorder));
     final mac = defaultTargetPlatform == TargetPlatform.macOS || defaultTargetPlatform == TargetPlatform.iOS;
     final sessions = excludeTeamSessions(railSessions(workspace.sessions, activeId), workspace.teamIndex);
     final pinnedSessions = [
@@ -215,7 +223,7 @@ class SidebarRail extends StatelessWidget {
           decoration: surfaceDecoration(
             context,
             paint: ThemePaints.of(context).sidebar,
-            color: c.sidebarBg,
+            color: framed ? clear : c.sidebarBg,
             border: PixelSeams.placeholder(seam),
           ),
           child: Column(
@@ -228,7 +236,7 @@ class SidebarRail extends StatelessWidget {
                     ring: railRing(context),
                     icon: TapIcon.squarePen,
                     label: '新会话',
-                    color: c.brand,
+                    color: NotchScope.of(context) == null ? c.brand : c.fg2,
                     onTap: onNew,
                   ),
                   DeskIconButton(
@@ -473,32 +481,39 @@ class SidebarRail extends StatelessWidget {
       status: statusLine,
       statusColor: alerts > 0 ? (team.stats.blockedTasks > 0 ? c.destructive : c.warning) : c.mutedFg,
       leading: TapIconView(TapIcon.messagesSquare, size: 14 * desktopPx, color: c.brand),
-      child: DeskIconButton(
-        ring: railRing(context),
-        icon: TapIcon.messagesSquare,
-        label: teamLabel,
-        tip: '',
-        background: activeTeamId == team.id ? c.brandSoft : null,
-        color: activeTeamId == team.id ? c.brand : c.fg2,
-        onTap: () => onSelectTeam!(team),
-        child: Stack(
-          clipBehavior: Clip.none,
-          children: [
-            TapIconView(TapIcon.messagesSquare, size: 16 * desktopPx, color: activeTeamId == team.id ? c.brand : c.fg2),
-            if (alerts > 0)
-              Positioned(
-                right: -2 * desktopPx,
-                top: -2 * desktopPx,
-                child: Container(
-                  width: 6 * desktopPx,
-                  height: 6 * desktopPx,
-                  decoration: BoxDecoration(
-                    color: team.stats.blockedTasks > 0 ? c.destructive : c.warning,
-                    shape: BoxShape.circle,
+      child: _mark(
+        active: activeTeamId == team.id,
+        child: DeskIconButton(
+          ring: railRing(context),
+          icon: TapIcon.messagesSquare,
+          label: teamLabel,
+          tip: '',
+          background: activeTeamId == team.id && NotchScope.of(context) == null ? c.brandSoft : null,
+          color: activeTeamId == team.id ? c.brand : c.fg2,
+          onTap: () => onSelectTeam!(team),
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              TapIconView(
+                TapIcon.messagesSquare,
+                size: 16 * desktopPx,
+                color: activeTeamId == team.id ? c.brand : c.fg2,
+              ),
+              if (alerts > 0)
+                Positioned(
+                  right: -2 * desktopPx,
+                  top: -2 * desktopPx,
+                  child: Container(
+                    width: 6 * desktopPx,
+                    height: 6 * desktopPx,
+                    decoration: BoxDecoration(
+                      color: team.stats.blockedTasks > 0 ? c.destructive : c.warning,
+                      shape: BoxShape.circle,
+                    ),
                   ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -520,33 +535,36 @@ class SidebarRail extends StatelessWidget {
       status: group.summaryText,
       statusColor: group.waitingCount > 0 ? c.warning : c.mutedFg,
       leading: TapIconView(TapIcon.messagesSquare, size: 14 * desktopPx, color: c.brand),
-      child: DeskIconButton(
-        ring: railRing(context),
-        icon: TapIcon.messagesSquare,
-        label: groupLabel,
-        tip: '',
-        background: activeTeamId == group.teamId ? c.brandSoft : null,
-        color: activeTeamId == group.teamId ? c.brand : c.fg2,
-        onTap: () => onSelect(group.primarySession),
-        child: Stack(
-          clipBehavior: Clip.none,
-          children: [
-            TapIconView(
-              TapIcon.messagesSquare,
-              size: 16 * desktopPx,
-              color: activeTeamId == group.teamId ? c.brand : c.fg2,
-            ),
-            if (group.waitingCount > 0)
-              Positioned(
-                right: -2 * desktopPx,
-                top: -2 * desktopPx,
-                child: Container(
-                  width: 6 * desktopPx,
-                  height: 6 * desktopPx,
-                  decoration: BoxDecoration(color: c.warning, shape: BoxShape.circle),
-                ),
+      child: _mark(
+        active: activeTeamId == group.teamId,
+        child: DeskIconButton(
+          ring: railRing(context),
+          icon: TapIcon.messagesSquare,
+          label: groupLabel,
+          tip: '',
+          background: activeTeamId == group.teamId && NotchScope.of(context) == null ? c.brandSoft : null,
+          color: activeTeamId == group.teamId ? c.brand : c.fg2,
+          onTap: () => onSelect(group.primarySession),
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              TapIconView(
+                TapIcon.messagesSquare,
+                size: 16 * desktopPx,
+                color: activeTeamId == group.teamId ? c.brand : c.fg2,
               ),
-          ],
+              if (group.waitingCount > 0)
+                Positioned(
+                  right: -2 * desktopPx,
+                  top: -2 * desktopPx,
+                  child: Container(
+                    width: 6 * desktopPx,
+                    height: 6 * desktopPx,
+                    decoration: BoxDecoration(color: c.warning, shape: BoxShape.circle),
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -571,7 +589,8 @@ class SidebarRail extends StatelessWidget {
       _ => c.mutedFg,
     };
     // 看著的那一個的底色上，狀態點外圈的顏色（`color-mix(in oklch, var(--brand) 14%, var(--sidebar-bg))`）。
-    final ring = active ? mix(c.brand, 0.14, c.sidebarBg) : c.sidebarBg;
+    final tone = NotchScope.of(context);
+    final ring = active ? (tone?.page ?? mix(c.brand, 0.14, c.sidebarBg)) : c.sidebarBg;
     return _RailPreview(
       title: title,
       time: time,
@@ -581,51 +600,90 @@ class SidebarRail extends StatelessWidget {
       leading: AgentIcon(session.agent, size: 14 * desktopPx),
       glyph: StateGlyph(state, busy: busy),
       onSecondaryTapUp: (details) => _openSessionMenu(context, session, details.globalPosition),
-      child: DeskIconButton(
-        ring: RingStyle(offset: 1, color: c.brandFill),
-        icon: TapIcon.squareTerminal,
-        label: statusText.isEmpty ? title : '$title · $statusText',
-        tip: '',
-        background: active ? c.brandSoft : null,
-        onTap: () => onSelect(session),
-        child: SizedBox(
-          width: _cell,
-          height: _cell,
-          child: Stack(
-            clipBehavior: Clip.none,
-            children: [
-              Center(child: AgentIcon(session.agent, size: 16 * desktopPx)),
-              Positioned(
-                right: 4 * desktopPx,
-                bottom: 5 * desktopPx,
-                child: Container(
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    boxShadow: [BoxShadow(color: ring, spreadRadius: 2)],
-                  ),
-                  child: StateGlyph(state, busy: busy),
-                ),
-              ),
-              if (unread)
+      child: _mark(
+        active: active,
+        child: DeskIconButton(
+          ring: RingStyle(offset: 1, color: c.brandFill),
+          icon: TapIcon.squareTerminal,
+          label: statusText.isEmpty ? title : '$title · $statusText',
+          tip: '',
+          background: active && tone == null ? c.brandSoft : null,
+          height: _tall,
+          onTap: () => onSelect(session),
+          child: SizedBox(
+            width: _cell,
+            height: _tall,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
                 Positioned(
-                  top: 5 * desktopPx,
-                  right: 5 * desktopPx,
-                  child: Container(
-                    width: 6 * desktopPx,
-                    height: 6 * desktopPx,
-                    decoration: BoxDecoration(
-                      color: c.brand,
-                      shape: BoxShape.circle,
-                      boxShadow: [BoxShadow(color: c.sidebarBg, spreadRadius: 2)],
+                  left: 0,
+                  right: 0,
+                  top: 6 * desktopPx,
+                  child: Center(child: AgentIcon(session.agent, size: 15 * desktopPx)),
+                ),
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 4 * desktopPx,
+                  child: Text(
+                    railShort(title),
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.clip,
+                    textAlign: TextAlign.center,
+                    style: TapText.sans(
+                      10.2143,
+                      height: 13,
+                      weight: active ? FontWeight.w600 : FontWeight.w400,
+                      color: active || busy || unread || status?.tone == RowTone.attention ? c.fg : c.fg2,
                     ),
                   ),
                 ),
-            ],
+                // 用外框時記號在圖示右上方自己的一格，不疊在圖示上；安靜的會話沒有記號。
+                if (tone != null)
+                  Positioned(
+                    right: -1 * desktopPx,
+                    top: 4 * desktopPx,
+                    child: StateMark(markOf(session, now, unread: unread), size: 9 * desktopPx),
+                  )
+                else
+                  Positioned(
+                    right: 5 * desktopPx,
+                    top: 15 * desktopPx,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        boxShadow: [BoxShadow(color: ring, spreadRadius: 2)],
+                      ),
+                      child: StateGlyph(state, busy: busy),
+                    ),
+                  ),
+                if (unread && tone == null)
+                  Positioned(
+                    top: 4 * desktopPx,
+                    right: 4 * desktopPx,
+                    child: Container(
+                      width: 6 * desktopPx,
+                      height: 6 * desktopPx,
+                      decoration: BoxDecoration(
+                        color: c.brand,
+                        shape: BoxShape.circle,
+                        boxShadow: [BoxShadow(color: c.sidebarBg, spreadRadius: 2)],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           ),
         ),
       ),
     );
   }
+
+  /// 正在看的那一格：由外框的線圍出來（ui/notch_frame.dart）。
+  Widget _mark({required bool active, required Widget child}) =>
+      NotchAnchor(slot: NotchSlot.row, active: active, child: child);
 }
 
 /// 窄軌道 200ms 懸停右側暖紙浮卡預覽，並承載右鍵選單觸發。

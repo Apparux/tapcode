@@ -1,7 +1,5 @@
-// 團隊統籌會話頁卡片測試：對話裡照時間插入的項目（Conversation.inserts）、你的訊息的畫法掛勾
-// （Conversation.userItem）、成員卡片（pages/team/team_work_card.dart）與成員的過程頁（team_member_process.dart）。
-// 設 TAP_TEAM_SHOTS 時另存卡片的截圖（電腦與手機、淺色與深色），不進 test/goldens/。
-import 'dart:io';
+// 團隊統籌會話頁：對話裡照時間插入的項目（Conversation.inserts）、你的訊息的畫法掛勾（Conversation.userItem）與成員的
+// 過程頁（team_member_process.dart）。
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -13,12 +11,10 @@ import 'package:tap_code/logic/team_session.dart';
 import 'package:tap_code/logic/transcript.dart';
 import 'package:tap_code/pages/session/conversation.dart';
 import 'package:tap_code/pages/team/team_member_process.dart';
-import 'package:tap_code/pages/team/team_work_card.dart';
 import 'package:tap_code/state/servers.dart' show Server;
 import 'package:tap_code/state/transcript_feed.dart';
 import 'package:tap_code/state/workspace.dart' show ServerSpace;
 import 'package:tap_code/theme/theme.dart';
-import 'package:tap_code/ui/ui_scale.dart';
 
 import 'login_test.dart' show phone, wrap;
 
@@ -139,8 +135,6 @@ TeamEvent _ev(int seq, String kind, Map<String, Object?> payload, {String? sid, 
   'payload': payload,
 });
 
-const _longLine = '已补全 teams 接口的增量推送与重连后的序号校验，接口返回的事件现在按序号严格递增，重连后从上次的序号继续读取，不会重复也不会遗漏任何一条事件';
-
 final _events = [
   _ev(
     4,
@@ -155,7 +149,13 @@ final _events = [
     task: 'task_1',
   ),
   _ev(5, 'reply', {'text': '开始补全 **teams** 接口，先读路由与存储层。', 'key': 'b1'}, sid: 's_be', task: 'task_1'),
-  _ev(6, 'reply', {'text': '$_longLine\n\n- 第二段：单测 18 项通过\n- 第三段：接下来跑集成测试', 'key': 'b2'}, sid: 's_be', task: 'task_1'),
+  _ev(
+    6,
+    'reply',
+    {'text': '已补全增量推送与重连后的序号校验\n\n- 第二段：单测 18 项通过\n- 第三段：接下来跑集成测试', 'key': 'b2'},
+    sid: 's_be',
+    task: 'task_1',
+  ),
   _ev(
     7,
     'member_update',
@@ -185,41 +185,6 @@ final _tasks = {
     'updatedAt': 4000,
   }),
 };
-
-Widget _cards({List<String>? opened, List<String>? sessions, List<String>? pending}) {
-  final cards = teamWorkCards(_events, _tasks, _team);
-  return Builder(
-    builder: (context) => ColoredBox(
-      color: TapTheme.colorsOf(context).sessionBg,
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            for (final card in cards)
-              TeamWorkCardView(
-                card: card,
-                member: _team.memberBySession(card.sessionId),
-                now: 20000,
-                today: DateTime.fromMillisecondsSinceEpoch(4000),
-                onOpenProcess: () => opened?.add(card.key),
-                onOpenSession: () => sessions?.add(card.sessionId),
-                onPending: () => pending?.add(card.key),
-                onStop: (_) {},
-                onCancel: (_) {},
-              ),
-          ],
-        ),
-      ),
-    ),
-  );
-}
-
-Future<void> _desktop(WidgetTester tester) async {
-  tester.view.physicalSize = const Size(1280, 860);
-  tester.view.devicePixelRatio = 1;
-  addTearDown(tester.view.reset);
-}
 
 void main() {
   group('Conversation.inserts', () {
@@ -311,83 +276,6 @@ void main() {
     expect(find.text('第二轮的需求', findRichText: true), findsNothing);
     expect(find.text('团队通知 · 2 条成员进展'), findsOneWidget);
     expect(tester.takeException(), isNull);
-  });
-
-  group('成员卡片', () {
-    testWidgets('收着：标题、完整的命令、最新回复的第一行完整换行不加省略号、等你处理的提示', (tester) async {
-      await phone(tester);
-      final opened = <String>[];
-      final sessions = <String>[];
-      final pending = <String>[];
-      await tester.pumpWidget(wrap(_cards(opened: opened, sessions: sessions, pending: pending), Brightness.light));
-      await tester.pumpAndSettle();
-      expect(find.text('后端开发'), findsOneWidget);
-      expect(find.text('T01'), findsOneWidget);
-      expect(find.text('补全 teams 接口与增量推送'), findsOneWidget);
-      expect(find.text('工作中'), findsOneWidget);
-      // 命令完整、照原文換行。
-      expect(find.textContaining('--features integration-tests'), findsOneWidget);
-      // 最新回覆的第一行：完整、可換行，不加「…」。
-      final line = find.textContaining(_longLine, findRichText: true);
-      expect(line, findsOneWidget);
-      final rich = tester.widget<RichText>(line);
-      expect(rich.maxLines, isNull);
-      expect(rich.overflow, isNot(TextOverflow.ellipsis));
-      expect(tester.getSize(line).height, greaterThan(30));
-      expect(find.textContaining('第二段'), findsNothing);
-      expect(find.text('2 条回复'), findsOneWidget);
-      expect(find.text('本轮改动 3 个文件'), findsOneWidget);
-      // 直接訊息卡：等你批准，在下方處理。
-      expect(find.text('直接消息'), findsOneWidget);
-      expect(find.text('等你批准 · 在下方处理'), findsOneWidget);
-      await tester.tap(find.text('等你批准 · 在下方处理'));
-      await tester.tap(find.text('查看过程').first);
-      await tester.tap(find.text('后端开发'));
-      await tester.pump();
-      expect(pending, ['msg:8']);
-      expect(opened, ['task:task_1']);
-      expect(sessions, ['s_be']);
-      expect(tester.takeException(), isNull);
-    });
-
-    testWidgets('展开回复：这张卡的全部回复全文显示', (tester) async {
-      await phone(tester);
-      await tester.pumpWidget(wrap(_cards(), Brightness.light));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('展开回复').first);
-      await tester.pumpAndSettle();
-      expect(find.textContaining('开始补全 teams 接口', findRichText: true), findsOneWidget);
-      expect(find.textContaining('第二段：单测 18 项通过', findRichText: true), findsOneWidget);
-      expect(find.text('收起回复'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    });
-
-    for (final (device, brightness) in [
-      ('desktop', Brightness.light),
-      ('desktop', Brightness.dark),
-      ('mobile', Brightness.light),
-      ('mobile', Brightness.dark),
-    ]) {
-      testWidgets('截图：成员卡片（$device-${brightness.name}）', (tester) async {
-        if (device == 'mobile') {
-          await phone(tester);
-        } else {
-          await _desktop(tester);
-        }
-        final page = device == 'mobile' ? _cards() : UiScale(touch: false, child: _cards());
-        await tester.pumpWidget(wrap(page, brightness));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('展开回复').last);
-        await tester.pumpAndSettle();
-        expect(tester.takeException(), isNull);
-        if (Platform.environment['TAP_TEAM_SHOTS'] case final dir?) {
-          await expectLater(
-            find.byType(MaterialApp),
-            matchesGoldenFile('$dir/work-card-$device-${brightness.name}.png'),
-          );
-        }
-      });
-    }
   });
 
   group('成员的过程', () {

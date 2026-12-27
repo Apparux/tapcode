@@ -110,8 +110,8 @@ Future<void> _start(WidgetTester tester, {required bool touch}) async {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('标注这个画面…'));
   } else {
-    // 電腦版會話欄快捷列的「搜索」（手機是頂上的「搜索会话」）；X2(1) 起「标注这个画面」隨打隨出。
-    await tester.tap(find.text('搜索').first);
+    // 電腦版會話欄的「搜索」（只有圖示與快捷鍵；手機是頂上的「搜索会话」）；「标注这个画面」隨打隨出。
+    await tester.tap(find.bySemanticsLabel('搜索').first);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     await tester.enterText(find.descendant(of: find.byType(Palette), matching: find.byType(EditableText)), '标注');

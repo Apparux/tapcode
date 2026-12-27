@@ -6,7 +6,8 @@ import 'package:tap_code/api/api.dart' show Api, ApiError;
 import 'package:tap_code/api/models.dart' show CliReconnecting, CliState, Session;
 import 'package:tap_code/cli/index.dart' show StartOptions, startDefaults;
 import 'package:tap_code/logic/dispatch.dart' show canUpgradeToTeam;
-import 'package:tap_code/logic/limits.dart' show Limit, pacesOf;
+import 'package:tap_code/logic/limits.dart'
+    show Limit, Pace, agentLimits, currentLimits, limitsOf, mergeLimits, pacesOf;
 import 'package:tap_code/pages/session/status_row.dart' show OverviewInfo;
 import 'package:tap_code/logic/team.dart';
 import 'package:tap_code/logic/team_session.dart' show teamActiveCount;
@@ -870,6 +871,37 @@ void main() {
     expect(withAccountQuota.ring.short?.usedPercent, 86);
     expect(withAccountQuota.ring.week?.usedPercent, 52);
     expect(withAccountQuota.quotaHigh, isTrue);
+  });
+
+  test('同一個會話的額度：狀態列、小框與成員資料都照執行內核的數字', () {
+    const now = 1700000000000;
+    const resets = now ~/ 1000 + 7200;
+    // 會話剛重畫過（時間較新），帶的是重置前的 100%。
+    final line = <String, dynamic>{
+      'at': now - 1000,
+      'rate_limits': {
+        'five_hour': {'used_percentage': 100, 'resets_at': resets},
+      },
+    };
+    final windows = [
+      const Pace(agent: 'claude', kind: 'five_hour', usedPercent: 3, resetsAt: resets, lasts: true, at: now - 60000),
+    ];
+    final info = OverviewInfo.session(agent: 'claude', windows: windows, line: line, now: now);
+    expect(info.main?.usedPercent, 3);
+    final panel = currentLimits(mergeLimits(limitsOf(line), agentLimits(windows, 'claude')), now);
+    expect(panel.single.usedPercent, 3);
+    final member = TeamMember.fromJson({
+      'sessionId': 's1',
+      'displayName': '成员甲',
+      'agent': 'claude',
+      'status': 'running',
+      'cliStatus': {
+        'limits': [
+          {'kind': 'five_hour', 'usedPercent': 100, 'resetsAt': resets},
+        ],
+      },
+    });
+    expect(resolveMemberMetrics(member, quota: windows, now: now).ring.short?.usedPercent, 3);
   });
 
   test('统筹不参与自动休眠：即使旧摘要带 sleeping 也不显示为休眠中，其余成员照旧', () {

@@ -1,9 +1,10 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tap_code/logic/transcript.dart';
+import 'package:tap_code/pages/session/turn_trace.dart' show TraceHead;
 
 import 'composer_test.dart' show phone;
-import 'conversation_test.dart' show Fixed, view;
+import 'conversation_test.dart' show Fixed, traceButton, traceHead, view;
 import 'login_test.dart' show wrap;
 
 List<TranscriptEvent> _round(int round, {bool live = false}) => [
@@ -29,6 +30,8 @@ void main() {
     await phone(tester);
     await tester.pumpWidget(wrap(view(Fixed(_round(1, live: true)), live: true), Brightness.light));
     await tester.pump();
+    await tester.tap(traceButton());
+    await tester.pump(const Duration(milliseconds: 250));
     final scroll = tester.widget<CustomScrollView>(find.byType(CustomScrollView)).controller!;
     scroll.jumpTo(scroll.position.maxScrollExtent);
     await tester.pump(const Duration(milliseconds: 250));
@@ -42,22 +45,23 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(find.text('收起步骤'), findsNothing);
-    expect(find.text('60 个步骤').hitTestable(), findsOneWidget);
+    expect(traceButton().hitTestable(), findsOneWidget);
+    expect(tester.widget<TraceHead>(traceHead()).open, isFalse);
     expect(find.text('file-15.txt'), findsNothing);
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('兩段過程展開時全部收起；過程優先於裡面已展開的步驟', (tester) async {
+  testWidgets('兩段過程都展開時「全部收起」一次收起；展開的記錄歸在過程，不另外寫「收起步骤」', (tester) async {
     await phone(tester);
     await tester.pumpWidget(wrap(view(Fixed([..._round(1), ..._round(2)])), Brightness.light));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('工作了 1s'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('工作了 2s'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('60 个步骤').last);
+    await tester.tap(traceButton('2s'));
     await tester.pumpAndSettle();
     final scroll = tester.widget<CustomScrollView>(find.byType(CustomScrollView)).controller!;
+    scroll.jumpTo(scroll.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    await tester.tap(traceButton('1s'));
+    await tester.pumpAndSettle();
     scroll.jumpTo(scroll.position.maxScrollExtent - 480);
     await tester.pumpAndSettle();
     expect(find.text('收起过程'), findsOneWidget);
@@ -65,8 +69,8 @@ void main() {
     await tester.tap(find.text('全部收起'));
     await tester.pumpAndSettle();
     expect(find.text('收起过程'), findsNothing);
-    expect(find.text('60 个步骤'), findsNothing);
-    expect(find.text('工作了 1s').hitTestable(), findsOneWidget);
-    expect(find.text('工作了 2s').hitTestable(), findsOneWidget);
+    expect(find.textContaining('file-'), findsNothing);
+    expect(traceButton('1s').hitTestable(), findsOneWidget);
+    expect(traceButton('2s').hitTestable(), findsOneWidget);
   });
 }

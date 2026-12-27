@@ -1580,6 +1580,7 @@ pub(super) mod tests {
                 resolution: None,
                 resolved_head: None,
                 skipped: Vec::new(),
+                theirs: Vec::new(),
                 completed: Vec::new(),
                 received: false,
                 check_ms: 0,

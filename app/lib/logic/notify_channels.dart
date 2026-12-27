@@ -1,9 +1,9 @@
 // 通知渠道（設定 → 通知）：逐行照 web/src/notifyChannels.ts。所有裝置的頁面都不在眼前時，後端把「需要你」與
-// 「一轮完成」另外送到 Bark（iPhone 鎖屏推送）或 Webhook（通用 JSON、企業微信、釘釘、飛書的群機器人），額度提醒
+// 「一轮完成」、共享資料夾的提醒另外送到 Bark（iPhone 鎖屏推送）或 Webhook（通用 JSON、企業微信、釘釘、飛書的群機器人），額度提醒
 // 跟系統推送一樣隨時送，見 server/src/channels.rs。這裡是資料與純函式，畫面在 lib/pages/settings/notify_channels.dart。
 import 'details.dart' show dayTime;
 
-/// 最近一次送出的結果；[event] 是送的哪一種（needs_you、finished、quota、test）。
+/// 最近一次送出的結果；[event] 是送的哪一種（needs_you、finished、quota、shared_folder、test）。
 class ChannelLast {
   const ChannelLast({required this.at, required this.event, required this.ok, this.status, this.reason});
 
@@ -116,7 +116,7 @@ String urlHint(String kind, String? format) {
     'wecom' => '在群聊中添加群机器人，复制其 Webhook 地址。',
     'dingtalk' => '在群设置的「机器人」中添加自定义机器人，复制其 Webhook 地址。安全设置选择「自定义关键词」时，请添加关键词「Tap-Code」：每条通知均以「【Tap-Code】」开头。',
     'feishu' => '在群设置的「群机器人」中添加自定义机器人，复制其 Webhook 地址。安全设置选择「自定义关键词」时，请添加关键词「Tap-Code」：每条通知均以「【Tap-Code】」开头。',
-    _ => '执行内核以 POST 发送 JSON：event（needs_you、finished、quota 或 test）、title、body、session（id、name、cli）、appUrl（在客户端中打开该会话的链接）、at 与 time。',
+    _ => '执行内核以 POST 发送 JSON：event（needs_you、finished、quota、shared_folder 或 test）、title、body、session（id、name、cli）、folder（id、kind）、appUrl（在客户端中打开该会话或共享文件夹的链接）、at 与 time。',
   };
 }
 
@@ -133,7 +133,13 @@ String channelHost(String url) {
   return parsed.hasPort ? '${parsed.host}:${parsed.port}' : parsed.host;
 }
 
-const _eventNames = {'needs_you': '需要你处理', 'finished': '一轮完成', 'quota': '额度提醒', 'test': '测试通知'};
+const _eventNames = {
+  'needs_you': '需要你处理',
+  'finished': '一轮完成',
+  'quota': '额度提醒',
+  'shared_folder': '共享文件夹提醒',
+  'test': '测试通知',
+};
 
 /// 清單那一列最後一段：尚未發送、已发送或发送失败與時刻。
 String lastBrief(ChannelLast? last, int now) {

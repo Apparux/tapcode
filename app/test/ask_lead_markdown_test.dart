@@ -286,6 +286,8 @@ void main() {
         await tester.tap(find.text('提问前的说明'));
         await _settle(tester);
         expect(_cardMarkdown(), findsOneWidget);
+        // 縮影與膠囊的位置在上一格畫完才更新：再走一格才是最後的樣子。
+        await tester.pump();
         await expectLater(find.byType(SessionScreen), matchesGoldenFile('goldens/ask_lead_markdown_$name.png'));
         await _close(tester);
       });

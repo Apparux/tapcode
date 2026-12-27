@@ -646,6 +646,7 @@ fn old_transaction(stage: &str) -> Test {
                 resolve::Input {
                     action: resolve::Action::ApplyB,
                     seen: seen(&t),
+                    theirs: Vec::new(),
                 },
                 |point, index| match (point, index) {
                     (Point::AfterItem, 0) => Err(PoolError::conflict("stopping", "停在这里")),
@@ -734,7 +735,11 @@ async fn an_old_transaction_is_finished_on_the_branch_the_user_confirmed() {
                 &t.state,
                 &t.share.id,
                 &t.j.id,
-                resolve::Input { action, seen },
+                resolve::Input {
+                    action,
+                    seen,
+                    theirs: Vec::new(),
+                },
             )
         };
         assert_eq!(
@@ -805,6 +810,7 @@ async fn a_confirmed_old_transaction_only_continues_on_that_branch() {
         resolve::Input {
             action: resolve::Action::ApplyB,
             seen: seen(&t),
+            theirs: Vec::new(),
         },
         |point, index| match (point, index) {
             (Point::AfterItem, 0) => Err(PoolError::conflict("stopping", "停在这里")),

@@ -22,18 +22,23 @@ import 'drop_hint.dart' show DraggedImage, dropDraggable;
 /// 讀一張圖（縮圖或原圖）；對話資料來源給的（TranscriptSource.image）。
 typedef ImageLoader = Future<Uint8List> Function(ChatImageRef ref, {bool thumb});
 
-/// 讀好的一張縮圖：內容與大小（大小只讀檔頭，不必整張解碼）；[vector] 是 SVG。
-typedef _Thumb = ({Uint8List bytes, double width, double height, bool vector});
+/// 讀好的一張圖片快取：內容與大小（大小只讀檔頭，不必整張解碼）；[vector] 是 SVG。
+typedef CachedImageData = ({Uint8List bytes, double width, double height, bool vector});
 
-/// 讀過的縮圖留在記憶體裡（捲出畫面再捲回來、換會話再回來都不必重新下載），同時限制張數與位元組總量，舊的先丟。
+/// 讀過的縮圖與預覽圖留在記憶體裡（捲出畫面再捲回來、換會話再回來都不必重新下載），同時限制張數與位元組總量，舊的先丟。
 const _keep = 180;
 const _maxThumbBytes = 16 * 1024 * 1024;
-final _thumbs = <String, Future<_Thumb>>{};
+final _thumbs = <String, Future<CachedImageData>>{};
+final _resolvedThumbs = <String, CachedImageData>{};
+final _staleThumbs = <String>{};
+final _refreshingThumbs = <String, Future<CachedImageData>>{};
 final _thumbBytes = <String, int>{};
 var _totalThumbBytes = 0;
 
 void _removeThumb(String key) {
   _thumbs.remove(key);
+  _resolvedThumbs.remove(key);
+  _staleThumbs.remove(key);
   final removed = _thumbBytes.remove(key);
   if (removed != null) _totalThumbBytes -= removed;
 }
@@ -50,25 +55,84 @@ void _evictThumbs() {
 /// 清空縮圖快取。
 void clearChatThumbCache() {
   _thumbs.clear();
+  _resolvedThumbs.clear();
+  _staleThumbs.clear();
+  _refreshingThumbs.clear();
   _thumbBytes.clear();
   _totalThumbBytes = 0;
 }
 
-Future<_Thumb> _thumbOf(String key, Future<Uint8List> Function() load) {
+/// 依鍵前綴清除快取。
+void evictCachedImagesByPrefix(String prefix) {
+  final keys = [
+    for (final key in _thumbs.keys)
+      if (key.startsWith(prefix)) key,
+  ];
+  for (final key in keys) {
+    _removeThumb(key);
+  }
+}
+
+/// 依鍵前綴標記快取待背景重讀（不先移除已解碼圖片，避免重開或更新時退回佔位閃動）。
+void markCachedImagesStaleByPrefix(String prefix) {
+  for (final key in _resolvedThumbs.keys) {
+    if (key.startsWith(prefix)) _staleThumbs.add(key);
+  }
+}
+
+/// 該快取鍵是否已被標記待背景重讀。
+bool isCachedImageStale(String key) => _staleThumbs.contains(key);
+
+/// 若快取中已有已解碼尺寸的圖片資料則同步傳回（捲回或重開時免佔位閃動）。
+CachedImageData? peekCachedImage(String key) => _resolvedThumbs[key];
+
+/// 共用記憶體快取載入圖片（與對話縮圖共用同張數／16 MB 上限）；失敗時不留快取。
+Future<CachedImageData> loadCachedImage(String key, Future<Uint8List> Function() load) => _thumbOf(key, load);
+
+/// 在背景重新讀取圖片並覆寫快取（不先清掉舊圖，讀取失敗時保留既有快取；同鍵併發重讀合併為一次）。
+Future<CachedImageData> refreshCachedImage(String key, Future<Uint8List> Function() load) {
+  final pending = _refreshingThumbs[key];
+  if (pending != null) return pending;
+  final future = () async {
+    try {
+      final bytes = await load();
+      final vector = isSvg(bytes);
+      final size = vector ? await svgSizeOf(bytes) : await imageSizeOf(bytes);
+      final data = (bytes: bytes, width: size.width, height: size.height, vector: vector);
+      _thumbs.remove(key);
+      _thumbs[key] = Future<CachedImageData>.value(data);
+      _resolvedThumbs[key] = data;
+      _staleThumbs.remove(key);
+      final prev = _thumbBytes[key] ?? 0;
+      _thumbBytes[key] = bytes.length;
+      _totalThumbBytes += bytes.length - prev;
+      _evictThumbs();
+      return data;
+    } finally {
+      _refreshingThumbs.remove(key);
+    }
+  }();
+  _refreshingThumbs[key] = future;
+  return future;
+}
+
+Future<CachedImageData> _thumbOf(String key, Future<Uint8List> Function() load) {
   final cached = _thumbs.remove(key);
   if (cached != null) return _thumbs[key] = cached;
-  late final Future<_Thumb> future;
+  late final Future<CachedImageData> future;
   future = () async {
     final bytes = await load();
     final vector = isSvg(bytes);
     final size = vector ? await svgSizeOf(bytes) : await imageSizeOf(bytes);
+    final data = (bytes: bytes, width: size.width, height: size.height, vector: vector);
     if (identical(_thumbs[key], future)) {
+      _resolvedThumbs[key] = data;
       final prev = _thumbBytes[key] ?? 0;
       _thumbBytes[key] = bytes.length;
       _totalThumbBytes += bytes.length - prev;
       _evictThumbs();
     }
-    return (bytes: bytes, width: size.width, height: size.height, vector: vector);
+    return data;
   }();
   // 讀不到的不留著（下次再試）。
   future.catchError((Object _) {
@@ -233,7 +297,7 @@ class _ThumbView extends StatefulWidget {
 }
 
 class _ThumbViewState extends State<_ThumbView> {
-  late Future<_Thumb> _thumb = _thumbOf(widget.cache, widget.load);
+  late Future<CachedImageData> _thumb = _thumbOf(widget.cache, widget.load);
 
   @override
   void didUpdateWidget(_ThumbView old) {
@@ -251,7 +315,7 @@ class _ThumbViewState extends State<_ThumbView> {
     final width = MediaQuery.sizeOf(context).width;
     // 視窗寬 900 以上縮圖列高 180u，不然 150u（照放大前的寬度比）；回覆裡的圖一律 150u。
     final wide = widget.strip && width * (touch ? 1 : 14 / 13) >= 900;
-    return FutureBuilder<_Thumb>(
+    return FutureBuilder<CachedImageData>(
       future: _thumb,
       builder: (context, snapshot) {
         if (snapshot.hasError) return widget.failed;

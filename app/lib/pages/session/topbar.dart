@@ -22,11 +22,13 @@ import '../../theme/theme.dart';
 import '../../ui/controls.dart' show TouchHitPad;
 import '../../ui/glyph.dart';
 import '../../ui/icon.dart';
+import '../../ui/notch_frame.dart' show NotchScope;
 import '../../ui/key_focus.dart';
 import '../../ui/pixel_seam.dart';
 import '../../ui/theme_part.dart';
 import '../../ui/ui_scale.dart';
 import '../session_tabs.dart' show TabRow;
+import '../tab_overview.dart' show MobileTabCountButton, TopbarPullOpenDetector;
 import 'swipe_title.dart';
 
 /// 對話或終端。
@@ -189,29 +191,30 @@ class Topbar extends StatelessWidget {
                   onTap: onInspector,
                 ),
               },
+              if (onMenu != null) const MobileTabCountButton(),
               more ?? TopbarButton(icon: TapIcon.ellipsis, label: '更多操作', onTap: onMore),
             ],
           ),
         ),
       ),
     );
-    if (part.isEmpty) {
-      return PixelSeams(
-        border: border,
-        child: bar(BoxDecoration(border: PixelSeams.placeholder(border))),
-      );
-    }
-    return pixelSeamed(
-      context,
-      PartSurface(
-        part,
-        color: const Color(0x00000000),
-        border: border,
-        current: c.fg,
-        scale: UiScale.touchOf(context) ? 1.0 : desktopPx,
-      ),
-      bar,
-    );
+    final seamed = part.isEmpty
+        ? PixelSeams(
+            border: border,
+            child: bar(BoxDecoration(border: PixelSeams.placeholder(border))),
+          )
+        : pixelSeamed(
+            context,
+            PartSurface(
+              part,
+              color: const Color(0x00000000),
+              border: border,
+              current: c.fg,
+              scale: UiScale.touchOf(context) ? 1.0 : desktopPx,
+            ),
+            bar,
+          );
+    return TopbarPullOpenDetector(enabled: onMenu != null, child: seamed);
   }
 
   /// 電腦上有標籤時，頂欄併進標籤列那一行的右邊（tabbar.css 最下面那一段）：46 高、標籤列的底色與底線；標題與狀態寫在
@@ -227,7 +230,8 @@ class Topbar extends StatelessWidget {
         Container(
           width: 10 * px,
           alignment: Alignment.centerLeft,
-          child: Container(width: px, height: 20 * px, color: c.border),
+          // 用外框時（ui/notch_frame.dart）這一行只有那一條輪廓線，不另外畫分隔線。
+          child: NotchScope.of(context) != null ? null : Container(width: px, height: 20 * px, color: c.border),
         ),
         if (view != null) ...[_ViewToggle(view: view!, onView: onView!, desk: true), SizedBox(width: 2 * px)],
         if (dockOpen case final open?) ...[
@@ -608,6 +612,19 @@ class _ViewToggle extends StatelessWidget {
     );
 
     final touch = UiScale.touchOf(context);
+    // 用外框時（ui/notch_frame.dart）這一行只有那條輪廓線是框：兩個字並排，選著的深一階、粗一點。
+    if (desk && NotchScope.of(context) != null) {
+      return Semantics(
+        label: '显示方式',
+        container: true,
+        child: Row(
+          children: [
+            for (final (value, label) in const [(StageView.chat, '对话'), (StageView.terminal, '终端')])
+              _ViewWord(on: value == view, label: label, px: px, onTap: () => onView(value)),
+          ],
+        ),
+      );
+    }
     return TouchHitPad(
       minWidth: 38,
       minHeight: 38,
@@ -633,6 +650,68 @@ class _ViewToggle extends StatelessWidget {
       ),
     );
   }
+}
+
+class _ViewWord extends StatefulWidget {
+  const _ViewWord({required this.on, required this.label, required this.px, required this.onTap});
+
+  final bool on;
+  final String label;
+  final double px;
+  final VoidCallback onTap;
+
+  @override
+  State<_ViewWord> createState() => _ViewWordState();
+}
+
+class _ViewWordState extends State<_ViewWord> {
+  var _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = TapTheme.colorsOf(context);
+    final px = widget.px;
+    return FocusTap(
+      onTap: widget.onTap,
+      radius: TapSizes.radiusSm * 7 / 8 * px,
+      unit: px,
+      child: Semantics(
+        button: true,
+        selected: widget.on,
+        label: widget.label,
+        excludeSemantics: true,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          onEnter: (_) => setState(() => _hover = true),
+          onExit: (_) => setState(() => _hover = false),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.onTap,
+            child: Container(
+              height: 28 * px,
+              padding: EdgeInsets.symmetric(horizontal: 9 * px),
+              alignment: Alignment.center,
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  // 粗的字寬一點：先照粗的佔好寬度，切換時旁邊的不動。
+                  Opacity(opacity: 0, child: Text(widget.label, style: _style(c, on: true))),
+                  Text(widget.label, style: _style(c, on: widget.on)),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  TextStyle _style(TapColors c, {required bool on}) => TapText.sans(
+    12.0714,
+    height: 16,
+    weight: on ? FontWeight.w600 : FontWeight.w400,
+    color: on || _hover ? c.fg : c.mutedFg,
+  );
 }
 
 /// 對話／終端的一格：選中的是頁面的底色加一點陰影（0 1px 2px），沒選中的圖示是 --muted-fg（滑鼠滑過換成 --fg）。

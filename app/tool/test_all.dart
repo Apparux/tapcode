@@ -548,7 +548,7 @@ const _knownDurationMs = <String, int>{
   'test/team_status_unlock_test.dart': 6048,
   'test/team_vacation_handoff_ui_test.dart': 1355,
   'test/team_watchdog_test.dart': 3963,
-  'test/team_work_card_test.dart': 1191,
+  'test/team_member_process_test.dart': 700,
   'test/terminal_focus_test.dart': 2379,
   'test/terminal_keybar_test.dart': 3407,
   'test/terminal_keyboard_grid_test.dart': 9573,

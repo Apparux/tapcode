@@ -23,16 +23,26 @@ import 'package:flutter/widgets.dart';
 import 'package:markdown/markdown.dart' as md;
 
 import '../logic/chat_find.dart';
+import '../logic/md_preview.dart'
+    show
+        HeadingSlugger,
+        PreviewHtmlImageItem,
+        matchHeadingAnchor,
+        parsePreviewHtmlImageBlock,
+        parsePreviewInlineHtmlImage;
 import '../logic/paths.dart' show fileNameOf, hasPathSeparator, isWindowsPath;
 import '../platform/open_url.dart';
 import '../theme/theme.dart';
 import '../theme/theme_css.dart';
+import 'code_tones.dart';
 import 'find.dart';
+import 'hover_reveal.dart';
 import 'key_focus.dart';
 import 'markdown_plugins.dart';
 import 'icon.dart';
 import 'menu_focus.dart' show FocusRingPainter;
 import 'no_select_tap.dart';
+import 'outset.dart';
 import 'quote.dart';
 import 'theme_part.dart';
 import 'ui_scale.dart';
@@ -44,6 +54,51 @@ export 'markdown_plugins.dart' show CodeHighlighter, MathBuilder, BlockBuilder;
 /// 的樣子（網頁端的 .md-image-missing），讀不到時改畫它。對應網頁端 Conversation.tsx 的 MarkdownImage。
 /// 傳回 null 時那張圖整個拿掉、不留位置（「复制为图片」不畫的圖，網頁端 chatImage.ts 的 markdownHtml）。
 typedef MarkdownImageBuilder = Widget? Function(String src, String alt, Widget missing);
+
+/// 檔案預覽 Markdown 圖片建構參數：包含深淺色 `<picture>` 來源、HTML `width`、以及是否包在連結內（點擊照連結走）。
+typedef MarkdownImageRequest = ({
+  String src,
+  String? darkSrc,
+  String? lightSrc,
+  String alt,
+  double? widthPx,
+  double? widthFraction,
+  bool inLink,
+  VoidCallback? onLinkTap,
+  Widget missing,
+});
+
+typedef MarkdownRichImageBuilder = Widget? Function(MarkdownImageRequest request);
+
+/// 檔案預覽 Markdown 的標題錨點控制柄：記錄 GitHub slug 對應的標題鍵，供 `#標題` 與跨檔 `#標題` 捲動定位。
+class MarkdownAnchorController {
+  final _keys = <String, GlobalKey>{};
+
+  void _reset() => _keys.clear();
+
+  /// 清空目前記錄的標題錨點（切換檔案或釋放時呼叫）。
+  void clear() => _keys.clear();
+
+  GlobalKey _register(String slug) => _keys.putIfAbsent(slug, () => GlobalKey(debugLabel: 'md-anchor-$slug'));
+
+  /// 捲動到符合 [rawAnchor]（GitHub 規則）的標題；找到並觸發捲動時傳回 true。
+  bool scrollTo(String rawAnchor, {bool animate = true}) {
+    final matched = matchHeadingAnchor(rawAnchor, _keys.keys);
+    if (matched == null) return false;
+    final ctx = _keys[matched]?.currentContext;
+    if (ctx == null) return false;
+    Scrollable.ensureVisible(
+      ctx,
+      alignment: 0.06,
+      duration: animate ? const Duration(milliseconds: 220) : Duration.zero,
+      curve: tapEase,
+    );
+    return true;
+  }
+
+  /// 目前文件是否含有對應 [rawAnchor] 的標題。
+  bool hasAnchor(String rawAnchor) => matchHeadingAnchor(rawAnchor, _keys.keys) != null;
+}
 
 /// 對話過程的預覽上限。展開狀態由時間軸保管，捲出畫面再回來不會重設。
 /// [fade] 為收起狀態下末行右側漸層淡出並疊放「展开」按鈕的背景色；未指定時按鈕排在下方。
@@ -82,9 +137,13 @@ class MarkdownView extends StatefulWidget {
     this.color,
     this.highlight,
     this.image,
+    this.richImage,
+    this.richPreview = false,
+    this.anchors,
     this.excerpt,
     this.live = true,
     this.codeBlockTools = false,
+    this.codeOutset = 0,
     this.shrinkWrap = false,
   });
 
@@ -122,6 +181,16 @@ class MarkdownView extends StatefulWidget {
 
   /// 圖片；是 null 時一律畫成讀不到的樣子。換了回呼不重畫（畫好的圖沿用）。
   final MarkdownImageBuilder? image;
+
+  /// 檔案預覽使用的圖片建構器（帶 HTML 寬度、深淺色 `<picture>` 與外層連結回呼）。
+  final MarkdownRichImageBuilder? richImage;
+
+  /// 開啟檔案預覽增強：支援常見 HTML 圖片與置中區塊、圖片連結優先走連結、原始 href 交由 [onLink] 統一解析。
+  /// 對話模式維持 false，不改既有畫法。
+  final bool richPreview;
+
+  /// 標題錨點控制柄（供檔案預覽 `#標題` 跳轉）。
+  final MarkdownAnchorController? anchors;
   final MarkdownExcerpt? excerpt;
 
   /// 照「图表与公式」插件畫公式與圖表（網頁端 renderMarkdown 的 `live`）。是 false 時公式照原文、圖表照程式碼區塊（審批卡片
@@ -130,6 +199,10 @@ class MarkdownView extends StatefulWidget {
 
   /// 在圍欄程式碼區塊頂部顯示語言標籤與快捷複製按鈕，並在左側繪製精準對齊折行的行號（對話模式頁面啟用）。
   final bool codeBlockTools;
+
+  /// 程式碼區塊往左右各多伸出多少，左右內距也換成它：裡面的字跟正文同一條左緣。只有對話正文給（電腦 16），氣泡、卡片與
+  /// 清單裡的 Markdown 外面有框，伸出去會壓到框線。
+  final double codeOutset;
 
   /// 頂層區塊改用靠左對齊而非撐滿寬度，讓短文字氣泡（例如團隊頁的你的訊息）自然貼合內容寬度。
   final bool shrinkWrap;
@@ -141,6 +214,7 @@ class MarkdownView extends StatefulWidget {
 class _MarkdownViewState extends State<MarkdownView> {
   String? _source;
   bool? _sourceMath;
+  bool? _sourceHtmlImages;
   List<md.Node> _nodes = const [];
   List<md.Node>? _preview;
   (int, int, bool)? _previewLimits;
@@ -191,6 +265,11 @@ class _MarkdownViewState extends State<MarkdownView> {
     return image == null ? missing : image(src, alt, missing);
   }
 
+  Widget? _richImage(MarkdownImageRequest request) {
+    final builder = widget.richImage;
+    return builder == null ? request.missing : builder(request);
+  }
+
   // 主題的掛勾樣式（`[data-part="markdown"]` 與裡面的標籤，`[data-part="code-block"]`）：正文照它畫，裡面的標籤由 _Builder
   // 照 PartScope.resolve 算。
   @override
@@ -216,10 +295,11 @@ class _MarkdownViewState extends State<MarkdownView> {
     final math = widget.live ? plugins.math : null;
     final blocks = widget.live ? plugins.blocks : const <String, BlockBuilder>{};
     final dark = TapTheme.of(context).dark;
-    if (_source != widget.text || _sourceMath != (math != null)) {
+    if (_source != widget.text || _sourceMath != (math != null) || _sourceHtmlImages != widget.richPreview) {
       _source = widget.text;
       _sourceMath = math != null;
-      _nodes = parseMarkdown(widget.text, math: math != null);
+      _sourceHtmlImages = widget.richPreview;
+      _nodes = parseMarkdown(widget.text, math: math != null, htmlImages: widget.richPreview);
       _preview = null;
       _previewLimits = null;
     }
@@ -256,7 +336,11 @@ class _MarkdownViewState extends State<MarkdownView> {
       dark,
       _hasFileHandler,
       widget.image != null,
+      widget.richImage != null,
+      widget.richPreview,
+      widget.anchors,
       widget.codeBlockTools,
+      widget.codeOutset,
       widget.shrinkWrap,
       TapText.code,
       code,
@@ -284,12 +368,16 @@ class _MarkdownViewState extends State<MarkdownView> {
         blocks: blocks,
         dark: dark,
         codeBlockTools: widget.codeBlockTools,
+        codeOutset: widget.codeOutset,
         shrinkWrap: widget.shrinkWrap,
         unclosedFence: unclosedFence,
         files: _hasFileHandler,
         onFile: _openFile,
         onLink: _openLink,
         image: widget.image == null ? null : _image,
+        richImage: widget.richImage == null ? null : _richImage,
+        richPreview: widget.richPreview,
+        anchors: widget.anchors,
         recognizers: _recognizers,
         // 預覽尾端的省略號不算搜尋結果。命中時由時間軸打開全文。
         find: shortened ? null : find,
@@ -852,14 +940,27 @@ md.Element? _lastPreElement(List<md.Node> nodes) {
 // ── 解析：設定照 web/src/markdown.ts ─────────────────────────────────────────────────────────────────────────
 
 /// 解析 Markdown，傳回 package:markdown 的節點樹（規則見 [_blockSyntaxes]、[_inlineSyntaxes]）。[math] 是「图表与公式」
-/// 插件開著：認得 `$…$` 這類公式（[_MathBlock]、[_MathInline]），沒開時照字顯示。
-List<md.Node> parseMarkdown(String text, {bool math = false}) => md.Document(
-  blockSyntaxes: math ? [const _MathBlock(), ..._blockSyntaxes] : _blockSyntaxes,
-  inlineSyntaxes: math ? [_MathInline(), ..._inlineSyntaxes] : _inlineSyntaxes,
-  extensionSet: md.ExtensionSet.none,
-  encodeHtml: false,
-  withDefaultBlockSyntaxes: false,
-).parse(text);
+/// 插件開著：認得 `$…$` 這類公式（[_MathBlock]、[_MathInline]），沒開時照字顯示。[htmlImages] 只在檔案預覽開啟，
+/// 額外解析 `<img src alt width>`、`<picture>`、`<a href>` 與 `<p/div align>`，其餘 HTML 維持原文。
+List<md.Node> parseMarkdown(String text, {bool math = false, bool htmlImages = false}) {
+  final blocks = <md.BlockSyntax>[
+    if (math) const _MathBlock(),
+    if (htmlImages) const _HtmlImageBlockSyntax(),
+    ..._blockSyntaxes,
+  ];
+  final inlines = <md.InlineSyntax>[
+    if (math) _MathInline(),
+    if (htmlImages) _HtmlImageInlineSyntax(),
+    ..._inlineSyntaxes,
+  ];
+  return md.Document(
+    blockSyntaxes: blocks,
+    inlineSyntaxes: inlines,
+    extensionSet: md.ExtensionSet.none,
+    encodeHtml: false,
+    withDefaultBlockSyntaxes: false,
+  ).parse(text);
+}
 
 /// 行內的數學公式（web/src/markdown.ts 的 mathInline）：`$…$`（照 Pandoc 的規則：開頭的 $ 後面、結尾的 $ 前面不能是空白，
 /// 結尾的 $ 後面不能緊接著數字，「$5 和 $10」這種金額不會被當成公式）、`$$…$$`、`\(…\)`、`\[…\]`。排在跳脫字元之前，
@@ -1010,6 +1111,81 @@ class _HtmlBreakSyntax extends md.InlineSyntax {
   @override
   bool onMatch(md.InlineParser parser, Match match) {
     parser.addNode(md.Element.empty('br'));
+    return true;
+  }
+}
+
+md.Element _htmlImgElement(PreviewHtmlImageItem item) {
+  final img = md.Element.empty('img')
+    ..attributes['src'] = item.src
+    ..attributes['alt'] = item.alt;
+  if (item.darkSrc != null) img.attributes['data-dark-src'] = item.darkSrc!;
+  if (item.lightSrc != null) img.attributes['data-light-src'] = item.lightSrc!;
+  if (item.widthPx != null) img.attributes['data-width-px'] = '${item.widthPx}';
+  if (item.widthFraction != null) img.attributes['data-width-frac'] = '${item.widthFraction}';
+  if (item.href != null) {
+    return md.Element('a', [img])..attributes['href'] = item.href!;
+  }
+  return img;
+}
+
+/// 檔案預覽專用的區塊 HTML 圖片語法：僅在整段為 `<p/div align>`、`<picture>`、`<a href>`、`<img>` 的安全圖片組合時匹配，
+/// 其餘 HTML（含 `<script>`、`<details>`、純文字 `<p>`）退回原樣純文字。
+class _HtmlImageBlockSyntax extends md.BlockSyntax {
+  const _HtmlImageBlockSyntax();
+
+  static final _startRe = RegExp(r'^\s*<(?:p|div|picture|a|img)\b', caseSensitive: false);
+
+  @override
+  RegExp get pattern => _startRe;
+
+  ({int lines, bool centered, List<PreviewHtmlImageItem> items})? _scan(md.BlockParser parser) {
+    final buf = StringBuffer();
+    for (var ahead = 0; ahead <= 40; ahead++) {
+      final lineObj = ahead == 0 ? parser.current : parser.peek(ahead);
+      if (lineObj == null) break;
+      final line = lineObj.content;
+      if (ahead > 0 && line.trim().isEmpty) break;
+      if (ahead > 0) buf.write('\n');
+      buf.write(line);
+      final parsed = parsePreviewHtmlImageBlock(buf.toString());
+      if (parsed != null) {
+        return (lines: ahead + 1, centered: parsed.centered, items: parsed.items);
+      }
+    }
+    return null;
+  }
+
+  @override
+  bool canParse(md.BlockParser parser) => _startRe.hasMatch(parser.current.content) && _scan(parser) != null;
+
+  @override
+  md.Node? parse(md.BlockParser parser) {
+    final found = _scan(parser);
+    if (found == null) return null;
+    for (var i = 0; i < found.lines; i++) {
+      parser.advance();
+    }
+    return md.Element('htmlimgblock', [for (final item in found.items) _htmlImgElement(item)])
+      ..attributes['align'] = found.centered ? 'center' : 'left';
+  }
+}
+
+/// 檔案預覽專用的行內 HTML 圖片語法：辨識段落內嵌的 `<img>`、`<picture>` 與 `<a href><img></a>`。
+class _HtmlImageInlineSyntax extends md.InlineSyntax {
+  _HtmlImageInlineSyntax() : super(r'(?!)');
+
+  @override
+  bool onMatch(md.InlineParser parser, Match match) => false;
+
+  @override
+  bool tryMatch(md.InlineParser parser, [int? startMatchPos]) {
+    final pos = startMatchPos ?? parser.pos;
+    final parsed = parsePreviewInlineHtmlImage(parser.source, pos);
+    if (parsed == null) return false;
+    parser.writeText();
+    parser.addNode(_htmlImgElement(parsed.item));
+    parser.consume(parsed.consumed);
     return true;
   }
 }
@@ -1195,11 +1371,13 @@ int _cjkLookup(int c) {
 
 /// markdown-it 的 validateLink：javascript:、vbscript:、file:、data:（圖片以外）的網址不畫成連結，照原文顯示；
 /// 網頁端另外放行 file://（markdown.ts：點了在預覽裡開）。
-bool _validLink(String url) {
+bool _validLink(String url, {bool image = false}) {
   final value = url.trim().toLowerCase();
   if (value.startsWith('file://')) return true;
   if (RegExp(r'^(?:vbscript|javascript|file|data):').hasMatch(value)) {
-    return RegExp(r'^data:image/(?:gif|png|jpeg|webp);').hasMatch(value);
+    return image
+        ? RegExp(r'^data:image/(?:gif|png|jpeg|webp|svg\+xml)[;,]').hasMatch(value)
+        : RegExp(r'^data:image/(?:gif|png|jpeg|webp);').hasMatch(value);
   }
   return true;
 }
@@ -1279,7 +1457,7 @@ class _Image extends md.ImageSyntax {
     required List<md.Node> Function() getChildren,
   }) {
     final destination = _destinationAt(parser.source, parser.pos + 1);
-    if (destination != null && !_validLink(destination)) return null;
+    if (destination != null && !_validLink(destination, image: true)) return null;
     return super.close(parser, opener, closer, tag: tag, getChildren: getChildren);
   }
 }
@@ -1481,6 +1659,7 @@ class _Style {
     this.strike = false,
     this.recognizer,
     this.inLink = false,
+    this.linkTap,
   });
 
   final double size;
@@ -1501,6 +1680,9 @@ class _Style {
 
   /// 在連結裡：裡面的自動連結不再巢狀（markdown-it 在連結裡不做 linkify）。
   final bool inLink;
+
+  /// 外層連結的點擊動作（供連結內嵌圖片點擊時走連結而非開看圖）。
+  final VoidCallback? linkTap;
 
   /// 這個字級的字型（量上伸、下伸用）。
   TextStyle get font => face.style(size, weight: weight);
@@ -1543,6 +1725,7 @@ class _Style {
     bool? strike,
     GestureRecognizer? recognizer,
     bool? inLink,
+    VoidCallback? linkTap,
   }) => _Style(
     size: size ?? this.size,
     height: height ?? this.height,
@@ -1553,6 +1736,7 @@ class _Style {
     strike: strike ?? this.strike,
     recognizer: recognizer ?? this.recognizer,
     inLink: inLink ?? this.inLink,
+    linkTap: linkTap ?? this.linkTap,
   );
 }
 
@@ -1624,12 +1808,16 @@ class _Builder {
     this.blocks = const {},
     this.dark = false,
     this.codeBlockTools = false,
+    this.codeOutset = 0,
     this.shrinkWrap = false,
     this.unclosedFence = false,
     required this.files,
     required this.onFile,
     required this.onLink,
     this.image,
+    this.richImage,
+    this.richPreview = false,
+    this.anchors,
     required this.recognizers,
     this.find,
     this.theme,
@@ -1709,6 +1897,7 @@ class _Builder {
   final Map<String, BlockBuilder> blocks;
   final bool dark;
   final bool codeBlockTools;
+  final double codeOutset;
   final bool shrinkWrap;
   final bool unclosedFence;
   md.Element? _unclosedPre;
@@ -1718,6 +1907,10 @@ class _Builder {
   final void Function(String path, int? line, int? endLine) onFile;
   final ValueChanged<String> onLink;
   final MarkdownImageBuilder? image;
+  final MarkdownRichImageBuilder? richImage;
+  final bool richPreview;
+  final MarkdownAnchorController? anchors;
+  final HeadingSlugger _slugger = HeadingSlugger();
   final List<GestureRecognizer> recognizers;
 
   /// 對話內搜尋：關鍵字（已正規化）、目前這一處是這一段裡的第幾處（不在這一段時是 null）、記下目前這一處的地方。
@@ -1744,6 +1937,7 @@ class _Builder {
 
   Widget build(List<md.Node> nodes) {
     _unclosedPre = unclosedFence ? _lastPreElement(nodes) : null;
+    anchors?._reset();
     final blocks = _blocks(
       nodes,
       themed(_Style(size: size, height: height, color: color ?? colors.fg, face: face), root),
@@ -1762,7 +1956,7 @@ class _Builder {
     );
   }
 
-  static final _blockTags = 'p h1 h2 h3 h4 h5 h6 ul ol li blockquote pre table hr section div mathblock'
+  static final _blockTags = 'p h1 h2 h3 h4 h5 h6 ul ol li blockquote pre table hr section div mathblock htmlimgblock'
       .split(' ')
       .toSet();
 
@@ -1803,8 +1997,18 @@ class _Builder {
     final s = style.size;
     switch (node.tag) {
       case 'p':
+        if (richPreview && richImage != null) {
+          final imgOnly = _imageOnlyParagraph(children);
+          if (imgOnly != null) {
+            return _Block(imgOnly, ownBottom: (compact ? 0.25 : 0.7) * s);
+          }
+        }
         final text = _paragraph(children, style);
         return text == null ? null : _Block(text, ownBottom: (compact ? 0.25 : 0.7) * s);
+      case 'htmlimgblock':
+        final centered = node.attributes['align'] == 'center';
+        final built = _htmlImageBlock(children, centered: centered);
+        return built == null ? null : _Block(built, ownBottom: (compact ? 0.25 : 0.7) * s);
       case 'h1' || 'h2' || 'h3' || 'h4' || 'h5':
         // 標題跟著對話字號：h1、h2 稍大，h3 以下與正文同大、靠粗細區分；外距照自己的字級（em）。
         final size =
@@ -1816,20 +2020,14 @@ class _Builder {
             };
         // 粗細照主題（`font-weight: var(--heading-weight)`，官方 600）。
         final heading = style.copyWith(size: size, height: 1.4, weight: TapType.heading);
-        return _Block(
-          _paragraph(children, heading) ?? const SizedBox.shrink(),
-          ownTop: (compact ? 0.5 : 1.1) * size,
-          ownBottom: (compact ? 0.2 : 0.4) * size,
-        );
+        final headingChild = _wrapAnchor(node.textContent, _paragraph(children, heading) ?? const SizedBox.shrink());
+        return _Block(headingChild, ownTop: (compact ? 0.5 : 1.1) * size, ownBottom: (compact ? 0.2 : 0.4) * size);
       case 'h6':
         // styles.css 沒有管 h6：照瀏覽器的預設（0.67em、粗體、上下 2.33em），行高照回覆的 1.6。
         final size = s * 0.67;
         final heading = style.copyWith(size: size, weight: FontWeight.w700);
-        return _Block(
-          _paragraph(children, heading) ?? const SizedBox.shrink(),
-          ownTop: 2.33 * size,
-          ownBottom: 2.33 * size,
-        );
+        final headingChild = _wrapAnchor(node.textContent, _paragraph(children, heading) ?? const SizedBox.shrink());
+        return _Block(headingChild, ownTop: 2.33 * size, ownBottom: 2.33 * size);
       case 'ul' || 'ol':
         return _list(node, style);
       case 'blockquote':
@@ -1858,6 +2056,104 @@ class _Builder {
       ..add(nodes, style)
       ..done();
     return line.widget();
+  }
+
+  Widget _wrapAnchor(String headingText, Widget child) {
+    final controller = anchors;
+    if (controller == null) return child;
+    final slug = _slugger.next(headingText);
+    if (slug.isEmpty) return child;
+    return KeyedSubtree(key: controller._register(slug), child: child);
+  }
+
+  /// 若段落內只含圖片（或外包連結的圖片）與空白，直接以 Wrap 繪製，讓全寬文件圖片取得真實欄寬而不受行框基線限制。
+  Widget? _imageOnlyParagraph(List<md.Node> nodes) {
+    final widgets = <Widget>[];
+    for (final node in nodes) {
+      if (node is md.Text) {
+        if (node.text.trim().isEmpty) continue;
+        return null;
+      }
+      if (node is! md.Element) return null;
+      if (node.tag == 'br') continue;
+      if (node.tag == 'img') {
+        final built = _buildRichImageElement(node, inLink: false, onLinkTap: null);
+        if (built != null) widgets.add(built);
+      } else if (node.tag == 'a') {
+        final href = node.attributes['href'] ?? '';
+        final kids = node.children ?? const <md.Node>[];
+        if (kids.isEmpty) return null;
+        for (final kid in kids) {
+          if (kid is md.Text && kid.text.trim().isEmpty) continue;
+          if (kid is md.Element && kid.tag == 'img') {
+            final built = _buildRichImageElement(kid, inLink: true, onLinkTap: () => onLink(href));
+            if (built != null) widgets.add(built);
+          } else {
+            return null;
+          }
+        }
+      } else {
+        return null;
+      }
+    }
+    if (widgets.isEmpty) return null;
+    return Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: widgets);
+  }
+
+  Widget? _htmlImageBlock(List<md.Node> nodes, {required bool centered}) {
+    final widgets = <Widget>[];
+    for (final node in nodes) {
+      if (node is! md.Element) continue;
+      if (node.tag == 'img') {
+        final built = _buildRichImageElement(node, inLink: false, onLinkTap: null);
+        if (built != null) widgets.add(built);
+      } else if (node.tag == 'a') {
+        final href = node.attributes['href'] ?? '';
+        for (final kid in node.children ?? const <md.Node>[]) {
+          if (kid is md.Element && kid.tag == 'img') {
+            final built = _buildRichImageElement(kid, inLink: true, onLinkTap: () => onLink(href));
+            if (built != null) widgets.add(built);
+          }
+        }
+      }
+    }
+    if (widgets.isEmpty) return null;
+    final wrap = Wrap(
+      alignment: centered ? WrapAlignment.center : WrapAlignment.start,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: widgets,
+    );
+    return centered ? Align(alignment: Alignment.center, child: wrap) : wrap;
+  }
+
+  Widget? _buildRichImageElement(md.Element node, {required bool inLink, required VoidCallback? onLinkTap}) {
+    final src = node.attributes['src'] ?? '';
+    final alt = node.attributes['alt'] ?? '';
+    var name = src;
+    try {
+      name = Uri.decodeFull(src).split(RegExp(r'[\\/]')).last;
+    } on ArgumentError {
+      name = src.split(RegExp(r'[\\/]')).last;
+    }
+    final label = alt.isNotEmpty ? alt : (name.isNotEmpty ? name : src);
+    final missing = _ImageMissing(label: label, colors: colors, px: px);
+    if (src.isEmpty) return missing;
+    final rich = richImage;
+    if (rich != null) {
+      return rich((
+        src: src,
+        darkSrc: node.attributes['data-dark-src'],
+        lightSrc: node.attributes['data-light-src'],
+        alt: alt,
+        widthPx: double.tryParse(node.attributes['data-width-px'] ?? ''),
+        widthFraction: double.tryParse(node.attributes['data-width-frac'] ?? ''),
+        inLink: inLink,
+        onLinkTap: onLinkTap,
+        missing: missing,
+      ));
+    }
+    final fallback = image;
+    return fallback == null ? missing : fallback(src, alt, missing);
   }
 
   /// 清單：圓點與編號畫在左邊的內距裡（list-style-position: outside），標記是 muted-fg。項目之間多 0.3em。
@@ -1963,7 +2259,8 @@ class _Builder {
     );
   }
 
-  /// 程式碼區塊：code-bg 的底、1px code-border、圓角 10、內距 10 12（固定的 CSS 像素）；等寬字是 [codeSize]（對話字號或固定
+  /// 程式碼區塊：淡底、1px 細邊（顏色見 ui/code_tones.dart，主題寫了 code-bg 時照它的）、圓角 11、內距 10 12（對話正文是
+  /// [codeOutset]，整塊往外伸同樣多，裡面的字對齊正文）；等寬字是 [codeSize]（對話字號或固定
   /// 14 的 0.84 倍）、行高 1.55，太長的行換行（pre-wrap）。每一行一樣高（瀏覽器的行高只照主要字型，中文字不會把行撐高）。
   _Block _code(md.Element pre) {
     final code = pre.children?.whereType<md.Element>().where((e) => e.tag == 'code').firstOrNull ?? pre;
@@ -1984,6 +2281,8 @@ class _Builder {
       );
     }
     final size = codeSize;
+    final colors = codeTones(this.colors, dark: dark);
+    final pad = codeOutset > 0 ? codeOutset : 12 * px;
     // 主題的掛勾樣式：`.md pre` 既是掛勾 code-block 也是標籤 pre；裡面的 code 是標籤（`pre code` 的字色照外層，網頁端核心的
     // `.md pre code { color: inherit }`，主題的 `[data-part="markdown"] code` 權重比較大、會蓋過去）。
     const preNode = PartNode('code-block', tag: 'pre');
@@ -2020,7 +2319,7 @@ class _Builder {
       leadingDistribution: TextLeadingDistribution.even,
       forceStrutHeight: true,
     );
-    final radius = BorderRadius.circular(TapSizes.radiusMd * px);
+    final radius = BorderRadius.circular(TapSizes.radiusMd * 1.1 * px);
     final core = BoxDecoration(
       color: colors.codeBg,
       border: Border.all(color: colors.codeBorder, width: px),
@@ -2098,7 +2397,8 @@ class _Builder {
 
     final codeWidget = buildCodeText(text, full: true);
 
-    // 對話模式啟用程式碼塊頂部工具列（語言、長區塊行數與橫滾/折行/收起展開、快捷複製按鈕）＋左側精準折行對齊的行號槽。
+    // 對話模式啟用程式碼塊頂部工具列（語言、長區塊行數與橫滾/折行/收起展開、快捷複製按鈕）；長到要收合的另有左側精準折行對齊
+    // 的行號槽，短的一眼數得完，不寫行號，字才跟正文對齊。
     final Widget box;
     if (codeBlockTools && text.isNotEmpty) {
       final lineStarts = codeBlockLineStarts(text);
@@ -2118,6 +2418,7 @@ class _Builder {
         language: language,
         rawText: rawText,
         px: px,
+        pad: pad,
         fg: codeColor,
         bg: colors.codeBg,
         border: colors.codeBorder,
@@ -2134,14 +2435,17 @@ class _Builder {
       );
     } else {
       box = Container(
-        padding: EdgeInsets.symmetric(horizontal: 12 * px, vertical: 10 * px),
+        padding: EdgeInsets.symmetric(horizontal: pad, vertical: 10 * px),
         decoration: decoration,
         // 空的程式碼區塊沒有行框，只剩內距與框線。
         child: codeWidget,
       );
     }
     // 選字整段在程式碼裡時，引用照原樣包在 ``` 裡（見 quote.dart）。
-    final quoted = QuoteCode(text: text, child: box);
+    final quoted = QuoteCode(
+      text: text,
+      child: codeOutset > 0 ? Outset.sides(codeOutset, child: box) : box,
+    );
     return _Block(
       current == null ? quoted : KeyedSubtree(key: find!.target?.key, child: quoted),
       ownBottom: 0.7 * size,
@@ -2446,7 +2750,7 @@ class _Line {
       return;
     }
     final href = node.attributes['href'] ?? '';
-    final file = _linkFileTarget(href);
+    final file = builder.richPreview ? null : _linkFileTarget(href);
     void open() =>
         file != null && builder.files ? builder.onFile(file.path, file.line, file.endLine) : builder.onLink(href);
     final recognizer = builder.tap(open);
@@ -2458,7 +2762,7 @@ class _Line {
     final color = own.textColor(inherited: _colors.link) ?? _colors.link;
     final line = own.decoration(fontSize: style.size, current: color);
     final linkStyle = builder.themed(style.copyWith(color: color), own);
-    add(children, linkStyle.copyWith(recognizer: recognizer, inLink: true));
+    add(children, linkStyle.copyWith(recognizer: recognizer, inLink: true, linkTap: open));
     // 底線只畫在字下面（Chrome 照每一段字畫，不畫在行內程式碼的內距上）。
     final ranges = <(int, int)>[];
     var at = start;
@@ -2510,8 +2814,26 @@ class _Line {
     final size = Size(painter.width + (14 + 4 + 18 + 6) * px, _missingLine + (6 + 8) * px);
     painter.dispose();
     final missing = _ImageMissing(label: label, colors: _colors, px: px);
+    final rich = builder.richImage;
     final image = builder.image;
-    final child = image == null || src.isEmpty ? missing : image(src, alt, missing);
+    final Widget? child;
+    if (src.isEmpty) {
+      child = missing;
+    } else if (rich != null) {
+      child = rich((
+        src: src,
+        darkSrc: node.attributes['data-dark-src'],
+        lightSrc: node.attributes['data-light-src'],
+        alt: alt,
+        widthPx: double.tryParse(node.attributes['data-width-px'] ?? ''),
+        widthFraction: double.tryParse(node.attributes['data-width-frac'] ?? ''),
+        inLink: style.inLink,
+        onLinkTap: style.linkTap,
+        missing: missing,
+      ));
+    } else {
+      child = image == null ? missing : image(src, alt, missing);
+    }
     // 不畫的圖整個拿掉，不留位置（只有這張圖的段落也不留空行，跟網頁端空的段落一樣：外距跟前後的合併）。
     if (child == null) return;
     _parts.add(_WidgetPart(child, size));
@@ -4129,6 +4451,7 @@ class _CodeBlockCard extends StatefulWidget {
     required this.language,
     required this.rawText,
     required this.px,
+    required this.pad,
     required this.fg,
     required this.bg,
     required this.border,
@@ -4147,6 +4470,9 @@ class _CodeBlockCard extends StatefulWidget {
   final String language;
   final String rawText;
   final double px;
+
+  /// 左右內距。
+  final double pad;
   final Color fg;
   final Color bg;
   final Color border;
@@ -4169,6 +4495,7 @@ class _CodeBlockCardState extends State<_CodeBlockCard> {
   var _copied = false;
   late var _expanded = widget.forceExpand;
   var _horizontal = false;
+  var _hover = false;
   Timer? _reset;
 
   bool get _isLong => widget.previewCode != null && widget.previewLineStarts != null;
@@ -4210,81 +4537,138 @@ class _CodeBlockCardState extends State<_CodeBlockCard> {
         ? _HorizontalFadeScroll(
             fadeColor: widget.bg,
             child: Padding(
-              padding: EdgeInsets.only(right: 12 * k),
+              padding: EdgeInsets.only(right: widget.pad),
               child: activeCode,
             ),
           )
         : activeCode;
 
-    return DecoratedBox(
-      decoration: widget.decoration,
-      child: ClipRRect(
-        borderRadius: widget.clipRadius,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SelectionContainer.disabled(
-              child: Container(
-                padding: EdgeInsets.fromLTRB(12 * k, touch ? 3 : 5 * k, 6 * k, touch ? 3 : 5 * k),
-                decoration: BoxDecoration(
-                  color: widget.fg.withValues(alpha: 0.045),
-                  border: Border(
-                    bottom: BorderSide(color: widget.border.withValues(alpha: 0.75), width: k),
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              label,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TapText.mono(11.0 * k, height: 15.5 * k, weight: FontWeight.w500, color: muted),
+    return MouseRegion(
+      opaque: false,
+      onEnter: touch ? null : (_) => setState(() => _hover = true),
+      onExit: touch ? null : (_) => setState(() => _hover = false),
+      child: DecoratedBox(
+        decoration: widget.decoration,
+        child: ClipRRect(
+          borderRadius: widget.clipRadius,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SelectionContainer.disabled(
+                child: Container(
+                  padding: EdgeInsets.fromLTRB(widget.pad, touch ? 3 : 7 * k, 7 * k, 0),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TapText.mono(11.0 * k, height: 15.5 * k, weight: FontWeight.w500, color: muted),
+                              ),
                             ),
-                          ),
-                          if (isLong) ...[
-                            SizedBox(width: 6 * k),
-                            Text(
-                              '${widget.lineStarts.length} 行',
-                              style: TapText.sans(
-                                10.5 * k,
-                                height: 15.0 * k,
-                                color: widget.fg.withValues(alpha: 0.48),
-                                letterSpacing: noSpacing,
-                              ).copyWith(fontFeatures: const [ui.FontFeature.tabularFigures()]),
+                            if (isLong) ...[
+                              SizedBox(width: 6 * k),
+                              Text(
+                                '${widget.lineStarts.length} 行',
+                                style: TapText.sans(
+                                  10.5 * k,
+                                  height: 15.0 * k,
+                                  color: widget.fg.withValues(alpha: 0.48),
+                                  letterSpacing: noSpacing,
+                                ).copyWith(fontFeatures: const [ui.FontFeature.tabularFigures()]),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      HoverReveal(
+                        shown: touch || _hover || _copied,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          spacing: 2 * k,
+                          children: [
+                            if (isLong)
+                              _CodeHeaderButton(
+                                px: k,
+                                touch: touch,
+                                fg: widget.fg,
+                                icon: TapIcon.arrowLeftRight,
+                                label: _horizontal ? '折行' : '横滚',
+                                semantics: _horizontal ? '切换为自动折行' : '切换为横向滚动',
+                                onTap: () => setState(() => _horizontal = !_horizontal),
+                              ),
+                            if (isLong)
+                              _CodeHeaderButton(
+                                px: k,
+                                touch: touch,
+                                fg: widget.fg,
+                                icon: _expanded ? TapIcon.chevronUp : TapIcon.chevronDown,
+                                label: _expanded ? '收起' : '展开',
+                                semantics: _expanded ? '收起代码' : '展开全部代码',
+                                onTap: () => setState(() => _expanded = !_expanded),
+                              ),
+                            _CodeHeaderButton(
+                              px: k,
+                              touch: touch,
+                              fg: widget.fg,
+                              activeColor: _copied ? widget.success : null,
+                              icon: _copied ? TapIcon.check : TapIcon.copy,
+                              stroke: _copied ? 2.1 : 1.75,
+                              label: _copied ? '已复制' : '复制',
+                              semantics: _copied ? '已复制代码' : '复制代码',
+                              onTap: _copy,
                             ),
                           ],
-                        ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              Padding(
+                padding: EdgeInsets.fromLTRB(isLong ? 0 : widget.pad, 5 * k, _horizontal ? 0 : widget.pad, 13 * k),
+                child: isLong
+                    ? _CodeBlockGutter(
+                        lineStarts: activeLineStarts,
+                        numberStyle: widget.numberStyle,
+                        strut: widget.strut,
+                        dividerColor: widget.border.withValues(alpha: 0.65),
+                        px: k,
+                        padLeft: widget.pad,
+                        child: gutterChild,
+                      )
+                    : gutterChild,
+              ),
+              if (collapsed)
+                SelectionContainer.disabled(
+                  child: Container(
+                    padding: EdgeInsets.fromLTRB(widget.pad - 7 * k, touch ? 3 : 4 * k, 7 * k, touch ? 3 : 4 * k),
+                    decoration: BoxDecoration(
+                      border: Border(
+                        top: BorderSide(color: widget.border.withValues(alpha: 0.75), width: k),
                       ),
                     ),
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      spacing: 2 * k,
+                    child: Row(
                       children: [
-                        if (isLong)
-                          _CodeHeaderButton(
-                            px: k,
-                            touch: touch,
-                            fg: widget.fg,
-                            icon: TapIcon.arrowLeftRight,
-                            label: _horizontal ? '折行' : '横滚',
-                            semantics: _horizontal ? '切换为自动折行' : '切换为横向滚动',
-                            onTap: () => setState(() => _horizontal = !_horizontal),
+                        Expanded(
+                          child: Align(
+                            alignment: AlignmentDirectional.centerStart,
+                            child: _CodeHeaderButton(
+                              px: k,
+                              touch: touch,
+                              fg: widget.fg,
+                              icon: TapIcon.chevronDown,
+                              label: '展开剩余 $remaining 行',
+                              semantics: '展开剩余 $remaining 行代码',
+                              onTap: () => setState(() => _expanded = true),
+                            ),
                           ),
-                        if (isLong)
-                          _CodeHeaderButton(
-                            px: k,
-                            touch: touch,
-                            fg: widget.fg,
-                            icon: _expanded ? TapIcon.chevronUp : TapIcon.chevronDown,
-                            label: _expanded ? '收起' : '展开',
-                            semantics: _expanded ? '收起代码' : '展开全部代码',
-                            onTap: () => setState(() => _expanded = !_expanded),
-                          ),
+                        ),
                         _CodeHeaderButton(
                           px: k,
                           touch: touch,
@@ -4298,63 +4682,10 @@ class _CodeBlockCardState extends State<_CodeBlockCard> {
                         ),
                       ],
                     ),
-                  ],
-                ),
-              ),
-            ),
-            Padding(
-              padding: EdgeInsets.fromLTRB(0, 10 * k, _horizontal ? 0 : 12 * k, 10 * k),
-              child: _CodeBlockGutter(
-                lineStarts: activeLineStarts,
-                numberStyle: widget.numberStyle,
-                strut: widget.strut,
-                dividerColor: widget.border.withValues(alpha: 0.65),
-                px: k,
-                child: gutterChild,
-              ),
-            ),
-            if (collapsed)
-              SelectionContainer.disabled(
-                child: Container(
-                  padding: EdgeInsets.fromLTRB(6 * k, touch ? 3 : 4 * k, 6 * k, touch ? 3 : 4 * k),
-                  decoration: BoxDecoration(
-                    color: widget.fg.withValues(alpha: 0.035),
-                    border: Border(
-                      top: BorderSide(color: widget.border.withValues(alpha: 0.75), width: k),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Align(
-                          alignment: AlignmentDirectional.centerStart,
-                          child: _CodeHeaderButton(
-                            px: k,
-                            touch: touch,
-                            fg: widget.fg,
-                            icon: TapIcon.chevronDown,
-                            label: '展开剩余 $remaining 行',
-                            semantics: '展开剩余 $remaining 行代码',
-                            onTap: () => setState(() => _expanded = true),
-                          ),
-                        ),
-                      ),
-                      _CodeHeaderButton(
-                        px: k,
-                        touch: touch,
-                        fg: widget.fg,
-                        activeColor: _copied ? widget.success : null,
-                        icon: _copied ? TapIcon.check : TapIcon.copy,
-                        stroke: _copied ? 2.1 : 1.75,
-                        label: _copied ? '已复制' : '复制',
-                        semantics: _copied ? '已复制代码' : '复制代码',
-                        onTap: _copy,
-                      ),
-                    ],
                   ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -4464,6 +4795,7 @@ class _CodeBlockGutter extends SingleChildRenderObjectWidget {
     required this.strut,
     required this.dividerColor,
     required this.px,
+    required this.padLeft,
     required super.child,
   });
 
@@ -4473,9 +4805,19 @@ class _CodeBlockGutter extends SingleChildRenderObjectWidget {
   final Color dividerColor;
   final double px;
 
+  /// 行號左邊留多少（跟標題列的字對齊）。
+  final double padLeft;
+
   @override
-  _RenderCodeBlockGutter createRenderObject(BuildContext context) =>
-      _RenderCodeBlockGutter(lineStarts, numberStyle, strut, dividerColor, px, MediaQuery.textScalerOf(context));
+  _RenderCodeBlockGutter createRenderObject(BuildContext context) => _RenderCodeBlockGutter(
+    lineStarts,
+    numberStyle,
+    strut,
+    dividerColor,
+    px,
+    padLeft,
+    MediaQuery.textScalerOf(context),
+  );
 
   @override
   void updateRenderObject(BuildContext context, _RenderCodeBlockGutter renderObject) {
@@ -4485,6 +4827,7 @@ class _CodeBlockGutter extends SingleChildRenderObjectWidget {
       ..strut = strut
       ..dividerColor = dividerColor
       ..px = px
+      ..padLeft = padLeft
       ..textScaler = MediaQuery.textScalerOf(context);
   }
 }
@@ -4496,6 +4839,7 @@ class _RenderCodeBlockGutter extends RenderShiftedBox {
     this._strut,
     this._dividerColor,
     this._px,
+    this._padLeft,
     this._textScaler,
   ) : super(null);
 
@@ -4534,6 +4878,13 @@ class _RenderCodeBlockGutter extends RenderShiftedBox {
     markNeedsLayout();
   }
 
+  double _padLeft;
+  set padLeft(double value) {
+    if (value == _padLeft) return;
+    _padLeft = value;
+    markNeedsLayout();
+  }
+
   TextScaler _textScaler;
   set textScaler(TextScaler value) {
     if (value == _textScaler) return;
@@ -4556,10 +4907,9 @@ class _RenderCodeBlockGutter extends RenderShiftedBox {
     );
     try {
       probe.layout();
-      final padLeft = 10 * _px;
       final padRight = 9 * _px;
       final codeGap = 10 * _px;
-      _numberRight = padLeft + probe.width;
+      _numberRight = _padLeft + probe.width;
       _dividerX = _numberRight + padRight;
       return (_dividerX + _px + codeGap).ceilToDouble();
     } finally {

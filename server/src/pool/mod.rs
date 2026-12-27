@@ -10,11 +10,14 @@ mod abandon;
 #[cfg(any(unix, windows))]
 mod branch;
 pub mod channel;
+#[cfg(any(unix, windows))]
+mod compare;
 mod execute;
 pub(crate) use execute::ArchiveConfirm;
 mod flows;
 pub mod frame;
 mod git;
+mod jobs;
 mod peers;
 mod proxy;
 pub(crate) mod reverse;
@@ -33,6 +36,10 @@ mod history;
 #[cfg(any(unix, windows))]
 mod journal;
 mod names;
+#[cfg(any(unix, windows))]
+mod notices;
+#[cfg(any(unix, windows))]
+mod queued;
 #[cfg(any(unix, windows))]
 mod receive;
 #[cfg(any(unix, windows))]
@@ -620,6 +627,11 @@ impl PoolError {
         )
     }
 
+    /// 使用者取消了取得副本。
+    pub(crate) fn cancelled() -> Self {
+        Self::conflict("cancelled", "已取消")
+    }
+
     pub fn unsupported_platform() -> Self {
         Self::new(
             StatusCode::NOT_IMPLEMENTED,
@@ -750,6 +762,7 @@ impl PoolError {
             "not_cloned" => (StatusCode::CONFLICT, "not_cloned"),
             "directory_not_empty" => (StatusCode::CONFLICT, "directory_not_empty"),
             "timeout" => (StatusCode::CONFLICT, "timeout"),
+            "cancelled" => (StatusCode::CONFLICT, "cancelled"),
             "branch_mismatch" => (StatusCode::CONFLICT, "branch_mismatch"),
             "unrelated" => (StatusCode::CONFLICT, "unrelated"),
             "diverged" => (StatusCode::CONFLICT, "diverged"),
@@ -1004,6 +1017,7 @@ mod branch_schema_tests {
             "not_cloned",
             "directory_not_empty",
             "timeout",
+            "cancelled",
             "branch_mismatch",
             "unrelated",
             "diverged",

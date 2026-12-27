@@ -19,6 +19,7 @@ import 'package:tap_code/pages/workspace.dart';
 import 'package:tap_code/state/prefs.dart';
 import 'package:tap_code/theme/theme.dart';
 import 'package:tap_code/ui/glyph.dart' show GlyphState;
+import 'package:tap_code/ui/notch_frame.dart';
 import 'package:tap_code/ui/ui_scale.dart';
 
 import 'flutter_test_config.dart' show testSans;
@@ -85,6 +86,7 @@ Future<_Calls> _show(
   bool draft = false,
   Brightness brightness = Brightness.light,
   double height = 120,
+  ValueNotifier<String?>? browse,
 }) async {
   tester.view.physicalSize = Size(1280, height);
   tester.view.devicePixelRatio = 1;
@@ -114,42 +116,53 @@ Future<_Calls> _show(
             onMove: (ids, index) => calls.moved.add((ids, index)),
             onNew: () => calls.created++,
             draft: draft ? (active: active == null, onClose: () {}) : null,
+            browse: browse,
           );
           return ColoredBox(
             color: c.bg,
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Container(
-                  width: 272 * desktopPx,
-                  decoration: BoxDecoration(
-                    color: c.sidebarBg,
-                    border: Border(right: BorderSide(color: c.sidebarBorder)),
+            child: NotchFrame(
+              // 有 [browse] 時照正式的電腦版用外框（標籤的突出由它畫），其他照主題自己畫標籤列時的樣子。
+              tone: browse == null ? null : (chrome: c.sidebarBg, page: c.bg, line: c.border),
+              side: 272 * desktopPx,
+              active: active,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Container(
+                    width: 272 * desktopPx,
+                    decoration: BoxDecoration(
+                      color: c.sidebarBg,
+                      border: Border(right: BorderSide(color: c.sidebarBorder)),
+                    ),
                   ),
-                ),
-                Expanded(
-                  child: Align(
-                    alignment: Alignment.topCenter,
-                    // 看著會話時頂欄併在標籤右邊；新会话頁（沒有會話）只有標籤列。
-                    child: active == null
-                        ? TabRow(tabs: tabs)
-                        : Topbar(
-                            title: '',
-                            state: GlyphState.running,
-                            link: Link.online,
-                            subtitle: '',
-                            waiting: 0,
-                            onMenu: null,
-                            onInspector: () {},
-                            onMore: () {},
-                            inspectorOpen: false,
-                            view: active == 'shell' ? null : StageView.chat,
-                            onView: (_) {},
-                            tabs: tabs,
-                          ),
+                  Expanded(
+                    child: NotchPage(
+                      bar: 46 * desktopPx,
+                      color: c.bg,
+                      child: Align(
+                        alignment: Alignment.topCenter,
+                        // 看著會話時頂欄併在標籤右邊；新会话頁（沒有會話）只有標籤列。
+                        child: active == null
+                            ? TabRow(tabs: tabs)
+                            : Topbar(
+                                title: '',
+                                state: GlyphState.running,
+                                link: Link.online,
+                                subtitle: '',
+                                waiting: 0,
+                                onMenu: null,
+                                onInspector: () {},
+                                onMore: () {},
+                                inspectorOpen: false,
+                                view: active == 'shell' ? null : StageView.chat,
+                                onView: (_) {},
+                                tabs: tabs,
+                              ),
+                      ),
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           );
         },
@@ -175,6 +188,38 @@ Future<void> _click(WidgetTester tester, Offset at, {int buttons = kPrimaryButto
 }
 
 void main() {
+  testWidgets('在會話欄翻看時，標籤的突出移到那個會話的標籤，沒開著標籤的沒有突出；標籤都不移動', (tester) async {
+    final browse = ValueNotifier<String?>(null);
+    addTearDown(browse.dispose);
+    final calls = await _show(tester, open: [_first, _style, _sort], browse: browse);
+    NotchLip? lip() => tester.allRenderObjects.whereType<RenderNotchFrame>().first.debugShape.tab;
+    double left(String label) => tester.getRect(_tab(label)).left;
+    // 突出的範圍從那個標籤的文字左邊開始，而且只有它（放不下的文字在右側淡出，量到的右緣會超過標籤）。
+    void on(String label) {
+      final range = inInclusiveRange(lip()!.start, lip()!.end);
+      for (final name in ['跑一下测试，看看哪里有问题', '整理登录页的样式', '修复会话列表的排序']) {
+        expect(left(name), name == label ? range : isNot(range), reason: name);
+      }
+    }
+
+    final before = left('修复会话列表的排序');
+    on('整理登录页的样式');
+
+    browse.value = 'sort';
+    await tester.pump();
+    on('修复会话列表的排序');
+    expect(left('修复会话列表的排序'), before);
+
+    browse.value = 'lead';
+    await tester.pump();
+    expect(lip(), isNull);
+
+    browse.value = null;
+    await tester.pump();
+    on('整理登录页的样式');
+    expect(calls.selected, isEmpty);
+  });
+
   testWidgets('標籤列與頂欄按鈕相對排版：一般標籤等寬壓縮、方案組帶統籌與方案子鈕、「+」緊接其後且不與右側按鈕重疊', (tester) async {
     await _show(tester);
     // 舊預期寫死退役 React 網頁無邊框時的絕對座標（如最後一格 914、「+」1072、显示方式 1120 寬 78）；

@@ -350,7 +350,8 @@ void main() {
         Brightness.light,
       ),
     );
-    expect(find.text('Antigravity 在等你批准'), findsOneWidget);
+    expect(find.text('等待批准'), findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp('^Antigravity 等待批准')), findsOneWidget);
     expect(find.text('允许运行这条命令？'), findsOneWidget);
     expect(find.text('允许运行'), findsOneWidget);
     expect(find.text('拒绝'), findsOneWidget);

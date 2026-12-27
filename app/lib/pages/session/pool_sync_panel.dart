@@ -195,6 +195,8 @@ class PoolSyncPopoverPanel extends StatefulWidget {
     this.updating = false,
     this.onPush,
     this.pushing = false,
+    this.pushOffline = false,
+    this.onCancelQueued,
     this.onSwitchBranch,
     this.switching = false,
     this.onResolveLocalConflict,
@@ -252,6 +254,12 @@ class PoolSyncPopoverPanel extends StatefulWidget {
   /// 遠端工作區有未推送改動時的「推送并写回本机」／「推送本地改动」。
   final VoidCallback? onPush;
   final bool pushing;
+
+  /// 連不上來源：推送會先記下，恢復連線後送出。
+  final bool pushOffline;
+
+  /// 取消已記下的推送，或關掉沒推成的原因。
+  final VoidCallback? onCancelQueued;
 
   /// 來源切換分支或無共同歷史時的「切换到 <分支>」。
   final VoidCallback? onSwitchBranch;
@@ -1075,9 +1083,20 @@ class _PoolSyncPopoverPanelState extends State<PoolSyncPopoverPanel> {
           if (onPush != null)
             PopAction(
               icon: TapIcon.arrowUpFromLine,
-              label: pushing ? '正在推送并写回…' : (localOwner ? '推送并写回本机' : '推送本地改动'),
+              label: pushing
+                  ? '正在推送并写回…'
+                  : widget.pushOffline
+                  ? '恢复连接后推送'
+                  : (localOwner ? '推送并写回本机' : '推送本地改动'),
               flush: true,
               onTap: pushing ? null : onPush,
+            ),
+          if (widget.onCancelQueued != null)
+            PopAction(
+              icon: TapIcon.x,
+              label: widget.replica.queuedPush?.waiting == true ? '取消等待中的推送' : '关闭自动推送的提示',
+              flush: true,
+              onTap: pushing ? null : widget.onCancelQueued,
             ),
           if (onUpdate != null)
             PopAction(
@@ -1504,7 +1523,10 @@ class PoolUnpushedNoticeBar extends StatelessWidget {
     super.key,
     required this.dirty,
     required this.ahead,
+    this.source,
     this.pushing = false,
+    this.preparing = false,
+    this.offline = false,
     this.outcome,
     required this.onPush,
     required this.onClose,
@@ -1512,19 +1534,27 @@ class PoolUnpushedNoticeBar extends StatelessWidget {
 
   final int dirty;
   final int ahead;
+
+  /// 直接在執行端打開的會話：來源執行內核的名稱。null 是在主導端看遠端會話，寫回的是「本机」。
+  final String? source;
   final bool pushing;
+
+  /// 還在讀要推送的改動，尚未開始推送。
+  final bool preparing;
+
+  /// 連不上來源：推送會先記下，恢復連線後送出。
+  final bool offline;
   final PoolActionOutcome? outcome;
   final VoidCallback onPush;
   final VoidCallback onClose;
 
+  String get _target => source == null ? '写回本机' : '到「$source」';
+
   String _summaryText() {
-    if (dirty > 0 && ahead > 0) {
-      return '远程任务已暂停或完成，共 $dirty 项改动与 $ahead 个提交尚未推送写回本机';
-    }
-    if (dirty > 0) {
-      return '远程任务已暂停或完成，共 $dirty 项改动尚未推送写回本机';
-    }
-    return '远程已有 $ahead 个提交尚未推送写回本机';
+    final parts = [if (dirty > 0) '$dirty 项改动', if (ahead > 0) '$ahead 个提交'].join('与 ');
+    if (offline) return '来源未连接，共 $parts 尚未推送，可先记录并在恢复连接后自动送出';
+    if (dirty == 0) return '${source == null ? '远程' : '本地'}已有 $ahead 个提交尚未推送$_target';
+    return '${source == null ? '远程任务' : '任务'}已暂停或完成，共 $parts尚未推送$_target';
   }
 
   @override
@@ -1537,8 +1567,10 @@ class PoolUnpushedNoticeBar extends StatelessWidget {
     final failed = shown?.tone == PoolOutcomeTone.error;
     final warned = shown?.tone == PoolOutcomeTone.warning;
     final accent = failed ? c.destructive : (warned ? c.warning : c.brand);
-    final text = pushing
-        ? '正在推送改动并写回本机…'
+    final text = preparing
+        ? '正在读取要推送的改动…'
+        : pushing
+        ? (source == null ? '正在推送改动并写回本机…' : '正在推送改动$_target…')
         : shown != null
         ? [if (shown.title != null && shown.title!.isNotEmpty) '${shown.title}：', shown.text].join()
         : _summaryText();
@@ -1599,10 +1631,20 @@ class PoolUnpushedNoticeBar extends StatelessWidget {
               mainAxisAlignment: stacked ? MainAxisAlignment.end : MainAxisAlignment.start,
               spacing: 4 * k,
               children: [
-                if (!pushing && shown == null)
+                // 改動在確認後變了：重新列出目前的改動再確認。
+                if (!pushing && (shown == null || shown.reconfirm))
                   Semantics(
                     container: true,
-                    child: TapButton(label: '推送并写回本机', primary: true, small: true, onPressed: onPush),
+                    child: TapButton(
+                      label: shown != null
+                          ? '重新确认'
+                          : offline
+                          ? '恢复连接后推送'
+                          : (source == null ? '推送并写回本机' : '推送本地改动'),
+                      primary: true,
+                      small: true,
+                      onPressed: onPush,
+                    ),
                   ),
                 if (!pushing)
                   TouchHitPad(

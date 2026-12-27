@@ -77,6 +77,7 @@ import '../../logic/dispatch.dart' show dispatchedFrom;
 import '../../logic/steps.dart' show chatLive;
 import '../../logic/seen.dart' show reconcileAttention;
 import '../../logic/work_dock.dart' show WorkDockDispatchSummary, workDockOf;
+import '../../logic/yarn.dart' show WeaveDyes;
 import '../../logic/turn_result.dart' show latestFinished, testStatus, turnResult;
 import '../../logic/composer.dart';
 import '../../logic/send_confirm.dart' show confirmUnknownSend, newlyQueued, queueUnconfirmedNotice, queuedIdsWithText;
@@ -85,14 +86,7 @@ import '../../logic/pool.dart';
 import '../../logic/servers.dart' show isIdleDisconnected;
 import '../../logic/team.dart' show TeamSummary, teamSummaryText, teamWatchdogSupported;
 import '../../logic/team_session.dart'
-    show
-        LeaderPromptKind,
-        LeaderRounds,
-        LeaderTab,
-        TeamDynamicGroup,
-        leaderPrompt,
-        squashTeamText,
-        looksLikeTeamSystemHead;
+    show LeaderPromptKind, LeaderRounds, LeaderTab, leaderPrompt, squashTeamText, looksLikeTeamSystemHead;
 import '../../logic/preview_feedback.dart' show ComposerFeedback, devDraftKey, withFeedback;
 import '../../plugins/composer_addons.dart';
 import '../../plugins/host.dart' show PluginHost, cpaQuotaPlugin;
@@ -113,6 +107,7 @@ import '../../state/notice_feeds.dart' show UpdateFeed;
 import '../../state/plugins.dart' show PluginStore;
 import '../../state/prefs.dart';
 import '../../state/render_timing.dart';
+import '../../state/session_digest.dart';
 import '../../state/session_handles.dart';
 import '../../state/session_requests.dart';
 import '../../state/session_terminal.dart';
@@ -133,7 +128,9 @@ import '../../ui/icon.dart';
 import '../../ui/image_viewer.dart' show showImageViewer;
 import '../../ui/keyboard_bar.dart' show KeyboardLift;
 import '../../ui/markdown.dart';
+import '../../ui/notch_frame.dart' show NotchPage;
 import '../../ui/option_menu.dart' show OptionChip, OptionMenu;
+import '../../ui/outset.dart';
 import '../../ui/page_sheet.dart' show showPageSheet;
 import '../../ui/panel_motion.dart' show panelSimulation, panelReleaseVelocity;
 import '../../ui/pet.dart';
@@ -247,6 +244,7 @@ class SessionScreen extends StatefulWidget {
     this.onNew,
     this.onNewHere,
     this.onSelect,
+    this.nextWaiting,
     this.nav,
     this.onReplaced,
     this.onLaunched,
@@ -345,6 +343,9 @@ class SessionScreen extends StatefulWidget {
 
   /// 切到別的會話（「整体状况」裡在等你的會話）。
   final ValueChanged<String>? onSelect;
+
+  /// 處理完批准之後對話最後寫的「下一个待处理」：現在下一個在等處理的是誰、怎麼打開（工作區照全域巡檢算）；沒有時是 null。
+  final ({String title, VoidCallback open})? Function()? nextWaiting;
 
   /// 手機上頂欄的標題左右滑換到會話欄裡相鄰的會話（工作區給；電腦版沒有）。
   final TopbarNav? nav;
@@ -793,8 +794,14 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
   var _poolPushing = false;
   var _poolSwitching = false;
 
+  /// 正在讀要推送的改動（還沒開始推送）。
+  var _poolPushPreparing = false;
+
   /// 推送前確認開著（不算推送中，只擋住再按一次）。
   var _poolPushConfirming = false;
+
+  /// 推送前確認時填的提交說明；取消或推送沒成時留著。
+  final _poolPushMessage = TextEditingController();
   PoolActionOutcome? _poolPushOutcome;
   String? _poolUnpushedDismissed;
 
@@ -861,7 +868,34 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     if (replica.isSourcePaused || replica.isUnrelated) return false;
     if (_isRelayedPoolSession ? !_canProxyRemotePool : !_poolWritable) return false;
     if (replica.local?.hasLocalChanges != true || _poolDiverged) return false;
-    return poolSyncAllowsPush(_currentPoolSync);
+    return _poolPushOffline || poolSyncAllowsPush(_currentPoolSync);
+  }
+
+  /// 連不上來源、推送會先記下：恢復連線後由執行內核送出。經中轉看的遠端會話沒有這個做法。
+  bool get _poolPushOffline {
+    final replica = _poolReplica;
+    return replica != null &&
+        _proxyServerId == null &&
+        _currentPoolSync?.kind == PoolSessionSyncKind.disconnected &&
+        poolCanQueuePush(replica);
+  }
+
+  /// 取消等待恢復連線的推送。
+  Future<void> _cancelQueuedPush() async {
+    final replica = _poolReplica;
+    if (replica == null || _poolPushing) return;
+    setState(() {
+      _poolPushing = true;
+      _poolError = null;
+    });
+    try {
+      await _activePoolApi.cancelQueuedPush(replica.id);
+    } catch (err) {
+      if (mounted) setState(() => _poolError = err is ApiError ? err.message : '$err');
+    }
+    if (!mounted) return;
+    setState(() => _poolPushing = false);
+    unawaited(_loadPoolSync(_currentSessionWorkPath, force: true));
   }
 
   /// 能一鍵切換到來源分支：來源已切換或無共同歷史、來源未暫停、可寫入或主導端可代理。
@@ -929,7 +963,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
         _poolOutcome = poolUpdateErrorOutcome(err);
       });
     }
-    unawaited(_loadPoolSync(_currentSessionWorkPath, force: true));
+    _reloadAfterPool();
   }
 
   /// 「推送并写回本机」：先列出會提交的檔請使用者確認（舊版執行內核沒有這一步，照舊直接推送），再提交並推送遠端工作區
@@ -938,7 +972,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     final replica = _poolReplica;
     if (replica == null || _poolPushing || _poolPushConfirming) return;
     setState(() {
-      _poolPushing = true;
+      _poolPushing = _poolPushPreparing = true;
       _poolPushOutcome = null;
     });
     try {
@@ -952,18 +986,29 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
       if (preview != null) {
         // 確認畫面開著時還沒開始推送：同步浮層的按鈕先恢復原樣，確認後才寫「正在推送…」。
         setState(() {
-          _poolPushing = false;
+          _poolPushing = _poolPushPreparing = false;
           _poolPushConfirming = true;
         });
-        final confirmed = await showPoolPushSheet(context, preview: preview, target: _poolServerName);
+        final confirmed = await showPoolPushSheet(
+          context,
+          preview: preview,
+          target: _poolServerName,
+          message: _poolPushMessage,
+          readDiff: (path) => _activePoolApi.remoteReplicaPushDiff(replica.id, path, serverId: _proxyServerId),
+        );
         _poolPushConfirming = false;
         if (!mounted || !confirmed) return;
-        setState(() => _poolPushing = true);
       }
+      setState(() {
+        _poolPushing = true;
+        _poolPushPreparing = false;
+      });
       final result = await _activePoolApi.remoteReplicaPush(
         replica.id,
         serverId: _proxyServerId,
+        message: _poolPushMessage.text,
         expect: preview?.fingerprint,
+        queue: _proxyServerId == null && replica.queuesPush,
       );
       if (!mounted) return;
       final outcome = poolPushOutcome(result, serverName: _poolServerName);
@@ -971,6 +1016,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
         _poolPushing = false;
         if (result.replica case final next? when next.id == replica.id) _poolReplica = next;
         _poolPushOutcome = outcome.ok ? null : outcome;
+        _poolPushMessage.clear();
       });
       if (outcome.ok) {
         showToast(context, outcome.text, success: true);
@@ -978,11 +1024,11 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     } catch (err) {
       if (!mounted) return;
       setState(() {
-        _poolPushing = false;
+        _poolPushing = _poolPushPreparing = false;
         _poolPushOutcome = poolPushErrorOutcome(err);
       });
     }
-    unawaited(_loadPoolSync(_currentSessionWorkPath, force: true));
+    _reloadAfterPool();
   }
 
   /// 切換副本到來源分支（`POST /pool/replicas/{id}/switch` 或主導端代理路由）；失敗在同步浮層內顯示後端 `error`。
@@ -1011,8 +1057,6 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
         _poolError = null;
       });
       showToast(context, outcome.text, success: outcome.ok);
-      // 切換分支成功後立刻重讀此會話的 Git 狀態，讓下方狀態列與右側欄「Git」的分支名立即與面板一致。
-      unawaited(_git?.refresh());
     } catch (err) {
       if (!mounted) return;
       setState(() {
@@ -1020,6 +1064,13 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
         _poolError = err is ApiError ? err.message : '$err';
       });
     }
+    _reloadAfterPool();
+  }
+
+  /// 更新、推送或切換分支之後（沒成功時本地狀態也可能已變）：一併重讀 Git 狀態，讓狀態列與右側欄「Git」的分支、未推送提交數
+  /// 立即與共享狀態一致。
+  void _reloadAfterPool() {
+    unawaited(_git?.refresh());
     unawaited(_loadPoolSync(_currentSessionWorkPath, force: true));
   }
 
@@ -1346,7 +1397,13 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     WidgetsBinding.instance.addObserver(this);
     ClientUpdate.instance.holdWhile(this, () => _uploading);
     ClientMemoryRegistry.instance.registerSession(widget.session.id, _memoryProbe);
-    SessionHandles.register(widget.session.id, _restoreHandle, copy: _copyHandle, feedback: _feedbackHandle);
+    SessionHandles.register(
+      widget.session.id,
+      _restoreHandle,
+      copy: _copyHandle,
+      feedback: _feedbackHandle,
+      decide: _decideHandle,
+    );
     _stream = SessionStream(
       address: widget.space.server.connectAddress,
       token: widget.space.server.token,
@@ -1507,6 +1564,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
   @override
   void didUpdateWidget(SessionScreen old) {
     super.didUpdateWidget(old);
+    if (!widget.visible) _handled = false;
     final wasCurrent = old.current ?? old.visible;
     if (old.session.id != widget.session.id) {
       ClientMemoryRegistry.instance.unregisterSession(old.session.id, _memoryProbe);
@@ -1706,7 +1764,14 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     terminal.removeListener(_terminalProgress);
     _progressTimer?.cancel();
     _cancelViewSettle();
-    SessionHandles.unregister(widget.session.id, _restoreHandle, copy: _copyHandle, feedback: _feedbackHandle);
+    SessionHandles.unregister(
+      widget.session.id,
+      _restoreHandle,
+      copy: _copyHandle,
+      feedback: _feedbackHandle,
+      decide: _decideHandle,
+    );
+    SessionDigests.instance.unmountLive(widget.session.id, lastOutputAt: widget.session.lastOutputAt);
     _panelTimer?.cancel();
     if (_seenTimer != null) {
       _seenTimer!.cancel();
@@ -1756,6 +1821,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     _draft.removeListener(_typingChanged);
     _draft.removeListener(_saveDraft);
     _draft.dispose();
+    _poolPushMessage.dispose();
     _petStage.dispose();
     _focus.dispose();
     _termFocus.dispose();
@@ -1834,6 +1900,13 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     if (feed != null) {
       _steers.items(feed.timeline.items, typed: _team?.isUserTyped);
       _unsent.items(feed.timeline.items);
+      if (feed.loaded) {
+        SessionDigests.instance.observeItems(
+          widget.session.id,
+          feed.timeline.items,
+          lastOutputAt: widget.session.lastOutputAt,
+        );
+      }
     }
     // 卡片上寫的 CLI 正在做的那一步換了（等你的卡片在這裡建，對話視圖自己聽紀錄）。
     final open = feed?.timeline.open;
@@ -1903,7 +1976,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
       pending: inputs.pending,
     );
     final turnTasks = cliOf(widget.session.agent)?.turnTasks ?? false;
-    return workDockOf(timeline, live: live, pending: inputs.pending, turnTasks: turnTasks) != null;
+    return workDockOf(timeline, live: live, turnTasks: turnTasks) != null;
   }
 
   var _agyAutoInitialChecked = false;
@@ -2132,6 +2205,9 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
         .firstOrNull;
     if (next != null) onSelect(next.id);
   }
+
+  /// 剛處理完一張等你的卡片：對話最後寫一行「下一个待处理」。送出下一句話、離開這個會話就收起。
+  var _handled = false;
 
   void _toggleStageView() {
     if (_feed == null) return;
@@ -3169,18 +3245,19 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     if (found != null && found != 'older') _revealAt(found);
   }
 
-  /// 跳到對話裡的一項（搜尋結果、右側欄「详情」「交付」）：看的是終端時先切回對話；團隊模式下那一項在另一個分頁或另一個
-  /// 動態分組／被篩選藏起時先切過去，等那一頁的對話畫好再跳（換分頁或換分組時對話整份換掉，舊的那份收不到）。
+  /// 跳到對話裡的一項（搜尋結果、右側欄「详情」「交付」）：看的是終端時先切回對話；團隊模式下那一項在另一個分頁、收在執行
+  /// 紀錄裡或被篩選藏起時先切過去、展開它，等那一頁的對話畫好再跳（換分頁或換分組時對話整份換掉，舊的那份收不到）。
   void _revealAt(String item, {String step = ''}) {
     if (_view != StageView.chat) setState(() => _view = StageView.chat);
-    void go() => _stepTarget.value = (item: item, step: step, serial: ++_stepSerial);
+    void go([String? aimed]) => _stepTarget.value = (item: aimed ?? item, step: step, serial: ++_stepSerial);
     final team = _team;
     final feed = _feed;
     final tab = team == null || feed == null ? null : team.rounds(feed.timeline.items).tabOf(item);
     if (team == null || tab == null) return go();
-    if (!team.prepareReveal(item, tab: tab)) return go();
+    final aim = team.prepareReveal(item, tab: tab);
+    if (!aim.wait) return go();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) go();
+      if (mounted) go(aim.key);
     });
   }
 
@@ -4046,6 +4123,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
   /// [onOrigin]：執行內核帶回送出記錄 ID 時交給呼叫的一方（⚡ 插入當前回合自己建暫存氣泡）。
   Future<bool> _send(String text, bool enter, {bool trackPending = true, ValueChanged<String>? onOrigin}) async {
     _notice('');
+    if (_handled) setState(() => _handled = false);
     final cliSession = cliOf(widget.session.agent)?.session;
     if (enter && (cliSession?.monitorMenu ?? false) && cliSession!.readMenu(terminal.lines()) != null) {
       _notice('原生菜单正在等待选择，请先完成或取消当前操作');
@@ -4653,6 +4731,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
       _answer(null);
       rethrow;
     }
+    if (mounted) setState(() => _handled = true);
     _settle();
   }
 
@@ -4709,6 +4788,11 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     _sendDecision(approval.id, Decision.terminal).catchError((Object _) {});
   }
 
+  Future<void> _decideHandle(String approvalId, Decision decision, {Map<String, Object>? answers, int? option}) async {
+    if (widget.session.approval?.id != approvalId) return;
+    await _decide(decision, answers: answers, option: option);
+  }
+
   /// 在卡片上回應 CLI 的請求：後端把決定交給 hook，CLI 接著做。Codex 的提問（`drive`）由這裡在它的終端裡替你選。
   /// 走哪一條路照 logic/approval_flow.dart 的 [approvalPlan]（團隊頁的審批卡用同一份）。
   Future<void> _decide(
@@ -4719,7 +4803,12 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     bool persist = false,
   }) async {
     final approval = widget.session.approval;
-    if (approval == null) return;
+    if (approval == null || _approving != null) return;
+    final busyKey = message != null
+        ? 'explain'
+        : option != null
+        ? 'option:$option'
+        : decision.name;
     final cli = cliOf(widget.session.agent);
     final plan = approvalPlan(
       drive: approval.drive,
@@ -4735,37 +4824,43 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
       if (plan.release) _sendDecision(approval.id, Decision.terminal).catchError((Object _) {});
       return;
     }
+    if (!SessionHandles.approvals.tryAcquire(approval.id, busyKey)) return;
     if (plan.route == ApprovalRoute.skipQuestion || plan.route == ApprovalRoute.driveAnswers) {
       // 在終端裡替你選的提問（Codex：卡片只是先把題目交來；怎麼選照適配器的 `questions`），選好再收起卡片。
       setState(() => _approving = decision.name);
       _notice('');
+      var resolved = false;
       try {
         if (plan.route == ApprovalRoute.skipQuestion) {
           await _stopTurn();
           await _handOver(approval.id, Decision.terminal);
+          resolved = true;
+          SessionHandles.approvals.markResolved(approval.id, working: false);
           return;
         }
         final done = await _settings.cliMenu.answerQuestions(cli!.questions!(approval.questions, answers!));
-        if (done) await _handOver(approval.id, Decision.terminal);
+        if (done) {
+          await _handOver(approval.id, Decision.terminal);
+          resolved = true;
+          SessionHandles.approvals.markResolved(approval.id, working: true);
+        }
       } catch (error) {
         _notice(error.toString());
       } finally {
+        if (!resolved) SessionHandles.approvals.release(approval.id);
         if (mounted) setState(() => _approving = null);
       }
       return;
     }
     setState(() {
-      _approving = message != null
-          ? 'explain'
-          : option != null
-          ? 'option:$option'
-          : decision.name;
+      _approving = busyKey;
       _failureTimer?.cancel();
       _failure = null;
       _terminalNotice = null;
     });
     _notice('');
     var keep = false;
+    var resolved = false;
     try {
       await _handOver(
         approval.id,
@@ -4776,16 +4871,20 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
         persist: persist,
         screen: approval.screen,
       );
+      resolved = true;
+      SessionHandles.approvals.markResolved(approval.id, working: decision != Decision.deny);
       // 沒寫理由的拒絕停下這一輪：hook 停不下來的 CLI（Codex 收到拒絕會接著做）交回之後替你按中斷鍵。
       if (plan.stopAfter) await _stopTurn();
     } catch (error) {
       // Claude Code、Codex 經 hook 的請求照舊寫在輸入卡上方；終端畫面審批照回應的代碼寫在卡片上。
       if (approval.screen) {
         keep = _failed(approval.id, error);
+        if (keep) SessionHandles.approvals.holdInProgress(approval.id);
       } else {
         _notice(error.toString());
       }
     } finally {
+      if (!resolved && !keep) SessionHandles.approvals.release(approval.id);
       if (mounted && !keep) setState(() => _approving = null);
     }
   }
@@ -4869,13 +4968,13 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     };
   }
 
-  /// 卡片上的按鈕要不要先按不下（作答失敗後等後端換卡片）：回傳要給卡片的 [Approving]。
+  /// 卡片上的按鈕要不要先按不下（作答失敗後等後端換卡片，或正在從標籤頁總覽提交同一筆請求）：回傳要給卡片的 [Approving]。
   Approving _cardApproving(Approval? approval) {
     final failure = _failure;
     if (approval != null && failure != null && failure.id == approval.id) {
       if (failure.kind == ApprovalFailureKind.handled || failure.kind == ApprovalFailureKind.changed) return 'locked';
     }
-    return _approving;
+    return _approving ?? (approval == null ? null : SessionHandles.approvals.busyAction(approval.id));
   }
 
   /// 等你的寬限還沒過（見 [WaitGrace]）：到期時重畫一次。
@@ -4950,6 +5049,8 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
         text,
         image: image,
         codeBlockTools: true,
+        // 代碼那一塊往外多出它自己的內距，裡面的字跟正文同一條左緣；提問前的說明在卡片裡，不外伸。
+        codeOutset: origin == null ? 0 : chatOutset(context),
         onFile: (path) => unawaited(_openFile(path, uuid: origin?.uuid, cwd: origin?.cwd)),
       );
     },
@@ -5474,6 +5575,9 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
   /// 網頁端的固定 CSS 像素：滑鼠操作時整個畫面放大 14/13，這裡乘 desktopPx；觸控照原數。
   double get _px => UiScale.touchOf(context) ? 1.0 : desktopPx;
 
+  /// 電腦上輸入區離會話區兩邊多遠：對話視圖跟對話清單留一樣多，會話區擠窄時外緣才對得齊。
+  double _dockSide(bool chat) => (chat ? 32 : 16) * _px;
+
   /// 電腦上右側欄開著沒有（記在這台裝置）。
   bool get _inspectorShown => widget.prefs?.inspector ?? _inspectorOpen;
 
@@ -5610,6 +5714,8 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                                 enabled: flow,
                                 child: TeamFlowView(
                                   controller: team.flow,
+                                  timeline: team.timeline,
+                                  serverId: widget.space.server.id,
                                   visible: flow && team.onScreen,
                                   scroll: team.flowScroll,
                                   prefs: widget.prefs,
@@ -5623,6 +5729,10 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                                   onLocateWait: team.locateWaitFromFlow,
                                   onLocate: team.locateFromFlow,
                                   onOpenMember: team.openMemberById,
+                                  onOpenTask: team.showTask,
+                                  onOpenProcess: team.openProcessBySession,
+                                  onOpenTimelineWait: team.locateWaitFromTimeline,
+                                  onOpenTimelineVerify: (jobId) => _openTeam(TeamInspectorTab.verify, verifyJob: jobId),
                                   onOpenUpdate: widget.onSettings == null
                                       ? null
                                       : () => widget.onSettings!(SectionId.update),
@@ -5673,9 +5783,16 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
   /// 對話最下面：統籌自己的「在等你」卡片；團隊模式時上面接著還沒處理的成員審批與暫停任務。
   Widget? _footerWith(Widget? card, TeamLead? team) {
     final pending = team?.pending(context) ?? const <Widget>[];
-    if (pending.isEmpty) return card == null ? null : KeyboardLift(child: card);
+    // 卡片往外多出它自己的內距：命令與說明跟對話的正文同一條左緣。
+    final own = card == null
+        ? null
+        : Padding(
+            padding: EdgeInsets.only(top: 4 * cssPx(context)),
+            child: Outset.sides(chatOutset(context), child: card),
+          );
+    if (pending.isEmpty) return own == null ? null : KeyboardLift(child: own);
     return KeyboardLift(
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: 14, children: [...pending, ?card]),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: 14, children: [...pending, ?own]),
     );
   }
 
@@ -5895,6 +6012,13 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
   PanelMode? _panelMode;
   PanelMode? _panelLeaving;
   Timer? _panelTimer;
+
+  /// 织线開著時，對話裡每輪工作那條帶子的染色：邊是這個 CLI 的顏色。
+  WeaveDyes? _weave(BuildContext context) {
+    if (!ViewPrefs.weaveOf(context)) return null;
+    final theme = TapTheme.of(context), brand = cliOf(widget.session.agent)?.pixelAccent?.$1 ?? theme.colors.brand;
+    return WeaveDyes(dark: theme.dark, brand: brand.toARGB32() & 0xFFFFFF, small: true);
+  }
 
   /// 會話區（頂欄以下）加上電腦的右側欄：對話區還留得下 560 時並排，不夠寬時浮在對話上面（點外面收起）。收起時這一欄當場
   /// 收回、對話一次變寬，卡片照原來的大小浮在對話右邊滑出去（150 毫秒）。[pet] 畫在對話上面、浮層底下（網頁端浮層的
@@ -6461,6 +6585,10 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
               updating: _poolUpdating,
               onPush: _poolCanPush ? () => unawaited(_pushPoolReplica()) : null,
               pushing: _poolPushing,
+              pushOffline: _poolPushOffline,
+              onCancelQueued: _proxyServerId == null && _poolWritable && _poolReplica?.queuedPush != null
+                  ? () => unawaited(_cancelQueuedPush())
+                  : null,
               onSwitchBranch: _poolCanSwitch
                   ? () => unawaited(_switchPoolReplicaBranch(poolSync.switchTargetBranch!))
                   : null,
@@ -6903,10 +7031,12 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     // 統籌頁的團隊工作膠囊：統籌這一輪停下（不在工作、不在等子代理、不在壓縮）時，團隊還有事在進行就顯示；統籌
     // 工作中照舊是「工作中」膠囊。照「后台在跑」的條件：統籌在等你批准、回答時讓給等你的卡片；會話已結束不顯示。
     // 也要連線中：斷線時團隊的推送一起停了，膠囊會停在過時的狀態（重新連上後照最新的摘要再顯示）。
+    // 「团队动态」頂部的概況列已寫幾人正在執行：沒有批次、只寫人數的膠囊在那裡不放。
     final teamPill =
         team != null && running && online && !asking && !working && cli?.state != 'background' && !compacting
         ? team.pillState
         : null;
+    final shownTeamPill = liveInChat && teamPill?.title == null ? null : teamPill;
     // CLI 在等你：經 hook 交來的請求、提問，或只有終端提醒（啟動時的選擇畫面寫出是哪一種）。
     final approval = running ? session.approval : null;
     final startup = cliWaiting ? cli?.prompt : null;
@@ -7075,7 +7205,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
         ? PetMood.asking
         : working || waitingBackgroundAgents(cli)
         ? PetMood.working
-        : onlyBackgroundShells(cli) || teamPill != null
+        : onlyBackgroundShells(cli) || shownTeamPill != null
         ? PetMood.background
         : PetMood.idle;
     // 重新連接的提示（Agent 的設定改了、CLI 更新了，這個會話還在用舊的）：忽略過的那一次不再提示。
@@ -7203,7 +7333,8 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     }
     final screen = _edgeSwipe(
       // 會話這一塊的底（`.session` 的 --session-bg：官方是 --bg，主題包可以另外寫，可以是漸層或圖檔）。
-      SurfaceBox(
+      NotchPage(
+        bar: widget.tabs == null || _mobileLayout ? 0 : 46 * desktopPx,
         paint: ThemePaints.of(context).session,
         color: c.sessionBg,
         child: Stack(
@@ -7375,18 +7506,13 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                                                             unawaited(_annotateFile(path, uuid: uuid, cwd: cwd))
                                                       : null,
                                                   child: Conversation(
-                                                    // 團隊模式的兩個分頁各自一份對話；「团队动态」各分組亦各自維持獨立的輪次導覽與「回到最新」。
-                                                    key: team == null
-                                                        ? null
-                                                        : ValueKey(
-                                                            leaderTab == LeaderTab.team
-                                                                ? (leaderTab, team.dynamicGroup)
-                                                                : leaderTab,
-                                                          ),
+                                                    // 團隊模式的兩個分頁各自一份對話。
+                                                    key: team == null ? null : ValueKey(leaderTab),
                                                     stepTarget: _stepTarget,
                                                     feed: _feed!,
                                                     agent: session.agent,
                                                     live: working,
+                                                    weave: _weave(context),
                                                     select: rounds == null
                                                         ? null
                                                         : (items) => team!.rounds(items).of(leaderTab),
@@ -7400,21 +7526,12 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                                                     workDockKey: team == null ? null : _sharedWorkDockKey,
                                                     // 「全部记录」找到的那一處在另一個分頁：換過去再跳。
                                                     onElsewhere: team == null ? null : _revealAt,
-                                                    // 一般會話照原本的「还没有对话」說明；「团队动态」依所選分組與「进行中与异常」開關分別提示。
+                                                    // 一般會話照原本的「还没有对话」說明；「团队动态」照正在看的篩選提示。
                                                     emptyText: team == null
                                                         ? null
                                                         : leaderTab == LeaderTab.chat
                                                         ? '尚未与统筹对话。在下方输入消息后，统筹的回复将显示在这里。'
-                                                        : switch ((team.dynamicGroup, team.dynamicActiveOnly)) {
-                                                            (TeamDynamicGroup.members, true) => '暂无进行中或异常的成员动态。',
-                                                            (TeamDynamicGroup.notices, true) => '暂无进行中或异常的团队通知。',
-                                                            (TeamDynamicGroup.all, true) => '暂无进行中或异常的团队动态。',
-                                                            (TeamDynamicGroup.members, false) =>
-                                                              '暂无成员动态。成员的任务进展与直接消息将显示在这里。',
-                                                            (TeamDynamicGroup.notices, false) =>
-                                                              '暂无团队通知。进展通知、看守告警与系统提示将显示在这里。',
-                                                            (TeamDynamicGroup.all, false) => '暂无团队动态。成员的进展与团队通知将显示在这里。',
-                                                          },
+                                                        : team.chatEmptyText,
                                                     running: running,
                                                     compacting: compacting,
                                                     reconnecting: running ? retryText(cli) : null,
@@ -7456,10 +7573,10 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                                                     // 做完了、只剩後台命令在跑：工作膠囊的位置換成「后台在跑」（網頁端 SessionView 的 shells）。
                                                     shells: onlyBackgroundShells(cli) ? cli!.tasks : null,
                                                     // 統籌停下、團隊還有事在進行：同一個位置換成團隊工作膠囊，點了打開面板的概览。
-                                                    teamPill: teamPill == null
+                                                    teamPill: shownTeamPill == null
                                                         ? null
                                                         : (maxWidth) => TeamPill(
-                                                            state: teamPill,
+                                                            state: shownTeamPill,
                                                             maxWidth: maxWidth,
                                                             hint: team!.teamWorkHint,
                                                             onTap: team.openTeamWork,
@@ -7519,18 +7636,23 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                                                     petStage: _petStage,
                                                     onMissing: widget.onMissing,
                                                     // 等你的卡片（網頁端畫在 `.session .dock` 裡）：「其他」「拒绝并说明」的欄位聚焦時主題的底跟著鍵盤上移。
-                                                    // 團隊模式：「对话」與「团队动态」最下方都呈現成員待處理卡片（與「团队动态」置頂提醒用同一份資料）。
-                                                    footer: _footerWith(card, team),
-                                                    // 成員卡片、直接發給成員的訊息、團隊的提示與驗證只在「团队动态」；本會話的記憶體保護系統卡片在對話時間軸中呈現。
+                                                    // 團隊模式：成員等你處理的在「对话」接在最下面；「团队动态」畫成清單裡的泡泡，這裡只放統籌自己的。
+                                                    footer: _footerWith(
+                                                      card,
+                                                      leaderTab == LeaderTab.team ? null : team,
+                                                    ),
+                                                    next: _handled && card == null ? widget.nextWaiting?.call() : null,
+                                                    // 成員的往來、團隊的提示與驗證只在「团队动态」；本會話的記憶體保護系統卡片在對話時間軸中呈現。
                                                     inserts: [
                                                       if (leaderTab == LeaderTab.team && team != null)
-                                                        ...team.inserts(),
+                                                        ...team.inserts(
+                                                          moreNotices: _feed!.more,
+                                                          loadingNotices: _feed!.older,
+                                                          onOlderNotices: () => unawaited(_feed!.loadOlder()),
+                                                        ),
                                                       ..._memoryGuardInserts(running: running, canInput: canInput),
                                                     ],
-                                                    insertsOnly:
-                                                        leaderTab == LeaderTab.team &&
-                                                        team != null &&
-                                                        team.dynamicGroup == TeamDynamicGroup.members,
+                                                    insertsOnly: leaderTab == LeaderTab.team && team != null,
                                                     userItem: team != null ? team.userItem : _sessionUserItem,
                                                     promptText: team != null ? team.railText : _sessionRailText,
                                                     // 收尾列的「复制为图片」：設定記在這台裝置，圖片放進系統的剪貼簿。
@@ -7627,10 +7749,11 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                             // 焦點一進來就移好，鍵盤打開後不再移動。
                             // 對話視圖：輸入區跟對話欄同寬、置中（`.stage.is-chat ~ .dock` 的 `min(100%, var(--column) + 32px)`，32 是
                             // 輸入區左右的內距；這裡的內距是 6）。終端畫面照舊佔滿。
-                            // 電腦版（寬度 768 起）的 `.dock` 是 10 16 10：輸入卡與狀態列離兩邊 16、上下 10。
+                            // 電腦版（寬度 768 起）的 `.dock` 是 10 16 10：輸入卡與狀態列離兩邊 16、上下 10；對話視圖離兩邊 32，
+                            // 會話區被右側欄擠窄時跟泡泡、步驟同一條外緣（右緣的縮影也在這 32 裡）。
                             _DockColumn(
                               limit: chatView,
-                              inset: _mobileLayout ? 6 : 16 * _px,
+                              inset: _mobileLayout ? 6 : _dockSide(chatView),
                               child: Padding(
                                 // 工作小卡接在輸入卡上、或展開態浮在派工／子代理小卡上方（本身已帶 8 * px 下緣間距）時不再重複加上方留白。
                                 padding: _mobileLayout
@@ -7642,9 +7765,9 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                                         math.max(6, safeBottom - keyboard),
                                       )
                                     : EdgeInsets.fromLTRB(
-                                        16 * _px,
+                                        _dockSide(chatView),
                                         workDockCanPerch ? 0 : 10 * _px,
-                                        16 * _px,
+                                        _dockSide(chatView),
                                         10 * _px,
                                       ),
                                 child: Column(
@@ -7712,7 +7835,10 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                                       PoolUnpushedNoticeBar(
                                         dirty: _poolReplica!.local?.dirty ?? 0,
                                         ahead: _poolReplica!.local?.ahead ?? 0,
+                                        source: _isLocalOwnerView ? null : _poolServerName,
                                         pushing: _poolPushing,
+                                        preparing: _poolPushPreparing,
+                                        offline: _poolPushOffline,
                                         outcome: _poolPushOutcome,
                                         onPush: () => unawaited(_pushPoolReplica()),
                                         onClose: _closeUnpushedNotice,
