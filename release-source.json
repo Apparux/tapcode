@@ -1,159 +1,88 @@
 {
   "version": 1,
-  "syncId": "2026-12-26.1",
-  "appBuild": 908,
-  "serverVersion": 668,
+  "syncId": "2026-12-28.1",
+  "appBuild": 921,
+  "serverVersion": 676,
   "notes": [
     {
-      "zh": "对话页、标签页与侧边栏采用新版面：一条轮廓线连接当前会话，回复更突出，步骤与结果各收为一行。",
-      "en": "New layout for conversations, tabs and the sidebar: a single outline links the current session, replies stand out, and steps and results each fold into one line.",
+      "zh": "Android 安装包的下载大小减少约 26 MB；安装后占用的空间增加约 20 MB。",
+      "en": "The Android download is about 26 MB smaller; it takes about 20 MB more space once installed.",
       "lines": [
         "app"
       ]
     },
     {
-      "zh": "新增标签页总览，可查看各会话的最后一问一答，并直接批准请求、排序与分组。",
-      "en": "New tab overview showing the last exchange of every session, with inline approvals, reordering and grouping.",
-      "lines": [
-        "app"
-      ]
-    },
-    {
-      "zh": "阅读长回复时，对应的问题停留在页顶；右侧的对话缩影可点击跳转或按住拖动。",
-      "en": "While reading a long reply, its question stays at the top of the page, and a minimap on the right lets you jump or drag through the conversation.",
-      "lines": [
-        "app"
-      ]
-    },
-    {
-      "zh": "修复在电脑的触控屏幕上滑动对话时误选文字的问题。",
-      "en": "Fixed text being selected by accident when scrolling a conversation on a computer with a touch screen.",
-      "lines": [
-        "app"
-      ]
-    },
-    {
-      "zh": "修正额度百分比来回跳动：手动重置、切换账号或重启执行内核之后，不再被其他会话的旧数字盖回去。",
-      "en": "Fixed usage percentages jumping back and forth: after a manual reset, an account switch or a server restart, stale numbers from other sessions no longer overwrite the current ones.",
+      "zh": "网页客户端的更新包缩小约三分之二，macOS 与 Windows 客户端的安装包各减少约 38 MB；更新网页客户端前需先更新执行内核。",
+      "en": "Web client updates are about two-thirds smaller, and the macOS and Windows installers are each about 38 MB smaller. Update the core before updating the web client.",
       "lines": [
         "core",
         "app"
       ]
     },
     {
-      "zh": "识别 Claude Code 恢复会话时沿用的定时任务记录，对话解析体检不再将它列为未识别的内容。",
-      "en": "Scheduled-task records that Claude Code carries over when a session resumes are now recognized, so the conversation parser checkup no longer reports them as unknown.",
+      "zh": "执行内核安装包改为仅含执行内核的精简格式，体积缩减约 76%；Linux 新安装会自动另行下载网页客户端。预览版 0.0.2 及之后的版本可直接更新，仅 0.0.1 需要连续更新两次。",
+      "en": "Core packages now contain only the core and are about 76% smaller; fresh installs on Linux download the web client separately. Preview 0.0.2 and later can update directly; only 0.0.1 needs to update twice.",
+      "lines": [
+        "core",
+        "app"
+      ]
+    },
+    {
+      "zh": "提升高刷新率屏幕下的对话与终端滚动流畅度，加快长回复的流式渲染。",
+      "en": "Improve conversation and terminal scrolling smoothness on high-refresh-rate displays, and speed up long streaming replies.",
+      "lines": [
+        "app"
+      ]
+    },
+    {
+      "zh": "加快会话切换与历史记录翻页时执行内核读取对话记录的响应速度。",
+      "en": "Speed up transcript loading in the server core when switching sessions or paging through conversation history.",
       "lines": [
         "core"
       ]
     },
     {
-      "zh": "共享文件夹的页面更直接：状态与操作排在最前面；授权一步完成；推送前可以查看每个文件的差异并填写提交说明；点击冲突通知直达处理页。",
-      "en": "Shared folder pages are more direct: status and actions come first, granting access takes one step, you can review each file's changes and add a message before pushing, and conflict notifications open the resolve page.",
-      "lines": [
-        "app"
-      ]
-    },
-    {
-      "zh": "同一台来源同时以两种方式连接时，添加共享文件夹会沿用已有的本地副本，不再重复取得。",
-      "en": "When the same source is connected in two ways, adding a shared folder now reuses the existing local copy instead of fetching it twice.",
+      "zh": "修正终端输出大量内容时会话可能停止响应的问题。",
+      "en": "Fix sessions that could stop responding when a terminal prints a large amount of output.",
       "lines": [
         "core"
       ]
     },
     {
-      "zh": "处理共享文件夹的写回冲突时，可以展开每个文件的差异，并逐个选择保留本机或采用对方的版本。",
-      "en": "When resolving shared folder conflicts, you can now view the differences in each file and choose which version to keep, file by file.",
+      "zh": "修复断线重连、执行内核重新启动或客户端更新后，发送消息提示当前设备没有输入权的问题：原设备会自动取回输入权并重新发送。",
+      "en": "Fixed messages being rejected for lacking input control after reconnecting, restarting the server core, or updating the client; the original device now regains control automatically and resends the message.",
       "lines": [
         "core",
         "app"
       ]
     },
     {
-      "zh": "保存项目的电脑离线时，可以先记录共享文件夹的推送，恢复连接后自动送出并通知结果，等待期间可以取消。",
-      "en": "If the computer that holds a shared folder is offline, you can now queue a push. It is sent automatically when the computer reconnects, you are notified of the result, and you can cancel it while it waits.",
+      "zh": "修复执行内核重新启动期间终端输出较多时，恢复连接后这一段终端记录缺失的问题。",
+      "en": "Fixed missing terminal output after reconnecting when a large amount was produced while the server core was restarting.",
       "lines": [
         "core",
         "app"
       ]
     },
     {
-      "zh": "取得共享文件夹的副本时显示进度与已接收大小，可以取消；较大的文件夹或较慢的网络不再因超过两分钟而中止。",
-      "en": "Getting a copy of a shared folder now shows progress and the amount received, and can be cancelled. Large folders and slow networks are no longer cut off after two minutes.",
-      "lines": [
-        "core",
-        "app"
-      ]
-    },
-    {
-      "zh": "共享文件夹的写回因冲突停止、或推送未被接收时会发送通知，点击直达对应页面。",
-      "en": "You are now notified when a shared folder stops writing back because of a conflict, or when a push is not accepted. Tap the notification to go straight to the page.",
-      "lines": [
-        "core",
-        "app"
-      ]
-    },
-    {
-      "zh": "「团队动态」改为群聊样式：派工、汇报与待处理事项按时间排在一起，审批与提问可直接在消息里处理；同一件事只计一次，各处「待处理」数字保持一致。",
-      "en": "Team activity is now a single group-chat timeline: assignments, reports and pending items appear in order, approvals and questions can be handled in place, and each issue is counted once everywhere.",
+      "zh": "优化手机端对话收尾行排版，使长耗时与跨日时间戳下的操作按钮保持同行对齐。",
+      "en": "Keep mobile turn footer metadata and trailing action buttons aligned on a single row when timestamps and durations are long.",
       "lines": [
         "app"
       ]
     },
     {
-      "zh": "查看较早的团队动态时，新内容不再推动画面；拒绝权限请求后暂停的任务会列为异常，可直接重试或转派。",
-      "en": "New team activity no longer shifts the view while you read older messages, and tasks paused by a denied permission request now appear as issues you can retry or reassign.",
+      "zh": "支持 Android 高刷新率显示，提升长代码与改动视图的渲染流畅度，并加速网页端终端流加载。",
+      "en": "Enable high-refresh-rate display on Android, make long code blocks and diffs render more smoothly, and speed up terminal streaming in the web client.",
       "lines": [
         "app"
       ]
     },
     {
-      "zh": "团队流程「按时间」显示为一块布：每位成员一束纱线，每项任务一段织纹，可点击展开、放大与重播；对话中也可以把每一轮工作显示为一条织带（设置 → 外观 → 织线，默认关闭）。",
-      "en": "The team \"By time\" view is now drawn as a cloth, with a strand of yarn per member and a patch of weave per task that you can expand, zoom and replay. Conversations can also show each round of work as a woven ribbon (Settings → Appearance → 织线, off by default).",
+      "zh": "优化执行内核终端流传输、中转压缩与大型对话记录扫描速度，降低跨网延迟与资源占用。",
+      "en": "Improve core terminal streaming, relay compression, and large transcript scanning performance to reduce network latency and resource usage.",
       "lines": [
-        "app"
-      ]
-    },
-    {
-      "zh": "修正没有额度数据时，状态栏的「整体状况」只显示一个圆点的问题。",
-      "en": "Fixed the \"Overview\" button in the status bar showing only a dot when no quota data is available.",
-      "lines": [
-        "app"
-      ]
-    },
-    {
-      "zh": "团队「流程」分页新增「按时间」视图，按等待处理、正在进行与分时段完成记录呈现成员任务、多轮过程、批次合入与验证结果。",
-      "en": "Added a \"By Time\" view to the Team Flow tab, presenting pending decisions, active tasks, and time-grouped completions, milestones, and verification results.",
-      "lines": [
-        "app"
-      ]
-    },
-    {
-      "zh": "左侧栏的团队成员改为聊天列表样式：显示带颜色的头像、状态、最新动态、未读与上下文用量，成员颜色在团队各页保持一致。",
-      "en": "Team members in the sidebar now use a chat-list layout with colored avatars, status, latest activity, unread marks and context usage, and each member keeps the same color across team pages.",
-      "lines": [
-        "app"
-      ]
-    },
-    {
-      "zh": "文件预览中的 Markdown 可以显示图片，文件链接可以直接跳转并返回。",
-      "en": "Markdown previews now show images, and file links open in place with a way back.",
-      "lines": [
-        "app"
-      ]
-    },
-    {
-      "zh": "更新日志中感谢的贡献者可以点击，前往其 GitHub 主页。",
-      "en": "Contributors thanked in the release notes now link to their GitHub profiles.",
-      "lines": [
-        "app"
-      ]
-    },
-    {
-      "zh": "修复共享文件夹详情中同一个会话恢复后重复显示的问题。",
-      "en": "Fixed resumed sessions appearing more than once in a shared folder's details.",
-      "lines": [
-        "app"
+        "core"
       ]
     }
   ]
