@@ -1259,9 +1259,22 @@ function readCompatConstants() {
     minClientLevel: num(coreSrc, /pub const MIN_CLIENT_LEVEL:\s*u32\s*=\s*(\d+);/, 1),
     minClientVersion: str(coreSrc, /pub const MIN_CLIENT_VERSION:\s*&str\s*=\s*"([^"]+)";/, '0.1'),
     clientApiLevel: num(appSrc, /const int ownClientApiLevel\s*=\s*(\d+);/, 1),
+    packedWebLevel: num(coreSrc, /pub const PACKED_WEB_LEVEL:\s*u32\s*=\s*(\d+);/, 1),
     minCoreLevel: num(appSrc, /const int ownMinCoreLevel\s*=\s*(\d+);/, 1),
     minCoreVersion: str(appSrc, /const String ownMinCoreVersion\s*=\s*'([^']+)';/, '0.1'),
   };
+}
+
+// 用戶端發佈資訊的執行內核要求。minCoreLevel 由網頁版與四個原生用戶端共用；網頁版包只存 .br 的大檔，要的等級比原生
+// 用戶端高時另寫 webMinCoreLevel，手機與桌面版的更新不會跟著被判成「先更新執行內核」。
+// 更早的執行內核不認得 webMinCoreLevel：
+// - 原生的下限還是 1（任何執行內核都滿足）時不寫 minCoreLevel，它們改照 minCore 的版本號判斷，網頁版照樣擋得下來。
+// - 更早的桌面用戶端會拿 minCoreVersion（沒有時拿 minCore）跟執行內核的版本比：寫成標籤的名稱，它讀不出版本就不比。
+function coreRequirement(compat, minCore) {
+  const own = { minCoreLevel: compat.minCoreLevel, minCoreVersion: compat.minCoreVersion };
+  if (compat.packedWebLevel <= compat.minCoreLevel) return own;
+  if (compat.minCoreLevel > 1) return { ...own, webMinCoreLevel: compat.packedWebLevel };
+  return { minCoreVersion: minCore ? `core-${minCore}` : undefined, webMinCoreLevel: compat.packedWebLevel };
 }
 
 function buildInitialMeta(line, channel, ver, commitShort, info, serverVersion, platforms, minCore, sinceCommit) {
@@ -1283,8 +1296,7 @@ function buildInitialMeta(line, channel, ver, commitShort, info, serverVersion, 
       webTree: info.web_tree,
       minCore: minCore || undefined,
       clientApiLevel: compat.clientApiLevel,
-      minCoreLevel: compat.minCoreLevel,
-      minCoreVersion: compat.minCoreVersion,
+      ...coreRequirement(compat, minCore),
       sinceCommit: sinceCommit || undefined,
     };
   }

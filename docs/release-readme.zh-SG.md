@@ -1144,7 +1144,7 @@ tap-code install [--listen IP:PORT|docker:NETWORK[:PORT]] [--origin URL]…
 | `tap-code apply --web WEBDIR` | 只换上已下载的网页客户端，不重启执行内核 |
 | `tap-code channel` | 显示当前更新频道 |
 | `tap-code channel stable\|preview` | 更改更新频道，显示「已切换到 … 频道。请执行：tap-code update」 |
-| `tap-code rollback` | 回到上一个完整版本；没有上一版时显示「没有可回退的上一版本。」。执行内核相同时不重启 |
+| `tap-code rollback` | 回到上一个完整版本；没有上一版时显示「没有可回退的上一版本。」。执行内核相同时不重启。Linux 上现有的网页客户端与该版本不兼容时，一并换回兼容的一份 |
 | `tap-code rollback --web` | Linux 专用：只将网页客户端换回上一版（`web-client/` 中上次更新前的版本），不重启执行内核；再执行一次即换回。没有上一版时显示「没有可回退的上一版网页客户端。」，与当前执行内核不兼容时不切换 |
 
 兼容参数 `--web`、`h5`、`--full`、`--no-pull` 仍被接受，但不影响更新方式。

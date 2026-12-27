@@ -453,7 +453,7 @@ def key(v):
     if m and v != '0.0':
         return (int(m[1]), int(m[2]), 0)
     return None
-need, have = level(web.get('minCoreLevel')), level(core.get('coreApiLevel'))
+need, have = level(web.get('webMinCoreLevel', web.get('minCoreLevel'))), level(core.get('coreApiLevel'))
 if need is not None and have is not None:
     ok = have >= need
 else:

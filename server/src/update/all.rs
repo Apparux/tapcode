@@ -1771,10 +1771,11 @@ mod tests {
 
     #[test]
     fn the_web_client_is_judged_against_the_core_that_will_be_running() {
-        // 需要新內核（等級 2）的網頁版：跟著一起換；單獨時換不上。
-        let latest = Some(("pre-0.3.1", 2, 2));
+        // 需要新內核（等級比正在執行的高）的網頁版：跟著一起換；單獨時換不上。
+        let next = crate::compat::CORE_API_LEVEL + 1;
+        let latest = Some(("pre-0.3.1", next, 2));
         let choice = choose(
-            Some(core("pre-0.3.1", json!({ "coreApiLevel": 2 }))),
+            Some(core("pre-0.3.1", json!({ "coreApiLevel": next }))),
             |side| view(latest, side),
         );
         assert!(matches!(choice.web, WebChoice::Fetch { .. }));

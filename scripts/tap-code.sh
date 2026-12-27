@@ -1028,15 +1028,32 @@ write_web_receipt() {
   mv -f "$tmp" "$WEB_CLIENT/installed.json"
 }
 
-# 只留最新的幾份網頁版，正在用的與收據記的上一份一定留著。
+# web-client/releases 裡配得上執行內核 $1（release.json 所在的資料夾）、版本最新的一份；都配不上時傳回 1。
+fitting_web_release() {
+  local name key best='' best_key='' LC_ALL=C
+  while IFS= read -r name; do
+    [[ -f $WEB_RELEASES/$name/app-web/index.html ]] && web_fits "$WEB_RELEASES/$name" "$1" || continue
+    key=$(numbered_key "$(web_version_of "$WEB_RELEASES/$name")") || key=0
+    [[ -z $best || $key > $best_key ]] || continue
+    best=$name best_key=$key
+  done < <(web_release_names)
+  [[ -n $best ]] && printf '%s\n' "$best"
+}
+
+# 只留最新的幾份網頁版，正在用的與收據記的上一份一定留著；還能回退到的執行內核配不上正在用的網頁版時，另留一份配得上的
+# （fit_web_to 換回它）。
 prune_web() {
-  local current previous name excess
+  local current previous name excess core kept=' '
   current=$(current_web_release || true)
   previous=$(web_receipt_field previous)
+  while IFS= read -r core; do
+    [[ -z $current ]] || ! web_fits "$WEB_RELEASES/$current" "$RELEASES/$core" || continue
+    ! name=$(fitting_web_release "$RELEASES/$core") || kept+="$name "
+  done < <(release_names)
   excess=$(($(web_release_names | wc -l) - KEEP))
   while IFS= read -r name; do
     ((excess > 0)) || break
-    [[ $name == "$current" || $name == "$previous" ]] && continue
+    [[ $name == "$current" || $name == "$previous" || $kept == *" $name "* ]] && continue
     rm -rf "${WEB_RELEASES:?}/$name"
     excess=$((excess - 1))
   done < <(web_release_names)
@@ -1164,7 +1181,7 @@ place_web() {
 # 新版本起不來而換回去時一起換回（restore_web）。
 WEB_BEFORE=''
 adopt_web() {
-  local from=$1 kind dir version key fit best='' best_dir='' best_key='' best_version='' best_fit=0 installed=''
+  local from=$1 kind dir version key fit best='' best_dir='' best_key='' best_version='' best_fit=0 installed='' kept
   local bundled='' LC_ALL=C
   WEB_BEFORE=$(current_web_release || true)
   for kind in bundle running installed; do
@@ -1184,6 +1201,11 @@ adopt_web() {
     fi
   done
   [[ -n $best ]] || return 0
+  # 都配不上（換到較舊的執行內核）：之前用過的網頁版裡有配得上的就換回它。
+  if ((!best_fit)) && [[ -n $installed ]] && kept=$(fitting_web_release "$from"); then
+    use_kept_web "$kept"
+    return 0
+  fi
   if [[ $best == installed ]] || { ((!best_fit)) && [[ -n $installed ]]; }; then
     if [[ -n $bundled && $bundled != "$installed" ]] && ((best_fit)); then
       echo "保留已安装的网页客户端 ${installed}（比更新包带的 $bundled 新）"
@@ -1200,6 +1222,32 @@ adopt_web() {
   fi
   ((best_fit)) ||
     warn "网页客户端 $(web_field "$WEB_RELEASES/$PLACED_WEB" version) 可能与执行内核 $(release_field "$from" version) 不兼容；请在“设置 → 版本与更新”中更新网页客户端。"
+}
+
+# 換到 web-client/releases/$1（配得上換過之後的執行內核），原本的記在收據。
+use_kept_web() {
+  local before
+  before=$(current_web_release || true)
+  switch_web_to "$1"
+  write_web_receipt "$1" "$before"
+  echo "网页客户端已换回与该执行内核兼容的 $(web_version_of "$WEB_CURRENT")（原 $(web_version_of "$WEB_RELEASES/$before")）"
+}
+
+# 執行內核要回退到 $1（release.json 所在的資料夾）：正在提供的網頁版它提供不了（大檔只存 .br 的網頁版，舊執行內核在
+# http 的區域網路位址上找不到原檔）時，換成配得上的一份：先找之前用過的，再用那一版自己帶的。都沒有時提醒。
+fit_web_to() {
+  local core=$1 name
+  WEB_BEFORE=$(current_web_release || true)
+  [[ $SERVICE != launchd && -f $WEB_CURRENT/app-web/index.html ]] || return 0
+  ! web_fits "$WEB_CURRENT" "$core" || return 0
+  if name=$(fitting_web_release "$core"); then
+    use_kept_web "$name"
+  elif [[ -f $core/app-web/index.html ]] && web_fits "$core" "$core"; then
+    place_web "$core"
+    echo "网页客户端：换上该版本自带的 $(web_field "$WEB_RELEASES/$PLACED_WEB" version)"
+  else
+    warn "网页客户端 $(web_version_of "$WEB_CURRENT") 与执行内核 $(release_field "$core" version) 不兼容，且没有可换回的版本；请执行 $NAME update 更新执行内核与网页客户端。"
+  fi
 }
 
 # 新版本未通過健康檢查而換回上一版時，網頁版也換回 adopt_web 換之前的那一份（新的網頁版可能配不上舊的執行內核）。
@@ -1405,6 +1453,8 @@ publish_web_legacy_combined() {
   cp -R "$from/app-web" "$stage/app-web"
   rm -rf "$stage/app-web/manage"
   cp -R "$from/bridge" "$stage/bridge"
+  # release.json 沒有網頁版的介面等級：帶著它自己的描述檔，之後換執行內核時才判斷得出配不配得上（web_fits）。
+  install -m 0644 "$from/web-release.json" "$stage/web-release.json"
   chmod -R a-x,u+rwX,go+rX "$stage/app-web" "$stage/bridge"
   custom_dirs
   for part in plugins themes; do
@@ -2729,13 +2779,6 @@ rollback_web() {
   echo "网页客户端已回退到 $(web_version_of "$WEB_RELEASES/$target")（原 $(web_version_of "$WEB_RELEASES/$current")），未重启 ${NAME}；已打开的页面会自动切换。"
 }
 
-# 回到的那一版自己不帶網頁版（純執行內核）而 web-client/ 裡的配不上它時提醒：網頁版不跟著回退。
-warn_web_after_rollback() {
-  [[ $SERVICE != launchd && ! -f $CURRENT/app-web/index.html && -f $WEB_CURRENT/app-web/index.html ]] || return 0
-  web_fits "$WEB_CURRENT" "$CURRENT" ||
-    warn "网页客户端 $(web_version_of "$WEB_CURRENT") 可能与执行内核 $(release_field "$CURRENT" version) 不兼容；可执行 $NAME rollback --web 换回上一版网页客户端。"
-}
-
 cmd_rollback() {
   local current target
   if [[ ${1:-} == --web ]]; then
@@ -2749,6 +2792,7 @@ cmd_rollback() {
   # 告訴你會不會重啟）。那一版帶的 App 跟代管服務的不一樣時要重啟：換回那一版的 App、重新註冊服務。
   if app_changes "$RELEASES/$target"; then
     lock_deploy
+    fit_web_to "$RELEASES/$target"
     switch_to "$target"
     sync_app "$RELEASES/$target"
     echo "已回退到 $target"
@@ -2764,17 +2808,18 @@ cmd_rollback() {
       [[ $(release_field "$RELEASES/$target" backend) == "$(release_field "$CURRENT" backend)" ]]
   }; then
     lock_deploy
+    fit_web_to "$RELEASES/$target"
     switch_to "$target"
     echo "已回退到 ${target}（执行内核相同，未重启）；已打开的页面会自动切换。"
-    warn_web_after_rollback
     return 0
   fi
   inside_service && relaunch rollback
   lock_deploy
+  # 先換網頁版再換執行內核：正在執行的新執行內核兩份都能提供，中間不會有打不開的時候。
+  fit_web_to "$RELEASES/$target"
   switch_to "$target"
   echo "已回退到 $target"
   restart_checked "$current"
-  warn_web_after_rollback
 }
 
 cmd_restart() {

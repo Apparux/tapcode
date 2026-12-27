@@ -631,14 +631,20 @@ def check_path_entry(rel_path, is_dir, rules):
                 if stop_flag:
                     stop_more = True
         if not stop_more:
-            if base in rules["forbidden_exact"]:
-                findings.append((rel_path, "forbidden_filename", rules["forbidden_exact"][base]))
-            for suffix, reason in rules["forbidden_suffixes"]:
-                if base_lower.endswith(suffix):
-                    findings.append((rel_path, "forbidden_suffix", reason))
+            # 只留 .br 的檔（原檔不在包裡）照還原後的檔名再檢查一次，換了副檔名也不能帶進不該有的檔。
+            for name in (base, base[:-3]) if base_lower.endswith(".br") else (base,):
+                lower = name.lower()
+                before = len(findings)
+                if name in rules["forbidden_exact"]:
+                    findings.append((rel_path, "forbidden_filename", rules["forbidden_exact"][name]))
+                for suffix, reason in rules["forbidden_suffixes"]:
+                    if lower.endswith(suffix):
+                        findings.append((rel_path, "forbidden_suffix", reason))
+                        break
+                if lower.endswith(rules["md_exts"]) and not is_license_file(name, rules["license_globs"]):
+                    findings.append((rel_path, "markdown", rules["md_reason"]))
+                if len(findings) > before:
                     break
-            if base_lower.endswith(rules["md_exts"]) and not is_license_file(base, rules["license_globs"]):
-                findings.append((rel_path, "markdown", rules["md_reason"]))
 
     # 檔名與目錄路徑本身亦套用內容規則與 RELEASE_AUDIT_EXTRA_DENY（以 "/" + rel_path 比對 Users/<user>/... 等）。
     if not stop_more:

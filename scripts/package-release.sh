@@ -15,7 +15,8 @@
 #   scripts/package-release.sh --web <輸出資料夾>
 #   輸出：
 #   - Tap-Code-<版本>-web.tar.gz 與 .sha256
-#   包內為 tap-code-web/：app-web/、bridge/、plugins/default、themes/default 與 web-release.json。
+#   包內為 tap-code-web/：app-web/、bridge/、plugins/default、themes/default 與 web-release.json。app-web/ 的大檔只存 .br
+#   （scripts/web-bundle.mjs pack），要能提供它們的執行內核才裝得上；--web-dir 帶進執行內核包時還原成原檔（unpack）。
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -130,6 +131,7 @@ if [[ $mode == web ]]; then
   "minCoreVersion": "$compat_min_core_ver"
 }
 EOF
+  node scripts/web-bundle.mjs pack "$root"
   install -d "$out"
   name="Tap-Code-$app_ver-web.tar.gz"
   tar -C "$work" --owner=0 --group=0 -czf "$out/$name" tap-code-web
@@ -216,6 +218,8 @@ if [[ $core_format == transition ]]; then
     cp -a "$web_dir/plugins/default" "$root/plugins/default"
     cp -a "$web_dir/themes/default" "$root/themes/default"
     install -m 0644 "$web_dir/web-release.json" "$root/web-release.json"
+    # 過渡格式給舊的安裝升級：舊程式只認原檔。
+    node scripts/web-bundle.mjs unpack "$root"
     eval "$(node -e '
       const m = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
       const esc = (v) => String(v ?? "").replace(/[^A-Za-z0-9._+-]/g, "");

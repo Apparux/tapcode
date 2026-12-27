@@ -1907,8 +1907,8 @@ impl Source {
             return;
         }
         client.client_api_level = meta.client_api_level;
-        client.min_core_level = meta.min_core_level;
-        client.min_core_version = meta.min_core_version.or(meta.min_core);
+        client.min_core_level = meta.client_min_core_level;
+        client.min_core_version = meta.client_min_core_version.or(meta.min_core);
     }
 
     /// 網頁版需要的最低執行內核與內部建置號：讀用戶端那一版的版本資訊（沒有登入時用網頁的下載網址，不耗 API 配額）。
@@ -6907,6 +6907,51 @@ mod tests {
             web_step(&latest, &installed),
             WebStep::Blocked("0.2".into())
         );
+    }
+
+    /// 大檔只存 `.br` 的網頁版要更新的執行內核，同一版的手機與桌面用戶端不必：發佈資訊分兩項寫，各看各的。
+    #[tokio::test]
+    async fn a_web_client_that_needs_a_newer_core_does_not_hold_back_native_clients() {
+        let source = Source {
+            api: "http://127.0.0.1:9".into(),
+            repo: "o/r".into(),
+            token: None,
+            web: None,
+        };
+        let needed = crate::compat::CORE_API_LEVEL + 1;
+        let meta = json!({
+            "version": "pre-0.1.6", "build": "816", "minCore": "pre-0.0.9",
+            "minCoreVersion": "core-pre-0.0.9", "webMinCoreLevel": needed,
+        });
+        let name = "Tap-Code-pre-0.1.6-release.json";
+        let mut cache = std::collections::HashMap::new();
+        cache.insert(
+            name.to_string(),
+            web::WebMeta::parse(meta.to_string().as_bytes()),
+        );
+        let web = source
+            .web_meta_cached(web_release("pre-0.1.6", None), &mut cache)
+            .await
+            .unwrap();
+        assert_eq!(web.min_core_level, Some(needed));
+        let mut latest = candidate("pre-0.0.5", Some("s1"));
+        latest.web = Some(web);
+        // 提示的版本照 minCore：minCoreVersion 說的不是網頁版要的等級。
+        assert_eq!(
+            web_step(&latest, &serving("pre-0.0.5", "pre-0.1.3")),
+            WebStep::Blocked("pre-0.0.9".into())
+        );
+        let mut client: ClientBuild = serde_json::from_value(json!({
+            "platform": "ios", "build": 816, "name": "app", "size": 1,
+            "url": "https://example.invalid/app", "version": "pre-0.1.6",
+        }))
+        .unwrap();
+        client.meta_asset = Some(asset(7, name));
+        source.hydrate_client_meta(&mut client, &mut cache).await;
+        assert_eq!(client.min_core_level, None);
+        let level = crate::compat::CORE_API_LEVEL;
+        let value = client_entry_json(&client, level, level, None);
+        assert_eq!(value.get("compatibleWithCurrentCore"), None);
     }
 
     #[test]
