@@ -581,6 +581,21 @@ fn remote_path(path: &str) -> Option<String> {
 
 /// 版本可經中轉查看；維運預設只提供直連。當單跳目標伺服器顯式開啟 `allow_relay_admin` 時，
 /// 允許經單跳中轉執行更新與重啟，但停止、卸載、原生安裝包預簽名與 `relay-admin` 開關本身永遠只限直連。
+fn is_secret_env_path(path: &str) -> bool {
+    let mut parts = path.split(['/', '\\']).filter(|part| !part.is_empty());
+    loop {
+        match parts.next() {
+            Some("servers") if parts.next().is_some() && parts.next() == Some("api") => continue,
+            Some("sessions") => {
+                return parts.next().is_some_and(|id| !id.is_empty())
+                    && parts.next() == Some("secret-env")
+                    && parts.next().is_none();
+            }
+            _ => return false,
+        }
+    }
+}
+
 fn allows_service_operation(method: &Method, path: &str, allow_relay_admin: bool) -> bool {
     let mut parts = path.split(['/', '\\']).filter(|part| !part.is_empty());
     let mut nested = false;
@@ -2303,6 +2318,9 @@ pub async fn forward(
         && memory_guard_patch_blocked(&decoded_path, allow_relay_admin)
     {
         return relayed(crate::memory_guard::api::denied());
+    }
+    if is_secret_env_path(&decoded_path) {
+        return relayed(crate::secret_env::relay_denied());
     }
     if !allows_service_operation(request.method(), &decoded_path, allow_relay_admin) {
         return relayed(

@@ -51,6 +51,7 @@ pub mod resources;
 pub mod review;
 pub mod rewinds;
 pub mod search;
+pub mod secret_env;
 pub mod servers;
 pub mod sessions;
 pub mod shells;

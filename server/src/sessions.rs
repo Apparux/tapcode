@@ -1848,6 +1848,50 @@ impl Manager {
             .map(|project| crate::winpath::strip_verbatim_path(PathBuf::from(project.path))))
     }
 
+    /// 會話對應的專案根目錄（私密寫入 `.env` 用）：忽略使用者切換到子資料夾的 `info.directory`。
+    /// 若會話帶有工作樹記錄，工作樹已標記移除或目錄不存在時一律回報 `WorktreeMissing`，絕不退回原專案目錄。
+    pub fn secret_env_session(&self, id: &str) -> Result<crate::secret_env::SessionLookup> {
+        if Uuid::parse_str(id).is_err() {
+            return Ok(crate::secret_env::SessionLookup::NotFound);
+        }
+        let (info, running) = match self.live.lock().unwrap().get(id) {
+            Some(runtime) => {
+                let info = runtime.info.lock().unwrap().clone();
+                let is_running = info.status == "running";
+                (info, is_running)
+            }
+            None => match self.store.session(id) {
+                Ok(info) => (info, false),
+                Err(_) => return Ok(crate::secret_env::SessionLookup::NotFound),
+            },
+        };
+        let base_project = self
+            .store
+            .projects()?
+            .into_iter()
+            .find(|project| project.id == info.project_id)
+            .map(|project| crate::winpath::strip_verbatim_path(PathBuf::from(project.path)));
+        if let Some(worktree) = &info.worktree {
+            if !worktree.live() || !worktree.exists() {
+                return Ok(crate::secret_env::SessionLookup::WorktreeMissing);
+            }
+            let wt_root = crate::winpath::strip_verbatim_path(worktree.dir());
+            return Ok(crate::secret_env::SessionLookup::Found {
+                work_root: wt_root,
+                base_project,
+                running,
+            });
+        }
+        match base_project {
+            Some(root) => Ok(crate::secret_env::SessionLookup::Found {
+                work_root: root,
+                base_project: None,
+                running,
+            }),
+            None => Ok(crate::secret_env::SessionLookup::NotFound),
+        }
+    }
+
     /// 「这台机器」那一頁的程序歸屬：執行中的會話各自的 CLI（終端會話是它的殼層），會話裡另外開的終端
     /// 歸在它的主會話底下（見 resources.rs）。
     pub fn process_owners(&self) -> Vec<crate::resources::Owner> {

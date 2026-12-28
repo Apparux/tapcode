@@ -227,6 +227,61 @@ pub(crate) async fn reverse_server_removed(
     reverse::server_removed(state, server_id, backend_id).await;
 }
 
+/// 候選目錄與核心池共享資料夾或遠端副本的重疊類型（供私密寫入 `.env` 拒絕共享與副本目錄）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PoolOverlapKind {
+    Share,
+    Replica,
+}
+
+/// 檢查 `candidate` 是否為（或包含／位於）任何已登記的共享資料夾或遠端副本目錄。
+pub fn overlaps_share_or_replica(
+    store: &crate::storage::Store,
+    candidate: &std::path::Path,
+) -> Result<Option<PoolOverlapKind>, String> {
+    let cand_real = std::fs::canonicalize(candidate).unwrap_or_else(|_| candidate.to_path_buf());
+    #[cfg(unix)]
+    let cand_id = snapshot::probe_root_identity(&cand_real, None, "").ok();
+
+    let paths_overlap = |a: &std::path::Path, b: &std::path::Path| -> bool {
+        #[cfg(windows)]
+        {
+            let a_s = a.to_string_lossy();
+            let b_s = b.to_string_lossy();
+            crate::winpath::starts_with(&a_s, &b_s) || crate::winpath::starts_with(&b_s, &a_s)
+        }
+        #[cfg(not(windows))]
+        {
+            a == b || a.starts_with(b) || b.starts_with(a)
+        }
+    };
+
+    for share in shares::load_all_shares(store).map_err(|e| e.message)? {
+        #[cfg(unix)]
+        if let Some(id) = cand_id {
+            if id == share.identity() {
+                return Ok(Some(PoolOverlapKind::Share));
+            }
+        }
+        let share_path = std::fs::canonicalize(&share.path)
+            .unwrap_or_else(|_| std::path::PathBuf::from(&share.path));
+        if paths_overlap(&cand_real, &share_path) {
+            return Ok(Some(PoolOverlapKind::Share));
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    for replica in replicas::list(store).map_err(|e| e.message)? {
+        let rep_path = std::fs::canonicalize(&replica.path)
+            .unwrap_or_else(|_| std::path::PathBuf::from(&replica.path));
+        if paths_overlap(&cand_real, &rep_path) {
+            return Ok(Some(PoolOverlapKind::Replica));
+        }
+    }
+
+    Ok(None)
+}
+
 /// 這台是否已在用共享文件夹（有共享、副本或已建立反向通道來源，含已停止、已撤銷的紀錄）。讀不到時當成在用，寧可多開也不漏掉恢復。
 #[cfg(any(unix, windows))]
 fn in_use(store: &crate::storage::Store) -> bool {

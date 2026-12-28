@@ -378,6 +378,10 @@ fn build_with_guidance(state: Arc<AppState>, site: Option<Site>, guidance: bool)
                 .put(file_save)
                 .layer(DefaultBodyLimit::max(3 * crate::edit::MAX_BYTES as usize)),
         )
+        .route(
+            "/sessions/{id}/secret-env",
+            get(crate::secret_env::http_query).post(crate::secret_env::http_write),
+        )
         .route("/history", get(history))
         .route("/usage", get(usage_report))
         .route(
@@ -792,6 +796,7 @@ fn info_capabilities(guidance: bool) -> Value {
     capabilities["agentAutoMode"] = Value::Bool(true);
     capabilities["messageOrigin"] = Value::Bool(true);
     capabilities["messageSections"] = Value::Bool(true);
+    capabilities["secretEnv"] = Value::Bool(crate::secret_env::available());
     capabilities
 }
 
@@ -4200,7 +4205,7 @@ fn input_control_conflict(denial: crate::sessions::LeaderControlDenial) -> Respo
 
 /// 經 HTTP 寫進 CLI 的請求照會話的輸入權核對（見 `Runtime::verify_http_input`）：別台握著輸入權時回 409
 /// `input_control_required`，跟審批與退路卡片按鍵同一個代碼。經中轉來的請求另照中轉帶的原裝置識別核對。
-fn require_input(
+pub(crate) fn require_input(
     runtime: &Runtime,
     credential: &Credential,
     headers: &HeaderMap,

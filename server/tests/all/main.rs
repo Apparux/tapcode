@@ -54,6 +54,7 @@ mod prices;
 mod remove_project;
 mod replay;
 mod screen_input;
+mod secret_env;
 mod servers;
 mod service_restart;
 mod shell_history;

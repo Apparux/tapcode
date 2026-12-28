@@ -11,6 +11,7 @@ import 'dart:math' as math;
 
 import 'package:clock/clock.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/gestures.dart' show PointerDeviceKind, VelocityTracker;
 import 'package:flutter/rendering.dart' show HitTestResult;
 import 'package:flutter/services.dart';
@@ -81,6 +82,7 @@ import '../../logic/work_dock.dart' show WorkDockDispatchSummary, workDockOf;
 import '../../logic/yarn.dart' show WeaveDyes;
 import '../../logic/turn_result.dart' show latestFinished, testStatus, turnResult;
 import '../../logic/composer.dart';
+import '../../logic/secret_env.dart';
 import '../../logic/send_confirm.dart' show confirmUnknownSend, newlyQueued, queueUnconfirmedNotice, queuedIdsWithText;
 import '../../logic/settings_nav.dart' show SectionId;
 import '../../logic/backend_info.dart' show BackendInfo;
@@ -192,6 +194,7 @@ import 'overview_panel.dart';
 import 'pool_sync_panel.dart';
 import 'queue_panel.dart';
 import 'reconnect_note.dart';
+import 'secret_env_card.dart';
 import 'session_options.dart';
 import 'share_image_menu.dart' show ShareSetup;
 import 'shell_dock.dart';
@@ -617,6 +620,43 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
   /// 地鐵離線暫存待發草稿：斷線時暫存於記憶體，恢復在線且取得輸入權後自動提交。
   String? _offlineStash;
   var _flushingStash = false;
+
+  /// 「私密写入 .env」卡片是否展開，以及每次開啟的序號（確保每次打開、切換會話都建立全新狀態並清空舊記憶體）。
+  var _secretCardOpen = false;
+  var _secretCardEpoch = 0;
+
+  void _openSecretEnvCard() {
+    if (!mounted) return;
+    if (_focus.hasFocus) _focus.unfocus();
+    setState(() {
+      if (_direct) _direct = false;
+      _secretCardOpen = true;
+      _secretCardEpoch++;
+    });
+  }
+
+  void _closeSecretEnvCard() {
+    if (!_secretCardOpen) return;
+    if (mounted) {
+      setState(() => _secretCardOpen = false);
+    } else {
+      _secretCardOpen = false;
+    }
+  }
+
+  void _onSecretEnvSaved(SecretEnvSaved saved) {
+    final next = appendSecretReceiptToDraft(_draft.text, name: saved.name, file: saved.file);
+    setState(() => _secretCardOpen = false);
+    _draft.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: next.length),
+    );
+    if (!UiScale.touchOf(context)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _canInput) _focus.requestFocus();
+      });
+    }
+  }
 
   /// 輸入卡上的插件（lib/plugins/composer_addons.dart）：這個畫面建立、收掉。
   late final List<ComposerAddon> _addons;
@@ -1625,6 +1665,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
       _offlineStash = null;
       _flushingStash = false;
       _latchedInitialPrompt = null;
+      _secretCardOpen = false;
     } else if (old.session.contextWindow != widget.session.contextWindow) {
       _contextWindowOverride = null;
     } else if (_contextWindowOverride case final override? when override.pendingReconnect) {
@@ -1664,6 +1705,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     _settleFailure(old.session.approval?.id);
     _closeAnswered();
     if (!identical(old.space, widget.space) || !identical(old.localSpace, widget.localSpace)) {
+      if (!identical(old.space, widget.space)) _secretCardOpen = false;
       _unbindSpaceListeners(old.space, old.localSpace);
       _bindSpaceListeners(widget.space, widget.localSpace);
       if (widget.space.link != _spaceLink) {
@@ -1710,7 +1752,10 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     }
     // 切走了（換到別的會話）：手機的右側欄收起來（網頁端看不到這個會話時收起面板）。App 只是到背景時（visible 也是 false：
     // 點預覽裡的外部連結去 Safari 再回來）不收，回來時右側欄還在原處，跟網頁端一樣。
-    if (!_current && !_inBackground) _closeInspectorSheet();
+    if (!_current && !_inBackground) {
+      _closeInspectorSheet();
+      _secretCardOpen = false;
+    }
     if (wasCurrent && !_current) _demoteBackgroundTab();
     _markSeen();
     // 編輯中的那則已經送出（這一輪剛好結束）：結束編輯，改好的內容留在輸入框。
@@ -7206,6 +7251,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     // 設定的「显示终端按键」（網頁端的 prefs.keybar，沒設過時觸控裝置才顯示）。
     final hideKeysForInput = _typing || (_mobileLayout && _composerFocused && keyboard > 0);
     final showKeys =
+        !_secretCardOpen &&
         ViewPrefs.of(context).keybar &&
         canInput &&
         (chatView ? _direct : (_direct || armed || asking || !hideKeysForInput));
@@ -7354,6 +7400,8 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     final inDashboard = chatView && team != null && team.tab == LeaderTab.dashboard;
     final inFlow = chatView && team != null && team.tab == LeaderTab.flow;
     final hideComposer = _mobileLayout && inDashboard;
+    final mobileWebKeyboardUp = kIsWeb && MediaQuery.sizeOf(context).height < 640;
+    final hideComposerForSecret = _mobileLayout && _secretCardOpen && (keyboard > 0 || mobileWebKeyboardUp);
     final allOnline = online && !_eventsOffline;
     final linkPillShown = _stream.kicked || (_grace && !allOnline);
     final offlineStashable = running && !online && !_stream.kicked;
@@ -7398,12 +7446,12 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     // （避免子代理運行中且工作小卡不在時寵物與小幫手整隻消失）；有鍵帽時蹲在鍵帽上，不然蹲在輸入卡上；直接鍵入又沒有
     // 鍵帽時輸入卡藏起來了，沒有地方蹲。
     final perch = petPerch(
-      noted: docked,
-      dockAttached: workDockCanPerch,
+      noted: docked || _secretCardOpen,
+      dockAttached: workDockCanPerch && !_secretCardOpen,
       dispatching: hasDispatchedTasks && !absorbDispatchIntoWorkDock,
       subagentDock: hasSubagentDock && !absorbDispatchIntoWorkDock,
       keys: showKeys,
-      composer: !_direct && !hideComposer,
+      composer: !_direct && !hideComposer && !hideComposerForSecret,
     );
     // 設定關掉「像素小图」時不畫（網頁端沒有 data-mascots 時 `.composer-perch` 是 display: none）。輸入權在另一台時，蹲在輸入卡
     // 或鍵帽上的跟輸入區一起變淡（`.dock-input.is-away`）；蹲在工作小卡或子代理小卡上的不在輸入區裡，照常。
@@ -7995,7 +8043,10 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                                           text: _pending?.message != null ? '：${_pending!.message}' : '：发出了终端响铃',
                                           onClose: _pending != null ? _settle : null,
                                         ),
-                                      if (!isShell(session.agent) && !hideComposer && !absorbDispatchIntoWorkDock)
+                                      if (!isShell(session.agent) &&
+                                          !hideComposer &&
+                                          !hideComposerForSecret &&
+                                          !absorbDispatchIntoWorkDock)
                                         _dispatchDock(
                                           pet: pet != null && perch == PetPerch.dispatch ? _petLink : null,
                                           defaultTasksOpen: _dockShown && _workAreaCollapsed == false ? true : null,
@@ -8075,16 +8126,28 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                                                           : () => widget.onOpenPoolReplica!(_poolReplica!.id),
                                                       onDismiss: () => setState(() => _poolConflictDismissed = true),
                                                     ),
-                                                  // 直接鍵入或手機「面板」分頁時只藏起輸入卡，不拿掉，草稿與游標都留著。
+                                                  if (_secretCardOpen && !hideComposer)
+                                                    SecretEnvCard(
+                                                      key: ValueKey('secret-env:${session.id}:$_secretCardEpoch'),
+                                                      api: widget.space.api,
+                                                      sessionId: session.id,
+                                                      online: online,
+                                                      page: _stream.page,
+                                                      ownerKey: _stream.ownerKey,
+                                                      onSaved: _onSecretEnvSaved,
+                                                      onCancel: _closeSecretEnvCard,
+                                                      onControlDenied: _onHttpControlDenied,
+                                                    ),
+                                                  // 直接鍵入、手機「面板」分頁或手機開啟私密卡片且軟鍵盤彈起時只藏起輸入卡，不拿掉，草稿與游標都留著。
                                                   Offstage(
-                                                    offstage: _direct || hideComposer,
+                                                    offstage: _direct || hideComposer || hideComposerForSecret,
                                                     child: ExcludeFocus(
-                                                      excluding: _direct || hideComposer,
+                                                      excluding: _direct || hideComposer || hideComposerForSecret,
                                                       child: Composer(
                                                         agent: session.agent,
                                                         controller: _draft,
                                                         focusNode: _focus,
-                                                        flatTop: dockAttached,
+                                                        flatTop: dockAttached && !_secretCardOpen,
                                                         canInput: toLeader
                                                             ? (running
                                                                   ? canInput
@@ -8188,6 +8251,11 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                                                                     onPick: _pickCommand,
                                                                   ),
                                                                 )
+                                                              : null,
+                                                          onSecretEnv:
+                                                              (widget.space.capabilities['secretEnv'] == true ||
+                                                                  (widget.space.info?.can('secretEnv') ?? false))
+                                                              ? _openSecretEnvCard
                                                               : null,
                                                         ),
                                                         // 終端與加進來的 CLI：「+」旁邊的「直接键入」。
@@ -8344,18 +8412,20 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                                       ),
                                       // 輸入卡藏起來（直接鍵入）又沒有鍵帽時，狀態列直接接在提示下面：網頁端提示的下外距（6／8）跟狀態列
                                       // 的上外距（2）疊成一個（CSS 的外距合併），不是加起來。
-                                      if (docked && (_direct || hideComposer) && !showKeys && !dispatching)
-                                        PullUp(
-                                          by: 2 * _px,
-                                          child: _statusRow(
-                                            session,
-                                            project,
-                                            away,
-                                            size: chatView ? null : _stream.size,
-                                          ),
-                                        )
-                                      else
-                                        _statusRow(session, project, away, size: chatView ? null : _stream.size),
+                                      if (!hideComposerForSecret) ...[
+                                        if (docked && (_direct || hideComposer) && !showKeys && !dispatching)
+                                          PullUp(
+                                            by: 2 * _px,
+                                            child: _statusRow(
+                                              session,
+                                              project,
+                                              away,
+                                              size: chatView ? null : _stream.size,
+                                            ),
+                                          )
+                                        else
+                                          _statusRow(session, project, away, size: chatView ? null : _stream.size),
+                                      ],
                                     ],
                                   ],
                                 ),
