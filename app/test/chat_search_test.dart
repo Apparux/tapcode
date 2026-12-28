@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 
 import 'dart:async';
 
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tap_code/api/api.dart';
 import 'package:tap_code/logic/chat_find.dart';
@@ -374,6 +375,55 @@ void main() {
     await tester.tap(_named('更早的一处'));
     await tester.pumpAndSettle();
     expect(_count(), '2 / 3');
+  });
+
+  testWidgets('符合處在表格畫面外的那一欄：表格左右捲到整段看得到；下一次搜尋在第一欄時捲回來', (tester) async {
+    await phone(tester);
+    const pros = '断网时仍可使用，打开速度快，数据留在自己的设备上';
+    const cons = '多台设备之间需要处理冲突，首次同步耗时较长';
+    await tester.pumpWidget(
+      wrap(
+        _view(
+          Fixed([
+            UserEvent(uuid: 'u1', at: 1000, text: '比较一下'),
+            AssistantEvent(
+              uuid: 'a1',
+              at: 1100,
+              text: '| 方案 | 优点 | 缺点 |\n| --- | --- | --- |\n| 数据保存在本机，联网后再同步 | $pros | $cons |',
+            ),
+          ]),
+        ),
+        Brightness.light,
+      ),
+    );
+    await tester.pumpAndSettle();
+    final table = tester.getRect(
+      find.byWidgetPredicate((widget) => widget is SingleChildScrollView && widget.scrollDirection == Axis.horizontal),
+    );
+    // [text] 在畫面上的範圍（折行時含每一行）。
+    Rect place(String text) {
+      final cell = find.byWidgetPredicate((widget) => widget is RichText && widget.text.toPlainText().contains(text));
+      final paragraph = tester.renderObject<RenderParagraph>(cell.first);
+      final at = paragraph.text.toPlainText().indexOf(text);
+      final boxes = paragraph.getBoxesForSelection(TextSelection(baseOffset: at, extentOffset: at + text.length));
+      final rect = boxes.map((box) => box.toRect()).reduce((all, box) => all.expandToInclude(box));
+      return rect.shift(paragraph.localToGlobal(Offset.zero));
+    }
+
+    // 右緣 24 寬有漸隱，還能往右捲時要避開。
+    expect(place('打开速度快').right, greaterThan(table.right - 24));
+    await _search(tester, '打开速度快');
+    expect(_count(), '1 / 1');
+    expect(place('打开速度快').left, greaterThanOrEqualTo(table.left));
+    expect(place('打开速度快').right, lessThanOrEqualTo(table.right - 24));
+
+    expect(place('首次同步').right, greaterThan(table.right));
+    await _search(tester, '首次同步');
+    expect(place('首次同步').left, greaterThanOrEqualTo(table.left));
+    expect(place('首次同步').right, lessThanOrEqualTo(table.right));
+
+    await _search(tester, '数据保存');
+    expect(place('数据保存').left, greaterThanOrEqualTo(table.left));
   });
 
   for (final brightness in lightOnly) {

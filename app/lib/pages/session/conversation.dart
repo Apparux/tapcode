@@ -1688,8 +1688,8 @@ class _ConversationState extends State<Conversation> {
     return bottom;
   }
 
-  /// 目前這一處在畫面上的位置：那一段字裡照範圍量（長的一段字只捲到那一處）；量不到時是整段字。
-  Rect? _targetRect() {
+  /// 目前這一處的字框（折行時一行一個），座標是 [object] 自己的：照範圍量（長的一段字只捲到那一處）；量不到時是整段字。
+  ({RenderBox object, List<Rect> boxes})? _targetBoxes() {
     final object = _target.key.currentContext?.findRenderObject();
     if (object is! RenderBox || !object.hasSize) return null;
     RenderParagraph? paragraph;
@@ -1707,9 +1707,39 @@ class _ConversationState extends State<Conversation> {
     final text = paragraph;
     if (text != null && range != null) {
       final boxes = text.getBoxesForSelection(TextSelection(baseOffset: range.$1, extentOffset: range.$2));
-      if (boxes.isNotEmpty) return _inList(text, boxes.first.toRect());
+      if (boxes.isNotEmpty) return (object: text, boxes: [for (final box in boxes) box.toRect()]);
     }
-    return _inList(object);
+    return (object: object, boxes: [Offset.zero & object.size]);
+  }
+
+  /// 目前這一處在畫面上的位置。
+  Rect? _targetRect() {
+    final target = _targetBoxes();
+    return target == null ? null : _inList(target.object, target.boxes.first);
+  }
+
+  /// 目前這一處在左右捲動的表格、程式碼裡時，把它整段捲進來，左右各留 [margin]（右緣的漸隱蓋住 24）。
+  void _revealAcross(double margin) {
+    final target = _targetBoxes();
+    final within = _target.key.currentContext;
+    if (target == null || within == null) return;
+    final scroll = Scrollable.maybeOf(within, axis: Axis.horizontal);
+    // 對話外層的左右捲動（分頁）不歸這裡管。
+    if (scroll == null || scroll == Scrollable.maybeOf(context, axis: Axis.horizontal)) return;
+    final frame = scroll.context.findRenderObject();
+    if (frame is! RenderBox || !frame.hasSize) return;
+    final rect = MatrixUtils.transformRect(
+      target.object.getTransformTo(frame),
+      target.boxes.reduce((all, box) => all.expandToInclude(box)),
+    );
+    final position = scroll.position;
+    final before = rect.left - margin;
+    final after = rect.right + margin - frame.size.width;
+    // 比畫面還寬時從頭開始顯示。
+    final by = before < 0 ? before : math.min(before, math.max(0.0, after));
+    final to = (position.pixels + by).clamp(position.minScrollExtent, position.maxScrollExtent);
+    if ((to - position.pixels).abs() < 0.5) return;
+    position.animateTo(to, duration: const Duration(milliseconds: 220), curve: tapEase);
   }
 
   /// 這個單位在畫面上的位置（還沒畫出來是 null）。
@@ -1776,6 +1806,7 @@ class _ConversationState extends State<Conversation> {
       return;
     }
     if (rect != null) {
+      if (!whole) _revealAcross(28 * px);
       final edge = math.max(24 * px, _topInsetOf(context, view.width, unit));
       if (rect.top >= view.top + edge && rect.bottom <= view.bottom - 24 * px) return;
       // 清單是反過來的：捲動位置變大，內容往下移。

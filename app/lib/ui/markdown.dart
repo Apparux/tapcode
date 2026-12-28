@@ -2886,6 +2886,9 @@ class _Line {
   final _Builder builder;
   final _Style style;
   final _parts = <_Part>[];
+
+  /// 行內程式碼在哪裡（起迄含左右的內距；量表格欄寬用）。
+  final codes = <(int, int)>[];
   final decorations = <_Decoration>[];
 
   /// 能用鍵盤移到的檔案小膠囊與連結（[_Target]），照出現的順序。
@@ -3049,6 +3052,7 @@ class _Line {
     _parts.add(_SpacePart(padX + edgeWidth));
     _length += 1;
     _space = false;
+    codes.add((start, _length));
     decorations.add(
       _Decoration.box(
         start,
@@ -3339,6 +3343,15 @@ class _Line {
           baselineOffset: part.size.height * 0.8,
         ),
   ];
+
+  /// 量表格欄寬用：最寬的圖片或公式（沒有時是 0）。
+  double get solidWidth => _parts.fold(
+    0,
+    (width, part) => switch (part) {
+      _WidgetPart(:final size) || _MathPart(:final size) => math.max(width, size.width),
+      _ => width,
+    },
+  );
 
   Widget? widget({TextAlign align = TextAlign.start}) {
     final text = span();
@@ -4192,9 +4205,22 @@ class _Cell {
   final TextAlign align;
 }
 
-/// 表格：欄寬照 Chrome 的自動表格排法——每一欄有最窄（回覆的 overflow-wrap: anywhere，一個字就能換行）與最寬（不換行）
-/// 的寬度；放得下最寬的就用最寬，放不下時每一欄從最窄起、照（最寬−最窄）的比例分剩下的寬度；連最窄都放不下時
-/// 用最窄、整個表格左右捲動。框線 1px、相鄰的合成一條（border-collapse），外框一半在格子外。
+/// 裡面的表格一律縮到放得下，不左右捲動：畫成圖片時（「复制为图片」）捲不動，超出的欄會被截掉。
+class FitMarkdownTables extends InheritedWidget {
+  const FitMarkdownTables({super.key, required super.child});
+
+  static bool _of(BuildContext context) => context.dependOnInheritedWidgetOfExactType<FitMarkdownTables>() != null;
+
+  @override
+  bool updateShouldNotify(FitMarkdownTables old) => false;
+}
+
+/// 表格的欄寬，依序看放不放得下：
+/// 1. 每一欄都不換行：照內容的寬度。
+/// 2. 每一欄都有可讀的寬度：剛好排滿，多出來的照（不換行的寬度−可讀的寬度）的比例分，內容長的欄分得多。
+/// 3. 都不行：每一欄放寬到舒適的寬度，表格自己左右捲動。照原本的寬度擠進畫面，每一行只剩兩三個字，比捲動更難讀。
+/// 兩種寬度都不超過那一欄不換行的寬度，只有短內容的欄（標籤、數字、表頭）因此不會折行。內容變長時三種寬度都不會變小，
+/// 回覆輸出途中排法只會往後換，不會來回跳。框線 1px、相鄰的合成一條（border-collapse），外框一半在格子外。
 class _TableView extends StatelessWidget {
   const _TableView({required this.rows, required this.colors});
 
@@ -4204,12 +4230,18 @@ class _TableView extends StatelessWidget {
   /// 格子的左右內距 11×2。
   static const _horizontal = 22.0;
 
+  /// 可讀與舒適的寬度各是幾個中文字（隨字級改變）。英文單字、行內程式碼比可讀的寬度長時，那一欄跟著加寬到放得下整段，
+  /// 最多到舒適的寬度；更長的才從中間斷開。
+  static const _readable = 8;
+  static const _comfortable = 14;
+
   @override
   Widget build(BuildContext context) {
     final scaler = MediaQuery.textScalerOf(context);
     final columns = rows.fold(0, (count, row) => math.max(count, row.length));
     if (columns == 0) return const SizedBox.shrink();
-    final narrowest = List.filled(columns, _horizontal);
+    final readable = List.filled(columns, _horizontal);
+    final comfortable = List.filled(columns, _horizontal);
     final widest = List.filled(columns, _horizontal);
     final spans = [
       for (final row in rows) [for (final cell in row) cell.line.span()],
@@ -4218,27 +4250,23 @@ class _TableView extends StatelessWidget {
       for (var c = 0; c < rows[r].length; c++) {
         final span = spans[r][c];
         if (span == null) continue;
-        final (low, high) = _measure(span, rows[r][c].line, scaler);
-        // 短表頭（例如 2–6 字「改动」「方案」「状态」「执行结果」）禁止被擠成豎排。
-        final keepHeaderLine = rows[r][c].header && span.toPlainText().trim().length <= 6;
-        narrowest[c] = math.max(narrowest[c], (keepHeaderLine ? high : low) + _horizontal);
-        widest[c] = math.max(widest[c], high + _horizontal);
+        final line = rows[r][c].line;
+        final em = scaler.scale(line.style.size);
+        final (:word, :solid, :full) = _measure(span, line, scaler, longest: _comfortable * em);
+        // 圖片與公式斷不開，一定要放得下。
+        final low = math.max(solid, word.clamp(_readable * em, _comfortable * em));
+        final wide = math.max(solid, _comfortable * em);
+        readable[c] = math.max(readable[c], math.min(full, low) + _horizontal);
+        comfortable[c] = math.max(comfortable[c], math.min(full, wide) + _horizontal);
+        widest[c] = math.max(widest[c], full + _horizontal);
       }
     }
+    final fit = FitMarkdownTables._of(context);
     return LayoutBuilder(
       builder: (context, constraints) {
         // 外框左右各 1px 邊框，欄寬加起來留出外框 2px。
         final available = constraints.maxWidth - 2;
-        final low = narrowest.fold(0.0, (sum, width) => sum + width);
-        final high = widest.fold(0.0, (sum, width) => sum + width);
-        final widths = high <= available
-            ? widest
-            : low >= available
-            ? narrowest
-            : [
-                for (var c = 0; c < columns; c++)
-                  narrowest[c] + (high == low ? 0 : (widest[c] - narrowest[c]) * (available - low) / (high - low)),
-              ];
+        final widths = _widths(available, readable, comfortable, widest, fit: fit);
         final total = widths.fold(0.0, (sum, width) => sum + width) + 2;
         final table = Container(
           decoration: BoxDecoration(
@@ -4294,10 +4322,47 @@ class _TableView extends StatelessWidget {
     );
   }
 
-  /// 一格內容的最窄與最寬：最寬是不換行的寬度；最窄是每個字都能換行時最寬的那個字（overflow-wrap: anywhere）。
-  static (double, double) _measure(TextSpan span, _Line line, TextScaler scaler) {
+  static List<double> _widths(
+    double available,
+    List<double> readable,
+    List<double> comfortable,
+    List<double> widest, {
+    required bool fit,
+  }) {
+    double sum(List<double> widths) => widths.fold(0, (sum, width) => sum + width);
+    final low = sum(readable);
+    final high = sum(widest);
+    if (high <= available) return widest;
+    if (low <= available) {
+      final share = (available - low) / (high - low);
+      return [for (final (c, width) in readable.indexed) width + (widest[c] - width) * share];
+    }
+    // 內距不縮，只縮內容。
+    final padding = _horizontal * readable.length;
+    if (fit && available > padding) {
+      final share = (available - padding) / (low - padding);
+      return [for (final width in readable) _horizontal + (width - _horizontal) * share];
+    }
+    // 一欄不比畫面寬：不然讀一格就要來回捲。
+    return [for (final (c, width) in readable.indexed) math.max(width, math.min(comfortable[c], available))];
+  }
+
+  /// 一格內容的寬度，一次排版量完：[full] 是不換行的寬度；[word] 是最長的一段不該斷開的字（英文單字、不超過 [longest]
+  /// 的行內程式碼、更長的路徑裡的一節；中文是一個字加上不能分開的標點）；[solid] 是最寬的圖片或公式。
+  static ({double word, double solid, double full}) _measure(
+    TextSpan span,
+    _Line line,
+    TextScaler scaler, {
+    required double longest,
+  }) {
     final painter = TextPainter(
-      text: span,
+      // 尾端接一個極小的空白：整格是同一種字型又沒有空白時（純中文大多是），引擎走捷徑，把整段的寬度當成 word。
+      text: TextSpan(
+        children: [
+          span,
+          const TextSpan(text: ' ', style: TextStyle(fontSize: 0.0001)),
+        ],
+      ),
       textDirection: TextDirection.ltr,
       textHeightBehavior: _heightBehavior,
       locale: _locale,
@@ -4305,11 +4370,18 @@ class _TableView extends StatelessWidget {
       strutStyle: line.strut,
     )..setPlaceholderDimensions(line.placeholders);
     painter.layout();
-    final widest = painter.maxIntrinsicWidth;
-    painter.layout(maxWidth: 0);
-    final narrowest = painter.computeLineMetrics().fold(0.0, (width, metrics) => math.max(width, metrics.width));
+    final solid = line.solidWidth;
+    final full = painter.maxIntrinsicWidth;
+    var word = painter.minIntrinsicWidth;
+    // 引擎會在行內程式碼的空白與斜線處斷開，整段的寬度另外從排好的位置讀。
+    for (final (start, end) in line.codes) {
+      final boxes = painter.getBoxesForSelection(TextSelection(baseOffset: start, extentOffset: end));
+      if (boxes.isEmpty) continue;
+      final width = boxes.last.right - boxes.first.left;
+      if (width <= longest) word = math.max(word, width);
+    }
     painter.dispose();
-    return (narrowest, widest);
+    return (word: word.ceilToDouble(), solid: solid, full: full);
   }
 }
 

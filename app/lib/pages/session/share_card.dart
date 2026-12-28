@@ -28,7 +28,7 @@ import '../../logic/export_chat.dart';
 import '../../logic/transcript.dart' show duration;
 import '../../theme/theme.dart';
 import '../../ui/image_size.dart' show imageSizeOf;
-import '../../ui/markdown.dart' show MarkdownView, parseMarkdown;
+import '../../ui/markdown.dart' show FitMarkdownTables, MarkdownView, parseMarkdown;
 import '../../ui/offscreen.dart';
 
 /// 卡片的內距（`.share-card`：上 26、左右 28、下 28）。
@@ -290,14 +290,16 @@ class ShareCard extends StatelessWidget {
       width: shareCardWidth,
       color: c.bg,
       padding: _pad,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (pieces.isNotEmpty) SizedBox(height: pieces.first.top),
-          ..._stack(pieces),
-          if (pieces.isNotEmpty) SizedBox(height: pieces.last.bottom),
-        ],
+      child: FitMarkdownTables(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (pieces.isNotEmpty) SizedBox(height: pieces.first.top),
+            ..._stack(pieces),
+            if (pieces.isNotEmpty) SizedBox(height: pieces.last.bottom),
+          ],
+        ),
       ),
     );
   }
