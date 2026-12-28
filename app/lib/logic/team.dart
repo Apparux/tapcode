@@ -1538,6 +1538,7 @@ class TeamStats {
     this.verifyRunning = 0,
     this.verifyQueued = 0,
     this.pendingItems,
+    this.attentionCount,
   });
 
   factory TeamStats.fromJson(Map<String, dynamic> json) => TeamStats(
@@ -1551,6 +1552,7 @@ class TeamStats {
     verifyRunning: _int(json['verifyRunning']),
     verifyQueued: _int(json['verifyQueued']),
     pendingItems: json['pendingItems'] is num ? (json['pendingItems'] as num).toInt() : null,
+    attentionCount: json['attentionCount'] is num ? (json['attentionCount'] as num).toInt() : null,
   );
 
   final int totalTasks;
@@ -1572,6 +1574,9 @@ class TeamStats {
   /// 後端照 [teamPendingCount] 同一條規則算好的「待处理」：需要使用者或統籌採取行動的事，同一件只算一次。舊的後端沒有，是 null。
   final int? pendingItems;
 
+  /// 全團隊去重後的待處理總數：`pendingItems` 加上開放需求中 `pendingItems` 未計入的流程關卡與共同等待。舊的後端沒有，是 null。
+  final int? attentionCount;
+
   int get alertCount => waitingApprovals + blockedTasks;
   bool get allDone => totalTasks > 0 && doneTasks == totalTasks;
 
@@ -1587,7 +1592,8 @@ class TeamStats {
       other.unmergedBranches == unmergedBranches &&
       other.verifyRunning == verifyRunning &&
       other.verifyQueued == verifyQueued &&
-      other.pendingItems == pendingItems;
+      other.pendingItems == pendingItems &&
+      other.attentionCount == attentionCount;
 
   @override
   int get hashCode => Object.hash(
@@ -1601,7 +1607,32 @@ class TeamStats {
     verifyRunning,
     verifyQueued,
     pendingItems,
+    attentionCount,
   );
+}
+
+/// 團隊摘要攜帶的需求簡表（對應後端 `TeamSummary.requirements`）。
+class TeamSummaryRequirement {
+  const TeamSummaryRequirement({required this.id, required this.title, required this.status});
+
+  factory TeamSummaryRequirement.fromJson(Map<String, dynamic> json) => TeamSummaryRequirement(
+    id: _as<String>(json['id']) ?? '',
+    title: _as<String>(json['title']) ?? '',
+    status: _as<String>(json['status']) ?? 'open',
+  );
+
+  final String id;
+  final String title;
+  final String status;
+
+  bool get open => status == 'open';
+
+  @override
+  bool operator ==(Object other) =>
+      other is TeamSummaryRequirement && other.id == id && other.title == title && other.status == status;
+
+  @override
+  int get hashCode => Object.hash(id, title, status);
 }
 
 class TeamSummary {
@@ -1632,7 +1663,11 @@ class TeamSummary {
     this.leaderHandoffDraft,
     this.lastLeaderTermId,
     this.reviewableLeaders = const [],
+    this.requirements = const [],
+    this.hasRequirementsField = false,
     this.batches = const [],
+    this.flowPendingCount,
+    this.attentionCount,
   });
 
   factory TeamSummary.fromJson(Map<String, dynamic> json, {String? server}) => TeamSummary(
@@ -1684,10 +1719,25 @@ class TeamSummary {
       for (final item in json['reviewableLeaders'] as List? ?? const [])
         if (item is Map) TeamReviewableLeader.fromJson(item.cast<String, dynamic>()),
     ],
+    requirements: [
+      for (final item in json['requirements'] as List? ?? const [])
+        if (item is Map) TeamSummaryRequirement.fromJson(item.cast<String, dynamic>()),
+    ],
+    hasRequirementsField: json.containsKey('requirements'),
     batches: [
       for (final item in json['batches'] as List? ?? const [])
         if (item is Map) TeamBatch.fromJson(item.cast<String, dynamic>()),
     ],
+    flowPendingCount: json['flowPendingCount'] is num
+        ? (json['flowPendingCount'] as num).toInt()
+        : (json['stats'] is Map && (json['stats'] as Map)['flowPendingCount'] is num)
+        ? ((json['stats'] as Map)['flowPendingCount'] as num).toInt()
+        : null,
+    attentionCount: json['attentionCount'] is num
+        ? (json['attentionCount'] as num).toInt()
+        : (json['stats'] is Map && (json['stats'] as Map)['attentionCount'] is num)
+        ? ((json['stats'] as Map)['attentionCount'] as num).toInt()
+        : null,
   );
 
   final String id;
@@ -1747,11 +1797,25 @@ class TeamSummary {
   /// 可由普通成員單獨評價的統籌席位清單（原統籌、當值或已卸任的臨時統籌；舊後端為空）。
   final List<TeamReviewableLeader> reviewableLeaders;
 
+  /// 統籌登記的需求摘要（團隊清單只帶開放需求；團隊詳情帶全部需求）。
+  final List<TeamSummaryRequirement> requirements;
+  final bool hasRequirementsField;
+
   /// 統籌登記的批次：推送的摘要只帶未結束的（running、integrating）；讀團隊詳情時後端換成全部（含已合入、已取消），
   /// 所以用到的地方一律照 [openBatches] 只看未結束的。舊的後端沒有這個欄位，是空的。
   final List<TeamBatch> batches;
 
-  /// 未結束的批次（進行中、整合中）。
+  /// 開放需求內需使用者處理的去重待決數（供「需求」頁籤角標使用）。
+  final int? flowPendingCount;
+
+  /// 全團隊去重後的待處理總數（含需求內關卡與需求外審批／統籌等待／看守阻擋）。
+  final int? attentionCount;
+
+  List<TeamSummaryRequirement> get openRequirements => [
+    for (final req in requirements)
+      if (req.open) req,
+  ];
+
   List<TeamBatch> get openBatches => [
     for (final batch in batches)
       if (batch.open) batch,
@@ -1866,9 +1930,17 @@ class TeamSummary {
     return taskAlerts + ((watchdog?.isLeaderUnavailable ?? false) ? 1 : 0);
   }
 
-  /// 只有摘要時的「待处理」數：後端算好了就用；沒有時依後端是否宣告 `teamWatchdog` 自行估算（舊後端只計審批與暫停）。
-  int alertCountFor({required bool watchdogEnabled}) =>
-      stats.pendingItems ?? (watchdogEnabled ? summaryAlertCount : stats.alertCount);
+  /// 只有摘要時的「待处理」數：支援需求流程圖時優先取全團隊去重總數 `attentionCount`；連上尚無該欄位的舊內核時取
+  /// `flowPendingCount` 與原有算法的較大值，確保需求外的審批與統籌等待不會因 `flowPendingCount` 為 0 而漏算。
+  int alertCountFor({required bool watchdogEnabled, bool preferFlowPending = false}) {
+    final legacy = stats.pendingItems ?? (watchdogEnabled ? summaryAlertCount : stats.alertCount);
+    if (preferFlowPending) {
+      final resolvedAttention = attentionCount ?? stats.attentionCount;
+      if (resolvedAttention != null) return resolvedAttention;
+      if (flowPendingCount != null) return math.max(flowPendingCount!, legacy);
+    }
+    return legacy;
+  }
 
   TeamMember? memberBySession(String sessionId) {
     for (final member in members) {
@@ -1906,7 +1978,11 @@ class TeamSummary {
           leaderHandoffDraft: leaderHandoffDraft,
           lastLeaderTermId: lastLeaderTermId,
           reviewableLeaders: reviewableLeaders,
+          requirements: requirements,
+          hasRequirementsField: hasRequirementsField,
           batches: batches,
+          flowPendingCount: flowPendingCount,
+          attentionCount: attentionCount,
         );
 
   @override
@@ -1937,8 +2013,12 @@ class TeamSummary {
       other.leaderHandoffDraft == leaderHandoffDraft &&
       other.lastLeaderTermId == lastLeaderTermId &&
       _sameReviewableLeaders(other.reviewableLeaders, reviewableLeaders) &&
+      _sameRequirements(other.requirements, requirements) &&
+      other.hasRequirementsField == hasRequirementsField &&
       _sameBatches(other.batches, batches) &&
-      _sameMembers(other.members, members);
+      _sameMembers(other.members, members) &&
+      other.flowPendingCount == flowPendingCount &&
+      other.attentionCount == attentionCount;
 
   @override
   int get hashCode => Object.hash(
@@ -1963,8 +2043,20 @@ class TeamSummary {
       leaderHandoffDraft,
       lastLeaderTermId,
       Object.hashAll(reviewableLeaders),
+      Object.hashAll(requirements),
+      hasRequirementsField,
+      flowPendingCount,
+      attentionCount,
     ),
   );
+}
+
+bool _sameRequirements(List<TeamSummaryRequirement> a, List<TeamSummaryRequirement> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
 }
 
 bool _sameBatches(List<TeamBatch> a, List<TeamBatch> b) {
@@ -3966,6 +4058,27 @@ String teamSummaryText(TeamSummary team, {bool watchdogEnabled = false}) {
       _ => '统筹未运行',
     };
     return '$label · $active';
+  }
+  if (st.allDone) return '全部完成 · ${st.totalTasks} 项任务';
+  if (st.totalTasks > 0) return '$active · 任务 ${st.doneTasks}/${st.totalTasks}';
+  if (teamActiveCount(team) > 0) return '${roster.length} 名成员 · $active';
+  if (roster.isNotEmpty && roster.every((m) => m.isStandby)) {
+    return '${roster.length} 名成员 · 待启动';
+  }
+  final sleeping = roster.where((m) => m.isSleeping).length;
+  if (sleeping > 0) {
+    return '${roster.length} 名成员 · $sleeping 休眠中';
+  }
+  return '${roster.length} 名成员 · 待命';
+}
+
+/// 支援需求流程圖時的側欄團隊卡片第二行中性摘要（不再重複標示琥珀待批或受阻字樣，待處理統一由側欄頂部篩選、頁籤角標與需求軌呈現）。
+String teamNeutralSummaryText(TeamSummary team, {int? openRequirements}) {
+  final st = team.stats;
+  final roster = team.activeMembers;
+  final active = '${teamActiveCount(team)}/${roster.length} 活跃';
+  if (openRequirements != null && openRequirements > 0) {
+    return '$openRequirements 项需求进行中 · $active';
   }
   if (st.allDone) return '全部完成 · ${st.totalTasks} 项任务';
   if (st.totalTasks > 0) return '$active · 任务 ${st.doneTasks}/${st.totalTasks}';

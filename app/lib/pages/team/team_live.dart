@@ -66,7 +66,8 @@ class TeamStatusItems extends StatelessWidget {
     final section = this.section;
     final active = teamActiveCount(team);
     final total = team.activeMembers.length;
-    final alerts = lead.pendingCount;
+    final alerts = lead.canFlowDiagram ? lead.outsideFlowPendingCount : lead.pendingCount;
+    final openReqCount = lead.canFlowDiagram ? lead.openRequirementCount : null;
     final progress = lead.controller.loaded
         ? teamTaskProgress(lead.controller.tasks)
         : (done: team.stats.doneTasks, total: team.stats.totalTasks);
@@ -148,16 +149,29 @@ class TeamStatusItems extends StatelessWidget {
         : null;
     Widget row(List<Widget> children) => Row(mainAxisSize: MainAxisSize.min, spacing: 4 * px, children: children);
     if (mobile) {
+      final mobileReqChip = (openReqCount != null && openReqCount > 0)
+          ? chip(
+              label: '需求 $openReqCount 项进行中，查看需求',
+              onTap: () => lead.showTab(LeaderTab.flow),
+              child: Text('$openReqCount 项进行中', style: meta),
+            )
+          : null;
       return switch (section) {
-        TeamStatusSection.live => live,
+        TeamStatusSection.live => mobileReqChip == null ? live : row([live, mobileReqChip]),
         TeamStatusSection.pending => pending ?? const SizedBox.shrink(),
         TeamStatusSection.extra => const SizedBox.shrink(),
-        null => row([live, ?pending]),
+        null => row([live, ?mobileReqChip, ?pending]),
       };
     }
     if (section == TeamStatusSection.live) return live;
     final extra = [
-      if (progress.total > 0)
+      if (openReqCount != null && openReqCount > 0)
+        chip(
+          label: '需求 $openReqCount 项进行中，查看需求',
+          onTap: () => lead.showTab(LeaderTab.flow),
+          child: Text('需求 $openReqCount 进行中', style: meta),
+        )
+      else if (progress.total > 0)
         chip(
           label: '任务 ${progress.done}/${progress.total}，查看任务',
           onTap: () => lead.openInspector(TeamInspectorTab.tasks),
@@ -217,7 +231,7 @@ class _TeamLivePanelState extends State<TeamLivePanel> {
         final session = sessionById[member.sessionId];
         return session != null && session.status == 'running' && session.cli?.state == 'waiting';
       }).length;
-      final alerts = lead.pendingCount;
+      final alerts = lead.canFlowDiagram ? lead.attentionCount : lead.pendingCount;
       final nowMs = clock.now().millisecondsSinceEpoch;
       final banner = lead.canWatchdog ? leaderWatchdogBannerInfo(team.watchdog, now: nowMs) : null;
       final leadMember = lead.leader;

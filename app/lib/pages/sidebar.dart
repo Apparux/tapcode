@@ -58,6 +58,7 @@ import '../logic/pool.dart'
         poolReplicaSidebarBadge,
         poolShareSidebarBadge;
 import '../logic/team.dart';
+import '../logic/team_flow_diagram.dart' show teamFlowDiagramSupported;
 import '../logic/team_member_row.dart';
 import '../logic/team_session.dart'
     show
@@ -1550,12 +1551,28 @@ class SidebarState extends State<Sidebar> {
           final visible = visibleSessions(sessions, widget.activeId);
           final shown = excludeTeamSessions(visible, teamIndex);
           final fallbackTeams = fallbackTeamGroupsFromVisible(visible, scopedAllTeams);
+          ServerSpace? spaceOfTeam(TeamSummary team) =>
+              workspace.spaces
+                  .where((s) => s.group == team.server && s.teams.any((t) => t.id == team.id))
+                  .firstOrNull ??
+              workspace.spaces.where((s) => s.teams.any((t) => t.id == team.id)).firstOrNull;
+
           bool teamWatchdogFor(TeamSummary team) {
-            final sp = workspace.spaces.where((s) => s.teams.any((t) => t.id == team.id)).firstOrNull;
+            final sp = spaceOfTeam(team);
             return sp != null && teamWatchdogSupported(sp.capabilities);
           }
 
-          final teamAlertsTotal = teamWaitingCount(scopedAllTeams, fallbackTeams, watchdogEnabled: teamWatchdogFor);
+          bool teamFlowDiagramFor(TeamSummary team) {
+            final sp = spaceOfTeam(team);
+            return sp != null && teamFlowDiagramSupported(sp.capabilities);
+          }
+
+          final teamAlertsTotal = teamWaitingCount(
+            scopedAllTeams,
+            fallbackTeams,
+            watchdogEnabled: teamWatchdogFor,
+            preferFlowPending: teamFlowDiagramFor,
+          );
           // 隱藏的會話收在清單最下面的「已隐藏 N 个」裡（依目前篩選範圍統計，同一段工作算一次）。
           final hidden = excludeTeamSessions(hiddenSessions(sessions), teamIndex).length;
           // 待處理會話使用與頂欄角標、整體狀況一致的統一口徑（已過濾可見且排除團隊成員會話），最近有動靜的在前。
@@ -1578,12 +1595,15 @@ class SidebarState extends State<Sidebar> {
           final visibleTeams = waitingFilter
               ? [
                   for (final t in scopedAllTeams)
-                    if (t.alertCountFor(watchdogEnabled: teamWatchdogFor(t)) > 0) t,
+                    if (t.alertCountFor(watchdogEnabled: teamWatchdogFor(t), preferFlowPending: teamFlowDiagramFor(t)) >
+                        0)
+                      t,
                 ]
               : activeOnlyFilter
               ? [
                   for (final t in scopedAllTeams)
-                    if (t.alertCountFor(watchdogEnabled: teamWatchdogFor(t)) > 0 ||
+                    if (t.alertCountFor(watchdogEnabled: teamWatchdogFor(t), preferFlowPending: teamFlowDiagramFor(t)) >
+                            0 ||
                         t.activeMembers.any((m) => m.isRunning || m.isWaitingApproval || m.isBlocked))
                       t,
                 ]
@@ -4145,15 +4165,21 @@ class SidebarState extends State<Sidebar> {
 
   /// 側欄中的可折疊團隊群組列＋縮排成員原生會話列。
   Widget _teamGroup(TapColors c, TeamSummary team, {int totalTeams = 1}) {
-    final teamSpace = widget.workspace.spaces.where((s) => s.teams.any((t) => t.id == team.id)).firstOrNull;
+    final teamSpace =
+        widget.workspace.spaces
+            .where((s) => s.group == team.server && s.teams.any((t) => t.id == team.id))
+            .firstOrNull ??
+        widget.workspace.spaces.where((s) => s.teams.any((t) => t.id == team.id)).firstOrNull;
     final canWatchdog = teamSpace != null && teamWatchdogSupported(teamSpace.capabilities);
     final canLeaderLeave = teamSpace != null && teamLeaderLeaveSupported(teamSpace.capabilities);
-    final alerts = team.alertCountFor(watchdogEnabled: canWatchdog);
+    final canFlowDiagram = teamSpace != null && teamFlowDiagramSupported(teamSpace.capabilities);
+    final rawAlerts = team.alertCountFor(watchdogEnabled: canWatchdog, preferFlowPending: canFlowDiagram);
+    final alerts = canFlowDiagram ? 0 : rawAlerts;
     final hasActiveMember =
         widget.activeTeamId == null && team.activeMembers.any((m) => m.sessionId == widget.activeId);
-    final folded = _isTeamFolded(team.id, totalTeams: totalTeams, alerts: alerts, hasActiveMember: hasActiveMember);
+    final folded = _isTeamFolded(team.id, totalTeams: totalTeams, alerts: rawAlerts, hasActiveMember: hasActiveMember);
     void toggleFold() =>
-        _toggleTeamFold(team.id, totalTeams: totalTeams, alerts: alerts, hasActiveMember: hasActiveMember);
+        _toggleTeamFold(team.id, totalTeams: totalTeams, alerts: rawAlerts, hasActiveMember: hasActiveMember);
     void openTeamMenu(Offset at) {
       if (_selecting) return;
       setState(() {
@@ -4212,9 +4238,9 @@ class SidebarState extends State<Sidebar> {
       folded: folded,
       onToggleFold: toggleFold,
       folderName: folderName,
-      subtitle: teamSummaryText(team, watchdogEnabled: canWatchdog),
+      subtitle: canFlowDiagram ? teamNeutralSummaryText(team) : teamSummaryText(team, watchdogEnabled: canWatchdog),
       alerts: alerts,
-      alertDestructive: team.stats.blockedTasks > 0,
+      alertDestructive: !canFlowDiagram && team.stats.blockedTasks > 0,
       renaming: !_selecting && _renamingTeam == team.id && teamSpace != null,
       onRenameDone: teamSpace == null
           ? null

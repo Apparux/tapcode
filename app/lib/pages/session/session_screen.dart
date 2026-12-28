@@ -203,6 +203,7 @@ import 'status_row.dart';
 import '../team/team_inspector.dart' show TeamInspectorTab;
 import '../team/team_dashboard.dart' show TeamDashboardView;
 import '../team/team_flow.dart' show TeamFlowView;
+import '../team/team_flow_diagram.dart' show TeamFlowDiagramView, TeamFlowMobilePlanGateBar;
 import '../team/team_lead.dart';
 import '../team/team_lead_tabs.dart';
 import '../team/team_live.dart';
@@ -4303,7 +4304,8 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
 
   /// 團隊模式的 ⚡：送進統籌之後回到「对话」，看得到待插入的氣泡與統籌的回應（在「团队动态」按的也一樣）；送不出去時不換分頁。
   Future<bool> _steerLeader(String text) async {
-    final sent = await _steerNow(text);
+    final wire = _team?.formatOutgoingText(text) ?? text;
+    final sent = await _steerNow(wire);
     if (sent && mounted) _team?.asked();
     return sent;
   }
@@ -5850,31 +5852,56 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                               excluding: !flow,
                               child: TickerMode(
                                 enabled: flow,
-                                child: TeamFlowView(
-                                  controller: team.flow,
-                                  timeline: team.timeline,
-                                  serverId: widget.space.server.id,
-                                  visible: flow && team.onScreen,
-                                  scroll: team.flowScroll,
-                                  prefs: widget.prefs,
-                                  teamPendingCount: team.pendingCount,
-                                  teamPendingItems: team.pendingItems(),
-                                  leaderControlAvailable: !_away,
-                                  onTakeLeaderControl: () => _switchHere(focus: false),
-                                  onControlDenied: _onTeamControlDenied,
-                                  onOpenTeamPending: team.showPending,
-                                  onAskLeader: team.askLeaderFromFlow,
-                                  onLocateWait: team.locateWaitFromFlow,
-                                  onLocate: team.locateFromFlow,
-                                  onOpenMember: team.openMemberById,
-                                  onOpenTask: team.showTask,
-                                  onOpenProcess: team.openProcessBySession,
-                                  onOpenTimelineWait: team.locateWaitFromTimeline,
-                                  onOpenTimelineVerify: (jobId) => _openTeam(TeamInspectorTab.verify, verifyJob: jobId),
-                                  onOpenUpdate: widget.onSettings == null
-                                      ? null
-                                      : () => widget.onSettings!(SectionId.update),
-                                ),
+                                child: team.canFlowDiagram
+                                    ? TeamFlowDiagramView(
+                                        controller: team.flowDiagram,
+                                        mode: team.flowMode,
+                                        timeline: team.timeline,
+                                        teamSummary: team.summary,
+                                        prefs: widget.prefs,
+                                        serverId: widget.space.server.id,
+                                        visible: flow && team.onScreen,
+                                        scroll: team.flowScroll,
+                                        leaderControlAvailable: !_away,
+                                        onTakeLeaderControl: () => _switchHere(focus: false),
+                                        onControlDenied: _onTeamControlDenied,
+                                        onOpenSession: team.setup.onOpenSession,
+                                        onOpenMember: team.openMemberById,
+                                        onOpenProcess: team.openProcessBySession,
+                                        onOpenTask: team.showTask,
+                                        onOpenTimelineWait: team.locateWaitFromTimeline,
+                                        onOpenVerify: (jobId) => _openTeam(TeamInspectorTab.verify, verifyJob: jobId),
+                                        onPrefillNewRequirement: team.prefillNewRequirement,
+                                        unassignedActiveTaskCount: team.unassignedActiveTaskCount,
+                                        onOpenActivity: () => team.showTab(LeaderTab.team),
+                                        onOpenTasksInspector: () => _openTeam(TeamInspectorTab.tasks),
+                                      )
+                                    : TeamFlowView(
+                                        controller: team.flow,
+                                        timeline: team.timeline,
+                                        serverId: widget.space.server.id,
+                                        visible: flow && team.onScreen,
+                                        scroll: team.flowScroll,
+                                        prefs: widget.prefs,
+                                        teamPendingCount: team.pendingCount,
+                                        teamPendingItems: team.pendingItems(),
+                                        leaderControlAvailable: !_away,
+                                        onTakeLeaderControl: () => _switchHere(focus: false),
+                                        onControlDenied: _onTeamControlDenied,
+                                        onOpenTeamPending: team.showPending,
+                                        onAskLeader: team.askLeaderFromFlow,
+                                        onLocateWait: team.locateWaitFromFlow,
+                                        onLocate: team.locateFromFlow,
+                                        onOpenMember: team.openMemberById,
+                                        onOpenTask: team.showTask,
+                                        onOpenProcess: team.openProcessBySession,
+                                        onOpenTimelineWait: team.locateWaitFromTimeline,
+                                        onOpenTimelineVerify: (jobId) =>
+                                            _openTeam(TeamInspectorTab.verify, verifyJob: jobId),
+                                        onOpenUpdate: widget.onSettings == null
+                                            ? null
+                                            : () => widget.onSettings!(SectionId.update),
+                                      ),
                               ),
                             ),
                           ),
@@ -5902,6 +5929,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                                       widget.space.sessions.where((item) => item.id == id).firstOrNull?.cli,
                                   scroll: team.dashboardScroll,
                                   memberName: team.memberName,
+                                  statsOnly: team.canFlowDiagram,
                                 ),
                               ),
                             ),
@@ -5979,13 +6007,14 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
         team.toLeader(text) &&
         trimmed.isNotEmpty &&
         !trimmed.startsWith('/');
+    final wireText = team.formatOutgoingText(text);
     final beforeIds = shouldTrack ? {for (final item in widget.session.queue) item.id} : const <String>{};
-    final pendingId = shouldTrack ? _steers.addSent(text, _feed?.timeline.items ?? const []) : null;
+    final pendingId = shouldTrack ? _steers.addSent(wireText, _feed?.timeline.items ?? const []) : null;
     if (pendingId != null) {
       _leaderSentCheck = (id: pendingId, beforeIds: beforeIds);
     }
     final sent = await team.send(
-      text,
+      wireText,
       page: _stream.page,
       ownerKey: _stream.ownerKey,
       wasMine: _stream.mine,
@@ -7403,7 +7432,8 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     // 兩種寬度下「面板」分頁皆不把 Offstage 內的工作小卡算作可見，避免派工／子代理被吸收或寵物與圓角錯位。
     final inDashboard = chatView && team != null && team.tab == LeaderTab.dashboard;
     final inFlow = chatView && team != null && team.tab == LeaderTab.flow;
-    final hideComposer = _mobileLayout && inDashboard;
+    final mobilePlanGate = (_mobileLayout && chatView && team != null) ? team.mobilePlanGate : null;
+    final hideComposer = _mobileLayout && (inDashboard || mobilePlanGate != null);
     final mobileWebKeyboardUp = kIsWeb && MediaQuery.sizeOf(context).height < 640;
     final hideComposerForSecret = _mobileLayout && _secretCardOpen && (keyboard > 0 || mobileWebKeyboardUp);
     final allOnline = online && !_eventsOffline;
@@ -8408,6 +8438,14 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                                                       ),
                                                     ),
                                                   ),
+                                                  if (mobilePlanGate != null && team != null)
+                                                    TeamFlowMobilePlanGateBar(
+                                                      controller: team.flowDiagram,
+                                                      wait: mobilePlanGate,
+                                                      leaderControlAvailable: !_away,
+                                                      onTakeLeaderControl: () => _switchHere(focus: false),
+                                                      onControlDenied: _onTeamControlDenied,
+                                                    ),
                                                 ],
                                               ),
                                             ),

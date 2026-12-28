@@ -8,6 +8,7 @@
 // - 對話分成「对话」與「团队动态」兩個分頁（[TeamLead.tab]、[TeamLead.rounds]）：「对话」是統籌的每一輪，自動
 //   送來的通知在那裡只寫一行小字；「团队动态」是群聊樣式的成員往來。
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:clock/clock.dart';
 import 'package:flutter/widgets.dart';
@@ -22,7 +23,8 @@ import '../../logic/team.dart';
 import '../../logic/team_chat.dart';
 import '../../logic/team_dashboard.dart' show DashboardTab;
 import '../../logic/team_flow.dart' show FlowWait, teamFlowSupported;
-import '../../logic/team_timeline.dart' show TimelineWait, teamTimelineSupported;
+import '../../logic/team_flow_diagram.dart';
+import '../../logic/team_timeline.dart' show TeamFlowMode, TimelineWait, teamFlowModeFromName, teamTimelineSupported;
 import '../../logic/team_member_detail.dart' show teamMemberSeatKey;
 import '../../logic/team_pending.dart';
 import '../../logic/team_pill.dart';
@@ -33,6 +35,7 @@ import '../../plugins/composer_addons.dart';
 import '../../state/prefs.dart';
 import '../../state/team_dashboard.dart';
 import '../../state/team_flow.dart';
+import '../../state/team_flow_diagram.dart';
 import '../../state/team_timeline.dart';
 import '../../state/teams.dart';
 import '../../state/workspace.dart';
@@ -109,11 +112,12 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
   }) : _contextOf = contextOf,
        _screenSessionId = (screenSessionId != null && screenSessionId.isNotEmpty) ? screenSessionId : null {
     _visible = visible;
+    _flowMode = teamFlowModeFromName(prefs?.teamFlowMode(setup.teamId, serverId: space.server.id));
     final savedTab = leaderTabFromName(prefs?.teamLeaderTab(setup.teamId));
     if (savedTab != null && (savedTab != LeaderTab.dashboard || canDashboard)) {
       _tab = savedTab;
-      if (savedTab == LeaderTab.chat || savedTab == LeaderTab.team) {
-        _conversationTab = savedTab;
+      if (_tab == LeaderTab.chat || _tab == LeaderTab.team) {
+        _conversationTab = _tab;
       }
     }
     WidgetsBinding.instance.addObserver(this);
@@ -273,11 +277,16 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
     if (summary case final team?) {
       _dashboard?.noteTeam(lastSeq: team.lastSeq, revision: team.revision);
       _flow?.noteTeam(lastSeq: team.lastSeq, revision: team.revision);
+      _flowDiagram?.noteTeam(lastSeq: team.lastSeq, revision: team.revision);
       _timeline?.noteTeam(lastSeq: team.lastSeq, revision: team.revision);
     }
     if (_pendingMember case final sid? when controller.loaded) {
       _pendingMember = null;
       scheduleMicrotask(() => showPendingMember(sid));
+    }
+    if (_pendingOutsideLocate && controller.loaded) {
+      _pendingOutsideLocate = false;
+      scheduleMicrotask(_locateOutsideFlowPending);
     }
     notifyListeners();
   }
@@ -290,6 +299,8 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
       ..write(canCancel ? '1' : '0')
       ..write(canDashboard ? '1' : '0')
       ..write(canTimeline ? '1' : '0')
+      ..write(canFlowDiagram ? '1' : '0')
+      ..write(canFlowGates ? '1' : '0')
       ..write(canLeaderLeave ? '1' : '0');
     if (team == null) return buf.toString();
     final screenSid = screenSessionId;
@@ -359,6 +370,8 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
     if (_disposed) return;
     _flow?.setSupported(canFlow);
     _flow?.noteLink(space.link);
+    _flowDiagram?.setCapabilities(diagramSupported: canFlowDiagram, gatesSupported: canFlowGates);
+    _flowDiagram?.noteLink(space.link);
     _timeline?.setSupported(canTimeline);
     _timeline?.noteLink(space.link);
     _syncLocalWaitGrace(clock.now().millisecondsSinceEpoch);
@@ -445,6 +458,9 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
     _dashboard?.dispose();
     dashboardScroll.dispose();
     _flow?.dispose();
+    _flowDiagram
+      ?..removeListener(notifyListeners)
+      ..dispose();
     _timeline?.dispose();
     flowScroll.dispose();
     chatFolds.dispose();
@@ -642,14 +658,16 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
     TeamInspectorTab.verify => '打开团队的验证',
     TeamInspectorTab.changes => '打开分支改动',
     _ =>
-      canDashboard
+      canFlowDiagram
+          ? '打开需求进度'
+          : canDashboard
           ? '打开面板概览'
           : _teamWorkVerify
           ? '打开团队的验证'
           : '打开团队的任务',
   };
 
-  /// 點膠囊依階段智能直達：验证未通过／中断／验证中直开「验证」，待合入直开「分支改动」，其餘打開「面板 → 概览」（無面板時開任務或驗證）。
+  /// 點膠囊依階段智能直達：验证未通过／中断／验证中直开「验证」，待合入直开「分支改动」，其餘在三頁制下開「需求」、舊版開「面板 → 概览」。
   void openTeamWork() {
     switch (_teamWorkDirectTab()) {
       case TeamInspectorTab.verify:
@@ -660,6 +678,11 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
         return;
       case _:
         break;
+    }
+    if (canFlowDiagram) {
+      setFlowMode(TeamFlowMode.byRequirement);
+      showTab(LeaderTab.flow);
+      return;
     }
     if (canDashboard) {
       dashboard.setTab(DashboardTab.overview);
@@ -691,7 +714,7 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 會話切走、App 進背景或回來時：打開過面板或流程就通知會話頁重畫，讓 `visible` 跟著變。
   void _syncDashboard() {
-    if (_dashboard != null || _flow != null || _timeline != null) notifyListeners();
+    if (_dashboard != null || _flow != null || _flowDiagram != null || _timeline != null) notifyListeners();
   }
 
   /// 打開過「面板」（之後面板留在樹裡，切回時捲動位置照舊）。
@@ -723,7 +746,130 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// 打開過「流程」（之後留在樹裡，切回時維持展開、篩選與捲動位置）。
-  bool get flowOpened => _flow != null || _timeline != null;
+  bool get flowOpened => _flow != null || _flowDiagram != null || _timeline != null;
+
+  /// 伺服器回報支援需求流程圖接口（`capabilities.teamFlowDiagram`）；未支援的舊執行內核維持原本的四分頁與舊流程頁。
+  bool get canFlowDiagram => teamFlowDiagramSupported(space.capabilities);
+
+  /// 伺服器回報支援方案確認與返工決定關卡提交（`capabilities.teamFlowGates`）；未支援時只顯示狀態，不畫決定按鈕。
+  bool get canFlowGates => teamFlowGatesSupported(space.capabilities);
+
+  TeamFlowDiagramController? _flowDiagram;
+
+  /// 需求流程圖控制器（首次切至「需求」時建立，並訂閱變更以同步頁籤待決角標、輸入卡關聯需求晶片與手機固定確認欄）。
+  TeamFlowDiagramController get flowDiagram {
+    final existing = _flowDiagram;
+    if (existing != null) return existing;
+    final created = TeamFlowDiagramController(
+      api: space.api,
+      teamId: teamId,
+      diagramSupported: canFlowDiagram,
+      gatesSupported: canFlowGates,
+      initialLink: space.link,
+      controlContext: controlContext,
+    )..addListener(notifyListeners);
+    if (summary case final team?) created.noteTeam(lastSeq: team.lastSeq, revision: team.revision);
+    return _flowDiagram = created;
+  }
+
+  late TeamFlowMode _flowMode;
+
+  /// 「需求」分頁右上角的視圖模式（「按需求」流程圖 vs「按时间」時間線／織線）。
+  TeamFlowMode get flowMode => canTimeline ? _flowMode : TeamFlowMode.byRequirement;
+
+  void setFlowMode(TeamFlowMode next) {
+    if (_disposed || _flowMode == next) return;
+    _flowMode = next;
+    prefs?.setTeamFlowMode(teamId, next.name, serverId: space.server.id);
+    notifyListeners();
+  }
+
+  /// 「需求」頁籤角標的去重待處理數：優先取已載入流程圖快照的 `pendingCount`，其次取團隊摘要 `flowPendingCount`。
+  int get flowPendingCount {
+    if (_flowDiagram?.snapshot case final snap?) return snap.pendingCount;
+    if (summary?.flowPendingCount case final count?) return count;
+    return canFlowDiagram ? 0 : pendingCount;
+  }
+
+  /// 全團隊去重後的待處理總數（與側欄同口徑）：新版內核取 `attentionCount`，舊內核取 `flowPendingCount` 與 [pendingCount] 的較大值。
+  int get attentionCount {
+    final team = summary;
+    if (team == null) return 0;
+    if (!canFlowDiagram) return pendingCount;
+    if ((team.attentionCount ?? team.stats.attentionCount) case final count?) return count;
+    if (team.flowPendingCount case final flow?) return math.max(flow, pendingCount);
+    return pendingCount;
+  }
+
+  /// 不在開放需求內、需於「动态」或統籌「对话」處理的待處理項數（`attentionCount − flowPendingCount`）；僅有需求內待處理時為 0。
+  int get outsideFlowPendingCount {
+    final team = summary;
+    if (team == null) return 0;
+    if (!canFlowDiagram) return pendingCount;
+    final summaryFlow = team.flowPendingCount ?? 0;
+    if ((team.attentionCount ?? team.stats.attentionCount) case final att?) {
+      return math.max(0, att - summaryFlow);
+    }
+    if (team.flowPendingCount != null) {
+      return math.max(0, pendingCount - summaryFlow);
+    }
+    return pendingCount;
+  }
+
+  /// 目前進行中（未結束）的需求項數，供狀態列中性摘要顯示。
+  int? get openRequirementCount => _flowDiagram?.snapshot?.requirements.length;
+
+  /// 尚未結束（進行中或等待中）且未歸入任何需求的任務數。
+  int get unassignedActiveTaskCount => controller.loaded ? countUnassignedActiveTasks(controller.tasks) : 0;
+
+  /// 手機端處於「需求 → 按需求」且當前選中需求正在等待「方案確認」（且後端開啟 `teamFlowGates`）時，回傳該關卡節點以接管底部輸入槽。
+  FlowDiagramNode? get mobilePlanGate {
+    if (!canFlowDiagram || !canFlowGates || _tab != LeaderTab.flow || flowMode != TeamFlowMode.byRequirement) {
+      return null;
+    }
+    return _flowDiagram?.snapshot?.selected?.openPlanGate;
+  }
+
+  /// 在「需求」分頁發給統籌時是否預設附帶當前需求編號（使用者可從收件人選單切為全局統籌）。
+  bool _associateRequirement = true;
+
+  String? get _currentDiagramRequirementId =>
+      _flowDiagram?.snapshot?.selected?.id ?? _flowDiagram?.selectedRequirementId;
+
+  String? get _currentDiagramRequirementTitle => _flowDiagram?.snapshot?.selectedRequirementRow?.title;
+
+  /// 目前在輸入卡收件人晶片與送出訊息上應附帶的需求編號（例如 `R14`）；不在「需求 → 按需求」、切為全局或 `@成员` 時為 null。
+  String? get activeAssociatedRequirementId {
+    if (!canFlowDiagram || _tab != LeaderTab.flow || flowMode != TeamFlowMode.byRequirement) return null;
+    if (!_associateRequirement) return null;
+    if (recipient().mentioned) return null;
+    final reqId = _currentDiagramRequirementId;
+    return (reqId != null && reqId.isNotEmpty) ? reqId : null;
+  }
+
+  /// 送往統籌前若處於「关联需求 Rxx」模式，於正文前冠上可見的 `【关联需求 Rxx】`。
+  String formatOutgoingText(String text) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty || trimmed.startsWith('/')) return text;
+    if (!toLeader(text) || recipient(text).mentioned) return text;
+    return formatRequirementScopedMessage(text, requirementId: activeAssociatedRequirementId);
+  }
+
+  /// 從需求軌點擊「+ 新建」：切為全局統籌、預填「新建需求：」（若草稿為空）並聚焦底部輸入卡。
+  void prefillNewRequirement() {
+    if (_disposed) return;
+    _forceLeaderForMentionSid = null;
+    _associateRequirement = false;
+    if (draft.text.trim().isEmpty) {
+      const prefix = '新建需求：';
+      draft.value = const TextEditingValue(
+        text: prefix,
+        selection: TextSelection.collapsed(offset: prefix.length),
+      );
+    }
+    focus.requestFocus();
+    notifyListeners();
+  }
 
   /// 伺服器回報支援團隊時間線接口（`capabilities.teamTimeline`）；未支援時流程頁隱藏「按时间」切換。
   bool get canTimeline => teamTimelineSupported(space.capabilities);
@@ -1025,8 +1171,17 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
   /// 成員的名稱（照會話 ID）。
   String? memberName(String sessionId) => summary?.memberBySession(sessionId)?.displayName;
 
-  /// 面板「需要处理」與「进行中」的「查看」：換到「团队动态」，定位到該任務的卡片（沒有卡片時到最新）。
+  /// 面板「需要处理」與「进行中」的「查看」：在三頁制下切到「需求」並定位對應任務節點；舊版換到「团队动态」。
   void showTask(String taskId) {
+    if (canFlowDiagram) {
+      setFlowMode(TeamFlowMode.byRequirement);
+      showTab(LeaderTab.flow);
+      final code = tasks[taskId]?.code;
+      if (!flowDiagram.selectTaskOrCode(taskId, fallbackCode: code)) {
+        openInspector(TeamInspectorTab.tasks);
+      }
+      return;
+    }
     final card = controller.loaded ? layout.cards.where((card) => card.taskId == taskId).lastOrNull : null;
     show(card == null ? chatLatest : 'insert:${card.key}', tab: LeaderTab.team);
   }
@@ -1110,6 +1265,7 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 時間線還沒讀到時先記下要看哪位成員，讀到再定位。
   String? _pendingMember;
+  var _pendingOutsideLocate = false;
 
   /// 從面板等處點擊具體成員的待處理：到「团队动态」展開他在等你處理的那一項；沒有時看他的異常，再沒有就看他最新的往來。
   void showPendingMember(String sessionId) {
@@ -1127,8 +1283,10 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _showPendingItem(TeamPendingItem item) {
-    // 統籌自己在等你：卡片接在清單最下面。
-    if (item.isScreenLeader && teamChatWaits(item)) return show(chatLatest, tab: LeaderTab.team);
+    // 統籌自己在等你：三頁制下其審批卡在「对话」底部，舊四頁制維持跳到最新。
+    if (item.isScreenLeader && teamChatWaits(item)) {
+      return show(chatLatest, tab: canFlowDiagram ? LeaderTab.chat : LeaderTab.team);
+    }
     if (teamChatWaits(item)) return show('insert:wait:${item.id}', tab: LeaderTab.team);
     if (item.kind == TeamPendingKind.watchdog || item.kind == TeamPendingKind.leaderUnavailable) {
       return show('insert:issue:${item.id}', tab: LeaderTab.team);
@@ -1137,8 +1295,145 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
     show(chatLatest, tab: LeaderTab.team);
   }
 
-  /// 狀態列的「N 待处理」：先看等你處理的（最早的一項），沒有時看異常；統籌無法接收通知在兩個分頁頂端都看得到，最後才看它。
+  bool get _isScreenLeaderWaiting {
+    if (pendingItems().any((item) => item.isScreenLeader && teamChatWaits(item))) return true;
+    final sid = screenSessionId;
+    if (sid != null && sid.isNotEmpty) {
+      final session = space.sessions.where((s) => s.id == sid).firstOrNull;
+      if (session != null && session.status == 'running') {
+        if (session.approval != null || session.cli?.state == 'waiting') return true;
+      } else if (session == null && (leader?.isWaitingApproval ?? false)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  String? _effectiveTaskRequirementId(TeamTask task) {
+    final batchReqs = <String, String>{
+      for (final b in controller.batches)
+        if ((b.requirementId?.trim() ?? '').isNotEmpty) b.id.toUpperCase(): b.requirementId!.trim(),
+    };
+    String? directOf(TeamTask t) {
+      final r = t.requirementId?.trim();
+      if (r != null && r.isNotEmpty) return r;
+      final b = t.batchId?.trim();
+      if (b == null || b.isEmpty) return null;
+      return batchReqs[b.toUpperCase()];
+    }
+
+    final direct = directOf(task);
+    if (direct != null) return direct;
+    final byCode = <String, TeamTask>{
+      for (final t in controller.tasks)
+        if (t.code.trim().isNotEmpty) t.code.trim().toUpperCase(): t,
+    };
+    var cur = task;
+    final seen = <String>{task.id};
+    while ((cur.reworkOf?.trim() ?? '').isNotEmpty) {
+      final parent = byCode[cur.reworkOf!.trim().toUpperCase()];
+      if (parent == null || !seen.add(parent.id)) break;
+      cur = parent;
+    }
+    return identical(cur, task) ? null : directOf(cur);
+  }
+
+  bool _isOpenRequirementId(String? reqId) {
+    final key = reqId?.trim().toUpperCase() ?? '';
+    if (key.isEmpty) return false;
+    if (_flowDiagram?.snapshot case final snap?) {
+      return snap.requirements.any((r) => r.id.trim().toUpperCase() == key);
+    }
+    final team = summary;
+    if (team == null) return false;
+    if (team.hasRequirementsField) {
+      return team.openRequirements.any((r) => r.id.trim().toUpperCase() == key);
+    }
+    return (team.flowPendingCount ?? 0) > 0;
+  }
+
+  /// 該待處理項是否已納入開放需求的 `flowPendingCount`（與後端 `compute_open_pending_summary` 同口徑）。
+  bool _isCountedInFlowDiagram(TeamPendingItem item) {
+    if (item.isScreenLeader) return false;
+    final tid = item.taskId;
+    if (tid == null || tid.isEmpty) return false;
+    final task = item.task ?? tasks[tid];
+    if (task == null) return false;
+    const openStatuses = {'pending', 'running', 'waiting_approval', 'blocked'};
+    if (!openStatuses.contains(task.status)) return false;
+    if (!_isOpenRequirementId(_effectiveTaskRequirementId(task))) return false;
+    return switch (item.kind) {
+      TeamPendingKind.approval || TeamPendingKind.sessionApproval =>
+        (item.approval?.questions.isEmpty ?? true) && (item.event?.approvalQuestions.isEmpty ?? true),
+      TeamPendingKind.pausedTask =>
+        task.status == 'blocked' &&
+            controller.events
+                    .where((ev) => ev.kind == 'task_blocked' && ev.taskId == task.id)
+                    .lastOrNull
+                    ?.payload['waitingOn'] ==
+                'user',
+      TeamPendingKind.watchdog => item.attention?.isWaiting == true,
+      _ => false,
+    };
+  }
+
+  void _locateOutsideFlowPending() {
+    if (_disposed) return;
+    final outsideItems = [
+      for (final item in pendingItems())
+        if (!_isCountedInFlowDiagram(item)) item,
+    ];
+    final outsideItem =
+        outsideItems.where((item) => !item.isScreenLeader && teamChatWaits(item)).firstOrNull ??
+        outsideItems.where(teamChatWaits).firstOrNull ??
+        outsideItems.where((item) => item.kind != TeamPendingKind.leaderUnavailable).firstOrNull ??
+        outsideItems.firstOrNull;
+    if (outsideItem != null) return _showPendingItem(outsideItem);
+    if (_isScreenLeaderWaiting) {
+      show(chatLatest, tab: LeaderTab.chat);
+      return;
+    }
+    if (flowPendingCount > 0) {
+      setFlowMode(TeamFlowMode.byRequirement);
+      showTab(LeaderTab.flow);
+      unawaited(flowDiagram.selectFirstPendingRequirement());
+      return;
+    }
+    show(chatLatest, tab: LeaderTab.chat);
+  }
+
+  /// 狀態列或他處的待處理直達入口：三頁制下若有需求外的待處理（成員審批、看守阻擋或統籌自身等待），優先直達該需求外項目；
+  /// 僅有需求內待處理時進入「需求」待決項；舊版四頁制到「团队动态」。
   void showPending() {
+    if (canFlowDiagram) {
+      if (!controller.loaded) {
+        final immediate = pendingItems().where((item) => !item.isScreenLeader).firstOrNull;
+        if (immediate != null) return _showPendingItem(immediate);
+        if (outsideFlowPendingCount > 0) {
+          final team = summary;
+          final hasMemberAlert =
+              (team?.regularMembers.any((m) => m.needsAttention) ?? false) ||
+              (team?.watchdog?.isLeaderUnavailable ?? false);
+          if (_isScreenLeaderWaiting && !hasMemberAlert) {
+            show(chatLatest, tab: LeaderTab.chat);
+            return;
+          }
+          _pendingOutsideLocate = true;
+          showTab(LeaderTab.team);
+          return;
+        }
+        if (flowPendingCount > 0) {
+          setFlowMode(TeamFlowMode.byRequirement);
+          showTab(LeaderTab.flow);
+          unawaited(flowDiagram.selectFirstPendingRequirement());
+          return;
+        }
+        show(chatLatest, tab: LeaderTab.chat);
+        return;
+      }
+      _locateOutsideFlowPending();
+      return;
+    }
     final items = controller.loaded ? pendingItems() : const <TeamPendingItem>[];
     final item =
         items.where(teamChatWaits).firstOrNull ??
@@ -1545,6 +1840,11 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
     final lead = leader;
     final current = recipient();
     final members = nonLeaderMembers;
+    final scopeReqId = (canFlowDiagram && _tab == LeaderTab.flow && flowMode == TeamFlowMode.byRequirement)
+        ? _currentDiagramRequirementId
+        : null;
+    final leaderTitle = lead?.isDeputyLeader == true ? '发给临时统筹' : '发给统筹';
+    final isToLeader = lead != null && (!current.mentioned || current.target?.sessionId == lead.sessionId);
     showContextMenu(
       context,
       x: rect.left,
@@ -1552,13 +1852,29 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
       flipY: rect.top - 4,
       dropdown: true,
       items: [
-        if (lead != null)
+        if (lead != null && scopeReqId != null && scopeReqId.isNotEmpty) ...[
           MenuEntry(
-            id: '__leader__',
-            label: lead.isDeputyLeader ? '发给临时统筹' : '发给统筹',
-            hint: !current.mentioned || current.target?.sessionId == lead.sessionId ? '当前' : null,
-            run: clearMentionToLeader,
+            id: '__leader_req__',
+            label: '$leaderTitle · 关联 $scopeReqId',
+            hint: isToLeader && _associateRequirement ? '当前' : null,
+            run: () {
+              _associateRequirement = true;
+              clearMentionToLeader();
+              notifyListeners();
+            },
           ),
+          MenuEntry(
+            id: '__leader_global__',
+            label: '$leaderTitle（全局，不关联需求）',
+            hint: isToLeader && !_associateRequirement ? '当前' : null,
+            run: () {
+              _associateRequirement = false;
+              clearMentionToLeader();
+              notifyListeners();
+            },
+          ),
+        ] else if (lead != null)
+          MenuEntry(id: '__leader__', label: leaderTitle, hint: isToLeader ? '当前' : null, run: clearMentionToLeader),
         for (final member in members)
           MenuEntry(
             id: member.sessionId,
@@ -1605,10 +1921,20 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
 
   String get placeholder {
     final r = recipient();
+    final assocId = activeAssociatedRequirementId;
+    if (!r.mentioned && assocId != null && (r.target == null || r.target!.isLeadershipSeat)) {
+      final ctx = _contextOf();
+      final isMobile = ctx.mounted && UiScale.mobileOf(ctx);
+      final reqTitle = _currentDiagramRequirementTitle;
+      if (!isMobile && reqTitle != null && reqTitle.isNotEmpty) {
+        return '围绕「$assocId $reqTitle」交代统筹…';
+      }
+      return '围绕 $assocId 交代统筹…';
+    }
     return teamComposerPlaceholder(r.target, mentioned: r.mentioned, summary: summary);
   }
 
-  /// 輸入框左下角的可點收件人晶片（`发给 统筹 ▾` / `发给 @后端开发 ×`），隨時明確告知並允許切換收件人。
+  /// 輸入框左下角的可點收件人晶片（`发给 统筹 ▾` / `发给统筹 · 关联 R14 ▾` / `发给 @后端开发 ×`），隨時明確告知並允許切換收件人。
   Widget? badge() {
     final r = recipient();
     final target = r.target;
@@ -1616,6 +1942,7 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
     return TeamTargetBadge(
       member: target,
       mentioned: r.mentioned,
+      associatedRequirementId: activeAssociatedRequirementId,
       onPick: pickRecipientMenu,
       onClear: r.mentioned && !target.isLeadershipSeat ? clearMentionToLeader : null,
     );
@@ -1814,6 +2141,9 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
     final forcedLeader = team != null && targetIsCurrentLeader && _isForcedToLeader(text, team);
     final sentFromTab = _tab;
     final targetSid = r.mentioned ? target?.sessionId : (forcedLeader ? leader?.sessionId : null);
+    if (targetIsCurrentLeader && !r.mentioned) {
+      body = formatOutgoingText(body);
+    }
 
     Future<({String targetName, bool queued})> postOnce() => controller.sendMessage(
       body,

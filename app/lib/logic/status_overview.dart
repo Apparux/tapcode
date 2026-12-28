@@ -39,14 +39,25 @@ List<Session> waitingSessions(
     if (needsYou(session) && (!excludeActive || session.id != activeId)) session,
 ];
 
+bool _preferFlowFor(TeamSummary team, bool Function(TeamSummary team)? preferFlowPending) => preferFlowPending != null
+    ? preferFlowPending(team)
+    : (team.attentionCount ?? team.stats.attentionCount) != null || team.flowPendingCount != null;
+
 /// 有待批准／受阻告警的團隊清單（與側欄團隊卡片的告警口徑一致）。
 List<TeamSummary> waitingTeams(
   List<TeamSummary> teams, {
   bool Function(TeamSummary team)? watchdogEnabled,
+  bool Function(TeamSummary team)? preferFlowPending,
   String? excludeTeamId,
 }) => [
   for (final team in teams)
-    if (team.id != excludeTeamId && team.alertCountFor(watchdogEnabled: watchdogEnabled?.call(team) ?? false) > 0) team,
+    if (team.id != excludeTeamId &&
+        team.alertCountFor(
+              watchdogEnabled: watchdogEnabled?.call(team) ?? false,
+              preferFlowPending: _preferFlowFor(team, preferFlowPending),
+            ) >
+            0)
+      team,
 ];
 
 /// `/teams` 尚未抵達時的降級團隊待處理清單。
@@ -60,12 +71,16 @@ int teamWaitingCount(
   List<TeamSummary> teams,
   List<FallbackTeamGroup> fallbackTeams, {
   bool Function(TeamSummary team)? watchdogEnabled,
+  bool Function(TeamSummary team)? preferFlowPending,
   String? excludeTeamId,
 }) {
   var total = 0;
   for (final team in teams) {
     if (team.id == excludeTeamId) continue;
-    total += team.alertCountFor(watchdogEnabled: watchdogEnabled?.call(team) ?? false);
+    total += team.alertCountFor(
+      watchdogEnabled: watchdogEnabled?.call(team) ?? false,
+      preferFlowPending: _preferFlowFor(team, preferFlowPending),
+    );
   }
   for (final group in fallbackTeams) {
     if (group.teamId == excludeTeamId) continue;
@@ -104,12 +119,18 @@ AttentionTarget? nextAttentionTarget({
   required List<FallbackTeamGroup> fallbackTeams,
   required int delta,
   bool Function(TeamSummary team)? watchdogEnabled,
+  bool Function(TeamSummary team)? preferFlowPending,
   String? currentSessionId,
   String? currentTeamId,
 }) {
   final targets = <AttentionTarget>[];
   for (final team in teams) {
-    if (team.alertCountFor(watchdogEnabled: watchdogEnabled?.call(team) ?? false) > 0 || team.id == currentTeamId) {
+    if (team.alertCountFor(
+              watchdogEnabled: watchdogEnabled?.call(team) ?? false,
+              preferFlowPending: _preferFlowFor(team, preferFlowPending),
+            ) >
+            0 ||
+        team.id == currentTeamId) {
       targets.add(TeamAttentionTarget(team));
     }
   }
@@ -134,7 +155,12 @@ AttentionTarget? nextAttentionTarget({
       final s = orderedSessions.where((item) => item.id == sessionId).firstOrNull;
       return s != null && (needsYou(s) || isUnread(s));
     }(),
-    TeamAttentionTarget(:final team) => team.alertCountFor(watchdogEnabled: watchdogEnabled?.call(team) ?? false) > 0,
+    TeamAttentionTarget(:final team) =>
+      team.alertCountFor(
+            watchdogEnabled: watchdogEnabled?.call(team) ?? false,
+            preferFlowPending: _preferFlowFor(team, preferFlowPending),
+          ) >
+          0,
     FallbackTeamAttentionTarget(:final group) => group.waitingCount > 0,
   };
   final start = targets.indexWhere(isCurrent);
