@@ -121,21 +121,37 @@ class MarkdownAnchorController {
 /// [fade] 為收起狀態下末行右側漸層淡出並疊放「展开」按鈕的背景色；未指定時按鈕排在下方。
 typedef MarkdownExcerpt = ({int characters, int lines, bool open, bool wrap, Widget toggle, Color? fade});
 
-/// 標記目前圍欄／數學區塊是否位於尚未閉合的串流區塊內，以及是否啟用互動工具列（對話模式啟用，靜態分享圖關閉）。
+/// 標記目前圍欄／數學區塊是否位於尚未閉合的圍欄內、該則回覆是否仍在串流輸出（沿用 [MarkdownTableScope.streaming]）、
+/// 是否啟用互動工具列（對話模式啟用，靜態分享圖關閉），以及在該段 Markdown 中的圍欄序號。
 class BlockFenceScope extends InheritedWidget {
-  const BlockFenceScope({super.key, this.unclosed = false, this.tools = false, required super.child});
+  const BlockFenceScope({
+    super.key,
+    this.unclosed = false,
+    this.streaming = false,
+    this.tools = false,
+    this.index = 0,
+    required super.child,
+  });
 
   final bool unclosed;
+  final bool streaming;
   final bool tools;
+  final int index;
 
   static bool unclosedOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<BlockFenceScope>()?.unclosed ?? false;
 
+  static bool streamingOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<BlockFenceScope>()?.streaming ?? false;
+
   static bool toolsOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<BlockFenceScope>()?.tools ?? false;
 
+  static int indexOf(BuildContext context) => context.dependOnInheritedWidgetOfExactType<BlockFenceScope>()?.index ?? 0;
+
   @override
-  bool updateShouldNotify(BlockFenceScope old) => old.unclosed != unclosed || old.tools != tools;
+  bool updateShouldNotify(BlockFenceScope old) =>
+      old.unclosed != unclosed || old.streaming != streaming || old.tools != tools || old.index != index;
 }
 
 /// 一則回覆的 Markdown（網頁端的 `.chat-assistant .md`）。外層包 SelectionArea 時可以長按選字、拷貝：段落與清單項
@@ -367,6 +383,7 @@ class _MarkdownViewState extends State<MarkdownView> {
     final math = widget.live ? plugins.math : null;
     final useMath = math != null;
     final blocks = widget.live ? plugins.blocks : const <String, BlockBuilder>{};
+    final blockSearchText = widget.live ? plugins.blockSearchText : const <String, String Function(String)>{};
     final theme = TapTheme.of(context);
     final dark = theme.dark;
     final excerpt = widget.excerpt;
@@ -413,6 +430,7 @@ class _MarkdownViewState extends State<MarkdownView> {
       required List<GestureRecognizer> recognizers,
       required ({String query, int? current, FindTarget? target})? activeFind,
       int tableIndex = 0,
+      int fenceIndex = 0,
       bool tail = true,
     }) => _Builder(
       colors: colors,
@@ -426,11 +444,13 @@ class _MarkdownViewState extends State<MarkdownView> {
       highlight: highlight,
       formula: math,
       blocks: blocks,
+      blockSearchText: blockSearchText,
       dark: dark,
       codeBlockTools: widget.codeBlockTools,
       codeOutset: widget.codeOutset,
       shrinkWrap: widget.shrinkWrap,
       unclosedFence: unclosedFence,
+      initialFenceIndex: fenceIndex,
       files: _hasFileHandler,
       onFile: _openFile,
       onLink: _openLink,
@@ -500,6 +520,7 @@ class _MarkdownViewState extends State<MarkdownView> {
             recognizers: blockRecognizers,
             activeFind: null,
             tableIndex: _prefixBlocks.lastOrNull?.tables ?? 0,
+            fenceIndex: _countPreElements(_prefixNodes.take(i)),
             tail: false,
           );
           final builtBlock = builder.buildTopNode(node, builder.rootStyle);
@@ -513,6 +534,7 @@ class _MarkdownViewState extends State<MarkdownView> {
           recognizers: _recognizers,
           activeFind: null,
           tableIndex: _prefixBlocks.lastOrNull?.tables ?? 0,
+          fenceIndex: _countPreElements(_prefixNodes),
         );
         final tailBlocks = tailBuilder.buildTopNodes(tailSlice);
         final allBlocks = <_Block>[for (final entry in _prefixBlocks) ?entry.block, ...tailBlocks];
@@ -2183,11 +2205,13 @@ class _Builder {
     required this.highlight,
     this.formula,
     this.blocks = const {},
+    this.blockSearchText = const {},
     this.dark = false,
     this.codeBlockTools = false,
     this.codeOutset = 0,
     this.shrinkWrap = false,
     this.unclosedFence = false,
+    int initialFenceIndex = 0,
     required this.files,
     required this.onFile,
     required this.onLink,
@@ -2203,7 +2227,10 @@ class _Builder {
     this.tables,
     this.tableIndex = 0,
     this.streaming = false,
-  }) : codeSize = codeSize ?? size * 0.84;
+  }) : codeSize = codeSize ?? size * 0.84,
+       _fenceIndex = initialFenceIndex;
+
+  int _fenceIndex;
 
   /// 表格的操作（見 [_TableTools]）：沒有時表格照原樣畫，什麼都不加。
   final MarkdownTableScope? tables;
@@ -2283,8 +2310,9 @@ class _Builder {
   /// 公式的畫法（「图表与公式」插件）；是 null 時解析時就不認公式。
   final MathBuilder? formula;
 
-  /// 插件會畫的圍欄區塊（```mermaid），照語言找；深色時 [dark]。
+  /// 插件會畫的圍欄區塊（```mermaid、```openui），照語言找；深色時 [dark]。
   final Map<String, BlockBuilder> blocks;
+  final Map<String, String Function(String source)> blockSearchText;
   final bool dark;
   final bool codeBlockTools;
   final double codeOutset;
@@ -2668,22 +2696,41 @@ class _Builder {
   /// [codeOutset]，整塊往外伸同樣多，裡面的字對齊正文）；等寬字是 [codeSize]（對話字號或固定
   /// 14 的 0.84 倍）、行高 1.55，太長的行換行（pre-wrap）。每一行一樣高（瀏覽器的行高只照主要字型，中文字不會把行撐高）。
   _Block _code(md.Element pre) {
+    final fenceIdx = _fenceIndex++;
     final code = pre.children?.whereType<md.Element>().where((e) => e.tag == 'code').firstOrNull ?? pre;
     var rawText = code.textContent;
     if (rawText.endsWith('\n')) rawText = rawText.substring(0, rawText.length - 1);
     final text = _expandTabs(rawText);
     final language = (code.attributes['class'] ?? '').replaceFirst(RegExp('^language-'), '');
-    // 插件會畫的語言（「图表与公式」的 mermaid）：交給插件畫（網頁端的 .md-block），寫法有誤時插件照原文顯示。
-    final block = blocks[language.toLowerCase()];
+    final lowerLang = language.toLowerCase();
+    // 插件會畫的語言（「图表与公式」的 mermaid、「界面卡片」的 openui）：交給插件畫（網頁端的 .md-block）。
+    final block = blocks[lowerLang];
     if (block != null) {
       final rendered = block(text, dark: dark, size: this.size);
       final unclosed = identical(pre, _unclosedPre);
-      return _Block(
-        unclosed || codeBlockTools
-            ? BlockFenceScope(unclosed: unclosed, tools: codeBlockTools, child: rendered)
-            : rendered,
-        ownBottom: 0.7 * this.size,
+      Widget wrapped = BlockFenceScope(
+        key: ValueKey('fence-$fenceIdx'),
+        unclosed: unclosed,
+        streaming: unclosed && streaming,
+        tools: codeBlockTools,
+        index: fenceIdx,
+        child: rendered,
       );
+      final find = this.find;
+      final extractSearchText = blockSearchText[lowerLang];
+      if (find != null && extractSearchText != null) {
+        final searchable = extractSearchText(text);
+        var hasCurrent = false;
+        for (final _ in findMatches(searchable, find.query)) {
+          if (found == find.current) hasCurrent = true;
+          found++;
+        }
+        if (hasCurrent && find.target != null) {
+          find.target!.range = null;
+          wrapped = KeyedSubtree(key: find.target!.key, child: wrapped);
+        }
+      }
+      return _Block(wrapped, ownBottom: 0.7 * this.size);
     }
     final size = codeSize;
     final colors = codeTones(this.colors, dark: dark);
@@ -4780,11 +4827,87 @@ const _cjkRanges =
     '1f7da:1,1fa8b-1fa8d:1,1facc:1,1fadd:1,1faeb:1,1faf9-1fafa:1,20000-2fffd:1,30000-3fffd:1,'
     'e0100-e01ef:0,f0000-ffffd:0,100000-10fffd:0';
 
+int _countPreElements(Iterable<md.Node> nodes) {
+  var total = 0;
+  for (final node in nodes) {
+    if (node is md.Element) {
+      if (node.tag == 'pre') total++;
+      final kids = node.children;
+      if (kids != null && kids.isNotEmpty) total += _countPreElements(kids);
+    }
+  }
+  return total;
+}
+
+/// 純文字結構化表格（供介面卡片 `Table` 元件直接復用 Markdown 表格的欄寬、橫向捲動、分享縮窄與選字規則；文字只當純文字，不解析連結與 HTML）。
+class MarkdownPlainTable extends StatelessWidget {
+  const MarkdownPlainTable({
+    super.key,
+    required this.headers,
+    required this.rows,
+    this.alignments = const [],
+    this.fontSize,
+    this.highlightQuery = '',
+  });
+
+  final List<String> headers;
+  final List<List<String>> rows;
+  final List<TextAlign> alignments;
+  final double? fontSize;
+  final String highlightQuery;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = TapTheme.colorsOf(context);
+    final size = fontSize ?? ChatText.sizeOf(context);
+    final face = ChatText.faceOf(context);
+    final px = UiScale.touchOf(context) ? 1.0 : desktopPx;
+    final recognizers = <GestureRecognizer>[];
+    final builder = _Builder(
+      colors: colors,
+      size: size,
+      px: px,
+      face: face,
+      highlight: null,
+      formula: null,
+      files: false,
+      onFile: (_, _, _) {},
+      onLink: (_) {},
+      recognizers: recognizers,
+    );
+    final baseStyle = _Style(face: face, size: size * 0.92, height: 1.6, color: colors.fg);
+    final headStyle = baseStyle.copyWith(weight: FontWeight.w600);
+    TextAlign alignAt(int c) => c < alignments.length ? alignments[c] : TextAlign.left;
+
+    _Cell buildCell(String rawText, {required bool header, required TextAlign align}) {
+      final cellStyle = header ? headStyle : baseStyle;
+      final line = _Line(builder, cellStyle)..add([md.Text(rawText)], cellStyle);
+      if (highlightQuery.isNotEmpty) {
+        final spanText = line.span()?.toPlainText() ?? '';
+        if (spanText.isNotEmpty) {
+          for (final (start, end) in findMatches(spanText, highlightQuery)) {
+            line.decorations.add(builder.hitBox(start, end, current: false, font: cellStyle.text));
+          }
+        }
+      }
+      return _Cell(line, header: header, align: align);
+    }
+
+    final builtRows = <List<_Cell>>[
+      if (headers.isNotEmpty)
+        [for (final (c, text) in headers.indexed) buildCell(text, header: true, align: alignAt(c))],
+      for (final row in rows) [for (final (c, text) in row.indexed) buildCell(text, header: false, align: alignAt(c))],
+    ];
+    return _TableView(rows: builtRows, colors: colors);
+  }
+}
+
 /// 一段 Markdown 畫出來有幾處符合搜尋（對話視圖從資料數，跟畫出來時標示的一致）：照畫的方式走一遍（不畫）。
 /// [math] 未指定時自動跟隨 [markdownPlugins] 是否啟用公式外掛，避免搜尋計數與公式渲染脫節。
 int markdownFindCount(String text, String query, {bool? math}) {
   if (query.isEmpty) return 0;
-  final useMath = math ?? (markdownPlugins.value.math != null);
+  final plugins = markdownPlugins.value;
+  final useMath = math ?? (plugins.math != null);
   final recognizers = <GestureRecognizer>[];
   final builder = _Builder(
     colors: TapColors.light,
@@ -4792,6 +4915,9 @@ int markdownFindCount(String text, String query, {bool? math}) {
     face: TapText.ui,
     highlight: null,
     formula: useMath ? (_, {required display, required style}) => const SizedBox.shrink() : null,
+    blocks: plugins.blocks,
+    blockSearchText: plugins.blockSearchText,
+    unclosedFence: _hasUnclosedFence(text),
     files: false,
     onFile: (_, _, _) {},
     onLink: (_) {},

@@ -21,7 +21,14 @@ typedef BlockBuilder = Widget Function(String source, {required bool dark, requi
 /// 現在接上的畫法。
 @immutable
 class MarkdownPlugins {
-  const MarkdownPlugins({this.highlight, this.highlightLater, this.htmlHighlight, this.math, this.blocks = const {}});
+  const MarkdownPlugins({
+    this.highlight,
+    this.highlightLater,
+    this.htmlHighlight,
+    this.math,
+    this.blocks = const {},
+    this.blockSearchText = const {},
+  });
 
   /// 「代码高亮」開著時的上色。
   final CodeHighlighter? highlight;
@@ -38,6 +45,9 @@ class MarkdownPlugins {
 
   /// 插件會畫的圍欄區塊，照語言（小寫）找；不在這裡的照程式碼區塊畫。
   final Map<String, BlockBuilder> blocks;
+
+  /// 圍欄區塊的可見搜尋文字抽取器（例如「界面卡片」只搜尋卡片可見文字，不把標籤與屬性名算入命中）。
+  final Map<String, String Function(String source)> blockSearchText;
 }
 
 /// App 裡的那一份（網頁端 markdown.ts 的 features）。

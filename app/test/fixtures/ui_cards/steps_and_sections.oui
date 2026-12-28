@@ -1,0 +1,8 @@
+$filter = "all"
+root = Card([header, modeBtns, list, sections, acc, snippet])
+header = CardHeader("排障步骤与可切换视图", $filter == "all" ? "当前显示：全部检查项" : "当前显示：仅高优项")
+modeBtns = Buttons([Button("只看高优", @Set($filter, "high"), "secondary"), Button("恢复全部", @Reset($filter), "secondary"), Button("打开外部链接", @OpenUrl("https://example.com"))])
+list = ListBlock([ListItem("核对 WebSocket 重连握手机制", "检查断线后首个快照帧序号", null, "填入排查", @ToAssistant("请检查 WebSocket 重连后的首个快照帧序号")), ListItem("核对本地 SQLite WAL 检查点", "只读检查项，无附加按钮")])
+sections = SectionBlock([SectionItem("env", "环境配置摘要", [HorizontalBarChart(["编译耗时", "测试耗时", "打包耗时"], [Series("秒", [34, 41, 13])])])])
+acc = Accordion([AccordionItem("cmd", "查看诊断命令示例", [CodeBlock("bash", "cargo test --test all -- reconnect")])])
+snippet = Text("number", "88 秒", "-12%", "metric", "md")

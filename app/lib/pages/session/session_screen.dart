@@ -90,6 +90,7 @@ import '../../logic/pool.dart';
 import '../../logic/project_actions.dart' show shellsOf;
 import '../../logic/servers.dart' show RemoteServer, isIdleDisconnected;
 import '../../logic/status_overview.dart' show workCounts;
+import '../../state/ui_card_draft.dart';
 import '../../state/servers.dart' show Server;
 import '../../logic/team.dart' show TeamSummary, teamSummaryText, teamWatchdogSupported;
 import '../../logic/team_session.dart'
@@ -587,6 +588,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
   String? _gitSeen;
   final _draft = TextEditingController();
   final _focus = FocusNode();
+  late final _uiCardDraft = UiCardDraftController(textController: _draft, onFocus: _focus.requestFocus);
 
   // ── 右側欄（inspector.dart）：分頁與範圍依會話記在記憶體裡；手機上推入的那一頁拿最新的資料（每次畫完更新）。 ──
   late final _inspectorView = inspectorViewOf(widget.session.id);
@@ -1910,6 +1912,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
       addon.dispose();
     }
     _focus.removeListener(_typingChanged);
+    _uiCardDraft.dispose();
     _draft.removeListener(_typingChanged);
     _draft.removeListener(_saveDraft);
     _draft.dispose();
@@ -5179,7 +5182,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
   Widget _markdown(String text, MarkdownImageBuilder? image) => Builder(
     builder: (context) {
       final origin = ReplyOrigin.of(context);
-      return MarkdownView(
+      final view = MarkdownView(
         text,
         image: image,
         codeBlockTools: true,
@@ -5187,6 +5190,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
         codeOutset: origin == null ? 0 : chatOutset(context),
         onFile: (path) => unawaited(_openFile(path, uuid: origin?.uuid, cwd: origin?.cwd)),
       );
+      return origin == null ? UiCardDraftScope.none(child: view) : view;
     },
   );
 
@@ -7653,194 +7657,208 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                                                       ? (path, uuid, cwd) =>
                                                             unawaited(_annotateFile(path, uuid: uuid, cwd: cwd))
                                                       : null,
-                                                  child: Conversation(
-                                                    // 團隊模式的兩個分頁各自一份對話。
-                                                    key: team == null ? null : ValueKey(leaderTab),
-                                                    stepTarget: _stepTarget,
-                                                    feed: _feed!,
-                                                    agent: session.agent,
-                                                    live: working,
-                                                    weave: _weave(context),
-                                                    select: rounds == null
-                                                        ? null
-                                                        : (items) => team!.rounds(items).of(leaderTab),
-                                                    elsewhere: elsewhere,
-                                                    // 看「团队动态」時統籌正在處理的這一輪在「对话」：共用工作膠囊標示「对话」並點擊切換過去、定位到最新。
-                                                    liveElsewhereLabel: liveInChat ? '对话' : null,
-                                                    onLiveElsewhere: liveInChat
-                                                        ? () => team.show(chatLatest, tab: LeaderTab.chat)
-                                                        : null,
-                                                    livePillKey: team == null ? null : _sharedLivePillKey,
-                                                    workDockKey: team == null ? null : _sharedWorkDockKey,
-                                                    // 「全部记录」找到的那一處在另一個分頁：換過去再跳。
-                                                    onElsewhere: team == null ? null : _revealAt,
-                                                    // 一般會話照原本的「还没有对话」說明；「团队动态」照正在看的篩選提示。
-                                                    emptyText: team == null
-                                                        ? null
-                                                        : leaderTab == LeaderTab.chat
-                                                        ? '尚未与统筹对话。在下方输入消息后，统筹的回复将显示在这里。'
-                                                        : team.chatEmptyText,
-                                                    running: running,
-                                                    compacting: compacting,
-                                                    reconnecting: running ? retryText(cli) : null,
-                                                    // 先停下來等子代理：這一輪照樣算還在進行，膠囊寫等誰回來（網頁端 SessionView 的 waiting）。
-                                                    waiting: waitingAgents
-                                                        ? (agents: cli?.agents, workflows: cli?.workflows)
-                                                        : null,
-                                                    // 工作小卡下面不是輸入卡（輸入卡上面有提示或展開態下方緊接派工／子代理小卡）時浮成一張完整的卡；
-                                                    // 接在輸入卡上時像素寵物蹲在它上面。
-                                                    workDockFloats: workDockFloats,
-                                                    workDockDispatch: dispatchSummary.isNotEmpty
-                                                        ? dispatchSummary
-                                                        : null,
-                                                    workDockCollapsed: workAreaCollapsed,
-                                                    onWorkDockCollapsedChanged: (collapsed) =>
-                                                        setState(() => _workAreaCollapsed = collapsed),
-                                                    onWorkDockShown: (shown) {
-                                                      if (!mounted || _conversationDockShown == shown) return;
-                                                      setState(() => _conversationDockShown = shown);
-                                                    },
-                                                    // 送進 CLI（直接送出與 ⚡ 插入）、還沒寫進紀錄的訊息（對話最後面淡淡的氣泡）與改成新的一輪送出的；團隊模式只在「对话」。
-                                                    pendingInserts: leaderTab == LeaderTab.chat
-                                                        ? _steers.steers
-                                                        : const [],
-                                                    lateInserts: _steers.late,
-                                                    // 收尾列「更多」：從這裡分叉（對得上 CLI 的對話、CLI 接得回對話才有）、回到这一轮之前
-                                                    // （CLI 有自己的回退清單才有）。
-                                                    onFork:
-                                                        (session.agentSessionId ?? '').isNotEmpty &&
-                                                            (cliOf(session.agent)?.supportsFork ?? false)
-                                                        ? _fork
-                                                        : null,
-                                                    onRewind: cliOf(session.agent)?.rewind != null ? _rewindTo : null,
-                                                    rewindMenu: _rewindMenu,
-                                                    rewound: _rewoundRange(),
-                                                    workDockPet: pet != null && perch == PetPerch.dock
-                                                        ? _petLink
-                                                        : null,
-                                                    // 做完了、只剩後台命令在跑：工作膠囊的位置換成「后台在跑」（網頁端 SessionView 的 shells）。
-                                                    shells: onlyBackgroundShells(cli) ? cli!.tasks : null,
-                                                    // 統籌停下、團隊還有事在進行：同一個位置換成團隊工作膠囊，點了打開面板的概览。
-                                                    teamPill: shownTeamPill == null
-                                                        ? null
-                                                        : (maxWidth) => TeamPill(
-                                                            state: shownTeamPill,
-                                                            maxWidth: maxWidth,
-                                                            hint: team!.teamWorkHint,
-                                                            onTap: team.openTeamWork,
-                                                          ),
-                                                    // 對話上方置頂的目標（設定的目標，沒有時是 CLI 任務清單的自動目標）；手機端當自動目標僅來自 TodoWrite 且
-                                                    // WorkDock 已顯示任務徽章時隱藏重複的頂部 GoalBar。
-                                                    header: switch (_goalView(_feed!)) {
-                                                      final view?
-                                                          when !(_mobileLayout &&
-                                                              view.auto &&
-                                                              _dockShown &&
-                                                              planTasks(_feed!.timeline).isNotEmpty) =>
-                                                        GoalBar(
-                                                          goal: view.goal,
-                                                          auto: view.auto,
-                                                          evidence: view.evidence,
-                                                          busy: _goalBusy,
-                                                          onCheck: _checkCondition,
-                                                          onEdit: () => _editGoal(view.auto ? view.goal : null),
-                                                          onSend: _sendGoal,
-                                                          onResult: () => _showInspector(
-                                                            (view) =>
-                                                                view.patch(tab: InspectorTab.result, result: null),
-                                                          ),
-                                                        ),
-                                                      _ => null,
-                                                    },
-                                                    // 回到會話時：這台裝置離開期間（超過三分鐘）做完了什麼；斷線提示顯示時讓位不互蓋。
-                                                    away: linkPillShown
-                                                        ? null
-                                                        : switch (_awaySummary(_feed)) {
-                                                            null => null,
-                                                            final summary => (
-                                                              summary: summary,
-                                                              state: !running
-                                                                  ? AwayState.ended
-                                                                  : asking
-                                                                  ? AwayState.asking
-                                                                  : working
-                                                                  ? AwayState.working
-                                                                  : AwayState.idle,
-                                                              onClose: () => setState(() => _awayDismissed = true),
+                                                  child: UiCardDraftScope(
+                                                    controller: _uiCardDraft,
+                                                    canInput:
+                                                        !_direct &&
+                                                        !hideComposer &&
+                                                        (toLeader
+                                                            ? (running
+                                                                  ? canInput
+                                                                  : (team != null || (autoWakeable && !_launching)))
+                                                            : true),
+                                                    child: Conversation(
+                                                      // 團隊模式的兩個分頁各自一份對話。
+                                                      key: team == null ? null : ValueKey(leaderTab),
+                                                      stepTarget: _stepTarget,
+                                                      feed: _feed!,
+                                                      agent: session.agent,
+                                                      live: working,
+                                                      weave: _weave(context),
+                                                      select: rounds == null
+                                                          ? null
+                                                          : (items) => team!.rounds(items).of(leaderTab),
+                                                      elsewhere: elsewhere,
+                                                      // 看「团队动态」時統籌正在處理的這一輪在「对话」：共用工作膠囊標示「对话」並點擊切換過去、定位到最新。
+                                                      liveElsewhereLabel: liveInChat ? '对话' : null,
+                                                      onLiveElsewhere: liveInChat
+                                                          ? () => team.show(chatLatest, tab: LeaderTab.chat)
+                                                          : null,
+                                                      livePillKey: team == null ? null : _sharedLivePillKey,
+                                                      workDockKey: team == null ? null : _sharedWorkDockKey,
+                                                      // 「全部记录」找到的那一處在另一個分頁：換過去再跳。
+                                                      onElsewhere: team == null ? null : _revealAt,
+                                                      // 一般會話照原本的「还没有对话」說明；「团队动态」照正在看的篩選提示。
+                                                      emptyText: team == null
+                                                          ? null
+                                                          : leaderTab == LeaderTab.chat
+                                                          ? '尚未与统筹对话。在下方输入消息后，统筹的回复将显示在这里。'
+                                                          : team.chatEmptyText,
+                                                      running: running,
+                                                      compacting: compacting,
+                                                      reconnecting: running ? retryText(cli) : null,
+                                                      // 先停下來等子代理：這一輪照樣算還在進行，膠囊寫等誰回來（網頁端 SessionView 的 waiting）。
+                                                      waiting: waitingAgents
+                                                          ? (agents: cli?.agents, workflows: cli?.workflows)
+                                                          : null,
+                                                      // 工作小卡下面不是輸入卡（輸入卡上面有提示或展開態下方緊接派工／子代理小卡）時浮成一張完整的卡；
+                                                      // 接在輸入卡上時像素寵物蹲在它上面。
+                                                      workDockFloats: workDockFloats,
+                                                      workDockDispatch: dispatchSummary.isNotEmpty
+                                                          ? dispatchSummary
+                                                          : null,
+                                                      workDockCollapsed: workAreaCollapsed,
+                                                      onWorkDockCollapsedChanged: (collapsed) =>
+                                                          setState(() => _workAreaCollapsed = collapsed),
+                                                      onWorkDockShown: (shown) {
+                                                        if (!mounted || _conversationDockShown == shown) return;
+                                                        setState(() => _conversationDockShown = shown);
+                                                      },
+                                                      // 送進 CLI（直接送出與 ⚡ 插入）、還沒寫進紀錄的訊息（對話最後面淡淡的氣泡）與改成新的一輪送出的；團隊模式只在「对话」。
+                                                      pendingInserts: leaderTab == LeaderTab.chat
+                                                          ? _steers.steers
+                                                          : const [],
+                                                      lateInserts: _steers.late,
+                                                      // 收尾列「更多」：從這裡分叉（對得上 CLI 的對話、CLI 接得回對話才有）、回到这一轮之前
+                                                      // （CLI 有自己的回退清單才有）。
+                                                      onFork:
+                                                          (session.agentSessionId ?? '').isNotEmpty &&
+                                                              (cliOf(session.agent)?.supportsFork ?? false)
+                                                          ? _fork
+                                                          : null,
+                                                      onRewind: cliOf(session.agent)?.rewind != null ? _rewindTo : null,
+                                                      rewindMenu: _rewindMenu,
+                                                      rewound: _rewoundRange(),
+                                                      workDockPet: pet != null && perch == PetPerch.dock
+                                                          ? _petLink
+                                                          : null,
+                                                      // 做完了、只剩後台命令在跑：工作膠囊的位置換成「后台在跑」（網頁端 SessionView 的 shells）。
+                                                      shells: onlyBackgroundShells(cli) ? cli!.tasks : null,
+                                                      // 統籌停下、團隊還有事在進行：同一個位置換成團隊工作膠囊，點了打開面板的概览。
+                                                      teamPill: shownTeamPill == null
+                                                          ? null
+                                                          : (maxWidth) => TeamPill(
+                                                              state: shownTeamPill,
+                                                              maxWidth: maxWidth,
+                                                              hint: team!.teamWorkHint,
+                                                              onTap: team.openTeamWork,
                                                             ),
-                                                          },
-                                                    pending: asking,
-                                                    // 收尾列的「交付」打開那一輪的交付卡，成果摘要的「改动」看那一輪的改動（右側欄）。
-                                                    onResult: (prompt) => _showInspector(
-                                                      (view) => view.patch(tab: InspectorTab.result, result: prompt),
-                                                    ),
-                                                    onTurnChanges: (prompt) => _showInspector(
-                                                      (view) => view.patch(
-                                                        tab: InspectorTab.changes,
-                                                        scope: ChangeScope.turn(prompt),
-                                                        diff: null,
+                                                      // 對話上方置頂的目標（設定的目標，沒有時是 CLI 任務清單的自動目標）；手機端當自動目標僅來自 TodoWrite 且
+                                                      // WorkDock 已顯示任務徽章時隱藏重複的頂部 GoalBar。
+                                                      header: switch (_goalView(_feed!)) {
+                                                        final view?
+                                                            when !(_mobileLayout &&
+                                                                view.auto &&
+                                                                _dockShown &&
+                                                                planTasks(_feed!.timeline).isNotEmpty) =>
+                                                          GoalBar(
+                                                            goal: view.goal,
+                                                            auto: view.auto,
+                                                            evidence: view.evidence,
+                                                            busy: _goalBusy,
+                                                            onCheck: _checkCondition,
+                                                            onEdit: () => _editGoal(view.auto ? view.goal : null),
+                                                            onSend: _sendGoal,
+                                                            onResult: () => _showInspector(
+                                                              (view) =>
+                                                                  view.patch(tab: InspectorTab.result, result: null),
+                                                            ),
+                                                          ),
+                                                        _ => null,
+                                                      },
+                                                      // 回到會話時：這台裝置離開期間（超過三分鐘）做完了什麼；斷線提示顯示時讓位不互蓋。
+                                                      away: linkPillShown
+                                                          ? null
+                                                          : switch (_awaySummary(_feed)) {
+                                                              null => null,
+                                                              final summary => (
+                                                                summary: summary,
+                                                                state: !running
+                                                                    ? AwayState.ended
+                                                                    : asking
+                                                                    ? AwayState.asking
+                                                                    : working
+                                                                    ? AwayState.working
+                                                                    : AwayState.idle,
+                                                                onClose: () => setState(() => _awayDismissed = true),
+                                                              ),
+                                                            },
+                                                      pending: asking,
+                                                      // 收尾列的「交付」打開那一輪的交付卡，成果摘要的「改动」看那一輪的改動（右側欄）。
+                                                      onResult: (prompt) => _showInspector(
+                                                        (view) => view.patch(tab: InspectorTab.result, result: prompt),
                                                       ),
-                                                    ),
-                                                    petStage: _petStage,
-                                                    onMissing: widget.onMissing,
-                                                    // 等你的卡片（網頁端畫在 `.session .dock` 裡）：「其他」「拒绝并说明」的欄位聚焦時主題的底跟著鍵盤上移。
-                                                    // 團隊模式：成員等你處理的在「对话」接在最下面；「团队动态」畫成清單裡的泡泡，這裡只放統籌自己的。
-                                                    footer: _footerWith(
-                                                      card,
-                                                      leaderTab == LeaderTab.team ? null : team,
-                                                    ),
-                                                    next: _handled && card == null ? widget.nextWaiting?.call() : null,
-                                                    // 成員的往來、團隊的提示與驗證只在「团队动态」；本會話的記憶體保護系統卡片在對話時間軸中呈現。
-                                                    inserts: [
-                                                      if (leaderTab == LeaderTab.team && team != null)
-                                                        ...team.inserts(
-                                                          moreNotices: _feed!.more,
-                                                          loadingNotices: _feed!.older,
-                                                          onOlderNotices: () => unawaited(_feed!.loadOlder()),
+                                                      onTurnChanges: (prompt) => _showInspector(
+                                                        (view) => view.patch(
+                                                          tab: InspectorTab.changes,
+                                                          scope: ChangeScope.turn(prompt),
+                                                          diff: null,
                                                         ),
-                                                      ..._memoryGuardInserts(running: running, canInput: canInput),
-                                                    ],
-                                                    insertsOnly: leaderTab == LeaderTab.team && team != null,
-                                                    userItem: team != null ? team.userItem : _sessionUserItem,
-                                                    promptText: team != null ? team.railText : _sessionRailText,
-                                                    // 收尾列的「复制为图片」：設定記在這台裝置，圖片放進系統的剪貼簿。
-                                                    share: ShareSetup(
-                                                      meta: _shareMeta,
-                                                      prefs: widget.prefs,
-                                                      copy: copyPng,
-                                                    ),
-                                                    // 子代理卡片的「查看过程」：推入那個子代理的過程（電腦上是置中的對話框）。
-                                                    onSubagent: (agent) => openSubagent(
-                                                      context,
-                                                      space: widget.space,
-                                                      session: session.id,
-                                                      agent: agent,
-                                                      list: _feed!,
+                                                      ),
+                                                      petStage: _petStage,
                                                       onMissing: widget.onMissing,
+                                                      // 等你的卡片（網頁端畫在 `.session .dock` 裡）：「其他」「拒绝并说明」的欄位聚焦時主題的底跟著鍵盤上移。
+                                                      // 團隊模式：成員等你處理的在「对话」接在最下面；「团队动态」畫成清單裡的泡泡，這裡只放統籌自己的。
+                                                      footer: _footerWith(
+                                                        card,
+                                                        leaderTab == LeaderTab.team ? null : team,
+                                                      ),
+                                                      next: _handled && card == null
+                                                          ? widget.nextWaiting?.call()
+                                                          : null,
+                                                      // 成員的往來、團隊的提示與驗證只在「团队动态」；本會話的記憶體保護系統卡片在對話時間軸中呈現。
+                                                      inserts: [
+                                                        if (leaderTab == LeaderTab.team && team != null)
+                                                          ...team.inserts(
+                                                            moreNotices: _feed!.more,
+                                                            loadingNotices: _feed!.older,
+                                                            onOlderNotices: () => unawaited(_feed!.loadOlder()),
+                                                          ),
+                                                        ..._memoryGuardInserts(running: running, canInput: canInput),
+                                                      ],
+                                                      insertsOnly: leaderTab == LeaderTab.team && team != null,
+                                                      userItem: team != null ? team.userItem : _sessionUserItem,
+                                                      promptText: team != null ? team.railText : _sessionRailText,
+                                                      // 收尾列的「复制为图片」：設定記在這台裝置，圖片放進系統的剪貼簿。
+                                                      share: ShareSetup(
+                                                        meta: _shareMeta,
+                                                        prefs: widget.prefs,
+                                                        copy: copyPng,
+                                                      ),
+                                                      // 子代理卡片的「查看过程」：推入那個子代理的過程（電腦上是置中的對話框）。
+                                                      onSubagent: (agent) => openSubagent(
+                                                        context,
+                                                        space: widget.space,
+                                                        session: session.id,
+                                                        agent: agent,
+                                                        list: _feed!,
+                                                        onMissing: widget.onMissing,
+                                                      ),
+                                                      // 回覆照 Markdown 畫（[_markdown]）。
+                                                      // 選字的「引用」接在草稿後面（引用格式，空一行），游標放在最後接著寫；會話結束了沒有
+                                                      // 輸入卡。「顺便问」要對得上 CLI 的對話才能分叉（lib/pages/aside_sheet.dart）。
+                                                      onQuote: (running || autoWakeable) ? _quote : null,
+                                                      onAside:
+                                                          (session.agentSessionId ?? '').isNotEmpty &&
+                                                              (cliOf(session.agent)?.supportsFork ?? false)
+                                                          ? _openAside
+                                                          : null,
+                                                      onOpenFileAt: (path, line, endLine) => unawaited(
+                                                        _openFile(path, initialLine: line, endLine: endLine),
+                                                      ),
+                                                      onEditPrompt: (running || autoWakeable) ? _putInComposer : null,
+                                                      pendingApprovalCount: session.pendingApprovalCount,
+                                                      linkPillShown: linkPillShown,
+                                                      pendingInitialPrompt: pendingInitialPrompt,
+                                                      startupConnecting: _stream.link == StreamLink.connecting,
+                                                      startupPrompt: startupWaitingPrompt,
+                                                      startupTrusting: _trusting,
+                                                      onStartupTerminal: _showTerminal,
+                                                      onStartupTrust: (startup == 'trust' || startup == 'hooks')
+                                                          ? () => unawaited(_trust(startup!))
+                                                          : null,
+                                                      reply: _markdown,
                                                     ),
-                                                    // 回覆照 Markdown 畫（[_markdown]）。
-                                                    // 選字的「引用」接在草稿後面（引用格式，空一行），游標放在最後接著寫；會話結束了沒有
-                                                    // 輸入卡。「顺便问」要對得上 CLI 的對話才能分叉（lib/pages/aside_sheet.dart）。
-                                                    onQuote: (running || autoWakeable) ? _quote : null,
-                                                    onAside:
-                                                        (session.agentSessionId ?? '').isNotEmpty &&
-                                                            (cliOf(session.agent)?.supportsFork ?? false)
-                                                        ? _openAside
-                                                        : null,
-                                                    onOpenFileAt: (path, line, endLine) =>
-                                                        unawaited(_openFile(path, initialLine: line, endLine: endLine)),
-                                                    onEditPrompt: (running || autoWakeable) ? _putInComposer : null,
-                                                    pendingApprovalCount: session.pendingApprovalCount,
-                                                    linkPillShown: linkPillShown,
-                                                    pendingInitialPrompt: pendingInitialPrompt,
-                                                    startupConnecting: _stream.link == StreamLink.connecting,
-                                                    startupPrompt: startupWaitingPrompt,
-                                                    startupTrusting: _trusting,
-                                                    onStartupTerminal: _showTerminal,
-                                                    onStartupTrust: (startup == 'trust' || startup == 'hooks')
-                                                        ? () => unawaited(_trust(startup!))
-                                                        : null,
-                                                    reply: _markdown,
                                                   ),
                                                 ),
                                               ),
