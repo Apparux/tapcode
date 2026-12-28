@@ -70,7 +70,7 @@ pub(crate) struct Backend {
     pub(crate) address: String,
     pub(crate) token: String,
     _reaper: common::HolderReaper,
-    data: tempfile::TempDir,
+    pub(crate) data: tempfile::TempDir,
     project: tempfile::TempDir,
     /// 測試用終端的命令檔（`with_fake_shell`）。
     commands: tempfile::TempDir,
@@ -8496,7 +8496,7 @@ async fn dashboard_planning_and_review_commands_enforce_leader_and_expose_json_f
     let (ok, out) = backend
         .run(
             &leader,
-            &format!("{base} team assign --to 成员 --title '补齐审查必修项' --prompt '修复 R-M1' --requirement R1 --batch B1 --rework-of T01"),
+            &format!("{base} team assign --to 成员 --title '补齐审查必修项' --prompt '修复 R-M1' --requirement R1 --batch B1 --rework-of T01 --stage develop"),
         )
         .await;
     assert!(ok && out.contains("已分派任务 T02"), "{out}");
@@ -9673,7 +9673,11 @@ async fn blocked_tasks_continue_in_place_and_followup_assignments_clear_alerts()
     assert_eq!(resumed["id"], first["id"]);
     assert_eq!(resumed["status"], "running");
     run(&worker, pause).await;
-    run(&lead, "assign --to B --title 返工 --rework-of T01").await;
+    run(
+        &lead,
+        "assign --to B --title 返工 --rework-of T01 --stage develop",
+    )
+    .await;
     assert_eq!(
         b.tasks(&team)
             .await

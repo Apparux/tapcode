@@ -753,6 +753,8 @@ fn info_capabilities(guidance: bool) -> Value {
     // 流程頁的只讀投影（`GET /teams/{id}/flow`）與團隊時間線（`GET /teams/{id}/timeline`）：整數是協議版本，
     // 與快照的 `schema` 相同；舊的後端沒有這一欄，頁面照它顯示提示或隱藏切換。
     capabilities["teamFlow"] = Value::from(1);
+    capabilities["teamFlowDiagram"] = Value::from(1);
+    capabilities["teamFlowGates"] = Value::from(1);
     capabilities["teamTimeline"] = Value::from(1);
     capabilities["queueSource"] = Value::Bool(true);
     capabilities["teamLeaderControl"] = Value::Bool(true);

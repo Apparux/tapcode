@@ -3306,6 +3306,7 @@ mod tests {
                 created_at: base,
                 updated_at: base,
                 finished_at: None,
+                plan_required: false,
             },
             dashboard::TeamRequirement {
                 team_id: "tm1".into(),
@@ -3316,6 +3317,7 @@ mod tests {
                 created_at: base,
                 updated_at: base,
                 finished_at: None,
+                plan_required: false,
             },
         ];
         let batches = vec![

@@ -36,7 +36,7 @@ pub(crate) mod attempts;
 pub mod dashboard;
 pub mod dashboard_summary;
 // 流程頁與時間線的只讀投影。
-mod flow;
+pub(crate) mod flow;
 mod flow_deliveries;
 mod flow_records;
 mod flow_waits;
@@ -45,7 +45,10 @@ pub use flow_deliveries::{cli_deliver, DeliverArgs};
 pub use flow_records::{
     cli_depend_add, cli_depend_remove, cli_step_add, cli_step_set, cli_step_skip,
 };
-pub use flow_waits::{cli_wait_cancel, cli_wait_open, cli_wait_resolve};
+pub use flow_waits::{
+    cli_gate_cancel, cli_gate_list, cli_gate_open, cli_gate_resolve, cli_wait_cancel,
+    cli_wait_open, cli_wait_resolve,
+};
 pub mod handoff;
 pub(crate) mod headers;
 pub(crate) mod heartbeat;
@@ -277,6 +280,10 @@ fn worktree_name(team_id: &str, display_name: &str, index: usize) -> String {
     }
 }
 
+pub const DEFAULT_REWORK_LIMIT: u32 = 3;
+pub const MIN_REWORK_LIMIT: u32 = 1;
+pub const MAX_REWORK_LIMIT: u32 = 10;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamRecord {
@@ -290,6 +297,10 @@ pub struct TeamRecord {
     #[serde(default = "default_true")]
     pub notify_leader: bool,
     #[serde(default)]
+    pub require_plan_approval: bool,
+    #[serde(default = "default_rework_limit")]
+    pub rework_limit: u32,
+    #[serde(default)]
     pub watchdog_profile: watchdog::Profile,
     pub status: String,
     pub created_at: u64,
@@ -298,6 +309,17 @@ pub struct TeamRecord {
 
 fn default_idle_sleep() -> u32 {
     DEFAULT_IDLE_SLEEP_MINUTES
+}
+
+fn default_rework_limit() -> u32 {
+    DEFAULT_REWORK_LIMIT
+}
+
+fn validate_rework_limit(raw: i64) -> Result<u32> {
+    if !(MIN_REWORK_LIMIT as i64..=MAX_REWORK_LIMIT as i64).contains(&raw) {
+        bail!("返工次数上限须为 {MIN_REWORK_LIMIT} 至 {MAX_REWORK_LIMIT} 之间的整数");
+    }
+    Ok(raw as u32)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -457,6 +479,8 @@ pub struct TeamMemberView {
 #[serde(rename_all = "camelCase")]
 pub struct TeamStats {
     pub pending_items: usize,
+    pub flow_pending_count: usize,
+    pub attention_count: usize,
     pub attention_tasks: usize,
     pub verify_running: usize,
     pub verify_queued: usize,
@@ -481,6 +505,8 @@ pub struct TeamSummary {
     pub auto_worktree: bool,
     pub idle_sleep_minutes: u32,
     pub notify_leader: bool,
+    pub require_plan_approval: bool,
+    pub rework_limit: u32,
     pub watchdog_profile: watchdog::Profile,
     pub watchdog: watchdog::Summary,
     pub status: String,
@@ -549,6 +575,10 @@ pub struct CreateTeamRequest {
     pub idle_sleep_minutes: Option<u32>,
     #[serde(default = "default_true")]
     pub notify_leader: bool,
+    #[serde(default)]
+    pub require_plan_approval: bool,
+    #[serde(default)]
+    pub rework_limit: Option<i64>,
     pub members: Vec<CreateMemberSpec>,
 }
 
@@ -572,6 +602,10 @@ pub struct UpdateTeamRequest {
     pub idle_sleep_minutes: Option<u32>,
     #[serde(default)]
     pub notify_leader: Option<bool>,
+    #[serde(default)]
+    pub require_plan_approval: Option<bool>,
+    #[serde(default)]
+    pub rework_limit: Option<i64>,
     #[serde(default)]
     pub archived: Option<bool>,
     #[serde(default)]
@@ -597,7 +631,31 @@ pub struct SendMessageRequest {
     pub owner_key: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+fn deserialize_after_list<'de, D>(deserializer: D) -> std::result::Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum AfterValue {
+        None,
+        One(String),
+        Many(Vec<String>),
+    }
+    match Option::<AfterValue>::deserialize(deserializer)? {
+        None | Some(AfterValue::None) => Ok(Vec::new()),
+        Some(AfterValue::One(one)) => {
+            if one.trim().is_empty() {
+                Ok(Vec::new())
+            } else {
+                Ok(vec![one])
+            }
+        }
+        Some(AfterValue::Many(many)) => Ok(many),
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssignTaskRequest {
     #[serde(default)]
@@ -616,7 +674,7 @@ pub struct AssignTaskRequest {
     pub batch_id: Option<String>,
     #[serde(default)]
     pub rework_of: Option<String>,
-    /// 階段、原名、要接上的計畫步驟與審查對象（`teams/flow_records.rs`）。
+    /// 階段、原名、要接上的計畫步驟、審查對象、下一步提示與同需求已完成前置任務（`teams/flow_records.rs`）。
     #[serde(default)]
     pub stage: Option<String>,
     #[serde(default)]
@@ -625,6 +683,10 @@ pub struct AssignTaskRequest {
     pub step: Option<String>,
     #[serde(default)]
     pub review_of: Option<String>,
+    #[serde(default, alias = "nextHint")]
+    pub next: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_after_list")]
+    pub after: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -926,8 +988,8 @@ pub fn router() -> Router<Arc<AppState>> {
 fn insert_team(store: &Store, team: &TeamRecord) -> Result<()> {
     let conn = store.0.lock().unwrap();
     conn.execute(
-        "INSERT INTO teams (id, name, project_id, auto_worktree, idle_sleep_minutes, status, created_at, updated_at, notify_leader, watchdog_profile)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        "INSERT INTO teams (id, name, project_id, auto_worktree, idle_sleep_minutes, status, created_at, updated_at, notify_leader, watchdog_profile, require_plan_approval, rework_limit)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
             team.id,
             team.name,
@@ -939,6 +1001,8 @@ fn insert_team(store: &Store, team: &TeamRecord) -> Result<()> {
             team.updated_at as i64,
             i64::from(team.notify_leader),
             team.watchdog_profile.as_str(),
+            i64::from(team.require_plan_approval),
+            team.rework_limit as i64,
         ],
     )?;
     Ok(())
@@ -1323,10 +1387,10 @@ fn insert_event(
 pub fn load_teams(store: &Store, include_archived: bool) -> Result<Vec<TeamRecord>> {
     let conn = store.0.lock().unwrap();
     let sql = if include_archived {
-        "SELECT id, name, project_id, auto_worktree, idle_sleep_minutes, status, created_at, updated_at, notify_leader, watchdog_profile
+        "SELECT id, name, project_id, auto_worktree, idle_sleep_minutes, status, created_at, updated_at, notify_leader, watchdog_profile, require_plan_approval, rework_limit
          FROM teams ORDER BY updated_at DESC"
     } else {
-        "SELECT id, name, project_id, auto_worktree, idle_sleep_minutes, status, created_at, updated_at, notify_leader, watchdog_profile
+        "SELECT id, name, project_id, auto_worktree, idle_sleep_minutes, status, created_at, updated_at, notify_leader, watchdog_profile, require_plan_approval, rework_limit
          FROM teams WHERE status != 'archived' ORDER BY updated_at DESC"
     };
     let mut stmt = conn.prepare(sql)?;
@@ -1339,6 +1403,10 @@ pub fn load_teams(store: &Store, include_archived: bool) -> Result<Vec<TeamRecor
                 auto_worktree: row.get::<_, i64>(3)? != 0,
                 idle_sleep_minutes: row.get::<_, i64>(4)?.max(0) as u32,
                 notify_leader: row.get::<_, i64>(8)? != 0,
+                require_plan_approval: row.get::<_, i64>(10)? != 0,
+                rework_limit: (row.get::<_, i64>(11)?)
+                    .clamp(MIN_REWORK_LIMIT as i64, MAX_REWORK_LIMIT as i64)
+                    as u32,
                 watchdog_profile: watchdog::Profile::from_db(&row.get::<_, String>(9)?),
                 status: row.get(5)?,
                 created_at: row.get::<_, i64>(6)? as u64,
@@ -1352,7 +1420,7 @@ pub fn load_teams(store: &Store, include_archived: bool) -> Result<Vec<TeamRecor
 pub fn load_team(store: &Store, team_id: &str) -> Result<Option<TeamRecord>> {
     let conn = store.0.lock().unwrap();
     conn.query_row(
-        "SELECT id, name, project_id, auto_worktree, idle_sleep_minutes, status, created_at, updated_at, notify_leader, watchdog_profile
+        "SELECT id, name, project_id, auto_worktree, idle_sleep_minutes, status, created_at, updated_at, notify_leader, watchdog_profile, require_plan_approval, rework_limit
          FROM teams WHERE id = ?1",
         params![team_id],
         |row| {
@@ -1363,6 +1431,11 @@ pub fn load_team(store: &Store, team_id: &str) -> Result<Option<TeamRecord>> {
                 auto_worktree: row.get::<_, i64>(3)? != 0,
                 idle_sleep_minutes: row.get::<_, i64>(4)?.max(0) as u32,
                 notify_leader: row.get::<_, i64>(8)? != 0,
+                require_plan_approval: row.get::<_, i64>(10)? != 0,
+                rework_limit: (row.get::<_, i64>(11)?).clamp(
+                    MIN_REWORK_LIMIT as i64,
+                    MAX_REWORK_LIMIT as i64,
+                ) as u32,
                 watchdog_profile: watchdog::Profile::from_db(&row.get::<_, String>(9)?),
                 status: row.get(5)?,
                 created_at: row.get::<_, i64>(6)? as u64,
@@ -1783,11 +1856,34 @@ fn waiting_resource_members(store: &Store) -> Vec<(String, String, Option<String
 }
 
 fn write_report_task_status(db: &Connection, task_id: &str, status: &str) -> Result<()> {
+    let done_model = if status == "done" {
+        db.query_row(
+            "SELECT assignee_session_id, assigned_model FROM team_tasks WHERE id = ?1",
+            params![task_id],
+            |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                ))
+            },
+        )
+        .optional()?
+        .and_then(|(sid, existing)| {
+            if existing.as_deref().is_some_and(|m| !m.trim().is_empty()) {
+                None
+            } else {
+                sid.and_then(|sid| member_status_model(&sid))
+            }
+        })
+    } else {
+        None
+    };
     db.execute(
         "UPDATE team_tasks SET status = ?1, updated_at = ?2, wait_reason = NULL,
-         finished_at = CASE WHEN ?1 = 'done' THEN CASE WHEN status = 'done' THEN finished_at ELSE ?2 END END
+         finished_at = CASE WHEN ?1 = 'done' THEN CASE WHEN status = 'done' THEN finished_at ELSE ?2 END END,
+         assigned_model = COALESCE(assigned_model, ?4)
          WHERE id = ?3",
-        params![status, now() as i64, task_id],
+        params![status, now() as i64, task_id, done_model],
     )?;
     Ok(())
 }
@@ -2086,6 +2182,54 @@ fn member_cli_status(id: &str) -> Option<Status> {
         .unwrap()
         .get(id)
         .and_then(|entry| entry.status.clone())
+}
+
+pub(crate) fn model_from_args(args: &[String]) -> Option<String> {
+    let mut iter = args.iter().map(String::as_str);
+    let mut found = None;
+    while let Some(arg) = iter.next() {
+        if matches!(arg, "--model" | "-m") {
+            if let Some(val) = iter
+                .next()
+                .map(str::trim)
+                .filter(|v| !v.is_empty() && !v.starts_with('-'))
+            {
+                found = Some(val.to_string());
+            }
+        } else if let Some(val) = arg
+            .strip_prefix("--model=")
+            .or_else(|| arg.strip_prefix("-m="))
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            found = Some(val.to_string());
+        }
+    }
+    found
+}
+
+pub(crate) fn member_status_model(session_id: &str) -> Option<String> {
+    member_cli_status(session_id)
+        .and_then(|s| s.model_name.or(s.model))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+pub(crate) fn member_current_model(
+    store: &Store,
+    session_id: &str,
+    member_args: &[String],
+) -> Option<String> {
+    if let Some(live) = member_status_model(session_id) {
+        return Some(live);
+    }
+    if let Some(from_member) = model_from_args(member_args) {
+        return Some(from_member);
+    }
+    store
+        .session(session_id)
+        .ok()
+        .and_then(|info| model_from_args(&info.args))
 }
 
 /// 判斷過期 statusLine 與對話紀錄是否屬於同一模型：忽略結尾 `[1m]`，並把空白、括號與連字號
@@ -2554,18 +2698,18 @@ pub(crate) fn member_effective_role(role: &str, is_effective_leader: bool) -> St
 /// - 狀態為 `blocked` 的任務與有未解除看守異常（不含 `AwaitingInstruction`）的任務按任務 ID 去重各計 1；
 ///   若看守異常指向已計入的批准或提問（同一 `approvalId`，或原因是等待批准／等待回答且屬同一任務或同一成員），只計該筆批准；
 /// - 統籌無法接收待送通知時計 1（最多 1）。
-fn count_pending_items(
+fn count_pending_items<'a>(
     pending_approval_count: usize,
     open_approval_ids: &HashSet<String>,
     approval_waiting_sessions: &HashSet<String>,
     approval_waiting_tasks: &HashSet<String>,
-    tasks: &[TeamTask],
+    tasks: &'a [TeamTask],
     attention: &HashMap<String, watchdog::Attention>,
     leader_unavailable: bool,
-) -> usize {
+) -> (usize, HashSet<&'a str>) {
     let tasks_by_id: HashMap<&str, &TeamTask> =
         tasks.iter().map(|task| (task.id.as_str(), task)).collect();
-    let mut actionable_tasks: HashSet<&str> = tasks
+    let mut actionable_tasks: HashSet<&'a str> = tasks
         .iter()
         .filter(|task| task.status == "blocked")
         .map(|task| task.id.as_str())
@@ -2575,21 +2719,20 @@ fn count_pending_items(
         if att.kind == watchdog::Kind::AwaitingInstruction {
             continue;
         }
-        if tasks_by_id
-            .get(att.task_id.as_str())
-            .is_some_and(|task| matches!(task.status.as_str(), "done" | "cancelled"))
-        {
+        let Some(&task) = tasks_by_id.get(att.task_id.as_str()) else {
+            continue;
+        };
+        if matches!(task.status.as_str(), "done" | "cancelled") {
             continue;
         }
         let same_approval_id = att
             .approval_id
             .as_deref()
             .is_some_and(|id| open_approval_ids.contains(id));
-        let att_member = att.session_id.as_deref().or_else(|| {
-            tasks_by_id
-                .get(att.task_id.as_str())
-                .and_then(|task| task.assignee_session_id.as_deref())
-        });
+        let att_member = att
+            .session_id
+            .as_deref()
+            .or(task.assignee_session_id.as_deref());
         let same_waiting_target = matches!(
             att.kind,
             watchdog::Kind::AwaitingApproval | watchdog::Kind::AwaitingAnswer
@@ -2598,10 +2741,11 @@ fn count_pending_items(
         if same_approval_id || same_waiting_target {
             continue;
         }
-        actionable_tasks.insert(att.task_id.as_str());
+        actionable_tasks.insert(task.id.as_str());
     }
 
-    pending_approval_count + actionable_tasks.len() + usize::from(leader_unavailable)
+    let total = pending_approval_count + actionable_tasks.len() + usize::from(leader_unavailable);
+    (total, actionable_tasks)
 }
 
 fn summary_from_tasks(
@@ -2783,7 +2927,7 @@ fn summary_from_tasks(
         &snapshot.leadership,
     )?;
     let watchdog = watchdog::summary(state, &team, &snapshot.leadership, members);
-    let pending_items = count_pending_items(
+    let (pending_items, actionable_tasks) = count_pending_items(
         pending_approval_count,
         &open_approval_ids,
         &approval_waiting_sessions,
@@ -2792,6 +2936,21 @@ fn summary_from_tasks(
         &snapshot.attention,
         watchdog.is_leader_unavailable(),
     );
+    let diagram_pending = flow::diagram_pending_summary(state, &team).unwrap_or_default();
+    let flow_pending_count = diagram_pending.flow_pending_count;
+    let uncounted_flow_approvals = diagram_pending
+        .open_requirement_approvals
+        .iter()
+        .filter(|(ap_id, sid, tid)| {
+            !open_approval_ids.contains(ap_id.as_str())
+                && !sid
+                    .as_deref()
+                    .is_some_and(|s| approval_waiting_sessions.contains(s))
+                && !actionable_tasks.contains(tid.as_str())
+        })
+        .count();
+    let attention_count =
+        pending_items + diagram_pending.open_requirement_waits + uncounted_flow_approvals;
     Ok(TeamSummary {
         leadership: leadership::View {
             reviewable_leaders,
@@ -2805,6 +2964,8 @@ fn summary_from_tasks(
         auto_worktree: team.auto_worktree,
         idle_sleep_minutes: team.idle_sleep_minutes,
         notify_leader: team.notify_leader,
+        require_plan_approval: team.require_plan_approval,
+        rework_limit: team.rework_limit,
         status: team.status,
         created_at: team.created_at,
         updated_at: team.updated_at,
@@ -2813,6 +2974,8 @@ fn summary_from_tasks(
         batches: dashboard::summary_batches(&snapshot.batches),
         stats: TeamStats {
             pending_items,
+            flow_pending_count,
+            attention_count,
             attention_tasks: snapshot
                 .attention
                 .values()
@@ -4454,6 +4617,11 @@ async fn create_team(
         let effective_worktree = wants_worktree && project_supports_worktree(project_path);
         let idle_sleep_minutes =
             clamp_idle_sleep(req.idle_sleep_minutes.unwrap_or(DEFAULT_IDLE_SLEEP_MINUTES));
+        let rework_limit = req
+            .rework_limit
+            .map(validate_rework_limit)
+            .transpose()?
+            .unwrap_or(DEFAULT_REWORK_LIMIT);
 
         let team_id = Uuid::new_v4().to_string();
         let at = now();
@@ -4464,6 +4632,8 @@ async fn create_team(
             auto_worktree: effective_worktree,
             idle_sleep_minutes,
             notify_leader: req.notify_leader,
+            require_plan_approval: req.require_plan_approval,
+            rework_limit,
             watchdog_profile: profile,
             status: "active".to_string(),
             created_at: at,
@@ -4586,6 +4756,8 @@ async fn from_session(
             auto_worktree: true,
             idle_sleep_minutes: DEFAULT_IDLE_SLEEP_MINUTES,
             notify_leader: true,
+            require_plan_approval: false,
+            rework_limit: DEFAULT_REWORK_LIMIT,
             watchdog_profile: Default::default(),
             status: "active".to_string(),
             created_at: at,
@@ -4753,6 +4925,12 @@ async fn update_team(
         if let Some(notify) = req.notify_leader {
             record.notify_leader = notify;
         }
+        if let Some(req_plan) = req.require_plan_approval {
+            record.require_plan_approval = req_plan;
+        }
+        if let Some(raw_limit) = req.rework_limit {
+            record.rework_limit = validate_rework_limit(raw_limit)?;
+        }
         if let Some(archived) = req.archived {
             record.status = if archived {
                 "archived".to_string()
@@ -4767,7 +4945,7 @@ async fn update_team(
             let discard = !record.notify_leader || record.status == "archived";
             let update = |tx: &rusqlite::Connection| -> Result<()> {
             tx.execute(
-                "UPDATE teams SET name = ?1, auto_worktree = ?2, idle_sleep_minutes = ?3, status = ?4, updated_at = ?5, notify_leader = ?6, watchdog_profile=?8 WHERE id = ?7",
+                "UPDATE teams SET name = ?1, auto_worktree = ?2, idle_sleep_minutes = ?3, status = ?4, updated_at = ?5, notify_leader = ?6, watchdog_profile = ?8, require_plan_approval = ?9, rework_limit = ?10 WHERE id = ?7",
                 params![
                     record.name,
                     if record.auto_worktree { 1 } else { 0 },
@@ -4777,6 +4955,8 @@ async fn update_team(
                     i64::from(record.notify_leader),
                     record.id,
                     record.watchdog_profile.as_str(),
+                    i64::from(record.require_plan_approval),
+                    record.rework_limit as i64,
                 ],
             )?;
             if discard {
@@ -5625,14 +5805,43 @@ pub(crate) fn notice_delivered_routed(
     Ok(())
 }
 
+fn assign_http_error(error: anyhow::Error) -> axum::response::Response {
+    if let Some(flow_err) = error.downcast_ref::<flow_records::DispatchFlowError>() {
+        return (
+            flow_err.status,
+            Json(json!({
+                "error": flow_err.message,
+                "code": flow_err.code,
+            })),
+        )
+            .into_response();
+    }
+    api_error(error).into_response()
+}
+
+async fn blocking_assign<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> std::result::Result<T, axum::response::Response> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|error| {
+            ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("团队操作意外中止：{error}"),
+            )
+            .into_response()
+        })?
+        .map_err(assign_http_error)
+}
+
 async fn assign_task(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     Json(req): Json<AssignTaskRequest>,
-) -> ApiResult<impl IntoResponse> {
+) -> std::result::Result<(StatusCode, Json<TeamTask>), axum::response::Response> {
     let continuation = req.task.is_some();
     if continuation || req.now {
-        let value = blocking(move || {
+        let value = blocking_assign(move || {
             let Some(team) = load_team(&state.store, &id)? else {
                 return Ok(None);
             };
@@ -5642,7 +5851,7 @@ async fn assign_task(
                 "prompt":req.prompt, "now":req.now, "requirement":req.requirement_id,
                 "batch":req.batch_id, "reworkOf":req.rework_of,
                 "stage":req.stage, "stageName":req.stage_name, "step":req.step,
-                "reviewOf":req.review_of,
+                "reviewOf":req.review_of, "next":req.next, "after":req.after,
             });
             let reply = assign_instruction(&state, &team, None, &request)?;
             Ok(Some(serde_json::from_value::<TeamTask>(
@@ -5650,7 +5859,7 @@ async fn assign_task(
             )?))
         })
         .await?
-        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "团队不存在".into()))?;
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "团队不存在".into()).into_response())?;
         return Ok((
             if continuation {
                 StatusCode::OK
@@ -5660,7 +5869,7 @@ async fn assign_task(
             Json(value),
         ));
     }
-    let task = blocking(move || -> Result<Option<TeamTask>> {
+    let task = blocking_assign(move || -> Result<Option<TeamTask>> {
         let locks = team_locks(&id);
         let _slow = hold(&locks.slow);
         let Some(team) = load_team(&state.store, &id)? else {
@@ -5686,6 +5895,9 @@ async fn assign_task(
                 stage_name: req.stage_name.clone(),
                 step: req.step.clone(),
                 review_of: req.review_of.clone(),
+                next: req.next.clone(),
+                after: req.after.clone(),
+                batch_id: classification.batch_id.clone(),
             };
             let plan = flow_records::resolve_task_plan(
                 &conn,
@@ -5704,6 +5916,37 @@ async fn assign_task(
             .position(|m| m.session_id == req.assignee_session_id)
             .context("成员不在团队中")?;
         ensure_not_on_vacation(&members[index])?;
+        if classification.rework_of.is_some() {
+            let _write = hold(&locks.write);
+            let committed = {
+                let mut conn = state.store.0.lock().unwrap();
+                flow_records::commit_missed_rework_gate_if_needed(
+                    &mut conn,
+                    &team,
+                    classification.rework_of.as_deref(),
+                    None,
+                    None,
+                )?
+            };
+            if committed {
+                bump_revision();
+            }
+        }
+        {
+            let conn = state.store.0.lock().unwrap();
+            flow_records::check_dispatch_gates(
+                &conn,
+                &team,
+                &plan,
+                classification.requirement_id.as_deref(),
+                classification.batch_id.as_deref(),
+                classification.rework_of.as_deref(),
+                None,
+                &members[index].session_id,
+                &members,
+                flow_records::Caller::Page,
+            )?;
+        }
         let wake_result =
             ensure_member_running(&state.sessions, &state.store, &team, &mut members[index]);
         let (real_session_id, waiting_resources) = match wake_result {
@@ -5730,6 +5973,64 @@ async fn assign_task(
             None
         };
         let _write = hold(&locks.write);
+        let team = load_team(&state.store, &id)?.context("团队不存在")?;
+        let latest_members = load_members(&state.store, &id)?;
+        let (classification, mut plan, committed_missed_gate) = {
+            let mut conn = state.store.0.lock().unwrap();
+            let mut classification = dashboard::resolve_assign_classification(
+                &conn,
+                &id,
+                req.requirement_id.as_deref(),
+                req.batch_id.as_deref(),
+                req.rework_of.as_deref(),
+            )?;
+            let hints = flow_records::PlanHints {
+                stage: req.stage.clone(),
+                stage_name: req.stage_name.clone(),
+                step: req.step.clone(),
+                review_of: req.review_of.clone(),
+                next: req.next.clone(),
+                after: req.after.clone(),
+                batch_id: classification.batch_id.clone(),
+            };
+            let plan = flow_records::resolve_task_plan(
+                &conn,
+                &id,
+                &hints,
+                &mut classification.requirement_id,
+                classification.rework_of.as_deref(),
+                None,
+                flow_records::Caller::Page,
+            )?;
+            let committed = flow_records::commit_missed_rework_gate_if_needed(
+                &mut conn,
+                &team,
+                classification.rework_of.as_deref(),
+                None,
+                None,
+            )?;
+            let check_res = flow_records::check_dispatch_gates(
+                &conn,
+                &team,
+                &plan,
+                classification.requirement_id.as_deref(),
+                classification.batch_id.as_deref(),
+                classification.rework_of.as_deref(),
+                None,
+                &real_session_id,
+                &latest_members,
+                flow_records::Caller::Page,
+            );
+            drop(conn);
+            if committed {
+                bump_revision();
+            }
+            check_res?;
+            (classification, plan, committed)
+        };
+        let _ = committed_missed_gate;
+        plan.assigned_model =
+            member_current_model(&state.store, &real_session_id, &members[index].args);
         let code = next_task_code(&state.store, &id)?;
         let prompt = task_text(&code, &title, requirements);
         let at = now();
@@ -5821,7 +6122,7 @@ async fn assign_task(
         Ok(Some(task))
     })
     .await?
-    .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "团队不存在".into()))?;
+    .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "团队不存在".into()).into_response())?;
     Ok((StatusCode::CREATED, Json(task)))
 }
 
@@ -6087,6 +6388,8 @@ async fn reassign_task(
         }
         let old_assignee = task.assignee_session_id.clone();
         let previous_queue = task_queue(&state.store, &task.id)?;
+        let reassigned_model =
+            member_current_model(&state.store, &real_session_id, &next_snapshot.args);
         task.assignee_session_id = Some(real_session_id.clone());
         task.status = "pending".to_string();
         task.delivered_at = None;
@@ -6109,6 +6412,12 @@ async fn reassign_task(
             {
                 let conn = state.store.0.lock().unwrap();
                 write_task_requeue_waiting(&conn, &task, &waiting.wait_reason)?;
+                if let Some(model) = reassigned_model.as_deref() {
+                    conn.execute(
+                        "UPDATE team_tasks SET assigned_model = ?1 WHERE team_id = ?2 AND id = ?3",
+                        params![model, id, task.id],
+                    )?;
+                }
             }
             remove_task_item(&state.sessions, previous_queue)?;
             heartbeat::withdraw_task_reminders(
@@ -6152,7 +6461,16 @@ async fn reassign_task(
             briefing.as_ref(),
             &prompt,
             "reassign",
-            |conn, queue| write_task_requeue(conn, &task, queue),
+            |conn, queue| {
+                write_task_requeue(conn, &task, queue)?;
+                if let Some(model) = reassigned_model.as_deref() {
+                    conn.execute(
+                        "UPDATE team_tasks SET assigned_model = ?1 WHERE team_id = ?2 AND id = ?3",
+                        params![model, id, task.id],
+                    )?;
+                }
+                Ok(())
+            },
         )?;
         remove_task_item(&state.sessions, previous_queue)?;
         heartbeat::withdraw_task_reminders(
@@ -6400,7 +6718,8 @@ pub fn find_active_team_of_session(
     conn.query_row(
         "SELECT t.id, t.name, t.project_id, t.auto_worktree, t.idle_sleep_minutes, t.status, t.created_at, t.updated_at,
                 m.team_id, m.session_id, m.display_name, m.role, m.use_worktree, m.sort_order, m.agent, m.args_json, m.profile, m.sleeping_at,
-                t.notify_leader, m.role_prompt, m.vacation_since, m.vacation_until, t.watchdog_profile, m.color_index
+                t.notify_leader, m.role_prompt, m.vacation_since, m.vacation_until, t.watchdog_profile, m.color_index,
+                t.require_plan_approval, t.rework_limit
          FROM team_members m
          JOIN teams t ON t.id = m.team_id
          WHERE m.session_id = ?1 AND t.status != 'archived'
@@ -6420,6 +6739,11 @@ pub fn find_active_team_of_session(
                     auto_worktree: row.get::<_, i64>(3)? != 0,
                     idle_sleep_minutes: row.get(4)?,
                     notify_leader: row.get::<_, i64>(18)? != 0,
+                    require_plan_approval: row.get::<_, i64>(24)? != 0,
+                    rework_limit: (row.get::<_, i64>(25)?).clamp(
+                        MIN_REWORK_LIMIT as i64,
+                        MAX_REWORK_LIMIT as i64,
+                    ) as u32,
                     watchdog_profile: watchdog::Profile::from_db(&row.get::<_, String>(22)?),
                     status: row.get(5)?,
                     created_at: row.get::<_, i64>(6)? as u64,
@@ -7522,6 +7846,7 @@ pub fn forget_project(store: &Store, project_id: &str) -> Result<usize> {
         drop(conn);
         forget_unmerged(id);
         forget_notices(store, id);
+        flow::invalidate_diagram_cache(store, id);
     }
     if !ids.is_empty() {
         LOCKS
@@ -8818,9 +9143,10 @@ fn leader_briefing(
             "- 汇报结论、验收任务：{command} team report --summary \"结论\" --task T01 --status done（进度用 running 仅保留最新一笔且不通知统筹，受阻用 blocked 并可带 --waiting-on user|leader|member|external|resource，不再处理用 cancelled）；成员汇报 --status done 须提供 --commit / --changes / --verification / --notes 固定字段"
         ),
         "- 记录需求与批次：team requirement add/set｜team batch open/set；分派时可带 --requirement <R> --batch <B> --rework-of <T> [--report <路径>]（返工自动附审查报告原文，含返工结论行时自动登记审查结果），或用 team task set 补登归类。".into(),
-        "- 记录阶段、审查对象、步骤与依赖：分派时带 --stage <阶段>（方案、开发、审查、整合验证、交付、其他）或 --review-of <T>（审查任务）；需要时用 team step add/skip 记下一步或不适用、team depend add 记依赖（只是记录，不影响派发）。".into(),
+        "- 记录阶段、审查对象、步骤与依赖：带需求的新任务必须指定 --stage <阶段>（方案、开发、审查、整合验证、交付、其他；审查用 --review-of <T> 自动设为审查，返工默认沿用上一轮阶段），也可用 --after <已完成T> 记同需求前置、--next \"下一步\" 记提示；需要时用 team step add/skip 记下一步或不适用、team depend add 记依赖。".into(),
+        "- 流程关卡：提交方案确认用 team gate open --requirement <R> --title \"标题\" --file <路径>（取消自愿确认用 team gate cancel --id <D> [--release]，用户已在对话决定时用 team gate resolve --id <D> --revision <N> --option <o1|o2|o3> [--comment/--member] 补记，查询用 team gate list）；连续退回达上限会自动开启返工关卡。".into(),
         "- 整合与交付：批次进入整合后用 team verify <名称> --batch <B> 验证（只算该批本轮整合，上一轮的结果须再要求一次）；发布、部署或验收后用 team deliver --requirement <R> [--batch <B>] --kind released|deployed|accepted --ref <版本或提交> 记录交付。".into(),
-        "- 记录代码审查结果：team review-result --task <编号> --report <路径>（报告含「结论：通过|返工；必修 N，应修 N，可选 N」一行时自动读取；也可传 --must/--should/--optional/--verdict 显式指定或覆盖，补登时间参数详见 --help）。".into(),
+        "- 记录代码审查结果：team review-result --task <编号> --report <路径> [--reason \"简短原因\"]（报告含「结论：通过|返工；必修 N，应修 N，可选 N」一行时自动读取；也可传 --must/--should/--optional/--verdict 显式指定或覆盖，补登时间参数详见 --help）。".into(),
         if notify {
             format!(
                 "结论与改动的文件数会自动发给你（以{}开头）；验收通过时用 team report --task <编号> --status done。",
@@ -10130,6 +10456,13 @@ pub async fn handle_ipc(state: &Arc<AppState>, request: &Value, peer: Option<u32
             "step" => flow_records::ipc_step(&state.store, &team, &me, &req),
             "depend" => flow_records::ipc_depend(&state.store, &team, &me, &req),
             "wait" => flow_waits::ipc_wait(&state.store, &team, &me, &req),
+            "gate" => flow_waits::ipc_gate(
+                &state.store,
+                &team,
+                &me,
+                &req,
+                state.plugins.lang_convert_active_config().as_ref(),
+            ),
             "deliver" => flow_deliveries::ipc_deliver(&state.store, &team, &me, &req),
             "review-result" => dashboard::ipc_review_result(&state.store, &team, &me, &req),
             "role" => ipc_role_with(
@@ -10417,7 +10750,7 @@ fn assign_instruction(
     if explicit_report.is_some() && rework_hint.is_none() {
         bail!("--report 仅在指定 --rework-of 时使用");
     }
-    let plan_hints = flow_records::PlanHints::from_request(req);
+    let mut plan_hints = flow_records::PlanHints::from_request(req);
     let initial_classification = dashboard::resolve_assign_classification(
         &state.store.0.lock().unwrap(),
         &team.id,
@@ -10425,6 +10758,7 @@ fn assign_instruction(
         batch_hint,
         rework_hint,
     )?;
+    plan_hints.batch_id = initial_classification.batch_id.clone();
     let mut members = load_members(&state.store, &team.id)?;
     let lang_cfg = state.plugins.lang_convert_active_config();
     let target_sid = resolve_member_by_target_with(&members, to, lang_cfg.as_ref())
@@ -10434,14 +10768,14 @@ fn assign_instruction(
         .iter()
         .find(|m| m.role == "leader")
         .map(|m| m.session_id.clone());
-    let member = members
-        .iter_mut()
-        .find(|m| m.session_id == target_sid)
+    let member_idx = members
+        .iter()
+        .position(|m| m.session_id == target_sid)
         .with_context(|| format!("找不到成员「{to}」"))?;
     if let Some(task) = &resume {
         check_continuation(task, &target_sid)?;
     }
-    ensure_not_on_vacation(member)?;
+    ensure_not_on_vacation(&members[member_idx])?;
 
     // 返工任務自動讀取審查報告原文，並準備返工審查結果自動登記（明確給 --report 讀不到直接失敗，不派工）。
     let mut warnings: Vec<String> = Vec::new();
@@ -10526,7 +10860,7 @@ fn assign_instruction(
         (None, None) => None,
     };
 
-    let mut key = assign_key(&member.display_name, &title, prompt, worktree);
+    let mut key = assign_key(&members[member_idx].display_name, &title, prompt, worktree);
     if let Some(task) = &resume {
         key.push_str(&format!(
             ":resume:{}:{:?}:{:?}",
@@ -10562,16 +10896,36 @@ fn assign_instruction(
         return Ok(json!({
             "ok": true,
             "task": task,
-            "memberName": member.display_name,
+            "memberName": members[member_idx].display_name,
             "repeated": true,
             "classificationUnchanged": classification_unchanged,
         }));
     }
-    // 階段與步驟、續派改的歸屬先驗證：寫錯時在叫醒成員之前就拒絕（拿寫鎖後再照最新的資料算一次）。
-    {
+    let auto_reviewer_sid = actor
+        .map(str::to_string)
+        .or_else(|| {
+            leadership::effective_leader(&state.store.0.lock().unwrap(), &team.id)
+                .ok()
+                .and_then(|view| view.effective_leader_session_id)
+        })
+        .or(fallback_leader_sid);
+    let pending_auto_review = || {
+        let (target_task_id, _, report_path, parsed) = auto_review.as_ref()?;
+        let reviewer_sid = auto_reviewer_sid.as_deref()?;
+        Some((
+            target_task_id.as_str(),
+            report_path.as_str(),
+            parsed.must,
+            parsed.should,
+            parsed.optional,
+            reviewer_sid,
+        ))
+    };
+    // 階段、步驟、續派歸屬與流程關卡先驗證：寫錯或被關卡攔下時在建工作樹、叫醒成員與取號之前就拒絕（拿寫鎖後再照最新資料算一次）。
+    let precheck_plan = {
         let conn = state.store.0.lock().unwrap();
         let mut requirement_id = initial_classification.requirement_id.clone();
-        flow_records::resolve_task_plan(
+        let plan = flow_records::resolve_task_plan(
             &conn,
             &team.id,
             &plan_hints,
@@ -10589,15 +10943,39 @@ fn assign_instruction(
                 flow_caller,
             )?;
         }
+        (requirement_id, plan)
+    };
+    if resume.is_none() && initial_classification.rework_of.is_some() {
+        let _write = hold(&locks.write);
+        let committed = {
+            let mut conn = state.store.0.lock().unwrap();
+            flow_records::commit_missed_rework_gate_if_needed(
+                &mut conn,
+                &team,
+                initial_classification.rework_of.as_deref(),
+                pending_auto_review(),
+                actor,
+            )?
+        };
+        if committed {
+            bump_revision();
+        }
     }
-    let auto_reviewer_sid = actor
-        .map(str::to_string)
-        .or_else(|| {
-            leadership::effective_leader(&state.store.0.lock().unwrap(), &team.id)
-                .ok()
-                .and_then(|view| view.effective_leader_session_id)
-        })
-        .or(fallback_leader_sid);
+    {
+        let conn = state.store.0.lock().unwrap();
+        flow_records::check_dispatch_gates(
+            &conn,
+            &team,
+            &precheck_plan.1,
+            precheck_plan.0.as_deref(),
+            initial_classification.batch_id.as_deref(),
+            initial_classification.rework_of.as_deref(),
+            resume.as_ref().map(|task| task.id.as_str()),
+            &target_sid,
+            &members,
+            flow_caller,
+        )?;
+    }
     let maybe_record_auto_review = |conn: &Connection, at: u64| -> Result<Option<Value>> {
         let Some((target_task_id, target_task_code, report_path, parsed)) = auto_review.as_ref()
         else {
@@ -10620,6 +10998,7 @@ fn assign_instruction(
             parsed.verdict,
             Some(report_path.clone()),
             None,
+            None,
             at,
         )?;
         if repeated {
@@ -10633,6 +11012,7 @@ fn assign_instruction(
             "optional": saved.optional,
         })))
     };
+    let member = &mut members[member_idx];
     if worktree {
         prepare_worktree(state, &team, member)?;
     }
@@ -10657,6 +11037,10 @@ fn assign_instruction(
     if let Some(waiting) = waiting_resources {
         anyhow::ensure!(resume.is_none(), "成员正在等待资源，暂时无法续派原任务");
         let _write = hold(&locks.write);
+        let team = load_team(&state.store, &team.id)?
+            .filter(|t| t.status != "archived")
+            .context("团队不存在或已归档")?;
+        let latest_members = load_members(&state.store, &team.id)?;
         let mut classification = dashboard::resolve_assign_classification(
             &state.store.0.lock().unwrap(),
             &team.id,
@@ -10664,7 +11048,7 @@ fn assign_instruction(
             batch_hint,
             rework_hint,
         )?;
-        let plan = flow_records::resolve_task_plan(
+        let mut plan = flow_records::resolve_task_plan(
             &state.store.0.lock().unwrap(),
             &team.id,
             &plan_hints,
@@ -10673,6 +11057,36 @@ fn assign_instruction(
             None,
             flow_caller,
         )?;
+        {
+            let mut conn = state.store.0.lock().unwrap();
+            let committed = flow_records::commit_missed_rework_gate_if_needed(
+                &mut conn,
+                &team,
+                classification.rework_of.as_deref(),
+                pending_auto_review(),
+                actor,
+            )?;
+            let check_res = flow_records::check_dispatch_gates(
+                &conn,
+                &team,
+                &plan,
+                classification.requirement_id.as_deref(),
+                classification.batch_id.as_deref(),
+                classification.rework_of.as_deref(),
+                None,
+                &real_session_id,
+                &latest_members,
+                flow_caller,
+            );
+            drop(conn);
+            if committed {
+                bump_revision();
+            }
+            check_res?;
+        }
+        plan.assigned_model =
+            member_current_model(&state.store, &real_session_id, &member_snapshot.args);
+        plan.actor = actor.map(str::to_string);
         let code = next_task_code(&state.store, &team.id)?;
         let planned_body = task_text(&code, &title, effective_prompt.as_deref());
         if split_body_chunks(&planned_body).len() > crate::queue::LIMIT {
@@ -10773,6 +11187,10 @@ fn assign_instruction(
         Some(CliState::Busy | CliState::Background)
     );
     let _write = hold(&locks.write);
+    let team = load_team(&state.store, &team.id)?
+        .filter(|t| t.status != "archived")
+        .context("团队不存在或已归档")?;
+    let members = load_members(&state.store, &team.id)?;
     let mut classification = dashboard::resolve_assign_classification(
         &state.store.0.lock().unwrap(),
         &team.id,
@@ -10790,7 +11208,7 @@ fn assign_instruction(
     } else {
         None
     };
-    let plan = flow_records::resolve_task_plan(
+    let mut plan = flow_records::resolve_task_plan(
         &state.store.0.lock().unwrap(),
         &team.id,
         &plan_hints,
@@ -10799,6 +11217,9 @@ fn assign_instruction(
         original.as_ref().map(|task| task.id.as_str()),
         flow_caller,
     )?;
+    plan.assigned_model =
+        member_current_model(&state.store, &real_session_id, &member_snapshot.args);
+    plan.actor = actor.map(str::to_string);
     if let Some(task) = &original {
         check_resume_reassign(
             &state.store.0.lock().unwrap(),
@@ -10807,6 +11228,37 @@ fn assign_instruction(
             classification.batch_id.as_deref(),
             flow_caller,
         )?;
+    }
+    {
+        let mut conn = state.store.0.lock().unwrap();
+        let committed = if original.is_none() {
+            flow_records::commit_missed_rework_gate_if_needed(
+                &mut conn,
+                &team,
+                classification.rework_of.as_deref(),
+                pending_auto_review(),
+                actor,
+            )?
+        } else {
+            false
+        };
+        let check_res = flow_records::check_dispatch_gates(
+            &conn,
+            &team,
+            &plan,
+            classification.requirement_id.as_deref(),
+            classification.batch_id.as_deref(),
+            classification.rework_of.as_deref(),
+            original.as_ref().map(|task| task.id.as_str()),
+            &real_session_id,
+            &members,
+            flow_caller,
+        );
+        drop(conn);
+        if committed {
+            bump_revision();
+        }
+        check_res?;
     }
     let previous_queue = if let Some(t) = &original {
         task_queue(&state.store, &t.id)?
@@ -11563,6 +12015,8 @@ pub fn cli_assign(
     stage_name: Option<&str>,
     step: Option<&str>,
     review_of: Option<&str>,
+    after: &[String],
+    next: Option<&str>,
 ) -> Result<()> {
     let report = review_report::absolutize_cli_report_path(report);
     let reply = ipc_call(
@@ -11583,6 +12037,8 @@ pub fn cli_assign(
             "stageName": stage_name,
             "step": step,
             "reviewOf": review_of,
+            "after": after,
+            "next": next,
         }),
         "分派任务失败",
     )?;
@@ -12040,6 +12496,8 @@ mod tests {
             auto_worktree: false,
             idle_sleep_minutes: 10,
             notify_leader: true,
+            require_plan_approval: false,
+            rework_limit: DEFAULT_REWORK_LIMIT,
             watchdog_profile: Default::default(),
             status: "active".into(),
             created_at: 0,
@@ -12071,6 +12529,8 @@ mod tests {
             batches: Vec::new(),
             stats: TeamStats {
                 pending_items: 0,
+                flow_pending_count: 0,
+                attention_count: 0,
                 attention_tasks: 0,
                 verify_running: 0,
                 verify_queued: 0,
@@ -12257,6 +12717,8 @@ mod tests {
             auto_worktree: true,
             idle_sleep_minutes: DEFAULT_IDLE_SLEEP_MINUTES,
             notify_leader: true,
+            require_plan_approval: false,
+            rework_limit: DEFAULT_REWORK_LIMIT,
             watchdog_profile: Default::default(),
             status: "active".into(),
             created_at: 1000,
@@ -12427,6 +12889,8 @@ mod tests {
                 auto_worktree: true,
                 idle_sleep_minutes: DEFAULT_IDLE_SLEEP_MINUTES,
                 notify_leader: true,
+                require_plan_approval: false,
+                rework_limit: DEFAULT_REWORK_LIMIT,
                 watchdog_profile: Default::default(),
                 status: "active".into(),
                 created_at: 1000,
@@ -12703,6 +13167,8 @@ mod tests {
             auto_worktree: false,
             idle_sleep_minutes: DEFAULT_IDLE_SLEEP_MINUTES,
             notify_leader: true,
+            require_plan_approval: false,
+            rework_limit: DEFAULT_REWORK_LIMIT,
             watchdog_profile: Default::default(),
             status: "active".into(),
             created_at: 1000,
@@ -14010,6 +14476,8 @@ mod tests {
                 auto_worktree: false,
                 idle_sleep_minutes: DEFAULT_IDLE_SLEEP_MINUTES,
                 notify_leader: true,
+                require_plan_approval: false,
+                rework_limit: DEFAULT_REWORK_LIMIT,
                 watchdog_profile: Default::default(),
                 status: "active".into(),
                 created_at: 1000,
@@ -14072,6 +14540,8 @@ mod tests {
             auto_worktree: true,
             idle_sleep_minutes: 15,
             notify_leader: true,
+            require_plan_approval: false,
+            rework_limit: DEFAULT_REWORK_LIMIT,
             watchdog_profile: Default::default(),
             status: "active".into(),
             created_at: 1000,
@@ -14617,6 +15087,8 @@ mod tests {
             auto_worktree: false,
             idle_sleep_minutes: 10,
             notify_leader: true,
+            require_plan_approval: false,
+            rework_limit: DEFAULT_REWORK_LIMIT,
             watchdog_profile: Default::default(),
             status: "active".into(),
             created_at: 0,
@@ -14629,6 +15101,8 @@ mod tests {
             batches: Vec::new(),
             stats: TeamStats {
                 pending_items: 0,
+                flow_pending_count: 0,
+                attention_count: 0,
                 attention_tasks: 0,
                 verify_running: 0,
                 verify_queued: 0,
@@ -14961,6 +15435,8 @@ pub(crate) fn add_member_for_test(store: &Store, team_id: &str, session_id: &str
             auto_worktree: false,
             idle_sleep_minutes: DEFAULT_IDLE_SLEEP_MINUTES,
             notify_leader: true,
+            require_plan_approval: false,
+            rework_limit: DEFAULT_REWORK_LIMIT,
             watchdog_profile: Default::default(),
             status: "active".into(),
             created_at: now(),
@@ -15049,6 +15525,8 @@ mod process_tests {
             auto_worktree: false,
             idle_sleep_minutes,
             notify_leader: true,
+            require_plan_approval: false,
+            rework_limit: DEFAULT_REWORK_LIMIT,
             watchdog_profile: Default::default(),
             status: "active".into(),
             created_at: now(),
@@ -15416,6 +15894,8 @@ mod process_tests {
             auto_worktree: true,
             idle_sleep_minutes: 0,
             notify_leader: true,
+            require_plan_approval: false,
+            rework_limit: DEFAULT_REWORK_LIMIT,
             watchdog_profile: Default::default(),
             status: "active".into(),
             created_at: now(),
@@ -19963,6 +20443,8 @@ mod process_tests {
                 auto_worktree: None,
                 idle_sleep_minutes: None,
                 notify_leader: None,
+                require_plan_approval: None,
+                rework_limit: None,
                 watchdog_profile: None,
                 archived: None,
                 terminate_sessions: false,
@@ -20013,6 +20495,8 @@ mod process_tests {
                 auto_worktree: None,
                 idle_sleep_minutes: None,
                 notify_leader: None,
+                require_plan_approval: None,
+                rework_limit: None,
                 watchdog_profile: None,
                 archived: Some(true),
                 terminate_sessions: false,
@@ -20039,6 +20523,8 @@ mod process_tests {
                 auto_worktree: None,
                 idle_sleep_minutes: None,
                 notify_leader: None,
+                require_plan_approval: None,
+                rework_limit: None,
                 watchdog_profile: None,
                 archived: Some(false),
                 terminate_sessions: false,
@@ -20635,6 +21121,8 @@ mod process_tests {
                 auto_worktree: None,
                 idle_sleep_minutes: None,
                 notify_leader: None,
+                require_plan_approval: None,
+                rework_limit: None,
                 watchdog_profile: None,
                 archived: Some(true),
                 terminate_sessions: false,
@@ -20751,6 +21239,8 @@ mod process_tests {
                 auto_worktree: false,
                 idle_sleep_minutes: Some(30),
                 notify_leader: true,
+                require_plan_approval: false,
+                rework_limit: None,
                 watchdog_profile: None,
                 members: vec![
                     CreateMemberSpec {
@@ -20823,6 +21313,8 @@ mod process_tests {
                 auto_worktree: None,
                 idle_sleep_minutes: None,
                 notify_leader: None,
+                require_plan_approval: None,
+                rework_limit: None,
                 watchdog_profile: None,
                 archived: None,
                 terminate_sessions: false,
@@ -20854,6 +21346,8 @@ mod process_tests {
                 auto_worktree: None,
                 idle_sleep_minutes: None,
                 notify_leader: None,
+                require_plan_approval: None,
+                rework_limit: None,
                 watchdog_profile: None,
                 archived: Some(true),
                 terminate_sessions: false,
@@ -22008,6 +22502,8 @@ mod rules_tests {
             auto_worktree: None,
             idle_sleep_minutes: None,
             notify_leader: None,
+            require_plan_approval: None,
+            rework_limit: None,
             watchdog_profile: None,
             archived: None,
             terminate_sessions: false,
@@ -22193,6 +22689,8 @@ mod rules_tests {
             auto_worktree: None,
             idle_sleep_minutes: None,
             notify_leader: None,
+            require_plan_approval: None,
+            rework_limit: None,
             watchdog_profile: None,
             archived: None,
             terminate_sessions: false,
@@ -22493,6 +22991,8 @@ mod rules_tests {
             stage_name: None,
             step: None,
             review_of: None,
+            next: None,
+            after: Vec::new(),
         };
         let (_, Json(task1)) = assign_task(
             State(Arc::clone(&state)),
@@ -22660,6 +23160,8 @@ mod rules_tests {
                 stage_name: None,
                 step: None,
                 review_of: None,
+                next: None,
+                after: Vec::new(),
             }),
         )
         .await
@@ -22776,6 +23278,8 @@ mod rules_tests {
                 stage_name: None,
                 step: None,
                 review_of: None,
+                next: None,
+                after: Vec::new(),
             }),
         )
         .await
@@ -22990,6 +23494,8 @@ mod rules_tests {
                 stage_name: None,
                 step: None,
                 review_of: None,
+                next: None,
+                after: Vec::new(),
             }),
         )
         .await
@@ -23230,6 +23736,8 @@ mod rules_tests {
                 stage_name: None,
                 step: None,
                 review_of: None,
+                next: None,
+                after: Vec::new(),
             }),
         )
         .await
@@ -24206,5 +24714,266 @@ mod rules_tests {
         let mut muted = record.clone();
         muted.notify_leader = false;
         assert_eq!(build_summary(&state, muted).unwrap().stats.pending_items, 2);
+    }
+
+    #[test]
+    fn summary_attention_count_covers_non_requirement_waits_and_deduplicates_flow_gates() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::for_test(dir.path()));
+        struct Stop<'a>(&'a Manager);
+        impl Drop for Stop<'_> {
+            fn drop(&mut self) {
+                self.0.shutdown();
+            }
+        }
+        let _stop = Stop(&state.sessions);
+
+        let project = dir.path().join("proj-att");
+        std::fs::create_dir_all(&project).unwrap();
+        let mut record = tests::team("team-attention-count");
+        record.project_id = state
+            .store
+            .add_project("测试项目", project.to_str().unwrap())
+            .unwrap()
+            .id;
+        insert_team(&state.store, &record).unwrap();
+
+        let mut lead = tests::sample_member(
+            &record.id,
+            &format!("{PENDING_PREFIX}lead"),
+            "统筹",
+            "leader",
+            false,
+            0,
+        );
+        lead.agent = "shell".into();
+        let mut m1 = tests::sample_member(
+            &record.id,
+            &format!("{PENDING_PREFIX}m1"),
+            "前端",
+            "member",
+            false,
+            1,
+        );
+        m1.agent = "shell".into();
+        let mut m2 = tests::sample_member(
+            &record.id,
+            &format!("{PENDING_PREFIX}m2"),
+            "后端",
+            "member",
+            false,
+            2,
+        );
+        m2.agent = "shell".into();
+        for m in [&lead, &m1, &m2] {
+            insert_member(&state.store, m).unwrap();
+        }
+        let (m1_sid, _) =
+            ensure_member_running(&state.sessions, &state.store, &record, &mut m1).unwrap();
+        let (m2_sid, _) =
+            ensure_member_running(&state.sessions, &state.store, &record, &mut m2).unwrap();
+        let m1_rt = running_runtime(&state.sessions, &m1_sid).unwrap();
+        let m2_rt = running_runtime(&state.sessions, &m2_sid).unwrap();
+        m1_rt.wait_shell_ready();
+        m2_rt.wait_shell_ready();
+
+        let counts = |rec: &TeamRecord| -> (usize, usize, Option<u64>) {
+            let s = build_summary(&state, rec.clone()).unwrap();
+            let v = serde_json::to_value(&s.stats).unwrap();
+            assert_eq!(
+                v["attentionCount"].as_u64(),
+                Some(s.stats.attention_count as u64)
+            );
+            (
+                s.stats.pending_items,
+                s.stats.flow_pending_count,
+                v["attentionCount"].as_u64(),
+            )
+        };
+
+        let put_task = |task_id: &str,
+                        code: &str,
+                        sid: &str,
+                        req_id: Option<&str>,
+                        status: &str| {
+            let conn = state.store.0.lock().unwrap();
+            conn.execute(
+                "INSERT INTO team_tasks (id, team_id, code, assignee_session_id, requirement_id, title, status, created_at, updated_at, delivered_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1000, 1000, 1000)
+                 ON CONFLICT(id) DO UPDATE SET status = excluded.status, assignee_session_id = excluded.assignee_session_id, requirement_id = excluded.requirement_id",
+                params![task_id, record.id, code, sid, req_id, format!("任务{code}"), status],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT OR REPLACE INTO team_task_attempts (id, team_id, task_id, session_id, queue_id, kind, digest, queued_at, written_at, confirmed_at, write_state)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'assign', 'd', 1000, 1000, 1000, 'written')",
+                params![format!("att-{task_id}"), record.id, task_id, sid, format!("q-{task_id}")],
+            )
+            .unwrap();
+            drop(conn);
+            bump_revision();
+        };
+
+        // 1. 沒有任何開放需求，但成員在等使用者批准：flowPendingCount = 0，pendingItems = 1，attentionCount = 1。
+        put_task("tk-no-req", "T01", &m1_sid, None, "waiting_approval");
+        let (ap1, _rx1) = crate::approvals::pending_for_test(
+            "approval",
+            json!({"tool_name": "Bash", "tool_input": {"command": "echo ok"}}),
+        );
+        m1_rt.approvals.lock().unwrap().push(ap1);
+        bump_revision();
+        assert_eq!(counts(&record), (1, 0, Some(1)));
+        m1_rt.approvals.lock().unwrap().clear();
+        put_task("tk-no-req", "T01", &m1_sid, None, "done");
+
+        // 4. 統籌無法接收通知（統籌尚未啟動／離線，且看守有待送通知）：flowPendingCount = 0，attentionCount = pendingItems = 2。
+        put_task("tk-wd", "T02", &m1_sid, None, "running");
+        {
+            let data = json!({
+                "id": "inc-lead-off",
+                "taskId": "tk-wd",
+                "attemptId": "att-tk-wd",
+                "sessionId": m1_sid,
+                "kind": watchdog::Kind::NoProgress,
+                "since": 1500,
+                "lastProgressAt": null,
+                "evidenceLevel": "confirmed",
+                "deliveryState": "none",
+                "reason": "长时间无进展",
+                "actions": [],
+                "approvalId": null,
+                "replyKey": null,
+            });
+            let conn = state.store.0.lock().unwrap();
+            conn.execute(
+                "INSERT INTO team_watchdog_incidents (id, team_id, task_id, attempt_id, kind, since, data, episode, resolved_at)
+                 VALUES ('inc-lead-off', ?1, 'tk-wd', 'att-tk-wd', 'inc', 1500, ?2, 1, NULL)",
+                params![record.id, data.to_string()],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO team_watchdog_outbox (incident_id, team_id, created_at, phase)
+                 VALUES ('inc-lead-off', ?1, 1500, 'pending')",
+                [&record.id],
+            )
+            .unwrap();
+        }
+        bump_revision();
+        assert_eq!(counts(&record), (2, 0, Some(2)));
+        {
+            let conn = state.store.0.lock().unwrap();
+            conn.execute(
+                "DELETE FROM team_watchdog_outbox WHERE team_id = ?1",
+                [&record.id],
+            )
+            .unwrap();
+            conn.execute(
+                "DELETE FROM team_watchdog_incidents WHERE team_id = ?1",
+                [&record.id],
+            )
+            .unwrap();
+        }
+        put_task("tk-wd", "T02", &m1_sid, None, "done");
+
+        // 啟動統籌會話以測試「統籌自己在等」與後續需求情境。
+        let (lead_sid, _) =
+            ensure_member_running(&state.sessions, &state.store, &record, &mut lead).unwrap();
+        let lead_rt = running_runtime(&state.sessions, &lead_sid).unwrap();
+        lead_rt.wait_shell_ready();
+
+        // 3. 統籌自己在等使用者（統籌會話自身有未決審批或終端等待）：flowPendingCount = 0，pendingItems = 1，attentionCount = 1。
+        let (lead_ap, _rx_lead) = crate::approvals::pending_for_test(
+            "approval",
+            json!({"tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": "确认方向？", "options": [{"label": "是"}]}]}}),
+        );
+        lead_rt.approvals.lock().unwrap().push(lead_ap);
+        bump_revision();
+        assert_eq!(counts(&record), (1, 0, Some(1)));
+        lead_rt.approvals.lock().unwrap().clear();
+        bump_revision();
+
+        // 建立開放需求 R1。
+        {
+            let conn = state.store.0.lock().unwrap();
+            conn.execute(
+                "INSERT INTO team_requirements (team_id, id, title, status, created_at, updated_at)
+                 VALUES (?1, 'R1', '开放需求一', 'open', 2000, 2000)",
+                [&record.id],
+            )
+            .unwrap();
+        }
+        bump_revision();
+
+        // 2. 直接 @成员 的審批（無任務歸屬，即使團隊已有開放需求 R1）：flowPendingCount = 0，pendingItems = 1，attentionCount = 1。
+        let (dm_ap, _rx_dm) = crate::approvals::pending_for_test(
+            "approval",
+            json!({"tool_name": "Bash", "tool_input": {"command": "pwd"}}),
+        );
+        m2_rt.approvals.lock().unwrap().push(dm_ap);
+        bump_revision();
+        assert_eq!(counts(&record), (1, 0, Some(1)));
+        m2_rt.approvals.lock().unwrap().clear();
+        bump_revision();
+
+        // 5. 只有返工決定關卡（D1 指向開放需求 R1 底下的已完成任務 T03）：pendingItems = 0，flowPendingCount = 1，attentionCount = 1。
+        put_task("tk-r1-done", "T03", &m1_sid, Some("R1"), "done");
+        {
+            let conn = state.store.0.lock().unwrap();
+            conn.execute(
+                "INSERT INTO team_waits (team_id, id, kind, question, options_json, state, revision, created_at, updated_at, gate_json)
+                 VALUES (?1, 'D1', 'decision', '连续退回已达上限', '[{\"id\":\"o1\",\"label\":\"再试一次\"}]', 'open', 1, 3000, 3000, '{\"type\":\"rework\",\"taskId\":\"tk-r1-done\"}')",
+                [&record.id],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO team_wait_targets (team_id, wait_id, target_ref)
+                 VALUES (?1, 'D1', 'requirement:R1')",
+                [&record.id],
+            )
+            .unwrap();
+        }
+        bump_revision();
+        assert_eq!(counts(&record), (0, 1, Some(1)));
+
+        // 6a. 兩者同時有（需求內返工決定 D1 ＋ 需求外 @成员 審批）：pendingItems = 1，flowPendingCount = 1，attentionCount = 2。
+        let (out_ap, _rx_out) = crate::approvals::pending_for_test(
+            "ap-out",
+            json!({"tool_name": "Bash", "tool_input": {"command": "ls"}}),
+        );
+        m2_rt.approvals.lock().unwrap().push(out_ap);
+        bump_revision();
+        assert_eq!(counts(&record), (1, 1, Some(2)));
+
+        // 6b. 需求內任務審批（同時存在於 runtime.approvals 與 team_events）＋ 需求外 @成员 審批：不可重複計算！
+        // 先關閉 D1，只留需求內任務 T04 的權限審批與 m2 的需求外審批 → pendingItems = 2，flowPendingCount = 1，attentionCount = 2（不是 3）。
+        {
+            let conn = state.store.0.lock().unwrap();
+            conn.execute(
+                "UPDATE team_waits SET state = 'resolved', resolved_at = 3500 WHERE team_id = ?1 AND id = 'D1'",
+                [&record.id],
+            )
+            .unwrap();
+        }
+        put_task("tk-r1-run", "T04", &m1_sid, Some("R1"), "waiting_approval");
+        let (in_ap, _rx_in) = crate::approvals::pending_for_test(
+            "ap-in",
+            json!({"tool_name": "Bash", "tool_input": {"command": "cargo check"}}),
+        );
+        let in_ap_info = in_ap.view.clone();
+        m1_rt.approvals.lock().unwrap().push(in_ap);
+        record_approval_arrived(&state.store, &m1_sid, &in_ap_info).unwrap();
+        assert_eq!(counts(&record), (2, 1, Some(2)));
+
+        // 再重新打開需求內返工決定 D1：pendingItems = 2，flowPendingCount = 2（D1 + T04 審批），attentionCount = 3（D1 + T04 審批 + m2 需求外審批）。
+        {
+            let conn = state.store.0.lock().unwrap();
+            conn.execute(
+                "UPDATE team_waits SET state = 'open', resolved_at = NULL WHERE team_id = ?1 AND id = 'D1'",
+                [&record.id],
+            )
+            .unwrap();
+        }
+        bump_revision();
+        assert_eq!(counts(&record), (2, 2, Some(3)));
     }
 }

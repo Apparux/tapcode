@@ -4,6 +4,7 @@ use super::*;
 
 const TITLE_MAX_CHARS: usize = 200;
 const REPORT_PATH_MAX_CHARS: usize = 1024;
+const REVIEW_REASON_MAX_CHARS: usize = 200;
 const COMMIT_MIN_CHARS: usize = 7;
 const COMMIT_MAX_CHARS: usize = 64;
 
@@ -19,6 +20,8 @@ pub struct TeamRequirement {
     pub created_at: u64,
     pub updated_at: u64,
     pub finished_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plan_required: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +60,8 @@ pub struct TaskReviewResult {
     pub optional: u64,
     pub verdict: String,
     pub report_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     pub created_at: u64,
 }
 
@@ -386,7 +391,7 @@ pub fn load_requirements(store: &Store, team_id: &str) -> Result<Vec<TeamRequire
 
 pub(super) fn read_requirements(conn: &Connection, team_id: &str) -> Result<Vec<TeamRequirement>> {
     let mut stmt = conn.prepare(
-        "SELECT id, team_id, title, quote, status, created_at, updated_at, finished_at
+        "SELECT id, team_id, title, quote, status, created_at, updated_at, finished_at, plan_required
          FROM team_requirements WHERE team_id = ?1 ORDER BY created_at ASC, rowid ASC",
     )?;
     let rows = stmt
@@ -400,6 +405,7 @@ pub(super) fn read_requirements(conn: &Connection, team_id: &str) -> Result<Vec<
                 created_at: row.get::<_, i64>(5)? as u64,
                 updated_at: row.get::<_, i64>(6)? as u64,
                 finished_at: row.get::<_, Option<i64>>(7)?.map(|at| at as u64),
+                plan_required: row.get::<_, i64>(8).unwrap_or(0) != 0,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -443,7 +449,7 @@ pub(super) fn latest_task_reviews(
 ) -> Result<HashMap<String, TaskReviewResult>> {
     // 按 created_at ASC, rowid ASC 依序覆寫，確保補登較早歷史審查時仍以審查時間最晚的一筆作為最新結果。
     let mut stmt = conn.prepare(
-        "SELECT task_id, id, must_count, should_count, optional_count, verdict, report_path, created_at
+        "SELECT task_id, id, must_count, should_count, optional_count, verdict, report_path, reason, created_at
          FROM team_task_reviews WHERE team_id = ?1 ORDER BY created_at ASC, rowid ASC",
     )?;
     let rows = stmt.query_map(params![team_id], |row| {
@@ -456,7 +462,8 @@ pub(super) fn latest_task_reviews(
                 optional: row.get::<_, i64>(4)?.max(0) as u64,
                 verdict: row.get(5)?,
                 report_path: row.get(6)?,
-                created_at: row.get::<_, i64>(7)? as u64,
+                reason: row.get(7)?,
+                created_at: row.get::<_, i64>(8)? as u64,
             },
         ))
     })?;
@@ -475,7 +482,7 @@ pub fn load_task_reviews(
 ) -> Result<Vec<TaskReviewResult>> {
     let conn = store.0.lock().unwrap();
     let mut stmt = conn.prepare(
-        "SELECT id, must_count, should_count, optional_count, verdict, report_path, created_at
+        "SELECT id, must_count, should_count, optional_count, verdict, report_path, reason, created_at
          FROM team_task_reviews WHERE team_id = ?1 AND task_id = ?2 ORDER BY created_at ASC, rowid ASC",
     )?;
     let rows = stmt
@@ -487,7 +494,8 @@ pub fn load_task_reviews(
                 optional: row.get::<_, i64>(3)?.max(0) as u64,
                 verdict: row.get(4)?,
                 report_path: row.get(5)?,
-                created_at: row.get::<_, i64>(6)? as u64,
+                reason: row.get(6)?,
+                created_at: row.get::<_, i64>(7)? as u64,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -713,10 +721,11 @@ pub(super) fn ipc_requirement(
                 created_at,
                 updated_at: now_ms,
                 finished_at: None,
+                plan_required: active_team.require_plan_approval,
             };
             tx.execute(
-                "INSERT INTO team_requirements (team_id, id, title, quote, status, created_at, updated_at, finished_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT INTO team_requirements (team_id, id, title, quote, status, created_at, updated_at, finished_at, plan_required)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     record.team_id,
                     record.id,
@@ -726,6 +735,7 @@ pub(super) fn ipc_requirement(
                     record.created_at as i64,
                     record.updated_at as i64,
                     record.finished_at.map(|v| v as i64),
+                    i64::from(record.plan_required),
                 ],
             )?;
             tx.commit()?;
@@ -1130,14 +1140,19 @@ pub(super) fn ipc_task(
     let stage_arg = req.get("stage").and_then(Value::as_str);
     let stage_name_arg = req.get("stageName").and_then(Value::as_str);
     let review_of_arg = req.get("reviewOf").and_then(Value::as_str);
+    let next_arg = req
+        .get("next")
+        .or_else(|| req.get("nextHint"))
+        .and_then(Value::as_str);
     if req_arg.is_none()
         && batch_arg.is_none()
         && rework_arg.is_none()
         && stage_arg.is_none()
         && stage_name_arg.is_none()
         && review_of_arg.is_none()
+        && next_arg.is_none()
     {
-        bail!("请至少指定 --requirement、--batch、--rework-of、--stage、--stage-name 或 --review-of 中的一项");
+        bail!("请至少指定 --requirement、--batch、--rework-of、--stage、--stage-name、--review-of 或 --next 中的一项");
     }
 
     let locks = team_locks(&team.id);
@@ -1158,6 +1173,7 @@ pub(super) fn ipc_task(
         current_stage,
         current_stage_name,
         current_review_of,
+        current_next_hint,
     ): (
         Option<String>,
         Option<String>,
@@ -1165,8 +1181,9 @@ pub(super) fn ipc_task(
         Option<String>,
         Option<String>,
         Option<String>,
+        Option<String>,
     ) = tx.query_row(
-        "SELECT requirement_id, batch_id, rework_of, stage, stage_name, review_of FROM team_tasks WHERE team_id = ?1 AND id = ?2",
+        "SELECT requirement_id, batch_id, rework_of, stage, stage_name, review_of, next_hint FROM team_tasks WHERE team_id = ?1 AND id = ?2",
         params![team.id, target_ref.id],
         |row| {
             Ok((
@@ -1176,6 +1193,7 @@ pub(super) fn ipc_task(
                 row.get(3)?,
                 row.get(4)?,
                 row.get(5)?,
+                row.get(6)?,
             ))
         },
     )?;
@@ -1194,6 +1212,8 @@ pub(super) fn ipc_task(
         review_of_arg,
     )?
     .unwrap_or(current_review_of);
+    let next_hint =
+        super::flow_records::parse_next_hint(next_arg, true)?.unwrap_or(current_next_hint);
     if next_review_of.is_some() {
         match next_stage.as_deref() {
             Some(other) if other != "review" => bail!(
@@ -1253,8 +1273,8 @@ pub(super) fn ipc_task(
     )?;
     // 補登歸類不更動 updated_at，避免影響前端對缺少 finished_at 歷史任務的耗時計算。
     tx.execute(
-        "UPDATE team_tasks SET requirement_id = ?1, batch_id = ?2, rework_of = ?3, stage = ?4, stage_name = ?5, review_of = ?6
-         WHERE team_id = ?7 AND id = ?8",
+        "UPDATE team_tasks SET requirement_id = ?1, batch_id = ?2, rework_of = ?3, stage = ?4, stage_name = ?5, review_of = ?6, next_hint = ?7
+         WHERE team_id = ?8 AND id = ?9",
         params![
             next_req,
             next_batch,
@@ -1262,6 +1282,7 @@ pub(super) fn ipc_task(
             next_stage,
             next_stage_name,
             next_review_of,
+            next_hint,
             team.id,
             target_ref.id
         ],
@@ -1280,6 +1301,7 @@ pub(super) fn ipc_task(
             "stage": next_stage,
             "stageName": next_stage_name,
             "reviewOf": next_review_of,
+            "next": next_hint,
         }
     }))
 }
@@ -1325,6 +1347,23 @@ pub(super) fn has_review_for_report(
     Ok(found.is_some())
 }
 
+fn normalize_review_reason(raw: Option<&str>) -> Result<Option<String>> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.contains('\0') {
+        bail!("审查原因格式有误");
+    }
+    if trimmed.chars().count() > REVIEW_REASON_MAX_CHARS {
+        bail!("审查原因最多 {REVIEW_REASON_MAX_CHARS} 字");
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
 /// 在既有交易內寫入審查結果並套用防重複規則；回傳 `(review, repeated)`。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn record_review_in_tx(
@@ -1337,6 +1376,7 @@ pub(super) fn record_review_in_tx(
     optional: u64,
     verdict: &str,
     report_path: Option<String>,
+    reason: Option<String>,
     custom_at: Option<u64>,
     now_ms: u64,
 ) -> Result<(TaskReviewResult, bool)> {
@@ -1344,12 +1384,13 @@ pub(super) fn record_review_in_tx(
     // 「最近」照審查時間，不照寫入順序：補登較早的一筆之後，剛才那一筆的重試照樣擋得住。
     let existing_dup: Option<TaskReviewResult> = tx
         .query_row(
-            "SELECT id, must_count, should_count, optional_count, verdict, report_path, created_at
+            "SELECT id, must_count, should_count, optional_count, verdict, report_path, reason, created_at
              FROM team_task_reviews
              WHERE team_id = ?1 AND task_id = ?2 AND reviewer_session_id = ?3
                AND must_count = ?4 AND should_count = ?5 AND optional_count = ?6
                AND verdict = ?7 AND IFNULL(report_path, '') = ?8
-               AND (?9 IS NULL OR created_at = ?9)
+               AND IFNULL(reason, '') = ?9
+               AND (?10 IS NULL OR created_at = ?10)
              ORDER BY created_at DESC, rowid DESC LIMIT 1",
             params![
                 team_id,
@@ -1360,6 +1401,7 @@ pub(super) fn record_review_in_tx(
                 optional as i64,
                 verdict,
                 report_path.as_deref().unwrap_or(""),
+                reason.as_deref().unwrap_or(""),
                 custom_at.map(|at| at as i64),
             ],
             |row| {
@@ -1370,7 +1412,8 @@ pub(super) fn record_review_in_tx(
                     optional: row.get::<_, i64>(3)?.max(0) as u64,
                     verdict: row.get(4)?,
                     report_path: row.get(5)?,
-                    created_at: row.get::<_, i64>(6)? as u64,
+                    reason: row.get(6)?,
+                    created_at: row.get::<_, i64>(7)? as u64,
                 })
             },
         )
@@ -1389,11 +1432,12 @@ pub(super) fn record_review_in_tx(
         optional,
         verdict: verdict.to_string(),
         report_path,
+        reason,
         created_at: at,
     };
     tx.execute(
-        "INSERT INTO team_task_reviews (id, team_id, task_id, reviewer_session_id, must_count, should_count, optional_count, verdict, report_path, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        "INSERT INTO team_task_reviews (id, team_id, task_id, reviewer_session_id, must_count, should_count, optional_count, verdict, report_path, reason, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             review.id,
             team_id,
@@ -1404,6 +1448,7 @@ pub(super) fn record_review_in_tx(
             review.optional as i64,
             review.verdict,
             review.report_path,
+            review.reason,
             review.created_at as i64,
         ],
     )?;
@@ -1447,6 +1492,7 @@ pub(super) fn ipc_review_result(
         Some(_) => bail!("审查结论只能是 pass 或 rework"),
     };
     let report_path = normalize_report_path(req.get("report").and_then(Value::as_str))?;
+    let reason = normalize_review_reason(req.get("reason").and_then(Value::as_str))?;
 
     let needs_report_parse = cli_must.is_none()
         || cli_should.is_none()
@@ -1508,6 +1554,7 @@ pub(super) fn ipc_review_result(
         optional,
         verdict,
         report_path,
+        reason,
         custom_at,
         now_ms,
     )?;
@@ -1519,14 +1566,29 @@ pub(super) fn ipc_review_result(
             "repeated": true,
         }));
     }
+    let opened_gate = super::flow_waits::sync_rework_gate_after_review(
+        &tx,
+        &active_team,
+        &target.id,
+        &me.session_id,
+        now_ms,
+    )?;
     tx.commit()?;
     drop(conn);
     bump_revision();
-    Ok(json!({
+    let mut reply = json!({
         "ok": true,
         "taskCode": target.code,
         "review": review,
-    }))
+    });
+    if let Some(gate) = opened_gate {
+        reply["gate"] = json!({
+            "waitId": gate.id,
+            "question": gate.question,
+            "revision": gate.revision,
+        });
+    }
+    Ok(reply)
 }
 
 /// 在 `team status` 文字版中附加需求與批次段落：只列出開放中／進行中與整合中的項目，已結束的濃縮為一行總數。
@@ -1753,6 +1815,7 @@ pub fn cli_task_set(
     stage: Option<&str>,
     stage_name: Option<&str>,
     review_of: Option<&str>,
+    next: Option<&str>,
 ) -> Result<()> {
     let reply = ipc_call(
         data_dir,
@@ -1767,6 +1830,7 @@ pub fn cli_task_set(
             "stage": stage,
             "stageName": stage_name,
             "reviewOf": review_of,
+            "next": next,
         }),
         "更新任务归类失败",
     )?;
@@ -1802,6 +1866,7 @@ pub fn cli_review_result(
     optional: Option<i64>,
     verdict: Option<&str>,
     report: Option<&str>,
+    reason: Option<&str>,
     at: Option<&str>,
 ) -> Result<()> {
     let report = super::review_report::absolutize_cli_report_path(report);
@@ -1816,6 +1881,7 @@ pub fn cli_review_result(
             "optional": optional,
             "verdict": verdict,
             "report": report,
+            "reason": reason,
             "at": at,
         }),
         "记录审查结果失败",
@@ -1841,10 +1907,20 @@ pub fn cli_review_result(
         println!("任务 {code} 已有相同的审查结果记录，未重复写入");
         return Ok(());
     }
-    println!(
+    let mut line = format!(
         "已记录任务 {code} 的审查结果：{}（必修 {saved_must}，应修 {saved_should}，可选 {saved_optional}）",
         verdict_text(saved_verdict)
     );
+    if let Some(saved_reason) = reply["review"]["reason"].as_str() {
+        line.push_str(&format!("；原因：{saved_reason}"));
+    }
+    println!("{line}");
+    if let Some(wid) = reply["gate"]["waitId"].as_str() {
+        let q = reply["gate"]["question"]
+            .as_str()
+            .unwrap_or("连续退回已达上限");
+        println!("已自动开启返工关卡 {wid}：{q}（等待用户决定后再分派该链返工）");
+    }
     Ok(())
 }
 
@@ -1862,6 +1938,8 @@ mod tests {
             auto_worktree: false,
             idle_sleep_minutes: DEFAULT_IDLE_SLEEP_MINUTES,
             notify_leader: true,
+            require_plan_approval: false,
+            rework_limit: DEFAULT_REWORK_LIMIT,
             watchdog_profile: Default::default(),
             status: "active".into(),
             created_at: 1_700_000_000_000,
@@ -1995,6 +2073,8 @@ mod tests {
             auto_worktree: false,
             idle_sleep_minutes: 10,
             notify_leader: true,
+            require_plan_approval: false,
+            rework_limit: DEFAULT_REWORK_LIMIT,
             watchdog_profile: Default::default(),
             status: "active".into(),
             created_at: team.created_at,
@@ -2004,6 +2084,8 @@ mod tests {
             batches: summary_batches(&all_batches),
             stats: TeamStats {
                 pending_items: 0,
+                flow_pending_count: 0,
+                attention_count: 0,
                 attention_tasks: 0,
                 verify_running: 0,
                 verify_queued: 0,
@@ -2880,7 +2962,7 @@ mod tests {
         .unwrap_err()
         .to_string()
         .contains(
-            "请至少指定 --requirement、--batch、--rework-of、--stage、--stage-name 或 --review-of 中的一项"
+            "请至少指定 --requirement、--batch、--rework-of、--stage、--stage-name、--review-of 或 --next 中的一项"
         ));
         assert!(ipc_task(
             &store,

@@ -551,6 +551,10 @@ pub fn leader_block(
     if lines.is_empty() && rules.notes.trim().is_empty() {
         return updated.then(|| format!("{head}\n团队规则已清除。\n\n"));
     }
+    lines.push(
+        "分派带需求的新任务时必须注明阶段（执行内核会检查：--stage 方案|开发|审查|整合验证|交付|其他；审查用 --review-of <T>，返工默认沿用原阶段；存在未决方案确认或连续退回达上限时须先完成对应流程关卡）。"
+            .to_string(),
+    );
     let mut text = format!(
         "{head}\n以下规则已写入成员的角色说明；标有「执行内核会检查」的由执行内核执行，派工时无须重复。"
     );

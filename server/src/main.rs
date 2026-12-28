@@ -187,7 +187,7 @@ enum TeamCommand {
         /// 审查报告文件路径（仅配合 --rework-of 使用，自动附原文并可自动登记返工审查结果）
         #[arg(long, allow_hyphen_values = true, requires = "rework_of")]
         report: Option<String>,
-        /// 任务所属的阶段：plan（方案）、develop（开发）、review（审查）、verify（整合验证）、deliver（交付）、other（其他），也接受中文；返工默认沿用上一轮的，带 --step 时默认用步骤的
+        /// 任务所属的阶段（带有效需求的新任务必填，或由 --step、--review-of、已有阶段的 --rework-of 继承）：plan（方案）、develop（开发）、review（审查）、verify（整合验证）、deliver（交付）、other（其他），也接受中文
         #[arg(long, allow_hyphen_values = true)]
         stage: Option<String>,
         /// 阶段的原名（如 调研），最多 40 字
@@ -199,6 +199,12 @@ enum TeamCommand {
         /// 审查对象（被审任务编号，如 T47）；未指定阶段时自动记为审查
         #[arg(long, allow_hyphen_values = true)]
         review_of: Option<String>,
+        /// 同需求内已完成的前置任务编号（如 T12，可重复传入）
+        #[arg(long = "after", allow_hyphen_values = true)]
+        after: Vec<String>,
+        /// 当前需求接下来准备推进的一步提示（选填，最多 80 字，不能包含换行）
+        #[arg(long, allow_hyphen_values = true)]
+        next: Option<String>,
         /// 团队 ID；默认为当前会话所在的团队
         #[arg(long, env = "TAP_CODE_TEAM_ID")]
         team: Option<String>,
@@ -232,6 +238,11 @@ enum TeamCommand {
     Wait {
         #[command(subcommand)]
         command: TeamWaitCommand,
+    },
+    /// 统筹管理需求流程关卡（方案确认与连续退回决定：开启、取消、补记对话决定或查看列表）
+    Gate {
+        #[command(subcommand)]
+        command: TeamGateCommand,
     },
     /// 统筹记录需求的交付（发布、部署或验收），只是记录，不改需求、批次与任务的状态
     Deliver {
@@ -274,6 +285,9 @@ enum TeamCommand {
         /// 审查报告文件路径
         #[arg(long, allow_hyphen_values = true)]
         report: Option<String>,
+        /// 退回或审查结论的简短原因（选填，退回时建议填写，最多 200 字）
+        #[arg(long, allow_hyphen_values = true)]
+        reason: Option<String>,
         /// 审查时间（支持带时区的 ISO 8601 时间或毫秒时间戳；默认当前时间）
         #[arg(long, allow_hyphen_values = true)]
         at: Option<String>,
@@ -480,6 +494,9 @@ enum TeamTaskCommand {
         /// 审查对象（被审任务编号，如 T47）；传空字符串清除
         #[arg(long, allow_hyphen_values = true)]
         review_of: Option<String>,
+        /// 下一步提示（最多 80 字，不能包含换行）；传空字符串清除
+        #[arg(long, allow_hyphen_values = true)]
+        next: Option<String>,
         /// 团队 ID；默认为当前会话所在的团队
         #[arg(long, env = "TAP_CODE_TEAM_ID")]
         team: Option<String>,
@@ -606,6 +623,73 @@ enum TeamWaitCommand {
         /// 选定的选项编号（如 o1）
         #[arg(long)]
         option: String,
+        /// 团队 ID；默认为当前会话所在的团队
+        #[arg(long, env = "TAP_CODE_TEAM_ID")]
+        team: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum TeamGateCommand {
+    /// 开启方案确认关卡（--requirement + --title + --file），或为已暂停／需重新决定的返工链重新开启决定（--task）
+    Open {
+        /// 需求编号（如 R12，开启方案确认关卡时使用）
+        #[arg(long, conflicts_with = "task")]
+        requirement: Option<String>,
+        /// 目标任务编号（如 T11，重新开启返工链决定时使用）
+        #[arg(long, conflicts_with = "requirement")]
+        task: Option<String>,
+        /// 关卡标题（方案关卡必填，1–200 字，不能包含换行）
+        #[arg(long, allow_hyphen_values = true)]
+        title: Option<String>,
+        /// 方案 Markdown 文件路径（方案关卡必填，普通 UTF-8 文件，上限 128 KiB）
+        #[arg(long, conflicts_with = "task")]
+        file: Option<PathBuf>,
+        /// 团队 ID；默认为当前会话所在的团队
+        #[arg(long, env = "TAP_CODE_TEAM_ID")]
+        team: Option<String>,
+    },
+    /// 取消仍开启的方案确认关卡（默认仍暂缓开发；不再需要自愿确认时加 --release，方案必审模式下禁止 --release）
+    Cancel {
+        /// 关卡编号（如 D15）
+        #[arg(long)]
+        id: String,
+        /// 解除自愿方案确认限制（仅团队未强制要求方案必审时可用）
+        #[arg(long)]
+        release: bool,
+        /// 团队 ID；默认为当前会话所在的团队
+        #[arg(long, env = "TAP_CODE_TEAM_ID")]
+        team: Option<String>,
+    },
+    /// 用户已在对话中明确决定后，由统筹补记流程关卡结果（校验版本与必填参数，不重复通知统筹）
+    Resolve {
+        /// 关卡编号（如 D15）
+        #[arg(long)]
+        id: String,
+        /// 当前关卡版本号（可由 team gate list 查看）
+        #[arg(long)]
+        revision: u64,
+        /// 选定的选项编号（方案：o1 批准、o2 附意见退回；返工：o1 再试一次、o2 换人做、o3 先停下）
+        #[arg(long)]
+        option: String,
+        /// 退回意见或补充说明（方案退回 o2 时必填，1–1000 字）
+        #[arg(long, allow_hyphen_values = true)]
+        comment: Option<String>,
+        /// 换人做（返工 o2）时指定的接手成员名称或会话 ID
+        #[arg(long, allow_hyphen_values = true)]
+        member: Option<String>,
+        /// 团队 ID；默认为当前会话所在的团队
+        #[arg(long, env = "TAP_CODE_TEAM_ID")]
+        team: Option<String>,
+    },
+    /// 查看当前团队的流程关卡列表（断线恢复后可核对最新状态与版本号）
+    List {
+        /// 按需求编号过滤（如 R15，选填）
+        #[arg(long)]
+        requirement: Option<String>,
+        /// 输出完整 JSON
+        #[arg(long)]
+        json: bool,
         /// 团队 ID；默认为当前会话所在的团队
         #[arg(long, env = "TAP_CODE_TEAM_ID")]
         team: Option<String>,
@@ -863,6 +947,8 @@ fn main() -> Result<()> {
                     stage_name,
                     step,
                     review_of,
+                    after,
+                    next,
                     team,
                 } => tap_code_server::teams::cli_assign(
                     &args.data_dir,
@@ -881,6 +967,8 @@ fn main() -> Result<()> {
                     stage_name.as_deref(),
                     step.as_deref(),
                     review_of.as_deref(),
+                    after,
+                    next.as_deref(),
                 ),
                 TeamCommand::Requirement { command } => match command {
                     TeamRequirementCommand::Add {
@@ -957,6 +1045,7 @@ fn main() -> Result<()> {
                         stage,
                         stage_name,
                         review_of,
+                        next,
                         team,
                     } => tap_code_server::teams::dashboard::cli_task_set(
                         &args.data_dir,
@@ -968,6 +1057,7 @@ fn main() -> Result<()> {
                         stage.as_deref(),
                         stage_name.as_deref(),
                         review_of.as_deref(),
+                        next.as_deref(),
                     ),
                 },
                 TeamCommand::Step { command } => match command {
@@ -1060,6 +1150,56 @@ fn main() -> Result<()> {
                         )
                     }
                 },
+                TeamCommand::Gate { command } => match command {
+                    TeamGateCommand::Open {
+                        requirement,
+                        task,
+                        title,
+                        file,
+                        team,
+                    } => tap_code_server::teams::cli_gate_open(
+                        &args.data_dir,
+                        team.as_deref(),
+                        requirement.as_deref(),
+                        task.as_deref(),
+                        title.as_deref(),
+                        file.as_deref(),
+                    ),
+                    TeamGateCommand::Cancel { id, release, team } => {
+                        tap_code_server::teams::cli_gate_cancel(
+                            &args.data_dir,
+                            team.as_deref(),
+                            id,
+                            *release,
+                        )
+                    }
+                    TeamGateCommand::Resolve {
+                        id,
+                        revision,
+                        option,
+                        comment,
+                        member,
+                        team,
+                    } => tap_code_server::teams::cli_gate_resolve(
+                        &args.data_dir,
+                        team.as_deref(),
+                        id,
+                        *revision,
+                        option,
+                        comment.as_deref(),
+                        member.as_deref(),
+                    ),
+                    TeamGateCommand::List {
+                        requirement,
+                        json,
+                        team,
+                    } => tap_code_server::teams::cli_gate_list(
+                        &args.data_dir,
+                        team.as_deref(),
+                        requirement.as_deref(),
+                        *json,
+                    ),
+                },
                 TeamCommand::Deliver {
                     requirement,
                     batch,
@@ -1085,6 +1225,7 @@ fn main() -> Result<()> {
                     optional,
                     verdict,
                     report,
+                    reason,
                     at,
                     team,
                 } => tap_code_server::teams::dashboard::cli_review_result(
@@ -1096,6 +1237,7 @@ fn main() -> Result<()> {
                     *optional,
                     verdict.as_deref(),
                     report.as_deref(),
+                    reason.as_deref(),
                     at.as_deref(),
                 ),
                 TeamCommand::Rules { team, json } => {

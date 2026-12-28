@@ -942,6 +942,8 @@ mod tests {
             auto_worktree: false,
             idle_sleep_minutes: 0,
             notify_leader: true,
+            require_plan_approval: false,
+            rework_limit: DEFAULT_REWORK_LIMIT,
             watchdog_profile: watchdog::Profile::Standard,
             status: "active".into(),
             created_at: 1000,
