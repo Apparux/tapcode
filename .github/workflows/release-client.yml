@@ -215,7 +215,7 @@ jobs:
         with:
           name: app-web
           path: ${{ runner.temp }}/web
-      # 扫描要解压安装包内网页版的 .br 文件；自架机器上不一定有 node。
+      # 网页版包里的大文件只有 .br：附带进安装包之前要还原成原文件。自架机器上不一定有 node。
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.22.1
@@ -306,6 +306,11 @@ jobs:
         with:
           name: app-web
           path: ${{ runner.temp }}/web
+      # 用途与 macOS 相同：还原网页版的 .br 文件。
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
       - name: Install Flutter
         run: scripts/public-release/toolchain.sh /c/tap-code-tools flutter
       - name: Build and scan

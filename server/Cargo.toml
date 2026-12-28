@@ -77,6 +77,10 @@ tokio = { version = "1", features = ["full"] }
 # 轉到其他伺服器的 WebSocket（事件、終端）：本機這頭當用戶端連過去。axum 的 ws 用的就是這一版；
 # TLS 跟 reqwest 一樣用 rustls（ring）與內建根憑證。
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+# 只有 `.br` 的網頁版檔案邊解壓邊送（app_site/packed.rs）：三個都由 tower-http 帶入鎖定檔，不引入新套件。
+async-compression = { version = "0.4", default-features = false, features = ["tokio", "brotli", "gzip"] }
+http-range-header = "0.4"
+tokio-util = { version = "0.7", default-features = false, features = ["io"] }
 tower-http = { version = "0.6", features = ["compression-br", "compression-gzip", "cors", "fs", "limit"] }
 # 終端畫面模擬（startup::Screen）依 Unicode 顯示寬度處理 CJK 寬字元與局部重畫定位。
 unicode-width = "0.2"

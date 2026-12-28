@@ -638,6 +638,7 @@ class _ShellTerminalState extends State<_ShellTerminal> {
       onResize: (cols, rows) => _terminal.resize(cols, rows),
       onReplay: _terminal.reset,
       onModes: _terminal.applyModes,
+      onBatch: _terminal.batchWrite,
       tailLimits: () => interactiveReplayTail,
     );
     _terminal.onReply = (data) {

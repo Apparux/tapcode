@@ -3339,6 +3339,7 @@ pub fn migrate_session_teams(store: &Store) -> Result<()> {
         }
     }
     tx.commit()?;
+    store.bump_sessions_catalog();
     Ok(())
 }
 

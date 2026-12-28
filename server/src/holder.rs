@@ -31,14 +31,23 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{mpsc, Arc, Condvar, Mutex},
-    time::Duration,
+    sync::{
+        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
+        mpsc, Arc, Condvar, Mutex,
+    },
+    time::{Duration, Instant},
 };
 
 /// 協定的版本：新的後端接舊的保管程序時先對一下，不一樣就不接（照舊標成重啟停掉的）。
 pub const VERSION: u32 = 1;
 /// 輸出留最後這麼多（後端重啟的那幾秒、CLI 一直在輸出也夠）。
 const KEEP: usize = 4 * 1024 * 1024;
+/// 有後端在線上時，尚未完成寫入 socket 的積壓上限取 `KEEP` 的一半（2 MiB）：
+/// 另一半留給正在寫入的那一框、socket 佇列裡的資料與執行內核收到但尚未寫入回放的區段，
+/// 確保積壓滿載時後端重啟仍能從較早的回放位置無缺口接回；同時不依賴 `ACK`，避免回放寫入失敗時擋住 CLI。
+const UNSENT_LIMIT: usize = KEEP / 2;
+/// CLI 長時間不讀標準輸入時的待寫緩衝上限；超過時捨棄超出部分並記錄，避免停讀輸入框而再次擋住 `ACK` 與 `KILL`。
+const INPUT_QUEUE_LIMIT: usize = KEEP;
 /// 一個框最大：輸入、輸出切成不超過這麼多的幾框。
 const FRAME_LIMIT: usize = 256 * 1024;
 /// CLI 結束後沒有後端來收結束的狀態：最多等這麼久就自己離開。
@@ -402,25 +411,68 @@ impl Kept {
     }
 
     /// 從 `from` 開始到最後（太早的從留著的最前面開始）。
+    #[cfg(test)]
     fn since(&self, from: u64) -> (u64, Vec<u8>) {
         let from = from.clamp(self.start, self.end());
-        let skip = (from - self.start) as usize;
-        (from, self.bytes.iter().skip(skip).copied().collect())
+        let data = self.slice(from, self.bytes.len());
+        (from, data)
     }
+
+    /// 從 `from` 開始最多取 `max_len` 個位元組，供送出執行緒逐框複製而不長時間佔用狀態鎖。
+    fn slice(&self, from: u64, max_len: usize) -> Vec<u8> {
+        let from = from.clamp(self.start, self.end());
+        let skip = (from - self.start) as usize;
+        let take = max_len.min(self.bytes.len().saturating_sub(skip));
+        let (first, second) = self.bytes.as_slices();
+        let mut out = Vec::with_capacity(take);
+        if skip < first.len() {
+            let n = take.min(first.len() - skip);
+            out.extend_from_slice(&first[skip..skip + n]);
+            if out.len() < take {
+                let rem = take - out.len();
+                out.extend_from_slice(&second[..rem]);
+            }
+        } else {
+            let s = skip - first.len();
+            out.extend_from_slice(&second[s..s + take]);
+        }
+        out
+    }
+}
+
+fn pack_dims(cols: u16, rows: u16) -> u32 {
+    (u32::from(cols) << 16) | u32::from(rows)
+}
+
+fn unpack_dims(packed: u32) -> (u16, u16) {
+    ((packed >> 16) as u16, (packed & 0xffff) as u16)
+}
+
+struct OutboundClient {
+    generation: u64,
+    closer: Stream,
+    /// 下一段要從 `kept` 取出送給這條後端連線的位置。
+    cursor: u64,
+    /// 已完成 `write_frame` 寫進 socket 的位置（流量控制照此計算，確保寫入中的那一框也留在 `kept` 內）。
+    written: u64,
+    exit_sent: bool,
 }
 
 struct State {
     kept: Kept,
-    /// 上一個後端確認收到（寫進回放）的位置。
-    acked: u64,
     exit: Option<u32>,
-    /// 現在接著的後端（送輸出給它）與它是第幾個（舊的後端送來的不理）。
-    client: Option<Stream>,
-    generation: u64,
-    cols: u16,
-    rows: u16,
+    /// 現在接著的後端（由獨立輸出執行緒送輸出，不在鎖內寫入 socket）。
+    client: Option<OutboundClient>,
     /// 後端收到了結束的狀態：可以走了。
     done: bool,
+}
+
+#[derive(Default)]
+struct InputQueue {
+    bytes: VecDeque<u8>,
+    dropped: u64,
+    overflow_logged: bool,
+    closed: bool,
 }
 
 /// 終端（ConPTY 或 PTY 的主控端）：調大小與關掉（Windows 結束 CLI、CLI 結束後）共用；關掉後是 `None`。
@@ -429,7 +481,16 @@ type Console = Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>;
 struct Holder {
     state: Mutex<State>,
     changed: Condvar,
-    writer: Mutex<Box<dyn Write + Send>>,
+    /// 上一個後端確認收到（寫進回放）的位置；原子更新，處理 `ACK` 不必等輸出送完。
+    acked: AtomicU64,
+    /// 目前有效的後端連線代數；核對 `generation` 不必拿 `state` 鎖。
+    generation: AtomicU64,
+    /// 目前終端欄列數（高 16 位 `cols`、低 16 位 `rows`），讀取與調整大小不必等輸出鎖。
+    dims: AtomicU32,
+    /// 已收到結束指示（`KILL` 或 socket 消失）：讓終端讀取執行緒不再對塞住的用戶端等待視窗，立即排空並收屍。
+    ending: AtomicBool,
+    input_queue: Mutex<InputQueue>,
+    input_wake: Condvar,
     master: Console,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     /// 補送（強制結束）之前等多久（`Hangup::resend_after`）。
@@ -449,31 +510,108 @@ fn close_console(console: &Console) {
 }
 
 impl Holder {
-    /// 送一段輸出給接著的後端（切成幾框）；送不出去就當它走了。
-    fn send_output(state: &mut State, offset: u64, data: &[u8]) {
-        let Some(client) = state.client.as_mut() else {
-            return;
-        };
-        let mut position = offset;
-        for chunk in data.chunks(FRAME_LIMIT) {
-            let mut payload = Vec::with_capacity(chunk.len() + 8);
-            payload.extend_from_slice(&position.to_be_bytes());
-            payload.extend_from_slice(chunk);
-            if write_frame(client, OUTPUT, &payload).is_err() {
-                state.client = None;
-                return;
+    /// 開始結束會話。拿著 `state` 鎖通知：終端讀取執行緒看過 `ending`、還沒開始等的那一刻也不會漏掉。
+    fn begin_ending(&self) {
+        let _state = self.state.lock().unwrap();
+        self.ending.store(true, Ordering::Release);
+        self.changed.notify_all();
+    }
+
+    fn clear_client(&self, generation: u64) {
+        let old = {
+            let mut state = self.state.lock().unwrap();
+            if state
+                .client
+                .as_ref()
+                .is_some_and(|client| client.generation == generation)
+            {
+                let old = state.client.take();
+                self.changed.notify_all();
+                old
+            } else {
+                None
             }
-            position += chunk.len() as u64;
+        };
+        if let Some(old) = old {
+            let _ = old.closer.shutdown();
         }
     }
 
-    fn send_exit(state: &mut State) {
-        let (Some(code), Some(client)) = (state.exit, state.client.as_mut()) else {
-            return;
-        };
-        let payload = serde_json::json!({ "code": code }).to_string();
-        if write_frame(client, EXIT, payload.as_bytes()).is_err() {
-            state.client = None;
+    /// 每條後端連線獨立的輸出執行緒：持鎖只複製最多一框記憶體，放開 `state` 後才寫入 socket，
+    /// 確保輸出佇列塞滿時絕不擋住讀取迴圈處理 `ACK`、輸入、調整大小與結束。
+    fn run_outbound(self: Arc<Self>, generation: u64, mut writer: Stream) {
+        enum Step {
+            Output { offset: u64, data: Vec<u8> },
+            Exit(u32),
+            Done,
+        }
+        loop {
+            let step = {
+                let mut state = self.state.lock().unwrap();
+                loop {
+                    let Some(client) = state.client.as_ref() else {
+                        return;
+                    };
+                    if client.generation != generation {
+                        return;
+                    }
+                    let cursor = client.cursor.max(state.kept.start);
+                    if cursor < state.kept.end() {
+                        let take = ((state.kept.end() - cursor) as usize).min(FRAME_LIMIT);
+                        let data = state.kept.slice(cursor, take);
+                        state.client.as_mut().unwrap().cursor = cursor + data.len() as u64;
+                        self.changed.notify_all();
+                        break Step::Output {
+                            offset: cursor,
+                            data,
+                        };
+                    }
+                    if let Some(code) = state.exit {
+                        if !client.exit_sent {
+                            state.client.as_mut().unwrap().exit_sent = true;
+                            break Step::Exit(code);
+                        }
+                        break Step::Done;
+                    }
+                    state = self.changed.wait(state).unwrap();
+                }
+            };
+
+            let write_res = match step {
+                Step::Output { offset, data } => {
+                    let end = offset + data.len() as u64;
+                    let mut payload = Vec::with_capacity(data.len() + 8);
+                    payload.extend_from_slice(&offset.to_be_bytes());
+                    payload.extend_from_slice(&data);
+                    write_frame(&mut writer, OUTPUT, &payload).map(|()| Some(end))
+                }
+                Step::Exit(code) => {
+                    let payload = serde_json::json!({ "code": code }).to_string();
+                    write_frame(&mut writer, EXIT, payload.as_bytes()).map(|()| None)
+                }
+                Step::Done => return,
+            };
+
+            match write_res {
+                Ok(Some(end)) => {
+                    let mut state = self.state.lock().unwrap();
+                    if let Some(client) = state
+                        .client
+                        .as_mut()
+                        .filter(|client| client.generation == generation)
+                    {
+                        client.written = client.written.max(end);
+                        self.changed.notify_all();
+                    } else {
+                        return;
+                    }
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    self.clear_client(generation);
+                    return;
+                }
+            }
         }
     }
 
@@ -487,10 +625,12 @@ impl Holder {
         }
         let hello: Hello = serde_json::from_slice(&payload)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let generation = {
+        let acked = self.acked.load(Ordering::Acquire);
+        let (cols, rows) = unpack_dims(self.dims.load(Ordering::Acquire));
+        let (welcome, accepted) = {
             let mut state = self.state.lock().unwrap();
-            let from = hello.from.unwrap_or(state.acked);
-            let (from, backlog) = state.kept.since(from);
+            let requested = hello.from.unwrap_or(acked);
+            let from = requested.clamp(state.kept.start, state.kept.end());
             let welcome = Welcome {
                 version: VERSION,
                 pid: self.pid,
@@ -498,8 +638,8 @@ impl Holder {
                 end: state.kept.end(),
                 from,
                 exit: state.exit,
-                cols: state.cols,
-                rows: state.rows,
+                cols,
+                rows,
                 meta: self.meta.clone(),
                 guard_root: state
                     .exit
@@ -512,62 +652,106 @@ impl Holder {
                     .and_then(|job| job.name())
                     .map(str::to_string),
             };
-            let text = serde_json::to_vec(&welcome).unwrap_or_default();
-            write_frame(&mut stream, WELCOME, &text)?;
-            if hello.version != VERSION {
-                return Ok(());
-            }
-            // 換成這個後端：舊的那條斷掉（它送來的不再理）。
-            if let Some(old) = state.client.take() {
-                let _ = old.shutdown();
-            }
-            state.client = Some(stream.try_clone()?);
-            state.generation += 1;
-            Self::send_output(&mut state, from, &backlog);
-            Self::send_exit(&mut state);
-            state.generation
+            let accepted = if hello.version == VERSION {
+                let writer_stream = stream.try_clone()?;
+                let closer = stream.try_clone()?;
+                let previous = state.client.take();
+                let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+                // 先在同一個鎖內登記 `cursor = written = from`，確保 `WELCOME` 送出期間終端讀取執行緒不會把 `from` 之後的資料擠出緩衝。
+                state.client = Some(OutboundClient {
+                    generation,
+                    closer,
+                    cursor: from,
+                    written: from,
+                    exit_sent: false,
+                });
+                self.changed.notify_all();
+                Some((generation, writer_stream, previous))
+            } else {
+                None
+            };
+            (welcome, accepted)
         };
+
+        let text = serde_json::to_vec(&welcome).unwrap_or_default();
+        if let Err(error) = write_frame(&mut stream, WELCOME, &text) {
+            if let Some((generation, _, previous)) = accepted {
+                self.clear_client(generation);
+                if let Some(prev) = previous {
+                    let _ = prev.closer.shutdown();
+                }
+            }
+            return Err(error);
+        }
+        let Some((generation, writer_stream, previous)) = accepted else {
+            return Ok(());
+        };
+        if let Some(prev) = previous {
+            let _ = prev.closer.shutdown();
+        }
+        let outbound_holder = Arc::clone(self);
+        std::thread::spawn(move || outbound_holder.run_outbound(generation, writer_stream));
+
         loop {
             let Ok((kind, payload)) = read_frame(&mut stream) else {
-                let mut state = self.state.lock().unwrap();
-                if state.generation == generation {
-                    state.client = None;
-                }
+                self.clear_client(generation);
                 return Ok(());
             };
-            if self.state.lock().unwrap().generation != generation {
+            if self.generation.load(Ordering::Acquire) != generation {
                 return Ok(());
             }
             match kind {
                 INPUT => {
-                    let mut writer = self.writer.lock().unwrap();
-                    let _ = writer.write_all(&payload).and_then(|_| writer.flush());
+                    if !payload.is_empty() {
+                        let mut queue = self.input_queue.lock().unwrap();
+                        if !queue.closed {
+                            let room = INPUT_QUEUE_LIMIT.saturating_sub(queue.bytes.len());
+                            if room > 0 {
+                                queue.bytes.extend(&payload[..payload.len().min(room)]);
+                                self.input_wake.notify_one();
+                            }
+                            if payload.len() > room {
+                                queue.dropped =
+                                    queue.dropped.saturating_add((payload.len() - room) as u64);
+                                if !queue.overflow_logged {
+                                    queue.overflow_logged = true;
+                                    crate::log_warn!(
+                                        "会话进程 {} 长期未读取输入，待写入缓冲已达上限（{} MiB），超出部分已舍弃",
+                                        self.pid,
+                                        INPUT_QUEUE_LIMIT / (1024 * 1024)
+                                    );
+                                }
+                            }
+                        }
+                    }
                 }
                 RESIZE if payload.len() == 4 => {
                     let cols = u16::from_be_bytes([payload[0], payload[1]]);
                     let rows = u16::from_be_bytes([payload[2], payload[3]]);
-                    let resized = match self.master.lock().unwrap().as_ref() {
-                        Some(master) => master.resize(PtySize {
-                            rows,
-                            cols,
-                            pixel_width: 0,
-                            pixel_height: 0,
-                        }),
-                        None => Err(anyhow::anyhow!("终端已经关闭")),
-                    };
-                    if resized.is_ok() {
-                        let mut state = self.state.lock().unwrap();
-                        (state.cols, state.rows) = (cols, rows);
+                    let master = self.master.lock().unwrap();
+                    if let Some(master) = master.as_ref() {
+                        if master
+                            .resize(PtySize {
+                                rows,
+                                cols,
+                                pixel_width: 0,
+                                pixel_height: 0,
+                            })
+                            .is_ok()
+                        {
+                            self.dims.store(pack_dims(cols, rows), Ordering::Release);
+                        }
                     }
                 }
                 KILL => {
+                    self.begin_ending();
                     let _ = self.killer.lock().unwrap().kill();
                 }
                 ACK if payload.len() == 8 => {
                     let mut bytes = [0u8; 8];
                     bytes.copy_from_slice(&payload);
-                    let mut state = self.state.lock().unwrap();
-                    state.acked = state.acked.max(u64::from_be_bytes(bytes));
+                    self.acked
+                        .fetch_max(u64::from_be_bytes(bytes), Ordering::AcqRel);
                 }
                 DONE => {
                     let mut state = self.state.lock().unwrap();
@@ -672,16 +856,17 @@ fn start(data_dir: &Path, id: &str, spec: Spec) -> Result<(Arc<Holder>, Listener
     let holder = Arc::new(Holder {
         state: Mutex::new(State {
             kept: Kept::default(),
-            acked: 0,
             exit: None,
             client: None,
-            generation: 0,
-            cols: spec.cols,
-            rows: spec.rows,
             done: false,
         }),
         changed: Condvar::new(),
-        writer: Mutex::new(writer),
+        acked: AtomicU64::new(0),
+        generation: AtomicU64::new(0),
+        dims: AtomicU32::new(pack_dims(spec.cols, spec.rows)),
+        ending: AtomicBool::new(false),
+        input_queue: Mutex::new(InputQueue::default()),
+        input_wake: Condvar::new(),
         master: Arc::clone(&console),
         killer: Mutex::new(Box::new(hangup.clone())),
         resend_after: hangup.resend_after(),
@@ -690,6 +875,39 @@ fn start(data_dir: &Path, id: &str, spec: Spec) -> Result<(Arc<Holder>, Listener
         job,
         meta: spec.meta,
         socket,
+    });
+    // 獨立寫入終端標準輸入：避免 CLI 未讀取標準輸入且貼上大段內容時，PTY 輸入緩衝塞滿而擋住讀取迴圈處理 `KILL`／`ACK`。
+    let input_holder = Arc::clone(&holder);
+    std::thread::spawn(move || {
+        let mut writer = writer;
+        let mut chunk = Vec::new();
+        loop {
+            chunk.clear();
+            {
+                let mut queue = input_holder.input_queue.lock().unwrap();
+                while queue.bytes.is_empty() && !queue.closed {
+                    queue = input_holder.input_wake.wait(queue).unwrap();
+                }
+                if queue.bytes.is_empty() && queue.closed {
+                    return;
+                }
+                let take = queue.bytes.len().min(FRAME_LIMIT);
+                chunk.extend(queue.bytes.drain(..take));
+                if queue.bytes.len() < INPUT_QUEUE_LIMIT / 2 {
+                    queue.overflow_logged = false;
+                }
+            }
+            if writer
+                .write_all(&chunk)
+                .and_then(|_| writer.flush())
+                .is_err()
+            {
+                let mut queue = input_holder.input_queue.lock().unwrap();
+                queue.bytes.clear();
+                queue.closed = true;
+                return;
+            }
+        }
     });
     // Windows 的 ConPTY：CLI 結束後輸出讀不到結束（EOF），要關掉終端才會。拿得到程序代碼的系統（只有 Windows）
     // 另開一條執行緒等 CLI 結束，結束了就關掉終端（還連著這個終端的程式收到關閉事件）；關掉之前寫出來的照樣
@@ -700,7 +918,7 @@ fn start(data_dir: &Path, id: &str, spec: Spec) -> Result<(Arc<Holder>, Listener
             close_console(&console);
         });
     }
-    // 讀終端：留著、送給接著的後端；終端關了（CLI 與它開的程序都結束了）再等 CLI 的結束碼。
+    // 讀終端：留著、通知輸出執行緒送給接著的後端；終端關了（CLI 與它開的程序都結束了）再等 CLI 的結束碼。
     let pump = Arc::clone(&holder);
     std::thread::spawn(move || {
         let mut reader = reader;
@@ -710,16 +928,41 @@ fn start(data_dir: &Path, id: &str, spec: Spec) -> Result<(Arc<Holder>, Listener
                 Ok(0) | Err(_) => break,
                 Ok(length) => {
                     let mut state = pump.state.lock().unwrap();
-                    let offset = state.kept.end();
+                    // 有後端在線上且尚未結束會話時，未完成寫出的積壓不得超過 `UNSENT_LIMIT`（`KEEP` 的一半），
+                    // 為正在寫入的一框、socket 佇列與執行內核尚未落盤的區段預留另一半 `KEEP` 空間，且等待期間放開 `state` 鎖。
+                    while !pump.ending.load(Ordering::Acquire) {
+                        let Some(client) = state.client.as_ref() else {
+                            break;
+                        };
+                        let unsent = state.kept.end().saturating_sub(client.written) as usize;
+                        if unsent + length <= UNSENT_LIMIT {
+                            break;
+                        }
+                        state = pump.changed.wait(state).unwrap();
+                    }
                     state.kept.push(&buffer[..length], KEEP);
-                    Holder::send_output(&mut state, offset, &buffer[..length]);
+                    let kept_start = state.kept.start;
+                    if let Some(client) = state.client.as_mut() {
+                        if client.cursor < kept_start {
+                            client.cursor = kept_start;
+                        }
+                        if client.written < kept_start {
+                            client.written = kept_start;
+                        }
+                    }
+                    pump.changed.notify_all();
                 }
             }
         }
         let code = hangup.reap(&mut child).unwrap_or(1);
+        {
+            let mut queue = pump.input_queue.lock().unwrap();
+            queue.bytes.clear();
+            queue.closed = true;
+            pump.input_wake.notify_all();
+        }
         let mut state = pump.state.lock().unwrap();
         state.exit = Some(code);
-        Holder::send_exit(&mut state);
         pump.changed.notify_all();
     });
     println!("ready {pid}");
@@ -752,6 +995,7 @@ fn serve((holder, listener): (Arc<Holder>, Listener)) -> Result<()> {
         if bound.is_some() && access::path_id(&watcher.socket) == bound {
             continue;
         }
+        watcher.begin_ending();
         let _ = watcher.killer.lock().unwrap().kill();
         // 漏接第一次的由 `Hangup` 在 `resend_after` 後補送（Windows 是強制結束）：等到那之後再 3 秒才離開。
         let state = watcher.state.lock().unwrap();
@@ -772,10 +1016,140 @@ fn serve((holder, listener): (Arc<Holder>, Listener)) -> Result<()> {
     Ok(())
 }
 
+/// 連續輸出累積達 64 KiB（低於保管程序 4 MiB 緩衝的 2%）時合併送一次 `ACK`；
+/// 閒置後的第一筆立即送出（不增加互動延遲），連續輸出中的未滿批次尾段最多 15 毫秒內送出。
+const ACK_BATCH: u64 = 64 * 1024;
+const ACK_COALESCE: Duration = Duration::from_millis(15);
+const DONE_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
+
+struct InFlightGuard<'a>(&'a AtomicUsize);
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+struct LinkInner {
+    writer: Mutex<Stream>,
+    /// 不經 `writer` 鎖直接關閉雙向連線，讓 `detach` 能立即打斷卡住的送出呼叫。
+    closer: Stream,
+    detached: AtomicBool,
+    in_flight_writes: AtomicUsize,
+    ack_target: AtomicU64,
+    ack_sent: AtomicU64,
+    ack_flush: AtomicBool,
+    ack_closed: AtomicBool,
+    ack_lock: Mutex<()>,
+    ack_wake: Condvar,
+}
+
+impl LinkInner {
+    fn send_raw(&self, kind: u8, payload: &[u8]) -> io::Result<()> {
+        if self.detached.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "保管程序连接已断开",
+            ));
+        }
+        self.in_flight_writes.fetch_add(1, Ordering::AcqRel);
+        let _guard = InFlightGuard(&self.in_flight_writes);
+        if self.detached.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "保管程序连接已断开",
+            ));
+        }
+        let mut stream = self.writer.lock().unwrap();
+        if self.detached.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "保管程序连接已断开",
+            ));
+        }
+        write_frame(&mut *stream, kind, payload)
+    }
+
+    fn close_now(&self) {
+        self.detached.store(true, Ordering::Release);
+        {
+            let _guard = self.ack_lock.lock().unwrap();
+            self.ack_closed.store(true, Ordering::Release);
+            self.ack_wake.notify_all();
+        }
+        let _ = self.closer.shutdown();
+    }
+}
+
+fn run_ack_worker(inner: Arc<LinkInner>) {
+    let mut last_sent = 0u64;
+    let mut next_earliest = Instant::now();
+    loop {
+        let target = {
+            let mut guard = inner.ack_lock.lock().unwrap();
+            loop {
+                if inner.ack_closed.load(Ordering::Acquire)
+                    || inner.detached.load(Ordering::Acquire)
+                {
+                    return;
+                }
+                let target = inner.ack_target.load(Ordering::Acquire);
+                let flush = inner.ack_flush.load(Ordering::Acquire);
+                if target > last_sent {
+                    let now = Instant::now();
+                    if flush
+                        || target.saturating_sub(last_sent) >= ACK_BATCH
+                        || now >= next_earliest
+                    {
+                        inner.ack_flush.store(false, Ordering::Release);
+                        break target;
+                    }
+                    let wait = next_earliest.saturating_duration_since(now);
+                    let (next_guard, _) = inner.ack_wake.wait_timeout(guard, wait).unwrap();
+                    guard = next_guard;
+                } else {
+                    if flush {
+                        inner.ack_flush.store(false, Ordering::Release);
+                        inner.ack_wake.notify_all();
+                    }
+                    guard = inner.ack_wake.wait(guard).unwrap();
+                }
+            }
+        };
+
+        // 放開 ack_lock 再寫入 socket，確保讀取輸出的執行緒呼叫 link.ack() 永遠不阻塞。
+        if inner.send_raw(ACK, &target.to_be_bytes()).is_err() {
+            let _guard = inner.ack_lock.lock().unwrap();
+            inner.ack_closed.store(true, Ordering::Release);
+            inner.ack_wake.notify_all();
+            return;
+        }
+        last_sent = target;
+        next_earliest = Instant::now() + ACK_COALESCE;
+        let _guard = inner.ack_lock.lock().unwrap();
+        inner.ack_sent.fetch_max(target, Ordering::AcqRel);
+        inner.ack_wake.notify_all();
+    }
+}
+
 /// 後端這一頭：接著一個保管程序，送輸入、調大小、結束、確認收到的位置。
 pub struct Link {
-    stream: Mutex<Stream>,
+    inner: Arc<LinkInner>,
     pub pid: u32,
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        {
+            let _guard = self.inner.ack_lock.lock().unwrap();
+            self.inner.ack_closed.store(true, Ordering::Release);
+            self.inner.ack_wake.notify_all();
+        }
+        if self.inner.in_flight_writes.load(Ordering::Acquire) > 0 {
+            self.inner.detached.store(true, Ordering::Release);
+            let _ = self.inner.closer.shutdown();
+        }
+    }
 }
 
 /// 保管程序送來的。
@@ -845,15 +1219,32 @@ impl Link {
         let reader = LinkReader {
             stream: stream.try_clone()?,
         };
+        let closer = stream.try_clone()?;
+        let inner = Arc::new(LinkInner {
+            writer: Mutex::new(stream),
+            closer,
+            detached: AtomicBool::new(false),
+            in_flight_writes: AtomicUsize::new(0),
+            ack_target: AtomicU64::new(0),
+            ack_sent: AtomicU64::new(0),
+            ack_flush: AtomicBool::new(false),
+            ack_closed: AtomicBool::new(false),
+            ack_lock: Mutex::new(()),
+            ack_wake: Condvar::new(),
+        });
+        let worker_inner = Arc::clone(&inner);
+        std::thread::Builder::new()
+            .name("tap-holder-ack".into())
+            .spawn(move || run_ack_worker(worker_inner))?;
         let link = Arc::new(Link {
-            stream: Mutex::new(stream),
+            inner,
             pid: welcome.pid,
         });
         Ok((link, welcome, reader))
     }
 
     fn send(&self, kind: u8, payload: &[u8]) -> io::Result<()> {
-        write_frame(&mut *self.stream.lock().unwrap(), kind, payload)
+        self.inner.send_raw(kind, payload)
     }
 
     pub fn input(&self, data: &[u8]) -> io::Result<()> {
@@ -873,19 +1264,86 @@ impl Link {
         self.send(KILL, &[])
     }
 
-    /// 寫進回放了：保管程序記著，下一個後端從這裡接。
+    /// 寫進回放了：只更新最新位置並通知每條連線獨立的 ACK 執行緒，呼叫端絕不等待送出。
     pub fn ack(&self, offset: u64) {
-        let _ = self.send(ACK, &offset.to_be_bytes());
+        if offset == 0 {
+            return;
+        }
+        let prev = self.inner.ack_target.fetch_max(offset, Ordering::AcqRel);
+        if offset > prev {
+            let _guard = self.inner.ack_lock.lock().unwrap();
+            self.inner.ack_wake.notify_all();
+        }
     }
 
-    /// 收到結束的狀態了：保管程序可以走了。
+    /// 盡量在 `timeout` 內把最新 `ACK` 送出；逾時或連線已斷開時立即返回 `false`，不無限等待。
+    pub fn flush_ack(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut guard = self.inner.ack_lock.lock().unwrap();
+        let target = self.inner.ack_target.load(Ordering::Acquire);
+        if target == 0 || self.inner.ack_sent.load(Ordering::Acquire) >= target {
+            return true;
+        }
+        self.inner.ack_flush.store(true, Ordering::Release);
+        self.inner.ack_wake.notify_all();
+        loop {
+            if self.inner.ack_sent.load(Ordering::Acquire) >= target {
+                return true;
+            }
+            if self.inner.ack_closed.load(Ordering::Acquire)
+                || self.inner.detached.load(Ordering::Acquire)
+            {
+                return false;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let (next_guard, _) = self
+                .inner
+                .ack_wake
+                .wait_timeout(guard, deadline.saturating_duration_since(now))
+                .unwrap();
+            guard = next_guard;
+        }
+    }
+
+    /// 收到結束的狀態了：先在期限內送出最後的 `ACK`，再於剩餘期限內等待寫入權送出 `DONE`，逾時才斷開。
     pub fn done(&self) {
-        let _ = self.send(DONE, &[]);
+        let deadline = Instant::now() + DONE_FLUSH_TIMEOUT;
+        if !self.flush_ack(DONE_FLUSH_TIMEOUT) {
+            self.detach();
+            return;
+        }
+        let mut stream = loop {
+            if self.inner.detached.load(Ordering::Acquire) {
+                return;
+            }
+            if let Ok(guard) = self.inner.writer.try_lock() {
+                break guard;
+            }
+            if Instant::now() >= deadline {
+                self.detach();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        if self.inner.detached.load(Ordering::Acquire) {
+            return;
+        }
+        let wait = deadline
+            .saturating_duration_since(Instant::now())
+            .max(Duration::from_millis(100));
+        let _ = stream.set_write_timeout(Some(wait));
+        if write_frame(&mut *stream, DONE, &[]).is_err() {
+            drop(stream);
+            self.detach();
+        }
     }
 
-    /// 斷開（後端要關了）：保管程序照樣拿著 CLI，等下一個後端來接。
+    /// 斷開（後端要關了）：不必等正在送出的內容，直接關閉雙向連線打斷阻塞中的寫入；保管程序照樣拿著 CLI。
     pub fn detach(&self) {
-        let _ = self.stream.lock().unwrap().shutdown();
+        self.inner.close_now();
     }
 }
 
@@ -1280,6 +1738,554 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn link_detach_unblocks_a_stuck_outbound_write_within_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = socket_path(dir.path(), "33333333-3333-4333-8333-333333333333");
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let listener = Listener::bind_private(&socket).unwrap();
+        let (peer_tx, peer_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let Some(Ok(mut server)) = listener.incoming().next() else {
+                return;
+            };
+            let (kind, payload) = read_frame(&mut server).unwrap();
+            assert_eq!(kind, HELLO);
+            let hello: Hello = serde_json::from_slice(&payload).unwrap();
+            let welcome = Welcome {
+                version: hello.version,
+                pid: std::process::id(),
+                start: 0,
+                end: 0,
+                from: 0,
+                exit: None,
+                cols: 80,
+                rows: 24,
+                meta: serde_json::json!({}),
+                guard_root: None,
+                job: None,
+            };
+            write_frame(&mut server, WELCOME, &serde_json::to_vec(&welcome).unwrap()).unwrap();
+            // 保持連線開啟但不讀取任何後續框，讓後端送出佇列填滿並卡在寫入呼叫。
+            let _ = peer_tx.send(server);
+        });
+
+        let (link, _, _reader) = Link::connect(&socket, Some(0)).unwrap();
+        let peer = peer_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+
+        let writing_link = Arc::clone(&link);
+        let in_write = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let in_write_bg = Arc::clone(&in_write);
+        let (write_done_tx, write_done_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let chunk = vec![b'x'; FRAME_LIMIT];
+            let mut result = Ok(());
+            for _ in 0..32 {
+                in_write_bg.store(true, std::sync::atomic::Ordering::Release);
+                result = writing_link.input(&chunk);
+                in_write_bg.store(false, std::sync::atomic::Ordering::Release);
+                if result.is_err() {
+                    break;
+                }
+            }
+            let _ = write_done_tx.send(result);
+        });
+
+        // 等到寫入執行緒確實卡在滿了的 socket 上。
+        let wait_block = std::time::Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_millis(80));
+            if in_write.load(std::sync::atomic::Ordering::Acquire) {
+                break;
+            }
+            assert!(
+                wait_block.elapsed() < Duration::from_secs(3),
+                "送出佇列未在期限內填滿阻塞"
+            );
+        }
+
+        let detaching = Arc::clone(&link);
+        let (detach_tx, detach_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            detaching.detach();
+            let _ = detach_tx.send(());
+        });
+
+        let detach_res = detach_rx.recv_timeout(Duration::from_millis(500));
+        let write_res = write_done_rx.recv_timeout(Duration::from_millis(500));
+        // 無論斷言是否通過都先釋放對端，避免失敗時測試執行緒殘留。
+        drop(peer);
+        assert!(
+            detach_res.is_ok(),
+            "detach 被卡住的送出擋住，未在 500ms 內完成"
+        );
+        assert!(
+            matches!(write_res, Ok(Err(_))),
+            "detach 後卡住的送出應立即被打斷並回報錯誤，實際：{write_res:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn holder_processes_ack_input_resize_and_kill_while_outbound_output_is_jammed() {
+        let data = tempfile::tempdir().unwrap();
+        let id = "44444444-4444-4444-8444-444444444444";
+        let big = data.path().join("burst.bin");
+        std::fs::write(&big, vec![b'A'; 3 * 1024 * 1024]).unwrap();
+        let marker = data.path().join("input-marker.txt");
+        let ready = data.path().join("ready.txt");
+        // POSIX 非互動背景子程序預設會將 stdin 重導向 /dev/null，先以 fd 3 保留終端標準輸入；
+        // 關閉回顯後，背景讀取一行寫入標記檔，前景輸出 3 MiB 把保管程序往後端的佇列與積壓上限一併塞滿。
+        let script = format!(
+            "exec 3<&0; \
+             stty -echo 2>/dev/null || true; \
+             (IFS= read -r line <&3 && printf '%s' \"$line\" > '{}') & \
+             printf 'ok' > '{}'; \
+             cat '{}'; \
+             while :; do sleep 1; done",
+            marker.display(),
+            ready.display(),
+            big.display()
+        );
+        let spec = Spec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script],
+            cwd: data.path().to_path_buf(),
+            env: Vec::new(),
+            env_remove: Vec::new(),
+            cols: 80,
+            rows: 24,
+            meta: serde_json::json!({}),
+        };
+        let (holder, listener) = start(data.path(), id, spec).unwrap();
+        let pid = holder.pid;
+
+        struct Cleanup {
+            holder: Arc<Holder>,
+            pid: u32,
+        }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = self.holder.killer.lock().unwrap().kill();
+                if self.pid > 0 {
+                    unsafe {
+                        libc::kill(-(self.pid as i32), libc::SIGKILL);
+                        libc::kill(self.pid as i32, libc::SIGKILL);
+                    }
+                }
+                let _ = std::fs::remove_file(&self.holder.socket);
+            }
+        }
+        let _cleanup = Cleanup {
+            holder: Arc::clone(&holder),
+            pid,
+        };
+
+        let serving = Arc::clone(&holder);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { break };
+                let holder = Arc::clone(&serving);
+                std::thread::spawn(move || {
+                    let _ = holder.welcome(stream);
+                });
+            }
+        });
+
+        let mut jammed = Stream::connect(&holder.socket).unwrap();
+        let hello = serde_json::to_vec(&Hello {
+            version: VERSION,
+            from: Some(0),
+        })
+        .unwrap();
+        write_frame(&mut jammed, HELLO, &hello).unwrap();
+        let (kind, _) = read_frame(&mut jammed).unwrap();
+        assert_eq!(kind, WELCOME);
+
+        let wait_ready = std::time::Instant::now();
+        while !ready.exists() {
+            assert!(
+                wait_ready.elapsed() < Duration::from_secs(5),
+                "子程序未進入輸出階段"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // 完全不讀 jammed 上的 OUTPUT，讓保管程序送往用戶端的佇列徹底塞滿。
+        std::thread::sleep(Duration::from_millis(350));
+
+        // 輸出仍塞住時依序送出 ACK、RESIZE 與 INPUT。
+        write_frame(&mut jammed, ACK, &123_456u64.to_be_bytes()).unwrap();
+        let mut resize = Vec::from(132u16.to_be_bytes());
+        resize.extend_from_slice(&45u16.to_be_bytes());
+        write_frame(&mut jammed, RESIZE, &resize).unwrap();
+        write_frame(&mut jammed, INPUT, b"jammed-input-ok\n").unwrap();
+
+        let input_deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let mut got_input = false;
+        while std::time::Instant::now() < input_deadline {
+            if std::fs::read_to_string(&marker).ok().as_deref() == Some("jammed-input-ok") {
+                got_input = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if !got_input {
+            drop(jammed);
+            panic!("保管程序輸出塞住時未能在 3 秒內處理 ACK 與輸入");
+        }
+
+        // 仍然不讀 OUTPUT，直接送出結束指示。
+        write_frame(&mut jammed, KILL, &[]).unwrap();
+        let kill_deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut exited = false;
+        while std::time::Instant::now() < kill_deadline {
+            if !crate::system::alive(pid) {
+                exited = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        if !exited {
+            drop(jammed);
+            panic!("保管程序輸出塞住時未能在 5 秒內處理 KILL 結束子程序");
+        }
+
+        // 新連線接上時應能看到塞住期間更新過的 ACK 位置、終端尺寸與結束碼。
+        let (again, resumed, _reader) = Link::connect(&holder.socket, None).unwrap();
+        assert_eq!(resumed.from, 123_456);
+        assert_eq!((resumed.cols, resumed.rows), (132, 45));
+        assert!(resumed.exit.is_some());
+        again.done();
+        drop(jammed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn holder_processes_ack_resize_and_kill_when_pty_stdin_buffer_is_full() {
+        let data = tempfile::tempdir().unwrap();
+        let id = "99999999-9999-4999-8999-999999999999";
+        let ready = data.path().join("ready-stdin.txt");
+        // 子程序完全不讀標準輸入，貼入大段文字會把 PTY 輸入緩衝塞滿。
+        let script = format!(
+            "stty -echo 2>/dev/null || true; printf 'ok' > '{}'; while :; do sleep 1; done",
+            ready.display()
+        );
+        let spec = Spec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script],
+            cwd: data.path().to_path_buf(),
+            env: Vec::new(),
+            env_remove: Vec::new(),
+            cols: 80,
+            rows: 24,
+            meta: serde_json::json!({}),
+        };
+        let (holder, listener) = start(data.path(), id, spec).unwrap();
+        let pid = holder.pid;
+
+        struct Cleanup {
+            holder: Arc<Holder>,
+            pid: u32,
+        }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = self.holder.killer.lock().unwrap().kill();
+                if self.pid > 0 {
+                    unsafe {
+                        libc::kill(-(self.pid as i32), libc::SIGKILL);
+                        libc::kill(self.pid as i32, libc::SIGKILL);
+                    }
+                }
+                let _ = std::fs::remove_file(&self.holder.socket);
+            }
+        }
+        let _cleanup = Cleanup {
+            holder: Arc::clone(&holder),
+            pid,
+        };
+
+        let serving = Arc::clone(&holder);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { break };
+                let holder = Arc::clone(&serving);
+                std::thread::spawn(move || {
+                    let _ = holder.welcome(stream);
+                });
+            }
+        });
+
+        let (link, _, _reader) = Link::connect(&holder.socket, Some(0)).unwrap();
+        let wait_ready = Instant::now();
+        while !ready.exists() {
+            assert!(wait_ready.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // 送出超過上限（5 MiB > INPUT_QUEUE_LIMIT）的輸入填滿 PTY 標準輸入緩衝與待寫佇列，
+        // 確認佇列嚴格受限、不無限增長，且後續 ACK、RESIZE 與 KILL 仍能被保管程序即時處理。
+        let chunk = vec![b'k'; 256 * 1024];
+        for _ in 0..20 {
+            link.input(&chunk).unwrap();
+        }
+        link.ack(512);
+        assert!(link.flush_ack(Duration::from_secs(1)));
+        {
+            let queue = holder.input_queue.lock().unwrap();
+            assert!(
+                queue.bytes.len() <= INPUT_QUEUE_LIMIT,
+                "待寫輸入佇列超過上限：{}",
+                queue.bytes.len()
+            );
+            assert!(
+                queue.dropped > 0,
+                "超過上限的待寫輸入應被捨棄而非無限佔用記憶體"
+            );
+        }
+        link.resize(110, 36).unwrap();
+        link.kill().unwrap();
+
+        let kill_deadline = Instant::now() + Duration::from_secs(5);
+        while crate::system::alive(pid) {
+            assert!(
+                Instant::now() < kill_deadline,
+                "PTY 輸入緩衝塞滿時保管程序未能在 5 秒內處理 KILL"
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+
+        let (again, resumed, _) = Link::connect(&holder.socket, None).unwrap();
+        assert_eq!((resumed.cols, resumed.rows), (110, 36));
+        assert!(resumed.exit.is_some());
+        again.done();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn holder_retains_unpersisted_in_flight_output_when_backlog_hits_limit_and_client_reconnects() {
+        let data = tempfile::tempdir().unwrap();
+        let id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        let total = 6 * 1024 * 1024;
+        let mut expected = Vec::with_capacity(total);
+        for idx in 0..(total / 8) {
+            expected.extend_from_slice(&(idx as u64).to_be_bytes());
+        }
+        let burst_path = data.path().join("burst-6m.bin");
+        std::fs::write(&burst_path, &expected).unwrap();
+
+        // 關閉終端字元轉換與回顯，輸出完整 6 MiB 二進位內容與結尾標記。
+        let script = format!(
+            "stty raw -echo 2>/dev/null || true; \
+             printf '<<B6M>>'; \
+             cat '{}'; \
+             printf '<<E6M>>'; \
+             while :; do sleep 1; done",
+            burst_path.display()
+        );
+        let spec = Spec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script],
+            cwd: data.path().to_path_buf(),
+            env: Vec::new(),
+            env_remove: Vec::new(),
+            cols: 80,
+            rows: 24,
+            meta: serde_json::json!({}),
+        };
+        let (holder, listener) = start(data.path(), id, spec).unwrap();
+        let pid = holder.pid;
+
+        struct Cleanup {
+            holder: Arc<Holder>,
+            pid: u32,
+        }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = self.holder.killer.lock().unwrap().kill();
+                if self.pid > 0 {
+                    unsafe {
+                        libc::kill(-(self.pid as i32), libc::SIGKILL);
+                        libc::kill(self.pid as i32, libc::SIGKILL);
+                    }
+                }
+                let _ = std::fs::remove_file(&self.holder.socket);
+            }
+        }
+        let _cleanup = Cleanup {
+            holder: Arc::clone(&holder),
+            pid,
+        };
+
+        let serving = Arc::clone(&holder);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { break };
+                let holder = Arc::clone(&serving);
+                std::thread::spawn(move || {
+                    let _ = holder.welcome(stream);
+                });
+            }
+        });
+
+        let (client1, _, mut reader1) = Link::connect(&holder.socket, Some(0)).unwrap();
+        let mut received1 = Vec::new();
+        // 先讀 3 MiB 後停止讀取，模擬執行內核讀進記憶體但最後 512 KiB 尚未落盤時停住。
+        while received1.len() < 3 * 1024 * 1024 {
+            match reader1.next() {
+                Incoming::Output { offset, data } => {
+                    assert_eq!(offset as usize, received1.len());
+                    received1.extend_from_slice(&data);
+                }
+                other => panic!("讀取前段輸出時連線異常結束：{other:?}"),
+            }
+        }
+        let persisted = (received1.len() - 512 * 1024) as u64;
+        client1.ack(persisted);
+        assert!(client1.flush_ack(Duration::from_secs(1)));
+
+        // 完全停止從 reader1 讀取，等到保管程序的積壓達到上限並穩定下來（此時 kept.end() 已超過 4 MiB 環形緩衝大小）。
+        let wait_cap = Instant::now();
+        let mut prev_end = 0u64;
+        let mut stable_ticks = 0usize;
+        loop {
+            std::thread::sleep(Duration::from_millis(60));
+            let cur_end = holder.state.lock().unwrap().kept.end();
+            if cur_end > KEEP as u64 && cur_end == prev_end {
+                stable_ticks += 1;
+                if stable_ticks >= 3 {
+                    break;
+                }
+            } else {
+                stable_ticks = 0;
+                prev_end = cur_end;
+            }
+            assert!(
+                wait_cap.elapsed() < Duration::from_secs(5),
+                "積壓未在期限內達到流量控制上限（cur_end={cur_end}）"
+            );
+        }
+
+        // 第一任後端斷開，第二任後端從較早、已寫入回放的 persisted 位置重新接上。
+        client1.detach();
+        drop(reader1);
+
+        let (client2, resumed, mut reader2) =
+            Link::connect(&holder.socket, Some(persisted)).unwrap();
+        assert_eq!(
+            resumed.from, persisted,
+            "在途未落盤區段已被擠出保管緩衝：要求從 {persisted} 接回，實際被推到 {}",
+            resumed.from
+        );
+
+        let mut combined = received1[..persisted as usize].to_vec();
+        let end_tag = b"<<E6M>>";
+        while !combined
+            .windows(end_tag.len())
+            .rev()
+            .take(64)
+            .any(|w| w == end_tag)
+        {
+            match reader2.next() {
+                Incoming::Output { offset, data } => {
+                    assert_eq!(
+                        offset as usize,
+                        combined.len(),
+                        "補送位移不連續：offset={offset}, combined={}",
+                        combined.len()
+                    );
+                    combined.extend_from_slice(&data);
+                }
+                other => panic!("讀取補送輸出時異常結束：{other:?}"),
+            }
+        }
+
+        let begin_tag = b"<<B6M>>";
+        let start = combined
+            .windows(begin_tag.len())
+            .position(|w| w == begin_tag)
+            .expect("找不到起始標記")
+            + begin_tag.len();
+        let end = combined[start..]
+            .windows(end_tag.len())
+            .position(|w| w == end_tag)
+            .expect("找不到結束標記")
+            + start;
+        let payload = &combined[start..end];
+        assert_eq!(payload.len(), expected.len());
+        assert!(
+            payload == expected.as_slice(),
+            "積壓滿載後從較早回放位置接回的內容與原始輸出並非逐位元組相同"
+        );
+
+        client2.kill().unwrap();
+        client2.detach();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn link_done_waits_for_concurrent_write_lock_within_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = socket_path(dir.path(), "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let listener = Listener::bind_private(&socket).unwrap();
+
+        let server = std::thread::spawn(move || -> Vec<u8> {
+            let mut stream = listener.incoming().next().unwrap().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let (kind, payload) = read_frame(&mut stream).unwrap();
+            assert_eq!(kind, HELLO);
+            let hello: Hello = serde_json::from_slice(&payload).unwrap();
+            let welcome = Welcome {
+                version: hello.version,
+                pid: std::process::id(),
+                start: 0,
+                end: 0,
+                from: 0,
+                exit: None,
+                cols: 80,
+                rows: 24,
+                meta: serde_json::json!({}),
+                guard_root: None,
+                job: None,
+            };
+            write_frame(&mut stream, WELCOME, &serde_json::to_vec(&welcome).unwrap()).unwrap();
+
+            let mut kinds = Vec::new();
+            while let Ok((k, _)) = read_frame(&mut stream) {
+                kinds.push(k);
+                if k == DONE {
+                    break;
+                }
+            }
+            kinds
+        });
+
+        let (link, _, _reader) = Link::connect(&socket, Some(0)).unwrap();
+        link.ack(64);
+        assert!(link.flush_ack(Duration::from_secs(1)));
+
+        // 模擬另一個執行緒正持著 writer 鎖送出輸入或調整大小，確認 done() 會等待寫入權而非直接 detach 漏送 DONE。
+        let holding = Arc::clone(&link);
+        let (locked_tx, locked_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut guard = holding.inner.writer.lock().unwrap();
+            let _ = locked_tx.send(());
+            std::thread::sleep(Duration::from_millis(80));
+            let _ = write_frame(&mut *guard, RESIZE, &[0, 100, 0, 30]);
+        });
+        locked_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+
+        link.done();
+        let kinds = server.join().unwrap();
+        assert!(
+            kinds.contains(&RESIZE) && kinds.last() == Some(&DONE),
+            "done() 應等到併發寫入完成後送出 DONE，實際收到框種類：{kinds:?}"
+        );
+    }
+
     /// Windows 冒煙測試（windows-check.yml 照名稱裡的 `windows_smoke` 只跑這幾項）：保管程序在這個程序裡開
     /// （`start`），自己跑接受連線的迴圈（`serve` 收尾時會結束整個程序，不用）。CLI 是 cmd.exe 與 ping 自己。
     #[cfg(windows)]
@@ -1465,6 +2471,7 @@ mod tests {
             // 斷開期間才印出來的那一行：後端不在的那幾秒寫出來的也不丟。
             link.input(b"ping -n 3 127.0.0.1 >nul & echo tap-code-%COMSPEC:~0,0%later\r")
                 .unwrap();
+            let _ = link.flush_ack(Duration::from_secs(1));
             link.detach();
             wait_until("讀到斷開", || {
                 matches!(

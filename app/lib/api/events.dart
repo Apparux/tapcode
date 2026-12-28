@@ -5,10 +5,16 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
+
 import '../platform/platform.dart';
 import 'api.dart';
+import 'json_isolate.dart';
 import 'models.dart';
 import 'transport.dart';
+
+/// 單則事件訊框超過此字元數時交由常駐背景 Isolate 解碼，避免 1.5 MB 對話頁或大型清單卡住 UI 執行緒。
+const _asyncJsonChars = 48 * 1024;
 
 /// 連線的狀態。denied：這台裝置在那台的登入失效了；disconnected：使用者主動斷開了那台。
 enum Link { connecting, online, offline, denied, disconnected }
@@ -59,14 +65,24 @@ Uri eventsUrl(String address, [String base = '/api/v1']) {
 }
 
 class Events {
-  Events(this.address, this.token, this.on, {this.base = '/api/v1', ServerTransport? transport})
-    : transport = transport ?? ServerTransport.standard {
+  Events(
+    this.address,
+    this.token,
+    this.on, {
+    this.base = '/api/v1',
+    ServerTransport? transport,
+    JsonDecodeWorker? jsonWorker,
+  }) : transport = transport ?? ServerTransport.standard,
+       _jsonWorker = jsonWorker ?? JsonDecodeWorker.instance {
     _connect();
     // 在眼前時每 15 秒再報一次：手機鎖屏時來不及說「不在眼前」，後端過一會兒就不再算它。
     _heartbeat = Timer.periodic(const Duration(seconds: 15), (_) {
       if (_visible) report();
     });
   }
+
+  @visibleForTesting
+  static const int asyncJsonThresholdChars = _asyncJsonChars;
 
   final String address;
   final String token;
@@ -77,9 +93,13 @@ class Events {
 
   /// 連到那台的方式（跟這台的 Api 同一個）。
   final ServerTransport transport;
+  final JsonDecodeWorker _jsonWorker;
 
   TapSocket? _socket;
   Inflater? _inflater;
+  int _socketEpoch = 0;
+  int _pendingAsyncMessages = 0;
+  Future<void> _decodeChain = Future<void>.value();
   var _disposed = false;
   var _fatal = false;
   var _attempts = 0;
@@ -140,6 +160,9 @@ class Events {
     _closeInflater();
     final inflater = createInflater();
     _inflater = inflater;
+    final epoch = ++_socketEpoch;
+    _pendingAsyncMessages = 0;
+    _decodeChain = Future<void>.value();
     _socket = socket;
     socket.add(jsonEncode({'type': 'auth', 'token': token, if (inflater != null) 'deflate': true}));
     report();
@@ -154,7 +177,7 @@ class Events {
             return;
           }
         }
-        if (data is String) _handle(socket, data);
+        if (data is String) _handle(socket, epoch, data);
       },
       onDone: () => _closed(socket),
       onError: (_) => _closed(socket),
@@ -162,14 +185,48 @@ class Events {
     );
   }
 
-  void _handle(TapSocket socket, String data) {
+  void _handle(TapSocket socket, int epoch, String data) {
     if (_disposed || _socket != socket) return;
-    final Object? decoded;
-    try {
-      decoded = jsonDecode(data);
-    } on FormatException {
+    if (_pendingAsyncMessages == 0 && (kIsWeb || data.length < _asyncJsonChars)) {
+      final Object? decoded;
+      try {
+        decoded = jsonDecode(data);
+      } on FormatException {
+        return;
+      }
+      _dispatch(socket, decoded);
       return;
     }
+    // 大型訊框交由背景 Isolate 解碼；一旦有非同步訊息在途，後續小訊框也排入同一條佇列，保證嚴格 FIFO 順序不超車。
+    _pendingAsyncMessages++;
+    final decodeFuture = data.length >= _asyncJsonChars ? _jsonWorker.decodeString(data) : null;
+    _decodeChain = _decodeChain.then((_) async {
+      try {
+        if (_disposed || _socket != socket || _socketEpoch != epoch) return;
+        final Object? decoded;
+        if (decodeFuture != null) {
+          decoded = await decodeFuture;
+        } else {
+          try {
+            decoded = jsonDecode(data);
+          } on FormatException {
+            return;
+          }
+        }
+        if (_disposed || _socket != socket || _socketEpoch != epoch) return;
+        _dispatch(socket, decoded);
+      } catch (_) {
+        // 單則解碼異常不中斷後續訊息鏈。
+      } finally {
+        if (_socketEpoch == epoch && _pendingAsyncMessages > 0) {
+          _pendingAsyncMessages--;
+        }
+      }
+    });
+  }
+
+  void _dispatch(TapSocket socket, Object? decoded) {
+    if (_disposed || _socket != socket) return;
     if (decoded is! Map) return;
     final message = decoded.cast<String, dynamic>();
     List<Json> list(String key) => [
@@ -237,6 +294,9 @@ class Events {
   void _closed(TapSocket? socket) {
     if (_disposed || (socket != null && _socket != socket)) return;
     _socket = null;
+    _socketEpoch++;
+    _pendingAsyncMessages = 0;
+    _decodeChain = Future<void>.value();
     _closeInflater();
     _probe?.cancel();
     _ready = false;
@@ -287,6 +347,9 @@ class Events {
 
   void close() {
     _disposed = true;
+    _socketEpoch++;
+    _pendingAsyncMessages = 0;
+    _decodeChain = Future<void>.value();
     _retry?.cancel();
     _probe?.cancel();
     _outputTimer?.cancel();

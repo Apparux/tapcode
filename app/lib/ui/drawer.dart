@@ -61,8 +61,21 @@ class TapDrawer extends StatefulWidget {
   /// 底下的畫面（會話）。
   final Widget child;
 
+  /// 若位於 [TapDrawer] 的抽屜面板內，回傳抽屜此刻是否露出（已打開或正在拖曳滑出）；不在抽屜內時回傳 null。
+  static bool? shownOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_TapDrawerShownScope>()?.shown;
+
   @override
   State<TapDrawer> createState() => _TapDrawerState();
+}
+
+class _TapDrawerShownScope extends InheritedWidget {
+  const _TapDrawerShownScope({required this.shown, required super.child});
+
+  final bool shown;
+
+  @override
+  bool updateShouldNotify(_TapDrawerShownScope oldWidget) => oldWidget.shown != shown;
 }
 
 class _TapDrawerState extends State<TapDrawer> with SingleTickerProviderStateMixin {
@@ -364,14 +377,17 @@ class _TapDrawerState extends State<TapDrawer> with SingleTickerProviderStateMix
                         children: [
                           // 遮罩：收起時透明、點不到；跟著抽屜拉出來的程度變深。
                           Positioned.fill(
-                            child: Opacity(
-                              opacity: value.clamp(0.0, 1.0),
-                              child: Semantics(
-                                label: '关闭会话列表',
-                                button: true,
-                                child: GestureDetector(
-                                  onTap: widget.onClose,
-                                  child: ColoredBox(color: theme.scrim),
+                            child: ExcludeSemantics(
+                              excluding: !shown,
+                              child: Opacity(
+                                opacity: value.clamp(0.0, 1.0),
+                                child: Semantics(
+                                  label: '关闭会话列表',
+                                  button: true,
+                                  child: GestureDetector(
+                                    onTap: widget.onClose,
+                                    child: ColoredBox(color: theme.scrim),
+                                  ),
                                 ),
                               ),
                             ),
@@ -405,12 +421,18 @@ class _TapDrawerState extends State<TapDrawer> with SingleTickerProviderStateMix
                                     // 重新打開時抽屜先於內容登記，確保抽屜內的多選與選單永遠排在抽屜之上。
                                     child: ExcludeFocus(
                                       excluding: !shown,
-                                      child: TickerMode(
-                                        enabled: open,
-                                        child: Semantics(
-                                          container: true,
-                                          explicitChildNodes: true,
-                                          child: widget.panel,
+                                      child: ExcludeSemantics(
+                                        excluding: !shown,
+                                        child: _TapDrawerShownScope(
+                                          shown: shown,
+                                          child: TickerMode(
+                                            enabled: open,
+                                            child: Semantics(
+                                              container: true,
+                                              explicitChildNodes: true,
+                                              child: widget.panel,
+                                            ),
+                                          ),
                                         ),
                                       ),
                                     ),

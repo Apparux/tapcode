@@ -359,6 +359,140 @@ const BACKFILL_KEY: &str = "message_origin.backfill.v1";
 /// 每次 `IN (...)` 查詢最多攜帶的鍵數，避免超過 SQLite 參數上限。
 const KEY_QUERY_CHUNK: usize = 200;
 
+/// 已解析來源標記（`(conversation_id, revision, keys)` → `HashMap<String, MessageOrigin>`）的有界 LRU 上限。
+const ORIGIN_CACHE_MAX_ENTRIES: usize = 32;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct OriginCacheKey {
+    conversation: String,
+    revision: u64,
+    keys: Vec<String>,
+}
+
+struct OriginCacheEntry {
+    text_hash: u64,
+    resolved: HashMap<String, MessageOrigin>,
+    last_tick: u64,
+}
+
+#[derive(Default)]
+struct OriginCacheLru {
+    entries: HashMap<OriginCacheKey, OriginCacheEntry>,
+    tick: u64,
+}
+
+impl OriginCacheLru {
+    fn next_tick(&mut self) -> u64 {
+        self.tick = self.tick.wrapping_add(1);
+        self.tick
+    }
+}
+
+/// 每個 `Store` 持有的對話來源修訂號與已解析頁來源 LRU 快取。
+/// 修訂號於持有 `store.0` 資料庫鎖期間緊隨 `session_message_origins` 的新增、修改、刪除遞增，
+/// 讓重複讀取未變動頁面時零次取得 SQLite 鎖，且新的 `observe` 確認結果立即生效、絕不讀到舊快取。
+pub(crate) struct OriginCache {
+    revision: std::sync::atomic::AtomicU64,
+    lru: std::sync::Mutex<OriginCacheLru>,
+    #[cfg(test)]
+    db_queries: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    cache_hits: std::sync::atomic::AtomicU64,
+}
+
+impl Default for OriginCache {
+    fn default() -> Self {
+        Self {
+            revision: std::sync::atomic::AtomicU64::new(1),
+            lru: std::sync::Mutex::new(OriginCacheLru::default()),
+            #[cfg(test)]
+            db_queries: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)]
+            cache_hits: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+}
+
+impl OriginCache {
+    fn get(
+        &self,
+        conversation: &str,
+        revision: u64,
+        text_hash: u64,
+        keys: &[String],
+    ) -> Option<HashMap<String, MessageOrigin>> {
+        let lookup = OriginCacheKey {
+            conversation: conversation.to_string(),
+            revision,
+            keys: keys.to_vec(),
+        };
+        let mut lru = self.lru.lock().unwrap();
+        let tick = lru.next_tick();
+        let entry = lru.entries.get_mut(&lookup)?;
+        if entry.text_hash != text_hash {
+            return None;
+        }
+        entry.last_tick = tick;
+        let resolved = entry.resolved.clone();
+        #[cfg(test)]
+        self.cache_hits
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Some(resolved)
+    }
+
+    fn put(
+        &self,
+        conversation: &str,
+        revision: u64,
+        text_hash: u64,
+        keys: Vec<String>,
+        resolved: HashMap<String, MessageOrigin>,
+    ) {
+        let key = OriginCacheKey {
+            conversation: conversation.to_string(),
+            revision,
+            keys,
+        };
+        let mut lru = self.lru.lock().unwrap();
+        // 修訂號單調遞增，早於目前修訂號的舊快照不會再次命中，優先清掉以免佔用容量。
+        lru.entries
+            .retain(|existing, _| existing.revision >= revision);
+        if !lru.entries.contains_key(&key) {
+            while lru.entries.len() >= ORIGIN_CACHE_MAX_ENTRIES {
+                let Some(oldest) = lru
+                    .entries
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.last_tick)
+                    .map(|(k, _)| k.clone())
+                else {
+                    break;
+                };
+                lru.entries.remove(&oldest);
+            }
+        }
+        let tick = lru.next_tick();
+        lru.entries.insert(
+            key,
+            OriginCacheEntry {
+                text_hash,
+                resolved,
+                last_tick: tick,
+            },
+        );
+    }
+}
+
+pub(crate) fn revision(store: &Store) -> u64 {
+    store.9.revision.load(std::sync::atomic::Ordering::Acquire)
+}
+
+pub(crate) fn bump_revision(store: &Store) {
+    store
+        .9
+        .revision
+        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+}
+
 /// 建表、建立精準查詢索引，並一次性回填既有已確認的 `team_task_attempts` 與 `team_watchdog_outbox`。
 pub(crate) fn migrate(conn: &Connection) -> Result<()> {
     conn.execute_batch(
@@ -600,11 +734,14 @@ pub(crate) fn prune_expired_conn(conn: &Connection, at: u64) -> Result<usize> {
 pub(crate) fn recover(store: &Store) -> Result<()> {
     {
         let db = store.0.lock().unwrap();
-        db.execute(
+        let updated = db.execute(
             "UPDATE session_message_origins SET write_state='interrupted' WHERE write_state='writing'",
             [],
         )?;
-        let _ = prune_expired_conn(&db, now())?;
+        let pruned = prune_expired_conn(&db, now())?;
+        if updated > 0 || pruned > 0 {
+            bump_revision(store);
+        }
     }
     *store.6.lock().unwrap() = None;
     Ok(())
@@ -707,12 +844,17 @@ pub(crate) fn maybe_clear_pending(store: &Store, session: &str, at: u64) {
         .unwrap_or(true);
     if !still_pending {
         // 該會話已無有效待配對列：順手清除其已過期或寫入失敗的未確認列，避免表隨時間增長。
-        let _ = db.execute(
-            "DELETE FROM session_message_origins
-              WHERE session_id=?1 AND confirmed_at IS NULL
-                AND (write_started_at<?2 OR write_state='failed')",
-            params![session, cutoff],
-        );
+        let deleted = db
+            .execute(
+                "DELETE FROM session_message_origins
+                  WHERE session_id=?1 AND confirmed_at IS NULL
+                    AND (write_started_at<?2 OR write_state='failed')",
+                params![session, cutoff],
+            )
+            .unwrap_or(0);
+        if deleted > 0 {
+            bump_revision(store);
+        }
         set.remove(session);
     }
 }
@@ -796,27 +938,31 @@ pub(crate) fn begin_raw(
         .as_ref()
         .map(serde_json::to_string)
         .transpose()?;
-    store.0.lock().unwrap().execute(
-        "INSERT INTO session_message_origins (
-            id, session_id, conversation_id, queue_id, source, kind, dispatch_kind,
-            preface_json, sections_json, digest, loose, baseline, checkpoint, write_started_at, write_state
-        ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?13,?11,?11,?12,'writing')",
-        params![
-            id,
-            session,
-            conversation,
-            queue_id,
-            meta.source.as_str(),
-            meta.kind.map(TapCodeKind::as_str),
-            meta.dispatch_kind.as_deref(),
-            preface_json,
-            sections_json,
-            digest(text),
-            baseline_json,
-            at,
-            attempts::loose_digest(text),
-        ],
-    )?;
+    {
+        let db = store.0.lock().unwrap();
+        db.execute(
+            "INSERT INTO session_message_origins (
+                id, session_id, conversation_id, queue_id, source, kind, dispatch_kind,
+                preface_json, sections_json, digest, loose, baseline, checkpoint, write_started_at, write_state
+            ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?13,?11,?11,?12,'writing')",
+            params![
+                id,
+                session,
+                conversation,
+                queue_id,
+                meta.source.as_str(),
+                meta.kind.map(TapCodeKind::as_str),
+                meta.dispatch_kind.as_deref(),
+                preface_json,
+                sections_json,
+                digest(text),
+                baseline_json,
+                at,
+                attempts::loose_digest(text),
+            ],
+        )?;
+        bump_revision(store);
+    }
     mark_pending(store, session);
     Ok(id)
 }
@@ -833,13 +979,17 @@ pub(crate) fn finish(
         Some(failure) if failure.partial => "partial",
         Some(_) => "failed",
     };
-    store.0.lock().unwrap().execute(
+    let db = store.0.lock().unwrap();
+    let updated = db.execute(
         "UPDATE session_message_origins
          SET write_state=?2, write_finished_at=?3,
              written_at=CASE WHEN ?2='written' THEN ?3 ELSE written_at END
          WHERE id=?1 AND write_state='writing'",
         params![id, state, at],
     )?;
+    if updated > 0 {
+        bump_revision(store);
+    }
     Ok(())
 }
 
@@ -1182,8 +1332,11 @@ pub(crate) fn observe(
             )?
         };
         tx.commit()?;
-        if saved > 0 && matched.is_some() {
-            changed = true;
+        if saved > 0 {
+            bump_revision(store);
+            if matched.is_some() {
+                changed = true;
+            }
         }
     }
     maybe_clear_pending(store, session, at);
@@ -1261,18 +1414,24 @@ pub(crate) fn page_event_keys(page: &transcript::Page) -> Vec<String> {
     keys
 }
 
-/// 僅查詢本頁所需的 `event_key` 已確認來源標記（走唯一索引分塊定位，持鎖只取原始列，鎖外解析 JSON）。
-pub(crate) fn load_confirmed_for_keys(
+/// 僅查詢本頁所需的 `event_key` 已確認來源標記（走唯一索引分塊定位，持鎖只取原始列與當下修訂號，鎖外解析 JSON）。
+fn load_confirmed_for_keys_with_rev(
     store: &Store,
     conversation: &str,
     keys: &[String],
-) -> HashMap<String, ConfirmedOrigin> {
+) -> (u64, HashMap<String, ConfirmedOrigin>) {
     if keys.is_empty() {
-        return HashMap::new();
+        return (revision(store), HashMap::new());
     }
     let mut raw_rows: Vec<RawConfirmed> = Vec::new();
-    {
+    let rev = {
         let db = store.0.lock().unwrap();
+        #[cfg(test)]
+        store
+            .9
+            .db_queries
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let rev = revision(store);
         for chunk in keys.chunks(KEY_QUERY_CHUNK) {
             let mut sql = String::from(
                 "SELECT event_key, source, kind, dispatch_kind, preface_json, sections_json, id
@@ -1314,8 +1473,19 @@ pub(crate) fn load_confirmed_for_keys(
                 raw_rows.push(row);
             }
         }
-    }
-    parse_confirmed_rows(raw_rows)
+        rev
+    };
+    (rev, parse_confirmed_rows(raw_rows))
+}
+
+/// 僅查詢本頁所需的 `event_key` 已確認來源標記（走唯一索引分塊定位，持鎖只取原始列，鎖外解析 JSON）。
+#[cfg(test)]
+pub(crate) fn load_confirmed_for_keys(
+    store: &Store,
+    conversation: &str,
+    keys: &[String],
+) -> HashMap<String, ConfirmedOrigin> {
+    load_confirmed_for_keys_with_rev(store, conversation, keys).1
 }
 
 /// 已確認列的原始欄位：event_key、source、kind、dispatch_kind、preface_json、sections_json、id。
@@ -1772,9 +1942,18 @@ impl ConfirmedOrigin {
 }
 
 /// 將已確認的來源標記附掛到 `Page` 的所有 `Event::User` 與 `Event::Queued`。
+#[cfg(test)]
 pub(crate) fn attach(confirmed: &HashMap<String, ConfirmedOrigin>, page: &mut transcript::Page) {
+    let _ = resolve_and_attach(confirmed, page);
+}
+
+fn resolve_and_attach(
+    confirmed: &HashMap<String, ConfirmedOrigin>,
+    page: &mut transcript::Page,
+) -> HashMap<String, MessageOrigin> {
+    let mut resolved = HashMap::with_capacity(confirmed.len());
     if confirmed.is_empty() {
-        return;
+        return resolved;
     }
     for (index, event) in page.events.iter_mut().enumerate() {
         let offset = page.offsets.get(index).copied().flatten();
@@ -1795,12 +1974,129 @@ pub(crate) fn attach(confirmed: &HashMap<String, ConfirmedOrigin>, page: &mut tr
             } => {
                 if let Some(key) = event_key(uuid.as_deref(), *at, offset) {
                     if let Some(found) = confirmed.get(&key) {
-                        *origin = Some(found.resolve(text));
+                        let item = found.resolve(text);
+                        resolved.insert(key, item.clone());
+                        *origin = Some(item);
                     }
                 }
             }
             _ => {}
         }
+    }
+    resolved
+}
+
+fn attach_resolved(resolved: &HashMap<String, MessageOrigin>, page: &mut transcript::Page) {
+    if resolved.is_empty() {
+        return;
+    }
+    for (index, event) in page.events.iter_mut().enumerate() {
+        let offset = page.offsets.get(index).copied().flatten();
+        match event {
+            Event::User {
+                uuid, at, origin, ..
+            }
+            | Event::Queued {
+                uuid, at, origin, ..
+            } => {
+                if let Some(key) = event_key(uuid.as_deref(), *at, offset) {
+                    if let Some(found) = resolved.get(&key) {
+                        *origin = Some(found.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// 計算頁內所有使用者事件文字的雜湊，並確認同鍵事件未攜帶相異文字（防止合成重複鍵混淆已對齊的偏移）。
+fn page_user_text_guard<'a>(page: &'a transcript::Page) -> (u64, bool) {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut seen_texts: HashMap<String, &'a str> = HashMap::new();
+    let mut can_cache = true;
+    for (index, event) in page.events.iter().enumerate() {
+        let offset = page.offsets.get(index).copied().flatten();
+        match event {
+            Event::User { uuid, at, text, .. } | Event::Queued { uuid, at, text, .. } => {
+                if let Some(key) = event_key(uuid.as_deref(), *at, offset) {
+                    key.hash(&mut hasher);
+                    text.hash(&mut hasher);
+                    if let Some(prev) = seen_texts.get(&key) {
+                        if *prev != text.as_str() {
+                            can_cache = false;
+                        }
+                    } else {
+                        seen_texts.insert(key, text.as_str());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (hasher.finish(), can_cache)
+}
+
+/// 為對話紀錄頁附掛來源標記：`session_message_origins` 修訂號未變且無待配對觀察需求時直接命中記憶體 LRU，
+/// 完全不取得 SQLite 鎖；有待配對記錄或修訂號變更時自動配對並重新載入最新確認結果。
+pub(crate) fn attach_page_origins(
+    store: &Store,
+    session_id: &str,
+    conversation: &str,
+    path: &Path,
+    observed_to: &std::cell::Cell<Option<u64>>,
+    page: &mut transcript::Page,
+    parser: impl Fn() -> Box<dyn transcript::LineParser>,
+) {
+    let keys = page_event_keys(page);
+    if keys.is_empty() {
+        return;
+    }
+    let (text_hash, can_cache) = page_user_text_guard(page);
+    if can_cache {
+        let cur_rev = revision(store);
+        if let Some(resolved) = store.9.get(conversation, cur_rev, text_hash, &keys) {
+            let all_present = keys.iter().all(|key| resolved.contains_key(key));
+            let need_observe = !all_present
+                && observed_to.get().is_none_or(|seen| page.size > seen)
+                && session_has_pending(store, session_id, now());
+            if !need_observe {
+                attach_resolved(&resolved, page);
+                return;
+            }
+        }
+    }
+
+    let (mut loaded_rev, mut confirmed) =
+        load_confirmed_for_keys_with_rev(store, conversation, &keys);
+    let missing: Vec<String> = keys
+        .iter()
+        .filter(|key| !confirmed.contains_key(*key))
+        .cloned()
+        .collect();
+    if !missing.is_empty() {
+        if observed_to.get().is_none_or(|seen| page.size > seen)
+            && session_has_pending(store, session_id, now())
+        {
+            observed_to.set(Some(page.size));
+            if let Err(error) = observe(store, session_id, conversation, path, now(), parser) {
+                crate::log_warn!("无法核对消息来源记录：{error:#}");
+            }
+        }
+        // 兩個裝置同時觀看或背景輪詢搶先確認並更新了修訂號時，補查一次未命中的鍵以確保首次推送即帶 origin；
+        // 修訂號未變則資料庫快照完全相同，省去第二次取鎖查詢。
+        if revision(store) != loaded_rev {
+            let (next_rev, extra) = load_confirmed_for_keys_with_rev(store, conversation, &missing);
+            loaded_rev = next_rev;
+            confirmed.extend(extra);
+        }
+    }
+    let resolved = resolve_and_attach(&confirmed, page);
+    if can_cache && revision(store) == loaded_rev {
+        store
+            .9
+            .put(conversation, loaded_rev, text_hash, keys, resolved);
     }
 }
 
@@ -3935,5 +4231,176 @@ mod tests {
         assert!(got.sections.is_none(), "升級前的舊列不反推 sections");
         let resolved = got.resolve("【Tap-Code 团队通知】旧通知");
         assert!(resolved.sections.is_none());
+    }
+
+    #[test]
+    fn attach_page_origins_caches_resolved_entries_without_sqlite_and_invalidates_on_observe() {
+        use std::sync::atomic::Ordering;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let path = dir.path().join("origin-cache.jsonl");
+        std::fs::write(&path, "").unwrap();
+        let t0 = now();
+
+        let preface = "【Tap-Code 团队说明】统筹说明\n\n以下是用户的消息：";
+        let body = "请检查缓存命中";
+        let combined = format!("{preface}\n{body}");
+
+        let baseline = replies::eof_cursor(&path).unwrap();
+        let send1 = begin_raw(
+            &store,
+            "s-cache",
+            Some("conv-cache"),
+            None,
+            &combined,
+            &QueuedOrigin::user_with_preface(
+                vec![PrefaceKind::Briefing],
+                preface.into(),
+                body.into(),
+            ),
+            Some(baseline),
+            t0,
+        )
+        .unwrap();
+        finish(&store, &send1, t0 + 5, None).unwrap();
+
+        append_line(
+            &path,
+            &serde_json::json!({"kind": "user", "uuid": "u1", "at": t0 + 20, "text": combined}),
+        );
+        // 同頁同時包含終端手打（無 origin 列）的訊息，確認 missing 非空時重複讀取同樣零次查庫。
+        append_line(
+            &path,
+            &serde_json::json!({"kind": "user", "uuid": "u-term", "at": t0 + 30, "text": "终端直接输入"}),
+        );
+
+        let read_raw_page = || {
+            transcript::read_with(
+                &path,
+                transcript::Window::Tail,
+                &transcript::Limits::default(),
+                FakeUserParser,
+            )
+            .unwrap()
+        };
+
+        // 首次讀取：自動觸發 observe 配對 u1 並寫入已解析 LRU 快取。
+        let observed_to = std::cell::Cell::new(None);
+        let mut page1 = read_raw_page();
+        attach_page_origins(
+            &store,
+            "s-cache",
+            "conv-cache",
+            &path,
+            &observed_to,
+            &mut page1,
+            || Box::new(FakeUserParser),
+        );
+        match &page1.events[0] {
+            Event::User { origin, .. } => {
+                let origin = origin.as_ref().expect("u1 origin");
+                assert_eq!(origin.source, OriginSource::User);
+                assert_eq!(origin.preface.as_ref().unwrap().body, body);
+                assert!(origin.preface.as_ref().unwrap().body_start.is_some());
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+        match &page1.events[1] {
+            Event::User { origin, .. } => assert!(origin.is_none()),
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        let queries_after_first = store.9.db_queries.load(Ordering::Relaxed);
+        let hits_after_first = store.9.cache_hits.load(Ordering::Relaxed);
+
+        // 重複 Window::Tail 讀取（包含跨請求新的 observed_to Cell）：直接命中 LRU，SQLite 查詢次數維持 0 新增。
+        for _ in 0..3 {
+            let fresh_observed = std::cell::Cell::new(None);
+            let mut cached_page = read_raw_page();
+            attach_page_origins(
+                &store,
+                "s-cache",
+                "conv-cache",
+                &path,
+                &fresh_observed,
+                &mut cached_page,
+                || Box::new(FakeUserParser),
+            );
+            assert_eq!(cached_page.events, page1.events);
+        }
+        assert_eq!(
+            store.9.db_queries.load(Ordering::Relaxed),
+            queries_after_first,
+            "重複讀取未變動的頁面不應再查詢 SQLite"
+        );
+        assert_eq!(
+            store.9.cache_hits.load(Ordering::Relaxed),
+            hits_after_first + 3
+        );
+
+        // 模擬外部／背景 observe 新確認一筆來源（修訂號遞增）：即使頁面鍵集合相同，下次讀取亦立即看到新確認結果、零舊快取殘留。
+        let notice_text = "【团队通知】后台自动通知";
+        let baseline2 = replies::eof_cursor(&path).unwrap();
+        append_line(
+            &path,
+            &serde_json::json!({"kind": "user", "uuid": "u2", "at": t0 + 120, "text": notice_text}),
+        );
+        // 先在尚未 begin_raw 前讀一次含 u2 的頁面，讓 (rev_old, [u1, u-term, u2]) 進入快取（此時 u2 為無來源）。
+        let mut before_observe_page = read_raw_page();
+        attach_page_origins(
+            &store,
+            "s-cache",
+            "conv-cache",
+            &path,
+            &std::cell::Cell::new(None),
+            &mut before_observe_page,
+            || Box::new(FakeUserParser),
+        );
+        match &before_observe_page.events[2] {
+            Event::User { origin, .. } => assert!(origin.is_none()),
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        // 接著由外部流程登記並執行 observe 確認 u2。
+        let rev_before = revision(&store);
+        let send2 = begin_raw(
+            &store,
+            "s-cache",
+            Some("conv-cache"),
+            None,
+            notice_text,
+            &QueuedOrigin::tapcode(TapCodeKind::Notice),
+            Some(baseline2),
+            t0 + 100,
+        )
+        .unwrap();
+        finish(&store, &send2, t0 + 105, None).unwrap();
+        assert!(
+            observe(&store, "s-cache", "conv-cache", &path, t0 + 150, || {
+                Box::new(FakeUserParser)
+            })
+            .unwrap()
+        );
+        assert!(revision(&store) > rev_before);
+
+        let mut after_observe_page = read_raw_page();
+        attach_page_origins(
+            &store,
+            "s-cache",
+            "conv-cache",
+            &path,
+            &std::cell::Cell::new(None),
+            &mut after_observe_page,
+            || Box::new(FakeUserParser),
+        );
+        match &after_observe_page.events[2] {
+            Event::User { origin, .. } => {
+                let origin = origin.as_ref().expect("u2 newly confirmed origin");
+                assert_eq!(origin.source, OriginSource::Tapcode);
+                assert_eq!(origin.kind, Some(TapCodeKind::Notice));
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
     }
 }

@@ -93,6 +93,8 @@ if [[ -n ${TAP_CODE_WEB_BUNDLE_DIR:-} ]]; then
     echo "内嵌 Contents/Resources/web-bundle 不完整" >&2
     exit 1
   }
+  # 用戶端附帶的網頁版只留原檔：任何版本的本機執行內核都能提供，也不重複佔 DMG 與安裝後的空間。
+  node ../scripts/web-bundle.mjs unpack "$app/Contents/Resources/web-bundle"
 elif [[ -f build/web/index.html && -f build/web/flutter_bootstrap.js && ! -e build/web/.preview-only ]]; then
   rm -rf "$app/Contents/Resources/web-bundle"
   mkdir -p "$app/Contents/Resources/web-bundle"
@@ -111,6 +113,7 @@ elif [[ -f build/web/index.html && -f build/web/flutter_bootstrap.js && ! -e bui
     ../scripts/release-extensions.sh themes ../themes/default "$app/Contents/Resources/web-bundle/themes/default" 2>/dev/null || true
   fi
   find "$app/Contents/Resources/web-bundle" \( -name '._*' -o -name '.DS_Store' \) -exec rm -f {} +
+  node ../scripts/web-bundle.mjs unpack "$app/Contents/Resources/web-bundle"
 fi
 codesign --force --sign - --entitlements macos/Runner/Release.entitlements "$app"
 # 簽名要完整（框架、資源都在封印裡），從 DMG 拖進「应用程序」後才打得開。

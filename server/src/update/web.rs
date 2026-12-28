@@ -74,12 +74,21 @@ pub(super) struct WebMeta {
     /// 用戶端介面兼容等級（整數，跨公開倉／私有倉統一）
     #[serde(default, deserialize_with = "u32_opt")]
     pub(super) client_api_level: Option<u32>,
-    /// 需要的最低執行內核介面兼容等級（整數，跨公開倉／私有倉統一）
+    /// 網頁版需要的最低執行內核介面兼容等級（整數，跨公開倉／私有倉統一）
     #[serde(default, deserialize_with = "u32_opt")]
     pub(super) min_core_level: Option<u32>,
     /// 對應 `min_core_level` 的可讀最低執行內核版本提示
     #[serde(default)]
     pub(super) min_core_version: Option<String>,
+    /// 用戶端的發佈資訊裡，`minCoreLevel` 是五個平台共用的；網頁版要的比較高時（大檔只存 `.br`）另寫這一項，
+    /// [`WebMeta::parse`] 併入 `min_core_level`。
+    #[serde(default, deserialize_with = "u32_opt")]
+    web_min_core_level: Option<u32>,
+    /// 原生用戶端需要的最低等級與版本提示：發佈資訊原本寫的那兩項，不受網頁版自己的要求影響
+    #[serde(skip)]
+    pub(super) client_min_core_level: Option<u32>,
+    #[serde(skip)]
+    pub(super) client_min_core_version: Option<String>,
 }
 
 pub(super) fn u32_opt<'de, D: serde::Deserializer<'de>>(
@@ -107,7 +116,15 @@ fn text_or_number<'de, D: serde::Deserializer<'de>>(
 
 impl WebMeta {
     pub(super) fn parse(bytes: &[u8]) -> Option<Self> {
-        serde_json::from_slice(bytes).ok()
+        let mut meta: Self = serde_json::from_slice(bytes).ok()?;
+        meta.client_min_core_level = meta.min_core_level;
+        meta.client_min_core_version = meta.min_core_version.clone();
+        if let Some(level) = meta.web_min_core_level.take() {
+            meta.min_core_level = Some(level);
+            // `minCoreVersion` 說的不是網頁版要的等級：給使用者看的版本照 `minCore`。
+            meta.min_core_version = None;
+        }
+        Some(meta)
     }
 }
 
@@ -504,7 +521,7 @@ fn sync_dirs_under(dir: &Path) -> io::Result<()> {
 
 /// 網頁版一定要有、而且不能是 0 位元組的檔（機器在寫入途中被強制重開時會留下空檔）。
 const REQUIRED_KEY_FILES: [&str; 2] = ["index.html", "version.json"];
-/// 有才檢查的關鍵檔：JavaScript 與 Wasm 兩種建置的檔案不同，有的那幾個一樣不能是空的。
+/// 有才檢查的關鍵檔：JavaScript 與 Wasm 兩種建置的檔案不同，有的那幾個一樣不能是空的；大檔可能只存 `.br`，一起檢查。
 const OPTIONAL_KEY_FILES: [&str; 5] = [
     "flutter_bootstrap.js",
     "flutter.js",
@@ -524,8 +541,11 @@ fn check_key_files(app_web: &Path) -> Result<(), String> {
             _ => return Err(format!("网页客户端的更新包不完整（缺少 app-web/{name}）")),
         }
     }
-    for name in OPTIONAL_KEY_FILES {
-        if let Ok(meta) = fs::metadata(app_web.join(name)) {
+    for name in OPTIONAL_KEY_FILES
+        .iter()
+        .flat_map(|name| [name.to_string(), format!("{name}.br")])
+    {
+        if let Ok(meta) = fs::metadata(app_web.join(&name)) {
             if !meta.is_file() || meta.len() == 0 {
                 return Err(format!("网页客户端的文件不完整（app-web/{name} 为空文件）"));
             }
@@ -1184,6 +1204,61 @@ fn prune_web_releases(releases_dir: &Path, current_folder: &str, keep: &[String]
     {
         let _ = fs::remove_dir_all(&path);
     }
+}
+
+/// 執行內核還能回退到的舊版裡，配不上正在提供的網頁版（`current_folder`）的，各留一份配得上的：回退時部署腳本換成它
+/// （`scripts/tap-code.sh` 的 `fit_web_to`），網頁不會停在舊執行內核提供不了的那一份。
+fn kept_for_core_rollback(app_root: &Path, current_folder: &str) -> Vec<String> {
+    let folders = |dir: &Path| -> Vec<(Option<std::time::SystemTime>, String, PathBuf)> {
+        let mut found: Vec<_> = fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let path = entry.path();
+                let modified = fs::symlink_metadata(&path).and_then(|m| m.modified()).ok();
+                (!name.starts_with('.') && path.is_dir()).then_some((modified, name, path))
+            })
+            .collect();
+        found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        found
+    };
+    let webs: Vec<(String, WebMeta)> = folders(&app_root.join("web-client/releases"))
+        .into_iter()
+        .filter_map(|(_, name, path)| Some((name, check_unpacked_web_dir(&path).ok()?)))
+        .collect();
+    let mut kept = Vec::new();
+    for (_, _, path) in folders(&app_root.join("releases")) {
+        let info = read_info(&path);
+        if info.version.is_none() {
+            continue;
+        }
+        let core = CoreSide {
+            level: info.core_api_level.unwrap_or(1),
+            min_client: info.min_client_level.unwrap_or(1),
+            version: info.version,
+        };
+        let fits = |meta: &WebMeta| {
+            core.compat(
+                meta.min_core_level,
+                meta.client_api_level,
+                meta.min_core.as_deref(),
+            ) == WebCompat::Ok
+        };
+        if webs
+            .iter()
+            .any(|(name, meta)| name == current_folder && fits(meta))
+        {
+            continue;
+        }
+        if let Some((name, _)) = webs.iter().find(|(_, meta)| fits(meta)) {
+            if !kept.contains(name) {
+                kept.push(name.clone());
+            }
+        }
+    }
+    kept
 }
 
 /// 新版放在 `releases/` 底下沒用過的資料夾：同一個版本號再裝一次（換了倉庫、建置不同）時不動正在提供的那一份，
@@ -2216,6 +2291,8 @@ impl WebUpdater {
         let _ = fs::remove_file(self.download_file());
 
         self.hosted_web.reload();
+        let mut keep = keep;
+        keep.extend(kept_for_core_rollback(&app_root, &folder));
         prune_web_releases(&releases_dir, &folder, &keep);
         crate::log_info!("已应用网页客户端版本 {}", ready.version);
         self.bump();
@@ -3428,6 +3505,68 @@ mod tests {
         assert!(kept.contains(&"pre-0.1.7".to_string()));
         assert!(kept.contains(&"pre-0.1.1".to_string()));
         assert!(!kept.iter().any(|n| n.starts_with(".replaced-")));
+    }
+
+    /// 執行內核還能回退到舊版時，舊版提供得了的網頁版即使很久沒用也留著一份；舊的執行內核清掉之後就不再多留。
+    #[test]
+    fn prune_web_releases_keeps_one_that_fits_an_older_core() {
+        let root = tempfile::tempdir().unwrap();
+        let app = root.path();
+        let releases = app.join("web-client/releases");
+        let web = |name: &str, level: u32, day: u64| {
+            let dir = releases.join(name);
+            for part in ["app-web", "bridge", "plugins/default", "themes/default"] {
+                fs::create_dir_all(dir.join(part)).unwrap();
+            }
+            fs::write(dir.join("app-web/index.html"), "<html></html>").unwrap();
+            fs::write(dir.join("app-web/version.json"), "{}").unwrap();
+            fs::write(
+                dir.join(META),
+                json!({"version": name, "minCore": "pre-0.0.1", "minCoreLevel": level}).to_string(),
+            )
+            .unwrap();
+            fs::File::open(&dir)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(day * 86_400))
+                .unwrap();
+        };
+        for (name, level) in [("pre-0.0.4", 1), ("pre-0.0.5", 2)] {
+            let core = app.join("releases").join(name);
+            fs::create_dir_all(&core).unwrap();
+            fs::write(
+                core.join("release.json"),
+                json!({"version": name, "coreApiLevel": level}).to_string(),
+            )
+            .unwrap();
+        }
+        web("pre-0.1.1", 1, 1);
+        web("pre-0.1.2", 1, 2);
+        for day in 3..9 {
+            web(&format!("pre-0.1.{day}"), 2, day);
+        }
+        let kept = kept_for_core_rollback(app, "pre-0.1.8");
+        assert_eq!(kept, ["pre-0.1.2"]);
+        prune_web_releases(&releases, "pre-0.1.8", &kept);
+        let mut left: Vec<String> = fs::read_dir(&releases)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                "pre-0.1.2",
+                "pre-0.1.5",
+                "pre-0.1.6",
+                "pre-0.1.7",
+                "pre-0.1.8"
+            ]
+        );
+        // 正在提供的那一份舊執行內核也能用，或舊的執行內核已經清掉：不另外留。
+        assert!(kept_for_core_rollback(app, "pre-0.1.2").is_empty());
+        fs::remove_dir_all(app.join("releases/pre-0.0.4")).unwrap();
+        assert!(kept_for_core_rollback(app, "pre-0.1.8").is_empty());
     }
 
     /// 開發版安裝升級後網頁端第一次由獨立更新器管理：沿用執行內核的頻道、私有倉庫與權杖，之後各自獨立。

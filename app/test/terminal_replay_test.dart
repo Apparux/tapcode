@@ -14,6 +14,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tap_code/api/api.dart';
 import 'package:tap_code/api/models.dart';
+import 'package:tap_code/api/stream.dart' show chatReplayTail, interactiveReplayTail;
 import 'package:tap_code/pages/session/session_screen.dart';
 import 'package:tap_code/pages/session/terminal_view.dart';
 import 'package:tap_code/state/prefs.dart';
@@ -232,8 +233,8 @@ void main() {
     await tester.pump();
     final terminal = _terminalOf(tester);
     await _until(tester, () => terminal.fullscreen, '串流沒連上');
-    // 手機只看對話：只拿最近一段（帶 tail），回放照 PTY 的大小解析。
-    expect(auths.first['tail'], isNotNull);
+    // 手機只看對話：只拿 L0 最近一段（帶 chatReplayTail），回放照 PTY 的大小解析。
+    expect(auths.first['tail'], chatReplayTail.bytes);
     expect((terminal.cols, terminal.rows), (144, 52));
     expect(terminal.screen(), _expected());
     // 切到終端：終端看得到（比手機寬很多，用閱讀版），畫面照 CLI 畫的排，不用等 CLI 重畫。
@@ -242,13 +243,14 @@ void main() {
     expect(find.byType(TerminalStage), findsOneWidget);
     expect(tester.widget<TerminalStage>(find.byType(TerminalStage)).terminal, same(terminal));
     expect(terminal.screen(), _expected());
-    // 只拿了一段、現在要看終端：在背景另開一條補齊（不帶 tail），那一條自己的回放也照它收到的 PTY 大小解析，換上之後一樣。
+    // 只拿了 L0 對話尾段、現在要看終端：在背景另開一條升至 L1 互動視窗（interactiveReplayTail），那一條自己的回放也照它收到的 PTY 大小解析，換上之後一樣。
     await _until(tester, () => auths.length == 2 && !terminal.shadowing, '背景補齊沒有換上');
     for (var i = 0; i < 5; i++) {
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
       await tester.pump(Duration.zero);
     }
-    expect(auths.last.containsKey('tail'), isFalse);
+    expect(auths.last['tail'], interactiveReplayTail.bytes);
+    expect(auths.last['tailLines'], interactiveReplayTail.lines);
     expect((terminal.cols, terminal.rows), (144, 52));
     expect(terminal.screen(), _expected());
     await tester.pumpWidget(const SizedBox());

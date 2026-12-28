@@ -1151,7 +1151,7 @@ function Invoke-TapInstall {
     if (($null -eq $Origins -or $Origins.Count -eq 0) -and $env:TAP_CODE_ORIGIN) {
         $Origins = @($env:TAP_CODE_ORIGIN.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
     }
-    $resolvedRepo = if (-not [string]::IsNullOrEmpty($TargetRepo)) { $TargetRepo } else { $Repo }
+    $resolvedRepo = if (-not [string]::IsNullOrEmpty($TargetRepo)) { $TargetRepo } elseif ($env:TAP_CODE_REPO) { $env:TAP_CODE_REPO } else { $Repo }
 
     if (-not (Test-InstallInstanceName $InstanceName)) {
         if ($InstanceName -cmatch '-(manager|retained|frontend)$') {
@@ -1213,12 +1213,12 @@ function Invoke-TapInstall {
     }
 
     $channel = if ($UseDev) { 'dev' } elseif ($UsePreview) { 'preview' } else { 'stable' }
-    $isPublicRepo = ($resolvedRepo -ieq 'tapaixx/tapcode' -or $resolvedRepo -ieq 'tapaixx/tap-code-releases')
+    $isPublicRepo = @('tapaixx/tapcode', 'tapaixx/tap-code-releases', 'tapaixx/tap-code') -icontains $resolvedRepo
     if ($channel -eq 'dev' -and $isPublicRepo) {
         Write-InstallError '安装开发版须通过 TAP_CODE_REPO 指定私有仓库（所有者/仓库）。'
         return 2
     }
-    # 凭据隔离：公开仓（tapaixx/tapcode 及旧名 tapaixx/tap-code-releases）的正式版与预览版绝不发送 TAP_CODE_GITHUB_TOKEN。
+    # 凭据隔离：公开仓（tapaixx/tapcode、tapaixx/Tap-Code 及旧名 tapaixx/tap-code-releases）的正式版与预览版绝不发送 TAP_CODE_GITHUB_TOKEN。
     $authToken = ''
     if ($channel -eq 'dev' -or -not $isPublicRepo) {
         if (-not [string]::IsNullOrWhiteSpace($env:TAP_CODE_GITHUB_TOKEN)) {

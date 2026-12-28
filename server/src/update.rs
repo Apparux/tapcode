@@ -274,11 +274,10 @@ pub fn annotation_script(name: &str) -> Option<Vec<u8>> {
 
 /// 部署的版本號（正在用的發佈版本的 release.json）；開發模式、更早的部署方式沒有。
 /// 目前執行中的發佈版本所屬的頻道（`stable`、`preview` 或 `dev`）；本機開發模式沒有 `release.json` 時為 None。
-pub fn running_channel() -> Option<String> {
-    if default_repo() != PUBLIC_REPO {
+fn running_channel_for(info: &ReleaseInfo, built_repo: Option<&str>) -> Option<String> {
+    if resolve_build_repo(built_repo) != PUBLIC_REPO {
         return Some(Channel::Dev.as_str().into());
     }
-    let info = read_info(RELEASE_DIR.get()?);
     if info
         .version
         .as_deref()
@@ -290,6 +289,14 @@ pub fn running_channel() -> Option<String> {
         .as_deref()
         .and_then(Channel::parse)
         .map(|ch| ch.as_str().into())
+}
+
+pub fn running_channel() -> Option<String> {
+    if default_repo() != PUBLIC_REPO {
+        return Some(Channel::Dev.as_str().into());
+    }
+    let info = read_info(RELEASE_DIR.get()?);
+    running_channel_for(&info, Some(DEFAULT_REPO))
 }
 
 pub fn release_version() -> Option<String> {
@@ -425,32 +432,42 @@ fn plan_windows_job(
 pub(crate) const PUBLIC_REPO: &str = "tapaixx/tapcode";
 /// 公開發佈倉庫改名前的舊名稱（僅用於讀入既有磁碟紀錄或外部輸入時正規化為 [`PUBLIC_REPO`]）。
 pub(crate) const LEGACY_PUBLIC_REPO: &str = "tapaixx/tap-code-releases";
-/// 建置時綁定的來源倉庫（私有倉 CI 帶 `example/tap-code`，公開倉 CI 與本機建置為 `PUBLIC_REPO`）；
+/// 公開發佈倉庫的所有已知名稱（現行預設名稱、舊名稱與改名後的新名稱）；僅供不分大小寫且完整相符時正規化為 [`PUBLIC_REPO`]。
+pub(crate) const PUBLIC_REPO_ALIASES: &[&str] =
+    &[PUBLIC_REPO, LEGACY_PUBLIC_REPO, "tapaixx/Tap-Code"];
+/// 建置時綁定的來源倉庫（私有倉 CI 帶 `example/tap-code`，公開倉 CI 與本機建置為公開倉名稱）；
 /// 用於辨識目前正在執行的版本是否來自開發版私有倉庫，決定跨頻道切換時是否允許換版。
 const DEFAULT_REPO: &str = match option_env!("TAP_CODE_REPO") {
     Some(repo) if !repo.is_empty() => repo,
     _ => PUBLIC_REPO,
 };
 
-/// 將公開發佈倉庫的舊名稱或不同大小寫正規化為 [`PUBLIC_REPO`]；私有倉（如 `example/tap-code`）與其他倉庫原樣保留。
+pub(crate) fn is_public_repo_alias(repo: &str) -> bool {
+    let trimmed = repo.trim();
+    PUBLIC_REPO_ALIASES
+        .iter()
+        .any(|alias| trimmed.eq_ignore_ascii_case(alias))
+}
+
+/// 將公開發佈倉庫的已知名稱或不同大小寫正規化為 [`PUBLIC_REPO`]；私有倉（如 `example/tap-code`）與其他倉庫原樣保留。
 pub(crate) fn canonical_public_repo(repo: &str) -> String {
     let trimmed = repo.trim();
-    if trimmed.eq_ignore_ascii_case(LEGACY_PUBLIC_REPO) || trimmed.eq_ignore_ascii_case(PUBLIC_REPO)
-    {
+    if is_public_repo_alias(trimmed) {
         PUBLIC_REPO.to_string()
     } else {
         trimmed.to_string()
     }
 }
 
-fn default_repo() -> &'static str {
-    if DEFAULT_REPO.eq_ignore_ascii_case(PUBLIC_REPO)
-        || DEFAULT_REPO.eq_ignore_ascii_case(LEGACY_PUBLIC_REPO)
-    {
-        PUBLIC_REPO
-    } else {
-        DEFAULT_REPO
+fn resolve_build_repo(built_repo: Option<&str>) -> &str {
+    match built_repo.map(str::trim).filter(|r| !r.is_empty()) {
+        Some(repo) if !is_public_repo_alias(repo) => repo,
+        _ => PUBLIC_REPO,
     }
+}
+
+fn default_repo() -> &'static str {
+    resolve_build_repo(Some(DEFAULT_REPO))
 }
 
 pub(super) fn deserialize_canonical_repo<'de, D>(deserializer: D) -> Result<String, D::Error>
@@ -1890,8 +1907,8 @@ impl Source {
             return;
         }
         client.client_api_level = meta.client_api_level;
-        client.min_core_level = meta.min_core_level;
-        client.min_core_version = meta.min_core_version.or(meta.min_core);
+        client.min_core_level = meta.client_min_core_level;
+        client.min_core_version = meta.client_min_core_version.or(meta.min_core);
     }
 
     /// 網頁版需要的最低執行內核與內部建置號：讀用戶端那一版的版本資訊（沒有登入時用網頁的下載網址，不耗 API 配額）。
@@ -2111,8 +2128,11 @@ fn same_release_info(target: &ReleaseInfo, installed: &ReleaseInfo) -> bool {
 }
 
 /// 目前正在執行的版本來自哪個頻道與倉庫：私有倉建置的執行檔視為 `Channel::Dev`，公開倉依 `release.json` 的 `channel`。
-fn installed_channel_and_repo(installed: &ReleaseInfo) -> (Option<Channel>, &'static str) {
-    let bound = default_repo();
+fn installed_channel_and_repo_for<'a>(
+    installed: &ReleaseInfo,
+    built_repo: Option<&'a str>,
+) -> (Option<Channel>, &'a str) {
+    let bound = resolve_build_repo(built_repo);
     if bound != PUBLIC_REPO {
         (Some(Channel::Dev), bound)
     } else if installed
@@ -2127,6 +2147,10 @@ fn installed_channel_and_repo(installed: &ReleaseInfo) -> (Option<Channel>, &'st
             PUBLIC_REPO,
         )
     }
+}
+
+fn installed_channel_and_repo(installed: &ReleaseInfo) -> (Option<Channel>, &'static str) {
+    installed_channel_and_repo_for(installed, Some(DEFAULT_REPO))
 }
 
 /// 綜合版本順序與跨頻道切換，判斷是否應提供此執行內核候選版：
@@ -6885,6 +6909,51 @@ mod tests {
         );
     }
 
+    /// 大檔只存 `.br` 的網頁版要更新的執行內核，同一版的手機與桌面用戶端不必：發佈資訊分兩項寫，各看各的。
+    #[tokio::test]
+    async fn a_web_client_that_needs_a_newer_core_does_not_hold_back_native_clients() {
+        let source = Source {
+            api: "http://127.0.0.1:9".into(),
+            repo: "o/r".into(),
+            token: None,
+            web: None,
+        };
+        let needed = crate::compat::CORE_API_LEVEL + 1;
+        let meta = json!({
+            "version": "pre-0.1.6", "build": "816", "minCore": "pre-0.0.9",
+            "minCoreVersion": "core-pre-0.0.9", "webMinCoreLevel": needed,
+        });
+        let name = "Tap-Code-pre-0.1.6-release.json";
+        let mut cache = std::collections::HashMap::new();
+        cache.insert(
+            name.to_string(),
+            web::WebMeta::parse(meta.to_string().as_bytes()),
+        );
+        let web = source
+            .web_meta_cached(web_release("pre-0.1.6", None), &mut cache)
+            .await
+            .unwrap();
+        assert_eq!(web.min_core_level, Some(needed));
+        let mut latest = candidate("pre-0.0.5", Some("s1"));
+        latest.web = Some(web);
+        // 提示的版本照 minCore：minCoreVersion 說的不是網頁版要的等級。
+        assert_eq!(
+            web_step(&latest, &serving("pre-0.0.5", "pre-0.1.3")),
+            WebStep::Blocked("pre-0.0.9".into())
+        );
+        let mut client: ClientBuild = serde_json::from_value(json!({
+            "platform": "ios", "build": 816, "name": "app", "size": 1,
+            "url": "https://example.invalid/app", "version": "pre-0.1.6",
+        }))
+        .unwrap();
+        client.meta_asset = Some(asset(7, name));
+        source.hydrate_client_meta(&mut client, &mut cache).await;
+        assert_eq!(client.min_core_level, None);
+        let level = crate::compat::CORE_API_LEVEL;
+        let value = client_entry_json(&client, level, level, None);
+        assert_eq!(value.get("compatibleWithCurrentCore"), None);
+    }
+
     #[test]
     fn clients_value_reports_compat_flags_and_attaches_fallback_when_incompatible() {
         let newer = ClientBuild {
@@ -6989,10 +7058,22 @@ mod tests {
             PUBLIC_REPO
         );
         assert_eq!(canonical_public_repo("TAPAIXX/TAPCODE"), PUBLIC_REPO);
+        assert_eq!(canonical_public_repo("tapaixx/Tap-Code"), PUBLIC_REPO);
+        assert_eq!(canonical_public_repo("TAPAIXX/tap-code"), PUBLIC_REPO);
+        assert_eq!(canonical_public_repo("  tapaixx/Tap-Code  "), PUBLIC_REPO);
         // 名稱相近的是另一個倉庫：不可被誤轉為公開倉。
         assert_eq!(
             canonical_public_repo("tapaixx/tapcode-dev"),
             "tapaixx/tapcode-dev"
+        );
+        assert_eq!(
+            canonical_public_repo("tapaixx/Tap-Codex"),
+            "tapaixx/Tap-Codex"
+        );
+        assert_eq!(canonical_public_repo("other/Tap-Code"), "other/Tap-Code");
+        assert_eq!(
+            canonical_public_repo("tapaixx/Tap-Code/extra"),
+            "tapaixx/Tap-Code/extra"
         );
 
         let dir = tempfile::tempdir().unwrap();
@@ -7065,6 +7146,61 @@ mod tests {
                 PUBLIC_REPO,
             ),
             (true, true)
+        );
+    }
+
+    #[test]
+    fn build_bound_new_public_repo_alias_stays_public_while_dev_suffix_is_private() {
+        let mut stable_inst = info(Some("0.2"), Some("s-stable"));
+        stable_inst.channel = Some("stable".into());
+        let mut preview_inst = info(Some("pre-0.2.1"), Some("s-pre"));
+        preview_inst.channel = Some("preview".into());
+
+        // 建置時帶入公開倉新名稱（含不同大小寫）仍屬公開版，不會被誤判成開發版。
+        for alias in [
+            "tapaixx/Tap-Code",
+            "TAPAIXX/tap-code",
+            "tapaixx/tapcode",
+            "tapaixx/tap-code-releases",
+            "",
+        ] {
+            assert_eq!(resolve_build_repo(Some(alias)), PUBLIC_REPO);
+            assert_eq!(
+                installed_channel_and_repo_for(&stable_inst, Some(alias)),
+                (Some(Channel::Stable), PUBLIC_REPO)
+            );
+            assert_eq!(
+                installed_channel_and_repo_for(&preview_inst, Some(alias)),
+                (Some(Channel::Preview), PUBLIC_REPO)
+            );
+            assert_eq!(
+                running_channel_for(&stable_inst, Some(alias)).as_deref(),
+                Some("stable")
+            );
+            assert_eq!(
+                running_channel_for(&preview_inst, Some(alias)).as_deref(),
+                Some("preview")
+            );
+        }
+
+        // 帶 -dev 後綴的私有倉名稱不可被當成公開倉。
+        let private_dev_repo = format!("tapaixx/{}-{}", "Tap-Code", "dev");
+        let private_dev_upper = private_dev_repo.to_ascii_uppercase();
+        assert!(!is_public_repo_alias(&private_dev_repo));
+        assert!(!is_public_repo_alias(&private_dev_upper));
+        assert_eq!(canonical_public_repo(&private_dev_repo), private_dev_repo);
+        assert_eq!(canonical_public_repo(&private_dev_upper), private_dev_upper);
+        assert_eq!(
+            resolve_build_repo(Some(&private_dev_repo)),
+            private_dev_repo
+        );
+        assert_eq!(
+            installed_channel_and_repo_for(&preview_inst, Some(&private_dev_repo)),
+            (Some(Channel::Dev), private_dev_repo.as_str())
+        );
+        assert_eq!(
+            running_channel_for(&stable_inst, Some(&private_dev_repo)).as_deref(),
+            Some("dev")
         );
     }
 }

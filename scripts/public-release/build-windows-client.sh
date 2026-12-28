@@ -32,6 +32,8 @@ git archive HEAD app scripts | tar -xf - -C "$stage"
 release="$stage/app/build/windows/x64/runner/Release"
 rm -rf "$release/data/web-bundle"
 cp -R "$web" "$release/data/web-bundle"
+# 用戶端附帶的網頁版只留原檔：任何版本的本機執行內核都能提供，也不重複佔安裝檔與安裝後的空間。
+node scripts/web-bundle.mjs unpack "$release/data/web-bundle"
 test -f "$release/data/web-bundle/app-web/index.html"
 "$here/audit.sh" "$release"
 

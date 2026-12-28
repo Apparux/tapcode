@@ -390,21 +390,20 @@ async fn fork_point(dir: &Path) -> Option<(String, String)> {
     (!fork.is_empty()).then_some((base, fork))
 }
 
-/// 這個分支相對預設分支改了什麼；沒有可以比較的分支時是 None。
-pub async fn branch(dir: &Path) -> Result<Option<BranchChanges>> {
-    Ok(branch_with_fork(dir).await?.map(|(changes, _)| changes))
-}
-
-async fn branch_with_fork(dir: &Path) -> Result<Option<(BranchChanges, String)>> {
-    let Some((base, fork)) = fork_point(dir).await else {
-        return Ok(None);
-    };
+/// 這個分支相對預設分支的分岔點（自身至少已有一個提交時）；沒有可比較的分支或尚無提交時是 `None`。
+async fn active_branch_fork(dir: &Path) -> Option<(String, String, u32)> {
+    let (base, fork) = fork_point(dir).await?;
     let commits = commits_since(dir, &fork).await;
     // 這個分支自己還沒有提交（例如在 main 上、和 origin/main 一致）：結果和「未提交的改动」一樣。
-    if commits == 0 {
+    (commits > 0).then_some((base, fork, commits))
+}
+
+/// 這個分支相對預設分支改了什麼；沒有可以比較的分支時是 None。
+pub async fn branch(dir: &Path) -> Result<Option<BranchChanges>> {
+    let Some((base, fork, commits)) = active_branch_fork(dir).await else {
         return Ok(None);
-    }
-    Ok(Some((changes_from(dir, base, &fork, commits).await?, fork)))
+    };
+    Ok(Some(changes_from(dir, base, &fork, commits).await?))
 }
 
 /// 方案比較：worktree 從 base 開出來之後整體改了什麼（已提交、沒提交的與新檔一起算，還沒提交也
@@ -616,18 +615,130 @@ fn apply_numstat(files: &mut [FileChange], raw: &[u8]) {
     }
 }
 
+/// 單一檔案的正規化相對路徑（以 `/` 分隔，拒絕空字串、絕對路徑、目錄結尾、`.` 與 `..`）。
+fn valid_relative_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.contains('\0')
+        && !path.starts_with('/')
+        && !path.ends_with('/')
+        && !(cfg!(windows) && path.contains('\\'))
+        && path
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+        && Path::new(path)
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+}
+
+/// 只查詢單一檔案在工作目錄相對 HEAD 的狀態種類，避免掃描整個倉庫與所有未追蹤資料夾。
+async fn path_status_kind(dir: &Path, path: &str) -> Result<Option<&'static str>> {
+    if !valid_relative_path(path) {
+        return Ok(None);
+    }
+    let raw = match git(
+        dir,
+        &[
+            "--literal-pathspecs",
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--untracked-files=all",
+            "--",
+            path,
+        ],
+    )
+    .await
+    {
+        Ok(raw) => raw,
+        Err(error) => {
+            return if not_a_repository(dir, TIMEOUT).await {
+                Ok(None)
+            } else {
+                Err(error)
+            };
+        }
+    };
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let (_, prefix) = locate(dir).await;
+    let parsed = parse_status(&raw, &prefix);
+    Ok(parsed
+        .files
+        .into_iter()
+        .find(|file| file.path == path)
+        .map(|file| file.kind))
+}
+
+/// 只查詢單一檔案相對分岔點 `fork` 的改動種類，避免全倉 `--numstat` 與全倉未追蹤列舉。
+async fn branch_path_kind(dir: &Path, fork: &str, path: &str) -> Result<Option<&'static str>> {
+    if !valid_relative_path(path) {
+        return Ok(None);
+    }
+    let names = git(
+        dir,
+        &[
+            "--literal-pathspecs",
+            "diff",
+            "--relative",
+            "--name-status",
+            "-z",
+            "--no-renames",
+            fork,
+            "--",
+            path,
+        ],
+    )
+    .await?;
+    let mut fields = names
+        .split(|byte| *byte == 0)
+        .map(|field| String::from_utf8_lossy(field));
+    while let Some(tag) = fields.next() {
+        let Some(item_path) = fields.next() else {
+            break;
+        };
+        if item_path == path {
+            let kind = match tag.chars().next() {
+                Some('A') => "added",
+                Some('D') => "deleted",
+                Some('U') => "conflicted",
+                _ => "modified",
+            };
+            return Ok(Some(kind));
+        }
+    }
+    let untracked = git(
+        dir,
+        &[
+            "--literal-pathspecs",
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+            path,
+        ],
+    )
+    .await
+    .unwrap_or_default();
+    let is_untracked = untracked
+        .split(|byte| *byte == 0)
+        .any(|entry| entry == path.as_bytes());
+    Ok(is_untracked.then_some("untracked"))
+}
+
 /// 一個檔案相對 HEAD 的 unified diff；還沒加入的新檔整個當成新增。路徑必須在改動清單裡。
 pub async fn diff(dir: &Path, path: &str) -> Result<(String, bool)> {
-    let status = status(dir).await?;
-    let Some(file) = status.files.iter().find(|file| file.path == path) else {
+    let Some(kind) = path_status_kind(dir, path).await? else {
         bail!("这个文件没有改动");
     };
-    let raw = if file.kind == "untracked" {
+    let raw = if kind == "untracked" {
         untracked_diff(dir, path).await?
     } else {
         git(
             dir,
             &[
+                "--literal-pathspecs",
                 "diff",
                 "--no-color",
                 "--no-ext-diff",
@@ -644,18 +755,19 @@ pub async fn diff(dir: &Path, path: &str) -> Result<(String, bool)> {
 
 /// 一個檔案相對預設分支分岔點的 diff（「对比分支」）。路徑必須在這個分支的改動清單裡。
 pub async fn branch_diff(dir: &Path, path: &str) -> Result<(String, bool)> {
-    let Some((changes, fork)) = branch_with_fork(dir).await? else {
+    let Some((_, fork, _)) = active_branch_fork(dir).await else {
         bail!("没有可以对比的分支");
     };
-    let Some(file) = changes.files.iter().find(|file| file.path == path) else {
+    let Some(kind) = branch_path_kind(dir, &fork, path).await? else {
         bail!("这个文件没有改动");
     };
-    let raw = if file.kind == "untracked" {
+    let raw = if kind == "untracked" {
         untracked_diff(dir, path).await?
     } else {
         git(
             dir,
             &[
+                "--literal-pathspecs",
                 "diff",
                 "--no-color",
                 "--no-ext-diff",
@@ -678,6 +790,7 @@ async fn untracked_diff(dir: &Path, path: &str) -> Result<Vec<u8>> {
         .args([
             "-c",
             "core.quotepath=off",
+            "--literal-pathspecs",
             "diff",
             "--no-color",
             "--no-ext-diff",
@@ -1112,5 +1225,129 @@ mod tests {
             .map(|file| file.path.as_str())
             .collect();
         assert_eq!(paths, ["a.txt", "b.txt", "later.txt"]);
+    }
+
+    #[tokio::test]
+    async fn single_path_diff_and_branch_diff_cover_modified_staged_untracked_deleted_clean_and_subdir(
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        run(root, &["init", "-q", "-b", "main"]);
+        for (rel, body) in [
+            ("app/mod.txt", "v1\n"),
+            ("app/staged.txt", "s1\n"),
+            ("app/del_work.txt", "bye1\n"),
+            ("app/del_staged.txt", "bye2\n"),
+            ("app/clean.txt", "same\n"),
+            ("app/routes/[id]/page.tsx", "old_route\n"),
+            ("other/outside.txt", "out1\n"),
+        ] {
+            let full = root.join(rel);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            std::fs::write(full, body).unwrap();
+        }
+        run(root, &["add", "."]);
+        run(root, &["commit", "-q", "-m", "init"]);
+
+        // 在預設分支上尚無分岔：branch_diff 回「没有可以对比的分支」。
+        assert_eq!(
+            branch_diff(root, "app/mod.txt")
+                .await
+                .unwrap_err()
+                .to_string(),
+            "没有可以对比的分支"
+        );
+
+        run(root, &["checkout", "-q", "-b", "feature"]);
+        std::fs::write(root.join("app/mod.txt"), "v2_committed\n").unwrap();
+        run(root, &["commit", "-q", "-am", "branch commit"]);
+
+        // 工作區與暫存區的各種狀態：未暫存修改、已暫存修改、已暫存新增、工作區刪除、暫存區刪除、未追蹤（含萬用字元檔名）。
+        std::fs::write(root.join("app/mod.txt"), "v3_worktree\n").unwrap();
+        std::fs::write(root.join("app/staged.txt"), "s2_staged\n").unwrap();
+        run(root, &["add", "app/staged.txt"]);
+        std::fs::write(root.join("app/added.txt"), "brand_new_staged\n").unwrap();
+        run(root, &["add", "app/added.txt"]);
+        std::fs::remove_file(root.join("app/del_work.txt")).unwrap();
+        run(root, &["rm", "-q", "app/del_staged.txt"]);
+        std::fs::write(root.join("app/untracked.txt"), "fresh_untracked\n").unwrap();
+        std::fs::write(root.join("app/routes/[id]/page.tsx"), "new_route\n").unwrap();
+        std::fs::write(root.join("app/routes/[id]/extra.tsx"), "untracked_route\n").unwrap();
+        std::fs::write(root.join("other/outside.txt"), "out2\n").unwrap();
+
+        let app = root.join("app");
+
+        // 1. 子目錄工作區相對 HEAD 的 diff：
+        let (p_mod, _) = diff(&app, "mod.txt").await.unwrap();
+        assert!(p_mod.contains("-v2_committed") && p_mod.contains("+v3_worktree"));
+        let (p_staged, _) = diff(&app, "staged.txt").await.unwrap();
+        assert!(p_staged.contains("-s1") && p_staged.contains("+s2_staged"));
+        let (p_added, _) = diff(&app, "added.txt").await.unwrap();
+        assert!(p_added.contains("+brand_new_staged"));
+        let (p_del_w, _) = diff(&app, "del_work.txt").await.unwrap();
+        assert!(p_del_w.contains("-bye1"));
+        let (p_del_s, _) = diff(&app, "del_staged.txt").await.unwrap();
+        assert!(p_del_s.contains("-bye2"));
+        let (p_unt, _) = diff(&app, "untracked.txt").await.unwrap();
+        assert!(p_unt.contains("+fresh_untracked"));
+        let (p_br_mod, _) = diff(&app, "routes/[id]/page.tsx").await.unwrap();
+        assert!(p_br_mod.contains("-old_route") && p_br_mod.contains("+new_route"));
+        let (p_br_unt, _) = diff(&app, "routes/[id]/extra.tsx").await.unwrap();
+        assert!(p_br_unt.contains("+untracked_route"));
+
+        // 未改動檔案、目錄本身、子目錄外檔案與非法路徑皆回「这个文件没有改动」。
+        for bad in [
+            "clean.txt",
+            "missing.txt",
+            "routes",
+            "routes/[id]",
+            "./mod.txt",
+            "../other/outside.txt",
+            "/etc/passwd",
+            "",
+        ] {
+            assert_eq!(
+                diff(&app, bad).await.unwrap_err().to_string(),
+                "这个文件没有改动",
+                "diff should reject {bad:?}"
+            );
+        }
+
+        // 2. 子目錄相對分岔點的 branch_diff（涵蓋已提交＋未提交合併差異、刪除、新檔與乾淨檔案拒絕）：
+        let (b_mod, _) = branch_diff(&app, "mod.txt").await.unwrap();
+        assert!(b_mod.contains("-v1") && b_mod.contains("+v3_worktree"));
+        let (b_staged, _) = branch_diff(&app, "staged.txt").await.unwrap();
+        assert!(b_staged.contains("-s1") && b_staged.contains("+s2_staged"));
+        let (b_added, _) = branch_diff(&app, "added.txt").await.unwrap();
+        assert!(b_added.contains("+brand_new_staged"));
+        let (b_del_w, _) = branch_diff(&app, "del_work.txt").await.unwrap();
+        assert!(b_del_w.contains("-bye1"));
+        let (b_del_s, _) = branch_diff(&app, "del_staged.txt").await.unwrap();
+        assert!(b_del_s.contains("-bye2"));
+        let (b_unt, _) = branch_diff(&app, "untracked.txt").await.unwrap();
+        assert!(b_unt.contains("+fresh_untracked"));
+        let (b_br_mod, _) = branch_diff(&app, "routes/[id]/page.tsx").await.unwrap();
+        assert!(b_br_mod.contains("-old_route") && b_br_mod.contains("+new_route"));
+        let (b_br_unt, _) = branch_diff(&app, "routes/[id]/extra.tsx").await.unwrap();
+        assert!(b_br_unt.contains("+untracked_route"));
+
+        for bad in [
+            "clean.txt",
+            "missing.txt",
+            "routes",
+            "./mod.txt",
+            "../other/outside.txt",
+            "",
+        ] {
+            assert_eq!(
+                branch_diff(&app, bad).await.unwrap_err().to_string(),
+                "这个文件没有改动",
+                "branch_diff should reject {bad:?}"
+            );
+        }
+
+        // 倉庫根目錄同樣可查其他子目錄的檔案。
+        let (root_out, _) = diff(root, "other/outside.txt").await.unwrap();
+        assert!(root_out.contains("-out1") && root_out.contains("+out2"));
     }
 }

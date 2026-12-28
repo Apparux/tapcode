@@ -2432,6 +2432,7 @@ version = "0.1.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
+ "async-compression",
  "axum",
  "base64",
  "clap",
@@ -2439,6 +2440,7 @@ dependencies = [
  "futures-util",
  "hkdf",
  "hmac",
+ "http-range-header",
  "hyper",
  "hyper-util",
  "icu_normalizer",
@@ -2467,6 +2469,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
+ "tokio-util",
  "toml",
  "toml_edit",
  "tower-http",

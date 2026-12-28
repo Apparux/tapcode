@@ -49,7 +49,8 @@ import '../../logic/aside.dart' show quoteBlock, withQuote;
 import '../../logic/away.dart';
 import '../../logic/context_detail.dart';
 import '../../logic/cpa_quota.dart' show cpaPoolLimits;
-import '../../logic/control_reclaim.dart' show arrivedFromOther, controlAway;
+import '../../logic/control_reclaim.dart'
+    show arrivedFromOther, controlAway, isHttpInputControlDenied, sanitizeControlDenialMessage, streamProbeTimeout;
 import '../../logic/dev_preview.dart'
     show previewDockRange, previewDockWidth, previewDockable, previewWidthInitial, previewWidthOf;
 import '../../logic/format.dart' hide clock;
@@ -82,8 +83,12 @@ import '../../logic/turn_result.dart' show latestFinished, testStatus, turnResul
 import '../../logic/composer.dart';
 import '../../logic/send_confirm.dart' show confirmUnknownSend, newlyQueued, queueUnconfirmedNotice, queuedIdsWithText;
 import '../../logic/settings_nav.dart' show SectionId;
+import '../../logic/backend_info.dart' show BackendInfo;
 import '../../logic/pool.dart';
-import '../../logic/servers.dart' show isIdleDisconnected;
+import '../../logic/project_actions.dart' show shellsOf;
+import '../../logic/servers.dart' show RemoteServer, isIdleDisconnected;
+import '../../logic/status_overview.dart' show workCounts;
+import '../../state/servers.dart' show Server;
 import '../../logic/team.dart' show TeamSummary, teamSummaryText, teamWatchdogSupported;
 import '../../logic/team_session.dart'
     show LeaderPromptKind, LeaderRounds, LeaderTab, leaderPrompt, squashTeamText, looksLikeTeamSystemHead;
@@ -607,6 +612,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
 
   /// 事件連線最近一次觀測到的狀態（同步頂欄與斷線提示，消除假在線）。
   late Link _spaceLink = widget.space.link;
+  late Link _wakeObservedLink;
 
   /// 地鐵離線暫存待發草稿：斷線時暫存於記憶體，恢復在線且取得輸入權後自動提交。
   String? _offlineStash;
@@ -1431,6 +1437,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
         terminal.reset();
       },
       onModes: terminal.applyModes,
+      onBatch: terminal.batchWrite,
       // L0（對話 32 KB / 120 行）與 L1（終端 256 KB / 1,500 行）按需拉取尾段；升至 L2 後才拉取完整回放。
       tail: () => _terminalTier < 2,
       tailLimits: () => _terminalShown ? interactiveReplayTail : chatReplayTail,
@@ -1500,23 +1507,46 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     _syncMemberTyped(reset: true);
     // 對話搜尋的簡繁不分：這台的語言轉換插件啟用著才接上它的對照表（關鍵字有中文時才載入）。
     if (hasTranscript(widget.session.agent)) unawaited(foldWithLangConvert(widget.space.api));
+    _stream.presence(widget.visible);
     _notePending();
     _projectAvailability = _currentProjectAvailability();
+    _spaceSnapshot = SessionSpaceSnapshot.capture(widget.session, widget.space, widget.localSpace);
     _watch();
     _watchAway();
     _syncPoolWatch(force: true);
     _loadCommands();
-    widget.space.machine.addListener(_rebuild);
-    widget.space.memoryGuardIncidents.addListener(_onMemoryGuardIncidentsChanged);
-    widget.space.addListener(_spaceInfoChanged);
-    widget.space.usageToday.addListener(_rebuild);
+    _bindSpaceListeners(widget.space, widget.localSpace);
     _maybeCheckAgyAuto();
-    widget.space.quota.addListener(_rebuild);
     if (widget.space.info?.hasMemoryGuard ?? false) unawaited(_loadMemoryGuardIncidents());
     // 本機的插件清單（狀態列「更多」寫幾個插件啟用中）。
     _plugins = PluginHost.shared.store?..addListener(_rebuild);
     SessionRequests.instance.addListener(_requested);
     WidgetsBinding.instance.addPostFrameCallback((_) => _requested());
+  }
+
+  void _bindSpaceListeners(ServerSpace space, ServerSpace? localSpace) {
+    space.machine.addListener(_rebuild);
+    space.memoryGuardIncidents.addListener(_onMemoryGuardIncidentsChanged);
+    space.addListener(_spaceInfoChanged);
+    _wakeObservedLink = space.link;
+    space.addListener(_onEventsLinkWake);
+    space.usageToday.addListener(_rebuild);
+    space.quota.addListener(_rebuild);
+    if (localSpace != null && !identical(localSpace, space)) {
+      localSpace.addListener(_spaceInfoChanged);
+    }
+  }
+
+  void _unbindSpaceListeners(ServerSpace space, ServerSpace? localSpace) {
+    space.machine.removeListener(_rebuild);
+    space.memoryGuardIncidents.removeListener(_onMemoryGuardIncidentsChanged);
+    space.removeListener(_spaceInfoChanged);
+    space.removeListener(_onEventsLinkWake);
+    space.usageToday.removeListener(_rebuild);
+    space.quota.removeListener(_rebuild);
+    if (localSpace != null && !identical(localSpace, space)) {
+      localSpace.removeListener(_spaceInfoChanged);
+    }
   }
 
   void _rebuild() {
@@ -1533,7 +1563,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // 鎖屏喚醒或回到前景時立即喚醒會話串流與事件連線，避免長睡眠後停在假在線或慢重連。
     if (state == AppLifecycleState.resumed) {
-      _stream.wake();
+      if (widget.onScreen ?? widget.visible) _stream.wake();
       widget.space.events?.wake();
       // 回到前景：看著的會話重讀共享副本（來源可能有新版本），沒看著的等切過去再讀。
       if (widget.visible) _syncPoolWatch(force: true);
@@ -1543,9 +1573,21 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     _watch();
   }
 
+  /// 工作區事件連線從斷線或重連恢復為在線時，對當前畫面上看得到的會話立即確認一次串流存活，
+  /// 避免事件連線已恢復而會話串流仍停在無聲中斷的舊連線。
+  void _onEventsLinkWake() {
+    final next = widget.space.link;
+    final prev = _wakeObservedLink;
+    _wakeObservedLink = next;
+    if (prev != Link.online && next == Link.online && _onScreen) {
+      _stream.wake();
+    }
+  }
+
   /// 畫面顯示在螢幕上（含視窗失焦 `inactive`，如從 Finder 拖檔或並排視窗）時維持 git 推送、本機資源與今日花費訂閱，
   /// 避免視窗失焦時底部分支與改動數消失閃爍；切到別的會話或視窗隱藏時停止訂閱。
   void _watch() {
+    _stream.setForeground(_onScreen);
     if (_onScreen && _git == null) {
       _git = GitFeed(widget.space, widget.session.id)..addListener(_gitChanged);
       _statusGitRunner.feed = _git;
@@ -1621,7 +1663,16 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     }
     _settleFailure(old.session.approval?.id);
     _closeAnswered();
+    if (!identical(old.space, widget.space) || !identical(old.localSpace, widget.localSpace)) {
+      _unbindSpaceListeners(old.space, old.localSpace);
+      _bindSpaceListeners(widget.space, widget.localSpace);
+      if (widget.space.link != _spaceLink) {
+        _spaceLink = widget.space.link;
+        _syncLinkGrace();
+      }
+    }
     _projectAvailability = _currentProjectAvailability();
+    _spaceSnapshot = SessionSpaceSnapshot.capture(widget.session, widget.space, widget.localSpace);
     _notePending();
     if (old.visible != widget.visible) {
       _presence();
@@ -1805,11 +1856,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     _git?.dispose();
     _unwatchMachine?.call();
     _unwatchUsage?.call();
-    widget.space.machine.removeListener(_rebuild);
-    widget.space.memoryGuardIncidents.removeListener(_onMemoryGuardIncidentsChanged);
-    widget.space.removeListener(_spaceInfoChanged);
-    widget.space.usageToday.removeListener(_rebuild);
-    widget.space.quota.removeListener(_rebuild);
+    _unbindSpaceListeners(widget.space, widget.localSpace);
     cpaQuotaPlugin.removeListener(_cpaPluginChanged);
     _cpa?.removeListener(_rebuild);
     _plugins?.removeListener(_rebuild);
@@ -3052,7 +3099,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
   }
 
   void _presence() {
-    if (_online) _stream.presence(widget.visible);
+    _stream.presence(widget.visible);
   }
 
   /// 看到了 CLI 這一次的狀態：告訴後端（各裝置共用「有新回复」）。
@@ -3706,6 +3753,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
   static const _memoryGuardBackoff = [Duration(seconds: 5), Duration(seconds: 15)];
 
   ({bool removing, bool missing}) _projectAvailability = (removing: false, missing: false);
+  late SessionSpaceSnapshot _spaceSnapshot;
 
   ({bool removing, bool missing}) _currentProjectAvailability() => (
     removing: widget.space.isProjectRemoving(widget.session.projectId),
@@ -3713,18 +3761,26 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
   );
 
   void _spaceInfoChanged() {
-    var dirty = false;
     final nextAvailability = _currentProjectAvailability();
     if (nextAvailability != _projectAvailability) {
       _projectAvailability = nextAvailability;
-      dirty = true;
     }
     if (widget.space.link != _spaceLink) {
       _spaceLink = widget.space.link;
       _syncLinkGrace();
-      dirty = true;
     }
-    if (dirty) _rebuild();
+    // 位於工作區背景分頁槽（明示 current: false）時子樹已由 _MountedTabSlot 凍結，切回前景時會由槽位重新建構並同步快照；
+    // 背景期間僅維持共享池事件訂閱與輕量檢查，不在每次 20Hz 輸出通知上重算快照。
+    if (widget.current == false) {
+      _syncPoolWatch();
+    } else {
+      final nextSnapshot = SessionSpaceSnapshot.capture(widget.session, widget.space, widget.localSpace);
+      if (nextSnapshot != _spaceSnapshot) {
+        _spaceSnapshot = nextSnapshot;
+        _syncPoolWatch();
+        _rebuild();
+      }
+    }
     _syncMemberTyped();
     if (!_agyAutoCapReady && widget.space.capabilities['agentAutoMode'] == true) {
       _maybeCheckAgyAuto();
@@ -4141,9 +4197,22 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
         enter && trackPending && trimmed.isNotEmpty && !trimmed.startsWith('/') && hasTranscript(widget.session.agent);
     // _send 直接寫進終端（不進執行內核佇列），立即標記為「已发送」。
     final pendingId = shouldTrack ? _steers.addSent(text, _feed?.timeline.items ?? const []) : null;
+    final wasMine = _stream.mine;
     _submittingStream = true;
     try {
-      final origin = await _stream.submit(text, enter: enter);
+      String? origin;
+      try {
+        origin = await _stream.submit(text, enter: enter);
+      } on InputError catch (firstError) {
+        // 後端明確回覆 not_controller（尚未寫入任何位元組至 PTY），而本機原本認為握有輸入權：先重連取回輸入權並自動重送一次。
+        if (wasMine && firstError.isNotController) {
+          final reclaimed = await _stream.reclaimAfterDenial();
+          if (!reclaimed || !mounted) rethrow;
+          origin = await _stream.submit(text, enter: enter);
+        } else {
+          rethrow;
+        }
+      }
       if (origin != null) {
         if (pendingId != null && mounted) _steers.bindOrigin(pendingId, origin);
         onOrigin?.call(origin);
@@ -4156,7 +4225,8 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
       return true;
     } on InputError catch (error) {
       if (pendingId != null && mounted) _steers.remove(pendingId);
-      _notice(error.message);
+      final shown = error.isNotController ? _formatControlDenial(error.message) : error.message;
+      _notice(shown);
       return false;
     } finally {
       _submittingStream = false;
@@ -4210,13 +4280,31 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     // 送出前排隊清單裡同文字的項目，加上這一頁已知的排隊項目（推送可能還沒到）：結果未知時，出現不在其中的同文字項目
     // 才是這次排進去的。
     final before = {...queuedIdsWithText(widget.session.queue, text), ..._knownQueueIds};
+    final wasMine = _stream.mine;
     try {
-      final raw = await api.post<Object?>('/sessions/${Uri.encodeComponent(id)}/queue', {'text': text});
+      Object? raw;
+      try {
+        raw = await api.post<Object?>('/sessions/${Uri.encodeComponent(id)}/queue', {'text': text});
+      } on ApiError catch (firstError) {
+        if (wasMine && isHttpInputControlDenied(firstError.status, firstError.code, firstError.message)) {
+          // 409 代表尚未排入佇列，取回輸入權後自動重送一次不會重複。
+          final reclaimed = await _stream.reclaimAfterDenial();
+          if (!reclaimed || !mounted) rethrow;
+          raw = await api.post<Object?>('/sessions/${Uri.encodeComponent(id)}/queue', {'text': text});
+        } else {
+          rethrow;
+        }
+      }
       // 後端回排進去的項目：記下它的 ID，下一則同文字的請求結果未知時不把它當成新排進去的。
       if (raw case {'id': final String queued}) _knownQueueIds.add(queued);
       _rememberSent(text);
       return true;
     } on ApiError catch (error) {
+      if (isHttpInputControlDenied(error.status, error.code, error.message)) {
+        _onHttpControlDenied(error);
+        _notice(_formatControlDenial(error.message));
+        return false;
+      }
       if (error.status != 0 || !error.transient) {
         _notice(error.toString());
         return false;
@@ -5019,13 +5107,14 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
   /// [focus]：切過來之後聚焦輸入卡（按了「切换到这台」要接著打字）；「查看明细」替這台取得輸入權時不聚焦，手機上不彈出
   /// 鍵盤。
   void _switchHere({bool focus = true}) {
-    // 別台正握著才算從別台切過來（輸入權空著時切換不亮）。
-    _fromOther = _stream.occupied && !_stream.mine;
+    // 別台正握著才算從別台切過來（輸入權空著或確認場上只有本裝置時切換不亮）。
+    _fromOther = _stream.occupied && !_stream.knownSingleDevice && !_stream.mine;
     setState(() => _switching = true);
     if (focus) _focus.requestFocus();
-    _stream.takeover();
+    _stream.takeoverWithReconnect();
     _switchTimer?.cancel();
-    _switchTimer = Timer(const Duration(seconds: 4), () {
+    // 涵蓋舊連線 1.8 秒無回應後自動重連並再接管一次的完整時間。
+    _switchTimer = Timer(const Duration(seconds: 6), () {
       if (!mounted) return;
       final failed = _switching && _away;
       setState(() => _switching = false);
@@ -5850,6 +5939,9 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
       text,
       page: _stream.page,
       ownerKey: _stream.ownerKey,
+      wasMine: _stream.mine,
+      onReclaimControl: _stream.reclaimAfterDenial,
+      formatControlDeniedMessage: _formatControlDenial,
       onControlDenied: _onTeamControlDenied,
     );
     if (!sent && pendingId != null && mounted) {
@@ -5863,11 +5955,18 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     return sent;
   }
 
-  /// 送給統籌時後端回報輸入權不在這台（例如剛被另一台接管、串流通知尚未到達）：立即切換為交接狀態，保留草稿。
+  String _formatControlDenial(String raw) =>
+      sanitizeControlDenialMessage(raw, knownSingleDevice: _stream.knownSingleDevice);
+
+  void _onHttpControlDenied(ApiError error) => _onTeamControlDenied(error);
+
+  /// 送給統籌或佇列時後端回報輸入權不在這台：同步本機交接狀態並保留草稿；已確認場上只有這一台裝置時不顯示「另一台设备」，
+  /// 並在串流已斷線或久未收到訊框時發起探測以同步最新輸入權與裝置清單。
   void _onTeamControlDenied(ApiError error) {
     if (!mounted) return;
-    final reserved = error.message.contains('保留');
-    final unclaimed = error.message.contains('尚未取得');
+    final singleDevice = _stream.knownSingleDevice;
+    final reserved = !singleDevice && error.message.contains('保留');
+    final unclaimed = singleDevice || error.message.contains('尚未取得');
     setState(() {
       _switching = false;
       _stream
@@ -5876,6 +5975,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
         ..reserved = reserved
         ..occupied = !unclaimed;
     });
+    _stream.probeIfStale(streamProbeTimeout);
   }
 
   set _inspectorShown(bool open) {
@@ -8275,14 +8375,21 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
             // 「另一台设备正在输入」：疊在寵物上面、對著輸入卡的正中間（見 handoff.dart 的 HandoffLayer；網頁端 .handoff 的
             // z-index 是 6，確認的卡片比輸入卡高時蓋過寵物）。
             if (inputAway && !hideComposer)
-              HandoffLayer(
-                link: _handoffLink,
-                occupied: _stream.occupied,
-                reserved: _stream.reserved,
-                holderName: _stream.devices.where((item) => item.controlling).firstOrNull?.name,
-                onSwitch: _switchHere,
-                onMentionMember: team != null && team.nonLeaderMembers.isNotEmpty ? team.pickMemberMenu : null,
-              ),
+              () {
+                final otherHolder = _stream.devices
+                    .where((item) => item.controlling && item.id != _stream.selfId)
+                    .firstOrNull;
+                final showOtherOccupied = _stream.occupied && (otherHolder != null || !_stream.knownSingleDevice);
+                final showOtherReserved = _stream.reserved && !_stream.knownSingleDevice;
+                return HandoffLayer(
+                  link: _handoffLink,
+                  occupied: showOtherOccupied,
+                  reserved: showOtherReserved,
+                  holderName: otherHolder?.name,
+                  onSwitch: _switchHere,
+                  onMentionMember: team != null && team.nonLeaderMembers.isNotEmpty ? team.pickMemberMenu : null,
+                );
+              }(),
             // 從右緣拉出右側欄、還沒放手：那一頁先畫在這裡跟著手指走。
             Positioned.fill(
               child: ValueListenableBuilder<double?>(
@@ -8894,4 +9001,611 @@ class _SessionMemoryProbe implements ClientSessionMemoryProbe {
 
   @override
   void trimBackground() => _state._trimBackgroundResources();
+}
+
+/// 供測試核對真正執行深層結構快照（走訪 `capabilities`、`info`、`agents` 等物件內部）的次數。
+@visibleForTesting
+int debugSessionSpaceDeepCaptureCount = 0;
+
+/// 會話頁與子元件實際讀取的 `space`／`localSpace` 欄位快照：
+/// - 先比對物件引用並以 [Expando] 記住每個物件（`capabilities`、`info`、`agents`、`remote`、`server`、
+///   專案／終端／團隊／會話清單摘要）的快照結果，同一份資料跨多次通知、多個分頁與本機空間只算一次；
+/// - 換成新物件但內容完全相同時結構相等仍為真（重畫 0 次）；
+/// - 任一會話頁依賴欄位內容改變時，觸發前景會話頁重畫一次。
+@immutable
+class SessionSpaceSnapshot {
+  const SessionSpaceSnapshot._(
+    this._spaceId,
+    this._spaceCore,
+    this._project,
+    this._projectRemoving,
+    this._projectMissing,
+    this._shells,
+    this._dispatched,
+    this._team,
+    this._workingCount,
+    this._waitingCount,
+    this._localSpaceId,
+    this._localSpaceCore,
+    this._ownerProject,
+    this._ownerProjectRemoving,
+    this._ownerProjectMissing,
+    this._localOwnerSessionId,
+    this._runningLocalTitles,
+  );
+
+  final int _spaceId;
+  final _SpaceCoreSnapshot _spaceCore;
+  final _DeepSnapshotValue _project;
+  final bool _projectRemoving;
+  final bool _projectMissing;
+  final _DeepSnapshotValue _shells;
+  final _DeepSnapshotValue _dispatched;
+  final _DeepSnapshotValue _team;
+  final int _workingCount;
+  final int _waitingCount;
+  final int? _localSpaceId;
+  final _SpaceCoreSnapshot? _localSpaceCore;
+  final _DeepSnapshotValue _ownerProject;
+  final bool _ownerProjectRemoving;
+  final bool _ownerProjectMissing;
+  final String? _localOwnerSessionId;
+  final _DeepSnapshotValue _runningLocalTitles;
+
+  static final _spaceMemos = Expando<_SpaceMemo>('SessionSpaceMemo');
+  static final _objectSnapshots = Expando<_DeepSnapshotValue>('SessionSpaceObjectSnapshot');
+
+  static _SpaceMemo _memoOf(ServerSpace space) => _spaceMemos[space] ??= _SpaceMemo();
+
+  static _DeepSnapshotValue _captureObject(Object? target, Object? Function() extract) {
+    if (target == null) return _DeepSnapshotValue.nullValue;
+    try {
+      final hit = _objectSnapshots[target];
+      if (hit != null) return hit;
+    } catch (_) {
+      // const 字面量在部分執行環境不可掛載 Expando，由外層 _SpaceMemo 的 identical 引用快取兜底。
+    }
+    debugSessionSpaceDeepCaptureCount++;
+    final built = _DeepSnapshotValue.captureUncached(extract());
+    try {
+      _objectSnapshots[target] = built;
+    } catch (_) {}
+    return built;
+  }
+
+  factory SessionSpaceSnapshot.capture(Session session, ServerSpace space, [ServerSpace? localSpace]) {
+    final memo = _memoOf(space);
+    final core = memo.coreOf(space);
+    final project = memo.projectOf(space.projects, session.projectId);
+    final shells = memo.shellsOfSession(space.shells, session.id);
+    final sessionsIdx = memo.sessionsOf(space.sessions);
+    final dispatched = sessionsIdx.dispatchedOf(session.id);
+    final teamId = session.teamId;
+    final team = (teamId == null || teamId.isEmpty) ? _DeepSnapshotValue.nullValue : memo.teamOf(space.teams, teamId);
+
+    final distinctLocal = localSpace != null && !identical(localSpace, space);
+    final localMemo = localSpace == null ? null : (distinctLocal ? _memoOf(localSpace) : memo);
+    final localCore = (distinctLocal && localMemo != null) ? localMemo.coreOf(localSpace) : null;
+
+    final ownerProjectId = session.ownerProjectId;
+    _DeepSnapshotValue ownerProject = _DeepSnapshotValue.nullValue;
+    var ownerRemoving = false;
+    var ownerMissing = false;
+    String? localOwnerSessionId;
+    _DeepSnapshotValue runningLocalTitles = _DeepSnapshotValue.emptyList;
+    if (localSpace != null && localMemo != null && ownerProjectId != null) {
+      ownerProject = localMemo.ownerProjectOf(localSpace.projects, ownerProjectId);
+      ownerRemoving = localSpace.isProjectRemoving(ownerProjectId);
+      ownerMissing = localSpace.isProjectMissing(ownerProjectId);
+      final localSessionsIdx = localMemo.sessionsOf(localSpace.sessions);
+      final ownerSessions = localSessionsIdx.localOwnerSessionsOf(ownerProjectId);
+      localOwnerSessionId = ownerSessions.$1;
+      runningLocalTitles = ownerSessions.$2;
+    }
+
+    return SessionSpaceSnapshot._(
+      identityHashCode(space),
+      core,
+      project,
+      space.isProjectRemoving(session.projectId),
+      space.isProjectMissing(session.projectId),
+      shells,
+      dispatched,
+      team,
+      sessionsIdx.working,
+      sessionsIdx.waiting,
+      localSpace == null ? null : identityHashCode(localSpace),
+      localCore,
+      ownerProject,
+      ownerRemoving,
+      ownerMissing,
+      localOwnerSessionId,
+      runningLocalTitles,
+    );
+  }
+
+  static List<Object?> _extractBackendInfo(BackendInfo info) => [
+    info.backendId,
+    info.host,
+    info.name,
+    info.icon,
+    info.version,
+    info.webCommit,
+    info.webVersion,
+    info.webMode,
+    info.user?.name,
+    info.user?.root,
+    info.os,
+    info.arch,
+    info.bootedAt,
+    info.protocolVersion,
+    info.listenAddress,
+    info.lanAddresses,
+    info.compat.coreApiLevel,
+    info.compat.minClientLevel,
+    info.compat.minClientVersion,
+    info.compat.channel,
+    info.compat.known,
+    info.hasMemoryGuard,
+    info.capabilities,
+    [for (final agent in info.agents) agent.json],
+  ];
+
+  static List<Object?> _extractRemote(RemoteServer remote) => [
+    remote.id,
+    remote.name,
+    remote.url,
+    remote.backendId,
+    remote.host,
+    remote.version,
+    remote.os,
+    remote.arch,
+    remote.icon,
+    remote.remoteName,
+    remote.remoteIcon,
+    remote.state,
+    remote.error,
+    remote.kernelPool,
+    remote.kernelPoolReverse,
+    remote.pairing != null,
+  ];
+
+  static List<Object?> _extractServer(Server server) => [
+    server.id,
+    server.name,
+    server.address,
+    server.icon,
+    server.off,
+    server.selected,
+    server.activeRouteKey,
+    server.connectAddress,
+    server.displayAddress,
+    server.usesBridgedRoute,
+  ];
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is SessionSpaceSnapshot &&
+          _spaceId == other._spaceId &&
+          _localSpaceId == other._localSpaceId &&
+          _workingCount == other._workingCount &&
+          _waitingCount == other._waitingCount &&
+          _projectRemoving == other._projectRemoving &&
+          _projectMissing == other._projectMissing &&
+          _ownerProjectRemoving == other._ownerProjectRemoving &&
+          _ownerProjectMissing == other._ownerProjectMissing &&
+          _localOwnerSessionId == other._localOwnerSessionId &&
+          _spaceCore == other._spaceCore &&
+          _localSpaceCore == other._localSpaceCore &&
+          _project == other._project &&
+          _shells == other._shells &&
+          _dispatched == other._dispatched &&
+          _team == other._team &&
+          _ownerProject == other._ownerProject &&
+          _runningLocalTitles == other._runningLocalTitles);
+
+  @override
+  int get hashCode => Object.hash(
+    _spaceId,
+    _spaceCore,
+    _project,
+    _projectRemoving,
+    _projectMissing,
+    _shells,
+    _dispatched,
+    _team,
+    _workingCount,
+    _waitingCount,
+    _localSpaceId,
+    _localSpaceCore,
+    _ownerProject,
+    _ownerProjectRemoving,
+    _ownerProjectMissing,
+    _localOwnerSessionId,
+    _runningLocalTitles,
+  );
+}
+
+@immutable
+class _SpaceCoreSnapshot {
+  const _SpaceCoreSnapshot({
+    required this.capabilities,
+    required this.info,
+    required this.agents,
+    required this.infoError,
+    required this.bootedAt,
+    required this.link,
+    required this.linkReason,
+    required this.hasEvents,
+    required this.relay,
+    required this.direct,
+    required this.remote,
+    required this.server,
+  });
+
+  final _DeepSnapshotValue capabilities;
+  final _DeepSnapshotValue info;
+  final _DeepSnapshotValue agents;
+  final String? infoError;
+  final int? bootedAt;
+  final Link link;
+  final String? linkReason;
+  final bool hasEvents;
+  final String? relay;
+  final bool direct;
+  final _DeepSnapshotValue remote;
+  final _DeepSnapshotValue server;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is _SpaceCoreSnapshot &&
+          infoError == other.infoError &&
+          bootedAt == other.bootedAt &&
+          link == other.link &&
+          linkReason == other.linkReason &&
+          hasEvents == other.hasEvents &&
+          relay == other.relay &&
+          direct == other.direct &&
+          capabilities == other.capabilities &&
+          info == other.info &&
+          agents == other.agents &&
+          remote == other.remote &&
+          server == other.server);
+
+  @override
+  int get hashCode => Object.hash(
+    capabilities,
+    info,
+    agents,
+    infoError,
+    bootedAt,
+    link,
+    linkReason,
+    hasEvents,
+    relay,
+    direct,
+    remote,
+    server,
+  );
+}
+
+/// 依附於單一 [ServerSpace] 實例的引用快取：所有欄位先比 `identical`，未換新物件時 O(1) 直接複用既有快照。
+class _SpaceMemo {
+  Object? _capabilitiesRef;
+  _DeepSnapshotValue _capabilitiesVal = _DeepSnapshotValue.nullValue;
+
+  BackendInfo? _infoRef;
+  bool _infoInit = false;
+  _DeepSnapshotValue _infoVal = _DeepSnapshotValue.nullValue;
+
+  Object? _agentsRef;
+  _DeepSnapshotValue _agentsVal = _DeepSnapshotValue.nullValue;
+
+  RemoteServer? _remoteRef;
+  bool _remoteInit = false;
+  _DeepSnapshotValue _remoteVal = _DeepSnapshotValue.nullValue;
+
+  Server? _serverRef;
+  _DeepSnapshotValue _serverVal = _DeepSnapshotValue.nullValue;
+
+  _SpaceCoreSnapshot? _coreVal;
+
+  List<Project>? _projectsRef;
+  Map<String, _DeepSnapshotValue> _projectsById = const {};
+  Map<String, _DeepSnapshotValue> _ownerProjectsById = const {};
+
+  Map<String, Session>? _shellsRef;
+  Map<String, _DeepSnapshotValue> _shellsByParent = const {};
+
+  List<TeamSummary>? _teamsRef;
+  Map<String, _DeepSnapshotValue> _teamsById = const {};
+
+  List<Session>? _sessionsRef;
+  _SessionsSnapshotIndex? _sessionsIndex;
+
+  _SpaceCoreSnapshot coreOf(ServerSpace space) {
+    var changed = _coreVal == null;
+    if (!identical(_capabilitiesRef, space.capabilities)) {
+      _capabilitiesRef = space.capabilities;
+      _capabilitiesVal = SessionSpaceSnapshot._captureObject(space.capabilities, () => space.capabilities);
+      changed = true;
+    }
+    if (!_infoInit || !identical(_infoRef, space.info)) {
+      _infoInit = true;
+      _infoRef = space.info;
+      final info = space.info;
+      _infoVal = info == null
+          ? _DeepSnapshotValue.nullValue
+          : SessionSpaceSnapshot._captureObject(info, () => SessionSpaceSnapshot._extractBackendInfo(info));
+      changed = true;
+    }
+    if (!identical(_agentsRef, space.agents)) {
+      _agentsRef = space.agents;
+      _agentsVal = SessionSpaceSnapshot._captureObject(space.agents, () => space.agents);
+      changed = true;
+    }
+    if (!_remoteInit || !identical(_remoteRef, space.remote)) {
+      _remoteInit = true;
+      _remoteRef = space.remote;
+      final remote = space.remote;
+      _remoteVal = remote == null
+          ? _DeepSnapshotValue.nullValue
+          : SessionSpaceSnapshot._captureObject(remote, () => SessionSpaceSnapshot._extractRemote(remote));
+      changed = true;
+    }
+    if (!identical(_serverRef, space.server)) {
+      _serverRef = space.server;
+      _serverVal = SessionSpaceSnapshot._captureObject(
+        space.server,
+        () => SessionSpaceSnapshot._extractServer(space.server),
+      );
+      changed = true;
+    }
+    final hasEvents = space.events != null;
+    final prev = _coreVal;
+    if (!changed &&
+        prev != null &&
+        prev.infoError == space.infoError &&
+        prev.bootedAt == space.bootedAt &&
+        prev.link == space.link &&
+        prev.linkReason == space.linkReason &&
+        prev.hasEvents == hasEvents &&
+        prev.relay == space.relay &&
+        prev.direct == space.direct) {
+      return prev;
+    }
+    return _coreVal = _SpaceCoreSnapshot(
+      capabilities: _capabilitiesVal,
+      info: _infoVal,
+      agents: _agentsVal,
+      infoError: space.infoError,
+      bootedAt: space.bootedAt,
+      link: space.link,
+      linkReason: space.linkReason,
+      hasEvents: hasEvents,
+      relay: space.relay,
+      direct: space.direct,
+      remote: _remoteVal,
+      server: _serverVal,
+    );
+  }
+
+  void _ensureProjects(List<Project> projects) {
+    if (identical(_projectsRef, projects)) return;
+    _projectsRef = projects;
+    if (projects.isEmpty) {
+      _projectsById = const {};
+      _ownerProjectsById = const {};
+      return;
+    }
+    final byId = <String, _DeepSnapshotValue>{};
+    final ownerById = <String, _DeepSnapshotValue>{};
+    for (final p in projects) {
+      byId[p.id] = _DeepSnapshotValue.captureUncached([p.id, p.name, p.path, p.server]);
+      ownerById[p.id] = _DeepSnapshotValue.captureUncached([p.id, p.name, p.path]);
+    }
+    _projectsById = byId;
+    _ownerProjectsById = ownerById;
+  }
+
+  _DeepSnapshotValue projectOf(List<Project> projects, String projectId) {
+    if (projects.isEmpty) return _DeepSnapshotValue.nullValue;
+    _ensureProjects(projects);
+    return _projectsById[projectId] ?? _DeepSnapshotValue.nullValue;
+  }
+
+  _DeepSnapshotValue ownerProjectOf(List<Project> projects, String projectId) {
+    if (projects.isEmpty) return _DeepSnapshotValue.nullValue;
+    _ensureProjects(projects);
+    return _ownerProjectsById[projectId] ?? _DeepSnapshotValue.nullValue;
+  }
+
+  _DeepSnapshotValue shellsOfSession(Map<String, Session> shells, String sessionId) {
+    if (shells.isEmpty) return _DeepSnapshotValue.emptyList;
+    if (!identical(_shellsRef, shells)) {
+      _shellsRef = shells;
+      final parents = <String>{
+        for (final sh in shells.values)
+          if (sh.parent != null && sh.parent!.isNotEmpty) sh.parent!,
+      };
+      _shellsByParent = {
+        for (final parentId in parents)
+          parentId: _DeepSnapshotValue.captureUncached([
+            for (final sh in shellsOf(shells.values, parentId))
+              [sh.id, sh.status, sh.title, sh.terminalTitle, sh.parent, sh.replaces],
+          ]),
+      };
+    }
+    return _shellsByParent[sessionId] ?? _DeepSnapshotValue.emptyList;
+  }
+
+  _DeepSnapshotValue teamOf(List<TeamSummary> teams, String teamId) {
+    if (teams.isEmpty) return _DeepSnapshotValue.nullValue;
+    if (!identical(_teamsRef, teams)) {
+      _teamsRef = teams;
+      _teamsById = {
+        for (final team in teams)
+          team.id: _DeepSnapshotValue.captureUncached([
+            team.id,
+            team.name,
+            team.projectId,
+            team.effectiveLeaderSessionId,
+            team.primaryLeaderSessionId,
+            team.status,
+            team.archived,
+            team.lastSeq,
+            team.revision,
+            team.verifyRequestRevision,
+            team.leadershipEpoch,
+            team.members.length,
+          ]),
+      };
+    }
+    return _teamsById[teamId] ?? _DeepSnapshotValue.nullValue;
+  }
+
+  _SessionsSnapshotIndex sessionsOf(List<Session> sessions) {
+    final prev = _sessionsIndex;
+    if (prev != null && identical(_sessionsRef, sessions)) return prev;
+    _sessionsRef = sessions;
+    return _sessionsIndex = _SessionsSnapshotIndex.of(sessions);
+  }
+}
+
+/// 同一份 `space.sessions` 清單在單次通知內共用的索引：工作計數只掃描一次，派出子會話與本機專案會話按需記住。
+class _SessionsSnapshotIndex {
+  _SessionsSnapshotIndex._({
+    required this.sessions,
+    required this.working,
+    required this.waiting,
+    required this.hasDispatchLinks,
+  });
+
+  factory _SessionsSnapshotIndex.of(List<Session> sessions) {
+    var hasDispatchLinks = false;
+    for (var i = 0; i < sessions.length; i++) {
+      final s = sessions[i];
+      if (s.origin != null || s.parent != null || s.reviewOf != null) {
+        hasDispatchLinks = true;
+        break;
+      }
+    }
+    final counts = workCounts(sessions);
+    return _SessionsSnapshotIndex._(
+      sessions: sessions,
+      working: counts.working,
+      waiting: counts.waiting.length,
+      hasDispatchLinks: hasDispatchLinks,
+    );
+  }
+
+  final List<Session> sessions;
+  final int working;
+  final int waiting;
+  final bool hasDispatchLinks;
+  Map<String, _DeepSnapshotValue>? _dispatchedBySession;
+  Map<String, (String?, _DeepSnapshotValue)>? _localOwnerByProject;
+
+  _DeepSnapshotValue dispatchedOf(String sessionId) {
+    if (!hasDispatchLinks) return _DeepSnapshotValue.emptyList;
+    final cache = _dispatchedBySession ??= <String, _DeepSnapshotValue>{};
+    final hit = cache[sessionId];
+    if (hit != null) return hit;
+    final children = dispatchedFrom(sessions, sessionId, sessionId);
+    final built = children.isEmpty
+        ? _DeepSnapshotValue.emptyList
+        : _DeepSnapshotValue.captureUncached([
+            for (final child in children)
+              [
+                child.id,
+                child.status,
+                child.exitCode,
+                child.aside,
+                child.title,
+                child.name,
+                child.topic,
+                child.agent,
+                child.reviewOf,
+                child.replaces,
+                child.hiddenAt,
+                child.cli?.state,
+                child.cli?.step,
+                child.approval?.id,
+                child.pendingApprovalCount,
+              ],
+          ]);
+    return cache[sessionId] = built;
+  }
+
+  (String?, _DeepSnapshotValue) localOwnerSessionsOf(String ownerProjectId) {
+    final cache = _localOwnerByProject ??= <String, (String?, _DeepSnapshotValue)>{};
+    if (cache.containsKey(ownerProjectId)) return cache[ownerProjectId]!;
+    final localId = poolLocalProjectSession(ownerProjectId, sessions)?.id;
+    final titles = poolRunningLocalProjectSessionTitles(ownerProjectId, sessions);
+    final titlesVal = titles.isEmpty ? _DeepSnapshotValue.emptyList : _DeepSnapshotValue.captureUncached(titles);
+    return cache[ownerProjectId] = (localId, titlesVal);
+  }
+}
+
+/// 將可變的 `Map`／`List` 深拷貝為不可變結構值並支援結構相等比對，避免 Dart `List.==` 參考誤判。
+@immutable
+class _DeepSnapshotValue {
+  const _DeepSnapshotValue._(this.raw, this._hash);
+
+  static const nullValue = _DeepSnapshotValue._(null, 0);
+  static const emptyList = _DeepSnapshotValue._(<_DeepSnapshotValue>[], 1);
+
+  final Object? raw;
+  final int _hash;
+
+  factory _DeepSnapshotValue.captureUncached(Object? input) {
+    if (input == null) return nullValue;
+    if (input is Map) {
+      if (input.isEmpty) return const _DeepSnapshotValue._(<MapEntry<String, _DeepSnapshotValue>>[], 2);
+      final keys = input.keys.map((k) => '$k').toList()..sort();
+      final entries = <MapEntry<String, _DeepSnapshotValue>>[
+        for (final key in keys) MapEntry(key, _DeepSnapshotValue.captureUncached(input[key])),
+      ];
+      return _DeepSnapshotValue._(
+        entries,
+        Object.hashAll([for (final e in entries) Object.hash(e.key, e.value._hash)]),
+      );
+    }
+    if (input is Iterable) {
+      final list = input is List ? input : input.toList(growable: false);
+      if (list.isEmpty) return emptyList;
+      final items = <_DeepSnapshotValue>[for (final item in list) _DeepSnapshotValue.captureUncached(item)];
+      return _DeepSnapshotValue._(items, Object.hashAll([for (final item in items) item._hash]));
+    }
+    return _DeepSnapshotValue._(input, input.hashCode);
+  }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    if (other is! _DeepSnapshotValue || _hash != other._hash) return false;
+    final a = raw;
+    final b = other.raw;
+    if (identical(a, b)) return true;
+    if (a is List<_DeepSnapshotValue> && b is List<_DeepSnapshotValue>) {
+      if (a.length != b.length) return false;
+      for (var i = 0; i < a.length; i++) {
+        if (a[i] != b[i]) return false;
+      }
+      return true;
+    }
+    if (a is List<MapEntry<String, _DeepSnapshotValue>> && b is List<MapEntry<String, _DeepSnapshotValue>>) {
+      if (a.length != b.length) return false;
+      for (var i = 0; i < a.length; i++) {
+        if (a[i].key != b[i].key || a[i].value != b[i].value) return false;
+      }
+      return true;
+    }
+    return a == b;
+  }
+
+  @override
+  int get hashCode => _hash;
 }

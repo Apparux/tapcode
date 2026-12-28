@@ -316,4 +316,68 @@ void main() {
     expect(icon(), c.fg);
     await mouse.removePointer();
   });
+
+  testWidgets('手機端跨日時間戳、高額花費、長耗時與「查看改动」並存時，與右側四顆操作按鈕保持同一行', (tester) async {
+    final prevDay = DateTime(2026, 11, 13, 23, 35).millisecondsSinceEpoch;
+    const suites = ['npm test', 'cargo test', 'flutter test', 'pytest'];
+    final events = <TranscriptEvent>[
+      UserEvent(uuid: 'u1', at: prevDay - 6720000, text: '完成三批性能优化并跑全量验证'),
+      for (var i = 0; i < 15; i++) ...[
+        ToolEvent(uuid: 'e$i', at: prevDay - 6000000 + i * 100, id: 'edit$i', name: 'Edit', summary: 'lib/f$i.dart'),
+        ResultEvent(
+          uuid: 'er$i',
+          at: prevDay - 6000000 + i * 100 + 50,
+          id: 'edit$i',
+          ok: true,
+          text: 'ok',
+          added: i == 0 ? 376 : 0,
+          removed: i == 0 ? 198 : 0,
+        ),
+      ],
+      for (var s = 0; s < suites.length; s++) ...[
+        ToolEvent(uuid: 'b$s', at: prevDay - 300000 + s * 1000, id: 'run$s', name: 'Bash', summary: suites[s]),
+        ResultEvent(
+          uuid: 'br$s',
+          at: prevDay - 300000 + s * 1000 + 500,
+          id: 'run$s',
+          ok: s >= 2,
+          text: s >= 2 ? 'ok' : 'error',
+        ),
+      ],
+      AssistantEvent(uuid: 'a1', at: prevDay - 1000, text: '公开源码审计与回归验证已完成，原有未暂存文件保持原状。', model: 'claude-opus-5-5'),
+      TurnEvent(at: prevDay, ms: 6720000, cost: 17.08),
+    ];
+
+    for (final width in [390.0, 402.0]) {
+      tester.view.physicalSize = Size(width * 3, 874 * 3);
+      tester.view.devicePixelRatio = 3;
+      addTearDown(tester.view.reset);
+
+      await withClock(Clock.fixed(today), () async {
+        await tester.pumpWidget(wrap(phoneChat(events), Brightness.light));
+        await tester.pumpAndSettle();
+      });
+
+      final footer = find.byType(TrailingWrap);
+      final costRect = tester.getRect(find.descendant(of: footer, matching: find.text(r'$17.08')));
+      final durRect = tester.getRect(find.descendant(of: footer, matching: find.text('1h 52m')));
+      final timeRect = tester.getRect(find.descendant(of: footer, matching: find.text('11/13 23:35')));
+      final changesRect = tester.getRect(label('这一轮新增 376 行、删除 198 行，查看改动'));
+      final copyRect = tester.getRect(label('复制这一轮的回复'));
+      final imageRect = tester.getRect(label('把这一轮复制为图片…'));
+      final resultRect = tester.getRect(label('这一轮的交付卡：测试未通过'));
+      final moreRect = tester.getRect(label('更多操作：回到提问、从这里分叉、回到这一轮之前'));
+
+      // 花費、耗時、跨日完成時刻、「查看改动」與右側四顆按鈕均在同一水平行，且互不重疊、保持 42px 觸控高度。
+      for (final rect in [durRect, timeRect, changesRect, copyRect, imageRect, resultRect, moreRect]) {
+        expect(rect.center.dy, closeTo(costRect.center.dy, 2), reason: 'width=$width rect=$rect');
+      }
+      expect(changesRect.right, lessThanOrEqualTo(copyRect.left + 0.5), reason: 'width=$width');
+      for (final rect in [changesRect, copyRect, imageRect, resultRect, moreRect]) {
+        expect(rect.height, greaterThanOrEqualTo(42), reason: 'width=$width');
+      }
+      final replyLeft = tester.getRect(find.textContaining('公开源码审计与回归验证已完成', findRichText: true).first).left;
+      expect(costRect.left, closeTo(replyLeft, 0.5), reason: 'width=$width');
+    }
+  });
 }

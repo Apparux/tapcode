@@ -164,6 +164,7 @@ impl Harness for Codex {
     }
 
     fn forget(&self) {
+        crate::transcript::clear_shared_cache();
         self.subagents.clear();
         *self.titles.lock().unwrap() = usage::Titles::default();
         self.compact.clear();

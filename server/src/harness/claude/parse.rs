@@ -62,6 +62,68 @@ struct Round {
     paused: bool,
 }
 
+/// 保守位元組預篩：略過不可能影響 `Parser::observe` 或 `Parser::dispatch` 的純內部紀錄行
+///（例如大型 `api-request-blob`、`file-history-snapshot` 等），避免無謂配置 `serde_json::Value` DOM。
+fn may_handle_claude_line(raw: &[u8]) -> bool {
+    let trimmed = raw.trim_ascii_start();
+    if let Some(rest) = trimmed.strip_prefix(br#"{"type":""#) {
+        if let Some(end) = memchr::memchr(b'"', rest) {
+            let kind = &rest[..end];
+            if !kind.contains(&b'\\') {
+                if matches!(
+                    kind,
+                    b"user"
+                        | b"assistant"
+                        | b"system"
+                        | b"api-request"
+                        | b"attachment"
+                        | b"ai-title"
+                        | b"summary"
+                        | b"cost-state"
+                        | b"permission-mode"
+                ) {
+                    return true;
+                }
+                if matches!(
+                    kind,
+                    b"api-request-blob"
+                        | b"api-request-route"
+                        | b"api-request-shape"
+                        | b"atis-latch"
+                        | b"isolation-latch"
+                        | b"mode"
+                        | b"last-prompt"
+                        | b"queue-operation"
+                        | b"file-history-delta"
+                        | b"file-history-snapshot"
+                        | b"relocated"
+                        | b"worktree-state"
+                        | b"tools-used"
+                        | b"call-started"
+                ) {
+                    return memchr::memmem::find(raw, br#""permissionMode""#).is_some()
+                        || memchr::memmem::find(raw, br#""effort""#).is_some();
+                }
+            }
+        }
+    }
+    [
+        br#""user""#.as_slice(),
+        br#""assistant""#.as_slice(),
+        br#""system""#.as_slice(),
+        br#""api-request""#.as_slice(),
+        br#""attachment""#.as_slice(),
+        br#""ai-title""#.as_slice(),
+        br#""summary""#.as_slice(),
+        br#""cost-state""#.as_slice(),
+        br#""permission-mode""#.as_slice(),
+        br#""permissionMode""#.as_slice(),
+        br#""effort""#.as_slice(),
+    ]
+    .iter()
+    .any(|needle| memchr::memmem::find(raw, needle).is_some())
+}
+
 impl Parser {
     /// `cwd` 是行內沒有工作目錄時，用來縮短檔案路徑的預設目錄。
     pub fn new(cwd: Option<String>) -> Self {
@@ -91,7 +153,7 @@ impl Parser {
     }
 
     pub fn line(&mut self, raw: &[u8], out: &mut Vec<Event>) {
-        if raw.len() > LINE_LIMIT {
+        if raw.len() > LINE_LIMIT || !may_handle_claude_line(raw) {
             return;
         }
         if let Ok(value) = serde_json::from_slice::<Value>(raw) {
@@ -1636,16 +1698,30 @@ pub fn backgrounds(path: &Path) -> Vec<Background> {
     let mut tasks: HashMap<String, String> = HashMap::new();
     let mut ended: Vec<String> = Vec::new();
     for raw in lines {
-        let text = String::from_utf8_lossy(raw);
-        // 結束通知可能在佇列操作、附件或使用者訊息裡：照原文找任務 ID 與狀態。
-        if text.contains("task-notification") {
+        // 結束通知可能在佇列操作、附件或使用者訊息裡：先用位元組預篩，命中時才轉字串找任務 ID 與狀態。
+        if memchr::memmem::find(raw, b"task-notification").is_some() {
+            let text = String::from_utf8_lossy(raw);
             for (task, status) in notifications(&text) {
                 if !matches!(status.as_str(), "running" | "started" | "pending") {
                     ended.push(task);
                 }
             }
         }
-        let Ok(line) = serde_json::from_str::<Value>(&text) else {
+        let may_start = memchr::memmem::find(raw, b"run_in_background").is_some();
+        let may_kill = memchr::memmem::find(raw, b"KillShell").is_some()
+            || memchr::memmem::find(raw, b"KillBash").is_some()
+            || memchr::memmem::find(raw, b"TaskStop").is_some();
+        let may_result = !started.is_empty()
+            && memchr::memmem::find(raw, b"tool_result").is_some()
+            && started.iter().any(|(id, _)| {
+                !id.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                    || memchr::memmem::find(raw, id.as_bytes()).is_some()
+            });
+        if !(may_start || may_kill || may_result) {
+            continue;
+        }
+        let Ok(line) = serde_json::from_slice::<Value>(raw) else {
             continue;
         };
         if line["isSidechain"].as_bool() == Some(true) {
@@ -5713,5 +5789,133 @@ mod tests {
                 PathBuf::from("/workspace/demo"),
             ]
         );
+    }
+
+    #[test]
+    fn backgrounds_byte_prefilter_handles_noise_taskstop_killbash_and_sidechains() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("bg-prefilter.jsonl");
+        let bg = |id: &str, cmd: &str, ts: &str| {
+            let mut line = tool(
+                id,
+                "Bash",
+                json!({"command": cmd, "description": cmd, "run_in_background": true}),
+            );
+            line["timestamp"] = json!(ts);
+            line
+        };
+        let started_res = |id: &str, task: &str| {
+            result(
+                id,
+                json!(format!("Command running in background with ID: {task}. Output is being written to: /tmp/{task}.out.")),
+                None,
+                json!({"backgroundTaskId": task}),
+            )
+        };
+
+        let mut sidechain_bg = bg("t_side", "sleep 999", "2026-10-25T09:00:00Z");
+        sidechain_bg["isSidechain"] = json!(true);
+        let mut sidechain_res = started_res("t_side", "b_side");
+        sidechain_res["isSidechain"] = json!(true);
+
+        let lines = vec![
+            // 大量無關的前景對話與工具結果（內含關鍵字噪音但非真實背景工具）。
+            user(json!(
+                "请说明 run_in_background、KillShell 与 TaskStop 的区别"
+            )),
+            tool(
+                "fg_read",
+                "Read",
+                json!({"file_path": "/work/src/parse.rs"}),
+            ),
+            result(
+                "fg_read",
+                json!("// mention run_in_background and KillBash in source"),
+                None,
+                json!({}),
+            ),
+            // 子代理 sidechain 內的背景命令不計入主對話背景清單。
+            sidechain_bg,
+            sidechain_res,
+            // 背景命令 1：存活至最後。
+            bg(
+                "toolu_keep_1",
+                "python3 -m http.server 8080",
+                "2026-10-25T09:01:00Z",
+            ),
+            started_res("toolu_keep_1", "bg_keep"),
+            // 背景命令 2：被舊版 KillBash 的 bash_id 終止。
+            bg("toolu_kb_2", "watch -n 1 date", "2026-10-25T09:02:00Z"),
+            started_res("toolu_kb_2", "bg_kb"),
+            tool("kill_kb", "KillBash", json!({"bash_id": "bg_kb"})),
+            // 背景命令 3：被 TaskStop 的 task_id 終止。
+            bg("toolu_ts_3", "tail -f app.log", "2026-10-25T09:03:00Z"),
+            started_res("toolu_ts_3", "bg_ts"),
+            tool("kill_ts", "TaskStop", json!({"task_id": "bg_ts"})),
+            // 背景命令 4：工具結果為拒絕錯誤（無 backgroundTaskId），應從待配對清單移除。
+            bg("toolu_denied_4", "nc -l 9000", "2026-10-25T09:04:00Z"),
+            result(
+                "toolu_denied_4",
+                json!("User rejected tool use"),
+                Some(true),
+                json!(null),
+            ),
+            // 背景命令 5：由 attachment 內的 <task-notification>（status=failed）結束。
+            bg("toolu_fail_5", "./flaky.sh", "2026-10-25T09:05:00Z"),
+            started_res("toolu_fail_5", "bg_fail"),
+            json!({
+                "type": "attachment",
+                "attachment": {
+                    "prompt": "<task-notification>\n<task-id>bg_fail</task-id>\n<status>failed</status>\n</task-notification>"
+                }
+            }),
+        ];
+        let payload: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        std::fs::write(&path, payload).unwrap();
+
+        let found = backgrounds(&path);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].command, "python3 -m http.server 8080");
+        assert_eq!(
+            found[0].output.as_deref(),
+            Some(Path::new("/tmp/bg_keep.out"))
+        );
+    }
+
+    #[test]
+    fn line_byte_prefilter_skips_internal_blobs_and_matches_full_value_parsing() {
+        let skipped = [
+            r#"{"type":"api-request-blob","sessionId":"s1","hash":"h1","message":{"role":"user","content":"summary of system"}}"#,
+            r#"{"type":"file-history-snapshot","messageId":"m1","snapshot":{"trackedFileBackups":{"/work/app/lib.rs":"assistant text"}}}"#,
+            r#"{"type":"queue-operation","operation":"enqueue","content":"user prompt"}"#,
+            r#"{"type":"call-started","name":"Edit","input":{"file_path":"/work/app/a.rs"}}"#,
+            r#"{"type":"unknown-internal-record","seq":1}"#,
+        ];
+        for raw in skipped {
+            assert!(!may_handle_claude_line(raw.as_bytes()), "{raw}");
+        }
+        // 含 permissionMode 或 effort 的紀錄行必須保留解析以同步狀態。
+        assert!(may_handle_claude_line(
+            br#"{"type":"unknown-internal-record","permissionMode":"plan"}"#
+        ));
+        assert!(may_handle_claude_line(
+            br#"{"type":"unknown-internal-record","effort":"max"}"#
+        ));
+
+        let mut via_line = Parser::new(Some("/workspace/demo".into()));
+        let mut out_line = Vec::new();
+        let mut via_value = Parser::new(Some("/workspace/demo".into()));
+        let mut out_value = Vec::new();
+
+        for raw in include_str!("testdata/2.1.354.jsonl")
+            .lines()
+            .chain(skipped.into_iter())
+        {
+            via_line.line(raw.as_bytes(), &mut out_line);
+            if let Ok(val) = serde_json::from_slice::<Value>(raw.as_bytes()) {
+                via_value.value(&val, &mut out_value);
+            }
+        }
+        assert_eq!(out_line, out_value);
     }
 }

@@ -3,7 +3,7 @@ use std::{
     collections::VecDeque,
     fmt::Write as _,
     fs::{self, File, OpenOptions},
-    io::{BufReader, Read, Write},
+    io::{self, BufReader, IoSlice, Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -254,6 +254,7 @@ pub struct Journal {
     frames: VecDeque<Frame>,
     segments: VecDeque<(PathBuf, u64)>,
     file: Option<File>,
+    held_end: Option<u64>,
     segment_limit: u64,
     limit: u64,
     latest: u64,
@@ -282,8 +283,60 @@ fn segment_paths(root: &Path) -> Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
+/// 單一訊框寫入分段檔：小塊連同 12 位元組標頭合併為單次 `write` 系統呼叫，
+/// 大塊以 `IoSlice` 向量寫入（Unix 單次 `writev`，免除額外複製與常駐緩衝）。
+fn write_record(writer: &mut impl Write, sequence: u64, data: &[u8]) -> io::Result<()> {
+    let mut header = [0u8; 12];
+    header[..8].copy_from_slice(&sequence.to_be_bytes());
+    header[8..].copy_from_slice(&(data.len() as u32).to_be_bytes());
+    if data.len() <= 4096 - 12 {
+        let mut combined = [0u8; 4096];
+        let total = 12 + data.len();
+        combined[..12].copy_from_slice(&header);
+        combined[12..total].copy_from_slice(data);
+        return writer.write_all(&combined[..total]);
+    }
+    let mut head = &header[..];
+    let mut body = data;
+    while !head.is_empty() || !body.is_empty() {
+        let written = match if head.is_empty() {
+            writer.write(body)
+        } else {
+            let slices = [IoSlice::new(head), IoSlice::new(body)];
+            writer.write_vectored(&slices)
+        } {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "failed to write whole replay frame",
+                ))
+            }
+            Ok(written) => written,
+            Err(ref error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        if written < head.len() {
+            head = &head[written..];
+        } else {
+            let rest = written - head.len();
+            head = &[];
+            body = &body[rest..];
+        }
+    }
+    Ok(())
+}
+
 /// 讀一個分段檔的框（序號要接在 `after` 之後、一框比一框大）與檔案大小；格式不對就整個失敗，原檔留著。
 fn read_segment(path: &Path, limit: u64, after: u64) -> Result<(Vec<Frame>, u64)> {
+    read_records(path, limit, after, false)
+}
+
+fn read_records(
+    path: &Path,
+    limit: u64,
+    after: u64,
+    repair_tail: bool,
+) -> Result<(Vec<Frame>, u64)> {
     let file = File::open(path)?;
     let size = file.metadata()?.len();
     if size > limit {
@@ -292,7 +345,12 @@ fn read_segment(path: &Path, limit: u64, after: u64) -> Result<(Vec<Frame>, u64)
     let mut reader = BufReader::new(file);
     let mut frames = Vec::new();
     let mut latest = after;
+    let mut complete = 0;
     loop {
+        // 只修復有保管位移的最後一段，且只接受 EOF 截斷；其他損壞仍保留原檔報錯。
+        if repair_tail && size - complete < 12 {
+            break;
+        }
         let mut header = [0u8; 12];
         let read = reader.read(&mut header[..1])?;
         if read == 0 {
@@ -306,12 +364,22 @@ fn read_segment(path: &Path, limit: u64, after: u64) -> Result<(Vec<Frame>, u64)
         if length > 64 * 1024 || sequence <= latest {
             bail!("回放记录格式无效");
         }
+        if repair_tail && size - complete < 12 + length as u64 {
+            break;
+        }
         let mut data = vec![0u8; length];
         reader.read_exact(&mut data)?;
         latest = sequence;
         frames.push(Frame { sequence, data });
+        complete += 12 + length as u64;
     }
-    Ok((frames, size))
+    if repair_tail && complete < size {
+        OpenOptions::new()
+            .write(true)
+            .open(path)?
+            .set_len(complete)?;
+    }
+    Ok((frames, complete))
 }
 
 impl Journal {
@@ -326,6 +394,7 @@ impl Journal {
             frames: VecDeque::new(),
             segments: VecDeque::new(),
             file: None,
+            held_end: None,
             segment_limit,
             limit,
             latest: 0,
@@ -342,8 +411,30 @@ impl Journal {
     pub fn open(root: &Path, segment_limit: u64, limit: u64) -> Result<Self> {
         fs::create_dir_all(root)?;
         let mut journal = Self::empty(root, segment_limit, limit, true);
-        for path in segment_paths(root)? {
-            let (frames, size) = read_segment(&path, limit, journal.latest)?;
+        let paths = segment_paths(root)?;
+        let last = paths.len().checked_sub(1);
+        for (index, path) in paths.into_iter().enumerate() {
+            let start = if Some(index) == last {
+                match fs::read(path.with_extension("held")) {
+                    Ok(bytes) => Some(u64::from_be_bytes(
+                        bytes
+                            .try_into()
+                            .map_err(|_| anyhow::anyhow!("保管位置无效"))?,
+                    )),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                    Err(e) => return Err(e.into()),
+                }
+            } else {
+                None
+            };
+            let (frames, size) = read_records(&path, limit, journal.latest, start.is_some())?;
+            if let Some(start) = start {
+                journal.held_end = Some(start + (size - frames.len() as u64 * 12));
+                if size == 0 {
+                    // 空段仍是接回的唯一依據，原地沿用，避免此時再次中斷丟失位移。
+                    journal.file = Some(OpenOptions::new().write(true).open(&path)?);
+                }
+            }
             for frame in frames {
                 journal.latest = frame.sequence;
                 journal.push_frame(frame);
@@ -517,7 +608,15 @@ impl Journal {
         }
     }
 
+    pub(crate) fn held_end(&self) -> Option<u64> {
+        self.held_end
+    }
+
     pub fn append(&mut self, data: &[u8]) -> Result<Frame> {
+        self.append_at(data, None)
+    }
+
+    pub(crate) fn append_at(&mut self, data: &[u8], offset: Option<u64>) -> Result<Frame> {
         if data.len() > 64 * 1024 || data.len() as u64 + 12 > self.limit {
             bail!("回放帧超过上限");
         }
@@ -534,13 +633,28 @@ impl Journal {
             self.trim_memory();
         }
         let size = data.len() as u64 + 12;
+        if self.file.is_some()
+            && self.segments.back().is_some_and(|(_, bytes)| *bytes == 0)
+            && offset != self.held_end
+        {
+            // 空段尚未寫入，離線期間保管緩衝可能已往前移；用新起點重建同名空段。
+            self.file = None;
+            let (path, _) = self.segments.pop_back().unwrap();
+            fs::remove_file(&path)?;
+            let _ = fs::remove_file(path.with_extension("held"));
+        }
         if self.file.is_none()
+            || offset != self.held_end
             || self
                 .segments
                 .back()
-                .is_some_and(|(_, bytes)| *bytes + size > self.segment_limit)
+                .is_some_and(|(_, bytes)| *bytes > 0 && *bytes + size > self.segment_limit)
         {
             let path = self.root.join(format!("{:020}.rpl", self.latest));
+            // 先記分段起點再建立 .rpl。接回位置只加完整紀錄的資料長度，無須每框另寫位移。
+            if let Some(start) = offset {
+                fs::write(path.with_extension("held"), start.to_be_bytes())?;
+            }
             self.file = Some(
                 OpenOptions::new()
                     .create_new(true)
@@ -550,12 +664,11 @@ impl Journal {
             self.segments.push_back((path, 0));
         }
         let file = self.file.as_mut().unwrap();
-        file.write_all(&self.latest.to_be_bytes())?;
-        file.write_all(&(data.len() as u32).to_be_bytes())?;
-        file.write_all(data)?;
+        write_record(file, self.latest, data)?;
         file.flush()?;
         self.segments.back_mut().unwrap().1 += size;
         self.disk += size;
+        self.held_end = offset.map(|start| start + data.len() as u64);
         self.trim()?;
         Ok(frame)
     }
@@ -564,7 +677,8 @@ impl Journal {
         while self.disk > self.limit && self.segments.len() > 1 {
             let (path, size) = self.segments.pop_front().unwrap();
             self.disk -= size;
-            fs::remove_file(path)?;
+            fs::remove_file(&path)?;
+            let _ = fs::remove_file(path.with_extension("held"));
         }
         self.trim_memory();
         let first = self
@@ -732,6 +846,70 @@ impl Journal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn held_restart_after_unacked_records() {
+        let data: Vec<u8> = (0..81920).map(|i| (i % 251) as u8).collect();
+        for count in [1, 3, 7, 15, 17, 19] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut journal = Journal::open(dir.path(), 16384, 131072).unwrap();
+            let mut ack = 0;
+            for (i, chunk) in data.chunks(4096).take(count).enumerate() {
+                journal.append_at(chunk, Some((i * 4096) as u64)).unwrap();
+                if (i + 1) % 16 == 0 {
+                    ack = (i + 1) * 4096;
+                }
+            }
+            drop(journal);
+            let mut journal = Journal::open(dir.path(), 16384, 131072).unwrap();
+            let from = journal.held_end().map(|v| v as usize).unwrap_or(ack);
+            for (i, chunk) in data[from..].chunks(4096).enumerate() {
+                journal
+                    .append_at(chunk, Some((from + i * 4096) as u64))
+                    .unwrap();
+            }
+            let actual: Vec<_> = journal
+                .after(0)
+                .frames
+                .into_iter()
+                .flat_map(|f| f.data)
+                .collect();
+            assert_eq!(actual.len(), data.len(), "cut={count}");
+            assert!(actual == data);
+        }
+    }
+
+    #[test]
+    fn incomplete_held_header_or_body_is_replaced_once() {
+        for limit in [18, 128] {
+            for written in [0, 1, 8, 11, 12, 13, 16, 17] {
+                let dir = tempfile::tempdir().unwrap();
+                let mut journal = Journal::open(dir.path(), limit, 1024).unwrap();
+                journal.append_at(b"abc", Some(500)).unwrap();
+                journal.append_at(b"defgh", Some(503)).unwrap();
+                let (path, size) = journal.segments.back().unwrap().clone();
+                drop(journal);
+                OpenOptions::new()
+                    .write(true)
+                    .open(path)
+                    .unwrap()
+                    .set_len(size - 17 + written)
+                    .unwrap();
+                for _ in 0..2 {
+                    let mut j = Journal::open(dir.path(), limit, 1024).unwrap();
+                    let from = j.held_end().unwrap();
+                    if from < 508 {
+                        j.append_at(&b"abcdefgh"[(from - 500) as usize..], Some(from))
+                            .unwrap();
+                    }
+                    let bytes: Vec<_> =
+                        j.after(0).frames.into_iter().flat_map(|f| f.data).collect();
+                    assert_eq!(bytes, b"abcdefgh");
+                    assert_eq!(j.latest(), 2);
+                }
+            }
+        }
+    }
 
     fn recount(journal: &Journal) -> (u64, u64) {
         let memory = journal
@@ -1113,5 +1291,91 @@ mod tests {
             journal.tail(20, 1).modes,
             "\x1b[?1049h\x1b[?1h\x1b[?1002h\x1b[?1006h\x1b[?2004h"
         );
+    }
+
+    #[test]
+    fn write_record_coalesces_small_and_vectored_large_frames_across_short_writes() {
+        struct CountingWriter {
+            bytes: Vec<u8>,
+            calls: usize,
+            max_step: Option<usize>,
+            interrupt_next: bool,
+        }
+
+        impl Write for CountingWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.calls += 1;
+                if self.interrupt_next {
+                    self.interrupt_next = false;
+                    return Err(io::Error::new(io::ErrorKind::Interrupted, "interrupted"));
+                }
+                let take = self.max_step.map_or(buf.len(), |step| buf.len().min(step));
+                self.bytes.extend_from_slice(&buf[..take]);
+                Ok(take)
+            }
+
+            fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
+                self.calls += 1;
+                if self.interrupt_next {
+                    self.interrupt_next = false;
+                    return Err(io::Error::new(io::ErrorKind::Interrupted, "interrupted"));
+                }
+                let limit = self.max_step.unwrap_or(usize::MAX);
+                let mut left = limit;
+                let mut total = 0;
+                for slice in bufs {
+                    let take = slice.len().min(left);
+                    self.bytes.extend_from_slice(&slice[..take]);
+                    total += take;
+                    left -= take;
+                    if left == 0 {
+                        break;
+                    }
+                }
+                Ok(total)
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut single = CountingWriter {
+            bytes: Vec::new(),
+            calls: 0,
+            max_step: None,
+            interrupt_next: false,
+        };
+        write_record(&mut single, 1, &[b'x'; 128]).unwrap();
+        assert_eq!(single.calls, 1);
+        write_record(&mut single, 2, &[b'y'; 4084]).unwrap();
+        assert_eq!(single.calls, 2);
+        write_record(&mut single, 3, &[b'z'; 16 * 1024]).unwrap();
+        assert_eq!(single.calls, 3);
+
+        // 短寫與 EINTR 中斷時仍完整寫出大訊框，磁碟分段讀回完全一致。
+        let mut partial = CountingWriter {
+            bytes: Vec::new(),
+            calls: 0,
+            max_step: Some(7),
+            interrupt_next: true,
+        };
+        let large = vec![0xA5u8; 64 * 1024];
+        write_record(&mut partial, 9, &large).unwrap();
+        assert_eq!(partial.bytes.len(), 12 + large.len());
+        assert_eq!(&partial.bytes[..8], &9u64.to_be_bytes());
+        assert_eq!(&partial.bytes[8..12], &(large.len() as u32).to_be_bytes());
+        assert_eq!(&partial.bytes[12..], large.as_slice());
+
+        let root = tempfile::tempdir().unwrap();
+        let mut journal = Journal::open(root.path(), 256 * 1024, 512 * 1024).unwrap();
+        for size in [0usize, 1, 4084, 4085, 16384, 65536] {
+            let payload = vec![(size % 251) as u8; size];
+            journal.append(&payload).unwrap();
+        }
+        let expected = seen(journal.after(0));
+        drop(journal);
+        let closed = Journal::closed(root.path(), 256 * 1024, 512 * 1024).unwrap();
+        assert_eq!(seen(closed.after(0)), expected);
     }
 }

@@ -10,15 +10,35 @@ void main() {
     debugMinCoreVersion = null;
     debugRecommendedCoreVersion = null;
     debugOwnClientChannel = null;
+    debugOwnClientRepo = null;
   });
 
   group('ownClientChannel & clientChannelVersion', () {
     test('detects dev, preview, stable, and local builds consistently', () {
       expect(ownClientChannel(version: '0.2', repoOverride: publicReleaseRepo), 'stable');
       expect(ownClientChannel(version: 'pre-0.1.3', repoOverride: publicReleaseRepo), 'preview');
+      expect(ownClientChannel(version: '0.2', repoOverride: 'tapaixx/Tap-Code'), 'stable');
+      expect(ownClientChannel(version: 'pre-0.1.3', repoOverride: 'TAPAIXX/tap-code'), 'preview');
       expect(ownClientChannel(version: 'pre-0.0.48', repoOverride: 'example/tap-code'), 'dev');
       expect(ownClientChannel(version: '0.1.0', repoOverride: publicReleaseRepo), isNull);
       expect(ownClientChannel(version: '', repoOverride: ''), isNull);
+
+      // 建置時帶入公開倉新名稱仍屬公開版；帶 -dev 後綴的私有倉名稱則屬於開發版。
+      for (final alias in ['tapaixx/tapcode', 'tapaixx/tap-code-releases', 'tapaixx/Tap-Code', 'TAPAIXX/tap-code']) {
+        debugOwnClientRepo = alias;
+        expect(ownClientDevRepo, '', reason: alias);
+        expect(ownClientChannel(version: '0.2'), 'stable', reason: alias);
+        expect(ownClientChannel(version: 'pre-0.1.3'), 'preview', reason: alias);
+      }
+      final privateDevRepo = ['tapaixx/Tap-Code', 'dev'].join('-');
+      debugOwnClientRepo = privateDevRepo;
+      expect(ownClientDevRepo, privateDevRepo);
+      expect(ownClientChannel(version: '0.2'), 'dev');
+      expect(ownClientChannel(version: 'pre-0.1.3'), 'dev');
+      expect(canonicalPublicReleaseRepo(privateDevRepo), privateDevRepo);
+      expect(canonicalPublicReleaseRepo('tapaixx/Tap-Codex'), 'tapaixx/Tap-Codex');
+      expect(canonicalPublicReleaseRepo('other/Tap-Code'), 'other/Tap-Code');
+      debugOwnClientRepo = null;
 
       expect(clientChannelVersion('0.2', channel: 'stable'), '正式版 0.2');
       expect(clientChannelVersion('pre-0.1.3', channel: 'preview'), '预览版 pre-0.1.3');
