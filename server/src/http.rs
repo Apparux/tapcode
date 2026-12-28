@@ -123,7 +123,7 @@ pub fn guidance_router(state: Arc<AppState>) -> Router {
 struct GuidanceMounted(bool);
 
 fn build_with_guidance(state: Arc<AppState>, site: Option<Site>, guidance: bool) -> Router {
-    state.hosted_web.bind_state(&state);
+    state.bind();
     let protected = Router::new()
         .route(
             "/info",
@@ -193,6 +193,8 @@ fn build_with_guidance(state: Arc<AppState>, site: Option<Site>, guidance: bool)
         .route("/agents/{id}/effort", put(set_agent_effort))
         .route("/agents/{id}/no-tui", put(set_agent_no_tui))
         .route("/agents/{id}/task-tools", put(set_agent_task_tools))
+        .route("/ui-cards/agents", get(ui_card_agents))
+        .route("/ui-cards/agents/{id}", put(set_ui_card_agent))
         .route("/agents/{id}/hooks", get(agent_hooks))
         .route("/agents/{id}/hooks/{hook}", put(set_agent_hook))
         .route(
@@ -796,6 +798,8 @@ fn info_capabilities(guidance: bool) -> Value {
     capabilities["agentAutoMode"] = Value::Bool(true);
     capabilities["messageOrigin"] = Value::Bool(true);
     capabilities["messageSections"] = Value::Bool(true);
+    // 設定每種 CLI 要不要主動輸出互動式卡片（`/ui-cards/agents`）：舊的後端沒有，頁面照它決定顯示不顯示那一組開關。
+    capabilities["uiCardsAgents"] = Value::Bool(true);
     capabilities["secretEnv"] = Value::Bool(crate::secret_env::available());
     capabilities
 }
@@ -1655,6 +1659,29 @@ async fn set_agent_task_tools(
     Json(request): Json<SwitchRequest>,
 ) -> ApiResult<Json<Agent>> {
     tokio::task::spawn_blocking(move || state.sessions.set_task_tools(&id, request.enabled))
+        .await
+        .map_err(ApiError::bad)?
+        .map(Json)
+        .map_err(ApiError::bad)
+}
+/// 设置 → 插件 → 互动式卡片：哪些 CLI 主動輸出卡片（每種一個開關，做不到時帶原因）。
+async fn ui_card_agents(
+    State(state): State<Arc<AppState>>,
+) -> ApiResult<Json<Vec<crate::sessions::CardAgent>>> {
+    tokio::task::spawn_blocking(move || state.sessions.ui_card_agents())
+        .await
+        .map_err(ApiError::bad)?
+        .map(Json)
+        .map_err(ApiError::bad)
+}
+
+/// 開關一種 CLI 的互動式卡片，傳回改好的整份清單。
+async fn set_ui_card_agent(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(request): Json<SwitchRequest>,
+) -> ApiResult<Json<Vec<crate::sessions::CardAgent>>> {
+    tokio::task::spawn_blocking(move || state.sessions.set_ui_cards(&id, request.enabled))
         .await
         .map_err(ApiError::bad)?
         .map(Json)

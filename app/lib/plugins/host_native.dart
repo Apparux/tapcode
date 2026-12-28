@@ -1,4 +1,4 @@
-// 原生與測試環境的插件綁定：同步啟用程式碼高亮、公式、Mermaid 圖表與 OpenUI 介面卡片。
+// 原生與測試環境的插件綁定：同步啟用程式碼高亮、公式、Mermaid 圖表與 OpenUI 互動式卡片。
 import '../ui/markdown_plugins.dart';
 import 'code_highlight/highlight.dart' show highlightHtml;
 import 'code_highlight/spans.dart';

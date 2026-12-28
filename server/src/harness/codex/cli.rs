@@ -14,7 +14,10 @@ use crate::{
     },
     approvals::{Decision, REASON_CHARS},
     commands::{self, Command},
-    harness::cli::{given, kept_args, Cli, Verdict},
+    harness::{
+        cli::{given, kept_args, Cli, Verdict},
+        ui_cards::{self, UiCards},
+    },
     models::Model,
     native::Native,
     sessions::reconnect::Last,
@@ -40,6 +43,12 @@ const HOOKS_SINCE: &str = "0.166.0";
 const NO_DAEMON_SINCE: &str = "0.157.0";
 /// 打開計畫工具 update_plan 的設定項（0.177 起預設關閉；設定 → Agent →「任务清单」）。
 const UPDATE_PLAN: &str = "tools.update_plan.enabled";
+/// 帶「互动式卡片」說明用的設定項：Codex 的技能資料夾不能用 `-c` 指定，能只對一個會話加說明的只有它。`-c` 會整個
+/// 蓋掉其他地方設的同一項，所以使用者自己設了就不加。
+const DEVELOPER_INSTRUCTIONS: &str = "developer_instructions";
+const CARDS_TAKEN: &str = "Codex 配置已设置 developer_instructions，为避免覆盖，不会加入卡片说明";
+/// 說明檔的名稱。
+const CARDS_FILE: &str = "ui-cards.md";
 /// hook 命令在 `-c hooks.…` 裡的欄位（`command="…"`；Windows 另有 `commandWindows`）。命令裡不放會話 ID（hook 照
 /// 環境變數 TAP_CODE_SESSION）。
 ///
@@ -62,6 +71,57 @@ fn hook_command(server: &crate::cmdline::Server) -> Option<String> {
     let line = line(server).or_else(|| line(&server.shortened()?))?;
     let text = toml_string(&line);
     Some(format!("command={text},commandWindows={text}"))
+}
+
+/// 會影響這個會話的 Codex 設定檔：使用者的 config.toml 與配置檔（`<名稱>.config.toml`，不管這次選不選它）、專案（目前
+/// 資料夾與每一層上層的 `.codex/config.toml`）、整台機器的。
+fn config_files(native: &Native, cwd: Option<&Path>) -> Vec<PathBuf> {
+    let mut files = vec![native.codex_dir.join("config.toml")];
+    files.extend(
+        std::fs::read_dir(&native.codex_dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|item| item.file_name().to_string_lossy().ends_with(".config.toml"))
+            .map(|item| item.path()),
+    );
+    files.extend(
+        cwd.into_iter()
+            .flat_map(Path::ancestors)
+            .map(|dir| dir.join(".codex/config.toml")),
+    );
+    if cfg!(unix) {
+        files.extend(
+            ["config.toml", "managed_config.toml"].map(|name| Path::new("/etc/codex").join(name)),
+        );
+    }
+    files
+}
+
+/// 這個設定檔有沒有設 `key`（最上層，或舊寫法的 `[profiles.<名稱>]`）；讀不到時是 Err。只看有沒有，不取出內容。
+fn sets_key(path: &Path, key: &str) -> std::io::Result<bool> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if !text.contains(key) {
+        return Ok(false);
+    }
+    // 格式有誤、讀不出是哪一層時當成有：寧可不加說明，也不蓋掉使用者的。
+    let Ok(config) = text.parse::<toml::Table>() else {
+        return Ok(true);
+    };
+    let in_profile = config
+        .get("profiles")
+        .and_then(toml::Value::as_table)
+        .is_some_and(|profiles| {
+            profiles
+                .values()
+                .filter_map(toml::Value::as_table)
+                .any(|profile| profile.contains_key(key))
+        });
+    Ok(config.contains_key(key) || in_profile)
 }
 
 /// TOML 的基本字串（雙引號）：`\`、`"` 與控制字元照規則跳脫。
@@ -573,6 +633,53 @@ impl Cli for Codex {
         args.splice(0..0, ["-c".to_string(), format!("{UPDATE_PLAN}=true")]);
     }
 
+    fn ui_cards(&self) -> Option<UiCards> {
+        Some(UiCards {
+            // 原始碼從這一版起核對過這一項的寫法。
+            since: HOOKS_SINCE,
+            note: Some("项目配置或启动参数已设置 developer_instructions 的会话不会加入卡片说明"),
+            files: vec![(CARDS_FILE, ui_cards::GUIDE.into())],
+        })
+    }
+
+    fn ui_cards_taken(
+        &self,
+        native: &Native,
+        cwd: Option<&Path>,
+        args: &[String],
+    ) -> Option<String> {
+        // 遠端的 Codex 讀不到這台機器上的說明檔。
+        if given(args, &["--remote", "--cloud"]) {
+            return Some("连接远程 Codex 时不会加入卡片说明".into());
+        }
+        let taken = args
+            .iter()
+            .take_while(|arg| arg.as_str() != "--")
+            .any(|arg| arg.contains(DEVELOPER_INSTRUCTIONS));
+        if taken {
+            return Some(CARDS_TAKEN.into());
+        }
+        config_files(native, cwd).iter().find_map(|file| {
+            match sets_key(file, DEVELOPER_INSTRUCTIONS) {
+                Ok(false) => None,
+                Ok(true) => Some(CARDS_TAKEN.into()),
+                Err(_) => {
+                    Some("无法读取 Codex 配置，不能确认是否已设置 developer_instructions".into())
+                }
+            }
+        })
+    }
+
+    // 常駐一段加上說明檔的位置，模型用到時自己讀檔（唯讀沙箱也讀得到，不必批准）。放最前面，子命令也吃得到。
+    fn apply_ui_cards(&self, args: &mut Vec<String>, folder: &Path) {
+        let step = format!("first read {}", folder.join(CARDS_FILE).display());
+        let text = toml_string(&ui_cards::when(&step));
+        args.splice(
+            0..0,
+            ["-c".to_string(), format!("{DEVELOPER_INSTRUCTIONS}={text}")],
+        );
+    }
+
     fn configure_terminal(
         &self,
         args: &mut Vec<String>,
@@ -969,6 +1076,91 @@ fn standalone_release_dirs(codex_root: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn strings(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[test]
+    fn ui_cards_add_one_developer_instruction_with_the_guide_path() {
+        let folder = Path::new("/data/带 \"引号\"/codex");
+        let user = strings(&["-c", "model=\"x\"", "resume", "id-1"]);
+        let mut args = user.clone();
+        Codex.apply_ui_cards(&mut args, folder);
+        // 放在子命令之前，其餘逐字不變。
+        assert_eq!(args[0], "-c");
+        assert_eq!(args[2..], user);
+        // `-c` 的值是 TOML：解回來的內容要跟原本的一字不差。
+        let parsed: toml::Table = args[1].parse().unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(
+            parsed[DEVELOPER_INSTRUCTIONS].as_str().unwrap(),
+            ui_cards::when("first read /data/带 \"引号\"/codex/ui-cards.md")
+        );
+        let cards = Codex.ui_cards().unwrap();
+        assert_eq!(cards.files, [("ui-cards.md", ui_cards::GUIDE.to_string())]);
+    }
+
+    #[test]
+    fn ui_cards_step_aside_when_the_user_already_has_instructions() {
+        const SET: &str = "developer_instructions = \"秘密内容\"\n";
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("codex");
+        let cwd = root.path().join("app/sub");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(cwd.join(".codex")).unwrap();
+        std::fs::create_dir_all(root.path().join("app/.codex")).unwrap();
+        let native = Native::new(root.path().join("claude"), home.clone());
+        let taken = |args: &[&str]| Codex.ui_cards_taken(&native, Some(&cwd), &strings(args));
+        let write = |path: &str, text: &str| std::fs::write(root.path().join(path), text).unwrap();
+        let clear = |path: &str| std::fs::remove_file(root.path().join(path)).unwrap();
+
+        // 沒有設定檔、設了別的、只寫在註解或別的表格裡：可以加。
+        assert_eq!(taken(&["resume", "id-1"]), None);
+        write(
+            "codex/config.toml",
+            "# developer_instructions = \"x\"\nmodel = \"m\"\n[notes]\ndeveloper_instructions = \"x\"\n",
+        );
+        assert_eq!(taken(&[]), None);
+
+        // 使用者設定、配置檔（兩種寫法）、專案與上層的設定，任何一處有就算有。
+        for (path, text) in [
+            ("codex/config.toml", SET.to_string()),
+            ("codex/config.toml", format!("[profiles.mine]\n{SET}")),
+            ("codex/mine.config.toml", SET.to_string()),
+            ("app/.codex/config.toml", SET.to_string()),
+            ("app/sub/.codex/config.toml", SET.to_string()),
+            // 格式有誤而讀不出是哪一層時也不加。
+            ("codex/broken.config.toml", format!("[[[\n{SET}")),
+        ] {
+            write(path, &text);
+            let problem = taken(&[]).unwrap_or_else(|| panic!("{path} 沒有認出來"));
+            assert_eq!(problem, CARDS_TAKEN);
+            assert!(!problem.contains("秘密内容"));
+            clear(path);
+        }
+        assert_eq!(taken(&[]), None);
+        // 設定頁還不知道在哪個專案：只看使用者的設定。
+        write("app/.codex/config.toml", SET);
+        assert_eq!(Codex.ui_cards_taken(&native, None, &[]), None);
+        clear("app/.codex/config.toml");
+
+        // 參數的每一種寫法；`--` 之後是提示詞，不算。
+        for args in [
+            &["-c", "developer_instructions=\"x\""][..],
+            &["-cdeveloper_instructions=x"],
+            &["--config", "developer_instructions = 'x'"],
+            &["--config=\"developer_instructions\"=x"],
+        ] {
+            assert_eq!(taken(args).as_deref(), Some(CARDS_TAKEN), "{args:?}");
+        }
+        assert_eq!(taken(&["--", "developer_instructions 是什么"]), None);
+        assert!(taken(&["--remote", "ws://x"]).unwrap().contains("远程"));
+
+        // 讀不到的設定檔（這裡是資料夾）：不能確認就不加，並說明原因。
+        std::fs::create_dir(home.join("config.toml")).unwrap();
+        assert!(taken(&[]).unwrap().starts_with("无法读取 Codex 配置"));
+    }
 
     #[test]
     fn directory_changes_override_an_old_working_root_before_resume() {

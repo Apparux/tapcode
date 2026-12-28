@@ -46,7 +46,7 @@ class MarkdownPlugins {
   /// 插件會畫的圍欄區塊，照語言（小寫）找；不在這裡的照程式碼區塊畫。
   final Map<String, BlockBuilder> blocks;
 
-  /// 圍欄區塊的可見搜尋文字抽取器（例如「界面卡片」只搜尋卡片可見文字，不把標籤與屬性名算入命中）。
+  /// 圍欄區塊的可見搜尋文字抽取器（例如「互动式卡片」只搜尋卡片可見文字，不把標籤與屬性名算入命中）。
   final Map<String, String Function(String source)> blockSearchText;
 }
 

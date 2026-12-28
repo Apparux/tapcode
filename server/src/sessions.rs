@@ -37,10 +37,12 @@ mod companion;
 pub mod directory;
 /// 重新連接：Agent 設定改了之後，用新的設定接著同一段對話重開 CLI。
 pub mod reconnect;
+mod ui_cards;
 
 /// CLI 狀態以外的細節（定義在紀錄外掛的介面，見 harness/）。
 pub use crate::harness::CliDetail;
 pub use checks::{agent_jobs_revision, parsers_revision};
+pub use ui_cards::{CardAgent, PLUGIN as CARDS_PLUGIN};
 
 /// 空下來這麼久以內又接著工作，算同一截（會話欄的「工作中 · X」不從頭算，空著的這幾秒也算進去）。
 const STREAK_GAP: u64 = 15_000;
@@ -571,6 +573,8 @@ pub struct Manager {
     ended: Arc<Mutex<HashMap<String, std::time::Instant>>>,
     /// 已保存的主會話目錄快照快取（以 `(sessions_catalog_revision, data_version)` 為鍵），省去每次 `list()` 全掃 6 張表與反序列化。
     stored_catalog_cache: std::sync::RwLock<Option<((u64, i64), Arc<Vec<(String, Value)>>)>>,
+    /// 「互动式卡片」插件是否在作用（見 ui_cards.rs）；插件由 `AppState` 持有，建好之後才接上。
+    ui_cards_active: std::sync::OnceLock<Box<dyn Fn() -> bool + Send + Sync>>,
 }
 
 /// 要更新對話主題的會話（見 `Manager::topic_targets`）。
@@ -935,6 +939,7 @@ impl Manager {
             holder: None,
             ended: Arc::new(Mutex::new(HashMap::new())),
             stored_catalog_cache: std::sync::RwLock::new(None),
+            ui_cards_active: std::sync::OnceLock::new(),
         }
     }
 
@@ -3652,6 +3657,14 @@ impl Manager {
             if self.agent_task_tools(&request.agent) == Some(true) {
                 cli.apply_task_tools(&mut launch_args, &mut env);
             }
+            self.apply_ui_cards(
+                cli,
+                &id,
+                &mut launch_args,
+                &env,
+                &cwd,
+                executable.as_ref().and_then(reconnect::Program::version),
+            );
         }
         let launched_profile_dir = active_profile_launch
             .as_ref()

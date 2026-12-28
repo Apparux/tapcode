@@ -1231,7 +1231,7 @@ class _WorkspacePageState extends State<WorkspacePage> with WidgetsBindingObserv
       onSettings: _settings,
       // 設定的各個分類（搜尋時才列）：點了打開設定的那一類；在作用的插件的設定頁也搜得到。
       onSection: (section) => _settings(section: section),
-      pluginPages: activePageMetas(PluginHost.shared.store),
+      pluginPages: activePageMetas(PluginHost.shared.store, workspace.spaces.firstOrNull?.info),
       order: order,
       desktop: desktop,
       mac: _mac,

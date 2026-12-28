@@ -15,6 +15,7 @@ pub mod claude;
 pub mod cli;
 pub mod codex;
 pub mod compact;
+pub mod ui_cards;
 
 use crate::{
     follow::Targets,

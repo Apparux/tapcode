@@ -1,4 +1,4 @@
-// OpenUI Lang 1.0 官方一致性測試套件（`test/fixtures/openui_1_0/` 共 58 項）與「界面卡片」插件純函式／安全限制測試。
+// OpenUI Lang 1.0 官方一致性測試套件（`test/fixtures/openui_1_0/` 共 58 項）與「互动式卡片」插件純函式／安全限制測試。
 // 一致性測試對照規則取自 thesysdev/openui（MIT License）`spec/fixtures/1.0/README.md`。
 import 'dart:convert';
 import 'dart:io';

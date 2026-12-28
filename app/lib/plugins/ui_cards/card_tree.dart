@@ -1,4 +1,4 @@
-// 與輸入語法無關的輕量介面卡片中間元件樹（Intermediate UI Card Tree）與互動狀態保留：
+// 與輸入語法無關的輕量互動式卡片中間元件樹（Intermediate UI Card Tree）與互動狀態保留：
 // 解析器（目前為 OpenUI Lang 1.0，未來可擴充其他格式）將內容求值並轉換為此元件樹，
 // 繪製層（`ui_cards_view.dart`）僅依此樹渲染，不直接依賴特定語言的語法樹。
 import 'dart:collection';

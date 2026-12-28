@@ -28,7 +28,7 @@
 | 拒絕 | `server/src/http.rs` | `/sessions/{id}/goal/conditions/{condition}` [PUT]；`/sessions/{id}/preview` [POST]；`/sessions/{id}/locate` [POST]；`/sessions/{id}/file` [PUT]；`/sessions/{id}/secret-env` [GET/POST]；`/history` [GET]；`/usage` [GET] |
 | 拒絕 | `server/src/http.rs` | `/prices` [GET/PATCH/DELETE]；`/prices/sync` [POST]；`/models/manifest` [PATCH]；`/models/manifest/sync` [POST]；`/quota` [GET]；`/metrics` [GET]；`/metrics/render` [POST]；`/diagnostics` [POST] |
 | 拒絕 | `server/src/http.rs` | `/logs` [GET/POST]；`/search` [GET]；`/projects/{id}/commands` [GET]；`/projects/{id}/files` [GET]；`/projects/{id}/git` [GET]；`/projects/{id}/git/branch` [GET] |
-| 拒絕 | `server/src/http.rs` | `/projects/{id}/git/diff` [GET]；`/plugins` [GET]；`/plugins/{id}` [PATCH/DELETE]；`/plugins/{id}/install` [POST]；`/themes` [GET]；`/themes/{id}` [PATCH/DELETE] |
+| 拒絕 | `server/src/http.rs` | `/projects/{id}/git/diff` [GET]；`/plugins` [GET]；`/plugins/{id}` [PATCH/DELETE]；`/plugins/{id}/install` [POST]；`/ui-cards/agents` [GET]；`/ui-cards/agents/{id}` [PUT]；`/themes` [GET]；`/themes/{id}` [PATCH/DELETE] |
 | 拒絕 | `server/src/http.rs` | `/themes/{id}/install` [POST]；`/plugins/{id}/settings` [GET/PUT]；`/devices` [GET/POST]；`/pairings` [POST]；`/pairings/{id}` [GET/DELETE]；`/pairings/{id}/approve` [POST] |
 | 拒絕 | `server/src/http.rs` | `/pairings/{id}/reject` [POST]；`/devices/{id}` [PATCH/DELETE]；`/tokens` [GET/POST]；`/tokens/{id}` [PATCH/DELETE]；`/tokens/{id}/secret` [GET]；`/tokens/{id}/expiry` [PUT]；`/tokens/{id}/rotate` [POST] |
 | 拒絕 | `server/src/http.rs` | `/push/key` [GET]；`/push/subscriptions` [POST/DELETE]；`/push/test` [POST]；`/push/stream` [GET]；`/push/channels` [GET/POST]；`/push/channels/{id}` [PATCH/DELETE] |

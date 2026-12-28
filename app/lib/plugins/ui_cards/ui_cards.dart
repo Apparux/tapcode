@@ -1,4 +1,4 @@
-// 「界面卡片」預設插件（`plugins/default/ui-cards/`）的 Dart 版入口：
+// 「互动式卡片」預設插件（`plugins/default/ui-cards/`）的 Dart 版入口：
 // 將 `openui` 與 `openui-lang` 圍欄區塊經 OpenUI Lang 1.0 解析求值後轉為中間元件樹，交由輕量卡片視圖渲染。
 import 'package:flutter/widgets.dart';
 

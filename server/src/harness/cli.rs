@@ -6,6 +6,7 @@
 //! 接一種新的 CLI：在它的資料夾實作 `Cli`，在 [`CLIS`] 登記一行（紀錄外掛另外在 [`super::Harnesses::new`]）。
 //! 沒實作的部分照預設：沒有那個功能（例如沒有 hook、沒有設定檔），不會壞掉。
 
+use super::ui_cards::UiCards;
 use crate::{
     agents::{
         checks::Auth,
@@ -482,6 +483,23 @@ pub trait Cli: Sync + Send {
     }
     /// 開啟「任务清单」時對最終啟動參數與環境變數加上的設定；使用者已在配置裡指定同一項時照使用者的。關閉時不呼叫。
     fn apply_task_tools(&self, _args: &mut Vec<String>, _env: &mut Vec<(String, String)>) {}
+
+    /// 「互动式卡片」：怎麼讓這個 CLI 知道可以輸出卡片（見 [`super::ui_cards`]）；沒有做法的 CLI 是 None。
+    fn ui_cards(&self) -> Option<UiCards> {
+        None
+    }
+    /// 帶說明要用的那一項設定，使用者自己已經設了：說明不加進去（會蓋掉使用者的），傳回給頁面看的原因。`args` 是這次
+    /// 的啟動參數；`cwd` 在設定頁問的時候沒有。
+    fn ui_cards_taken(
+        &self,
+        _native: &Native,
+        _cwd: Option<&Path>,
+        _args: &[String],
+    ) -> Option<String> {
+        None
+    }
+    /// 把說明加進最終啟動參數；`folder` 是核對過的說明資料夾。只在開關打開時呼叫。
+    fn apply_ui_cards(&self, _args: &mut Vec<String>, _folder: &Path) {}
 
     fn configure_terminal(
         &self,

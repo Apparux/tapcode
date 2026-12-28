@@ -1,4 +1,4 @@
-// 網頁版的插件綁定：以 Dart deferred loading 延遲載入程式碼高亮、KaTeX 公式、Mermaid 圖表與 OpenUI 介面卡片，
+// 網頁版的插件綁定：以 Dart deferred loading 延遲載入程式碼高亮、KaTeX 公式、Mermaid 圖表與 OpenUI 互動式卡片，
 // 避免首屏登入頁、會話清單與未啟用插件時下載額外的解析與繪圖引擎。
 import 'package:flutter/widgets.dart';
 
@@ -111,7 +111,7 @@ Widget _deferredUiCardBlock(String source, {required bool dark, required double 
   return _DeferredBuilder(
     load: _ensureUiCards,
     ready: () => _uiCardsReady,
-    fallback: Text('正在载入界面卡片…', style: TapText.sans(size * 0.88)),
+    fallback: Text('正在载入互动式卡片…', style: TapText.sans(size * 0.88)),
     builder: () => ui_cards_lib.uiCardBlock(source, dark: dark, size: size),
   );
 }

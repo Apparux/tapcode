@@ -1494,7 +1494,7 @@ async fn run(args: Args) -> Result<()> {
                 guidance,
                 memory_guard: tap_code_server::memory_guard::api::MemoryGuard::open(),
             });
-            state.hosted_web.bind_state(&state);
+            state.bind();
             // 停止訊號從這裡起由自己處理，一直用到關機。恢復寫回時持有使用者倉庫的鎖，這時被要求停止也要先放開。
             let (ask, mut asked) = tokio::sync::watch::channel(false);
             // 登記要在這裡就完成：背景工作不一定在恢復開始之前被執行到。

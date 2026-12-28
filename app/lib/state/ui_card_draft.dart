@@ -1,4 +1,4 @@
-// AI 輸出介面卡片與會話輸入框的草稿連動狀態：
+// AI 輸出互動式卡片與會話輸入框的草稿連動狀態：
 // - 只填入輸入框並聚焦，絕不自動送出；
 // - 主包僅保留這份極薄的控制器與純文字過濾函式，不引用 `plugins/ui_cards/`，確保網頁版插件可獨立延遲分塊載入；
 // - 剛點過某顆按鈕且使用者尚未手動改過該段文字時，再點另一顆按鈕直接替換該段；
@@ -129,11 +129,11 @@ class UiCardDraftController extends ChangeNotifier {
   }
 }
 
-/// 在對話回覆流內提供給介面卡片讀取的輸入框草稿作用域。
+/// 在對話回覆流內提供給互動式卡片讀取的輸入框草稿作用域。
 class UiCardDraftScope extends InheritedWidget {
   const UiCardDraftScope({super.key, required this.controller, this.canInput = true, required super.child});
 
-  /// 明確遮斷上層的輸入框草稿作用域（例如系統提問／審批等待卡內的 Markdown，不可渲染出介面卡片按鈕）。
+  /// 明確遮斷上層的輸入框草稿作用域（例如系統提問／審批等待卡內的 Markdown，不可渲染出互動式卡片按鈕）。
   const UiCardDraftScope.none({super.key, required super.child}) : controller = null, canInput = false;
 
   final UiCardDraftController? controller;

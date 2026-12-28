@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 「界面卡片」插件（OpenUI Lang 1.0）四視圖端對端預覽與檢查：
+// 「互动式卡片」插件（OpenUI Lang 1.0）四視圖端對端預覽與檢查：
 // 涵蓋場景：
 // - 01 三方案比較（同行等高且底部按鈕對齊、點擊「选择这个」填入輸入框不自動送出、無需刷新頁面即時切換）
 // - 02 測試與建置結果摘要（通過率指標、分段橫條、表格、提示條、追問按鈕）
@@ -250,10 +250,10 @@ await run(
       );
       check('插件停用时按普通代码块显示 OpenUI 原文', codeBeforeEnable);
 
-      // 場景 05：打開「设置 → 插件」→ 點開「界面卡片」安裝並啟用（並截圖）。
+      // 場景 05：打開「设置 → 插件」→ 點開「互动式卡片」安裝並啟用（並截圖）。
       await openSettings(page, view, '插件');
-      await waitText(page, '界面卡片');
-      await click(page, view, '界面卡片');
+      await waitText(page, '互动式卡片');
+      await click(page, view, '互动式卡片');
       await waitText(page, 'OpenUI');
       const installBtn = await find(page, '安装', { role: 'button', timeout: 3000 }).catch(() => null);
       if (installBtn) {
@@ -265,7 +265,7 @@ await run(
       const enabledNow = await backend
         .api('GET', '/plugins')
         .then((r) => r.plugins.find((p) => p.manifest.id === 'ui-cards')?.enabled === true);
-      check('设置 → 插件中已安装并启用「界面卡片」', enabledNow);
+      check('设置 → 插件中已安装并启用「互动式卡片」', enabledNow);
 
       // 場景 01：直接關閉設定浮層（不重新整理頁面），驗證既有三方案對比會話立即渲染為卡片，且點擊方案一的「选择这个」只填入輸入框、不自動送出。
       await click(page, view, '关闭', { role: 'button', exact: true });

@@ -140,6 +140,19 @@ pub struct AppState {
     pub memory_guard: memory_guard::api::MemoryGuard,
 }
 
+impl AppState {
+    /// 建好之後接上要回頭查這一份狀態的部分。
+    pub fn bind(self: &Arc<Self>) {
+        self.hosted_web.bind_state(self);
+        let state = Arc::downgrade(self);
+        self.sessions.bind_ui_cards(move || {
+            state
+                .upgrade()
+                .is_some_and(|state| state.plugins.active(sessions::CARDS_PLUGIN))
+        });
+    }
+}
+
 #[cfg(test)]
 impl AppState {
     /// 建立隔離於 `root` 暫存目錄下的測試用 `AppState`；呼叫端結束時可呼叫 `sessions.shutdown()`。

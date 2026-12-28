@@ -1,6 +1,6 @@
 {
   "id": "ui-cards",
-  "name": "界面卡片",
+  "name": "互动式卡片",
   "version": "1.0.0",
   "apiVersion": 2,
   "author": "Tap-Code",
@@ -11,7 +11,7 @@
     "图表"
   ],
   "summary": "将回复中的 OpenUI 代码块显示为对比卡片、指标、表格与图表",
-  "description": "将回复中的 ```openui 与 ```openui-lang 代码块渲染为内嵌界面卡片，支持分栏卡片、关键指标、步骤清单、标签页、折叠面板、表格与柱状／折线图表；卡片内的建议按钮仅将纯文本填入当前会话输入框，不会自动发送，也不会加载外部图片或打开链接。停用时按普通代码块显示。采用 OpenUI Lang 1.0 规范（MIT），启用后，首次显示卡片时才载入。",
+  "description": "将回复中的 ```openui 与 ```openui-lang 代码块渲染为内嵌互动式卡片，支持分栏卡片、关键指标、步骤清单、标签页、折叠面板、表格与柱状／折线图表；卡片内的建议按钮仅将纯文本填入当前会话输入框，不会自动发送，也不会加载外部图片或打开链接。停用时按普通代码块显示。采用 OpenUI Lang 1.0 规范（MIT），首次显示卡片时才载入。",
   "entry": "dist/main.js",
   "permissions": [
     "markdown.render"
@@ -21,14 +21,17 @@
       {
         "language": "openui",
         "output": "html",
-        "title": "界面卡片"
+        "title": "互动式卡片"
       },
       {
         "language": "openui-lang",
         "output": "html",
-        "title": "界面卡片"
+        "title": "互动式卡片"
       }
-    ]
+    ],
+    "settingsPage": {
+      "title": "互动式卡片"
+    }
   },
-  "preinstalled": false
+  "preinstalled": true
 }

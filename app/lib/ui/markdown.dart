@@ -2703,7 +2703,7 @@ class _Builder {
     final text = _expandTabs(rawText);
     final language = (code.attributes['class'] ?? '').replaceFirst(RegExp('^language-'), '');
     final lowerLang = language.toLowerCase();
-    // 插件會畫的語言（「图表与公式」的 mermaid、「界面卡片」的 openui）：交給插件畫（網頁端的 .md-block）。
+    // 插件會畫的語言（「图表与公式」的 mermaid、「互动式卡片」的 openui）：交給插件畫（網頁端的 .md-block）。
     final block = blocks[lowerLang];
     if (block != null) {
       final rendered = block(text, dark: dark, size: this.size);
@@ -4839,7 +4839,7 @@ int _countPreElements(Iterable<md.Node> nodes) {
   return total;
 }
 
-/// 純文字結構化表格（供介面卡片 `Table` 元件直接復用 Markdown 表格的欄寬、橫向捲動、分享縮窄與選字規則；文字只當純文字，不解析連結與 HTML）。
+/// 純文字結構化表格（供互動式卡片 `Table` 元件直接復用 Markdown 表格的欄寬、橫向捲動、分享縮窄與選字規則；文字只當純文字，不解析連結與 HTML）。
 class MarkdownPlainTable extends StatelessWidget {
   const MarkdownPlainTable({
     super.key,

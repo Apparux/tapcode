@@ -875,15 +875,15 @@ impl Plugins {
         Ok(())
     }
 
-    /// 判斷 `lang-convert` 插件是否已安裝並啟用（有持久化 `state.json` 時以其為準，否則照清單預設）。
-    fn is_lang_convert_active(&self) -> bool {
-        if let Some(state) = self.state("lang-convert") {
+    /// 插件是否已安裝並啟用（有持久化 `state.json` 時以其為準，否則照清單預設）。
+    pub fn active(&self, id: &str) -> bool {
+        if let Some(state) = self.state(id) {
             return state.installed && state.enabled;
         }
-        let Some((dir, group)) = self.locate("lang-convert") else {
+        let Some((dir, group)) = self.locate(id) else {
             return false;
         };
-        let (manifest, problem, _) = Self::inspect("lang-convert", &dir, group);
+        let (manifest, problem, _) = Self::inspect(id, &dir, group);
         let state = Self::default_state(group, &manifest);
         problem.is_none() && state.installed && state.enabled
     }
@@ -905,7 +905,7 @@ impl Plugins {
                 return entry.clone();
             }
         }
-        let entry = if self.is_lang_convert_active() {
+        let entry = if self.active("lang-convert") {
             let raw = self.settings("lang-convert");
             let settings = crate::lang_convert::parse_settings(raw.as_ref());
             let cfg = crate::lang_convert::LangConvertConfig::from_settings(&settings);

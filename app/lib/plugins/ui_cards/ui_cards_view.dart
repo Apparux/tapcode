@@ -1,4 +1,4 @@
-// 與格式無關的輕量嵌頁介面卡片元件繪製層（僅依賴 `card_tree.dart` 中間元件樹，不依賴 OpenUI 解析器）：
+// 與格式無關的輕量嵌頁互動式卡片元件繪製層（僅依賴 `card_tree.dart` 中間元件樹，不依賴 OpenUI 解析器）：
 // - 對齊正文左緣，只用一層 `1px c.border` 細框與主題中性面色（混色一律採 `MixSpace.srgb`，避免 OKLCH 無彩色相偏移）；
 // - `Callout`／`TextCallout` 畫成左側 `2px` 細色線加一般文字色標題，預設無底，僅 `warning`／`danger` 帶極淡底；
 // - `info` 採主題藍色而非品牌色，品牌色僅用於「已選取／已填入输入框」狀態；
@@ -271,7 +271,7 @@ class _SourceToggleButton extends StatelessWidget {
     final label = showingSource ? '返回卡片' : '源码';
     return Semantics(
       button: true,
-      label: showingSource ? '返回界面卡片视图' : '查看界面卡片源码',
+      label: showingSource ? '返回互动式卡片视图' : '查看互动式卡片源码',
       child: PressFill(
         onTap: onTap,
         radius: 6 * k,
