@@ -25,6 +25,7 @@ import 'ui_scale.dart' show UiScale, desktopPx;
 /// 右上角多一顆「关闭」（收起整疊）；[footer] 固定在頁面底部、不跟著內容捲（設定的「保存」）。頁面裡用 PopScope
 /// 擋住返回時（還有沒保存的更改），往右滑放手也照它：彈回原位，交給 PopScope 處理。
 /// [path] 是更上面幾層的名稱（「Claude Code · 多组配置」），寫在標題下面一行小字：深處的一頁只看返回鍵分不出在哪裡。
+/// [action] 是右上角那一格的操作（表格整頁的「复制」），跟 [onClose] 二選一。
 /// [removeUntil] 給了時，推入完成後收掉它以上的頁（設定裡換到另一類：返回回到設定首頁，與返回鍵寫的一致）。
 Future<T?> showPageSheet<T>(
   BuildContext context, {
@@ -33,6 +34,7 @@ Future<T?> showPageSheet<T>(
   String? back,
   String? path,
   VoidCallback? onClose,
+  WidgetBuilder? action,
   WidgetBuilder? footer,
   ValueListenable<String>? liveTitle,
   RoutePredicate? removeUntil,
@@ -45,6 +47,7 @@ Future<T?> showPageSheet<T>(
     back: back,
     path: path,
     onClose: onClose,
+    action: action,
     footer: footer,
   );
   final navigator = Navigator.of(context);
@@ -60,6 +63,7 @@ class _PageSheetRoute<T> extends PageRoute<T> with PanelGestureRoute<T> {
     this.back,
     this.path,
     this.onClose,
+    this.action,
     this.footer,
   });
 
@@ -70,6 +74,7 @@ class _PageSheetRoute<T> extends PageRoute<T> with PanelGestureRoute<T> {
   final String? back;
   final String? path;
   final VoidCallback? onClose;
+  final WidgetBuilder? action;
   final WidgetBuilder? footer;
 
   Widget _themed(BuildContext context, Widget child) => _themedWith(TapTheme.liveOf(context, theme), child);
@@ -121,6 +126,7 @@ class _PageSheetRoute<T> extends PageRoute<T> with PanelGestureRoute<T> {
       back: back,
       path: path,
       onClose: onClose,
+      action: action,
       footer: footer,
       child: Builder(builder: builder),
     ),
@@ -168,6 +174,7 @@ class _PageSheet extends StatelessWidget {
     this.back,
     this.path,
     this.onClose,
+    this.action,
     this.footer,
   });
 
@@ -180,6 +187,7 @@ class _PageSheet extends StatelessWidget {
   final String? back;
   final String? path;
   final VoidCallback? onClose;
+  final WidgetBuilder? action;
   final WidgetBuilder? footer;
 
   Widget _titleText(TextStyle style) {
@@ -338,11 +346,11 @@ class _PageSheet extends StatelessWidget {
                                   ),
                                 ),
                                 Expanded(
-                                  child: onClose == null
+                                  child: onClose == null && action == null
                                       ? const SizedBox()
                                       : Align(
                                           alignment: Alignment.centerRight,
-                                          child: _Close(onTap: onClose!),
+                                          child: onClose == null ? Builder(builder: action!) : _Close(onTap: onClose!),
                                         ),
                                 ),
                               ],

@@ -124,18 +124,21 @@ typedef RankedBar = ({String name, double value, String text, Color? mark});
 /// 比較大小：照值由大到小排、同一個比例尺；[color] 是條的顏色（單一色相），[RankedBar.mark] 是名稱前的類別色方塊
 /// （CLI 這類以實體為主題的才給）。
 class RankedBarList extends StatelessWidget {
-  const RankedBarList({super.key, required this.items, required this.color, this.sort = true});
+  const RankedBarList({super.key, required this.items, required this.color, this.sort = true, this.max});
 
   final List<RankedBar> items;
   final Color color;
   final bool sort;
+
+  /// 比例尺的上限：兩份清單並排比同一種單位時給一樣的；沒給時照這一份最大的值。
+  final double? max;
 
   @override
   Widget build(BuildContext context) {
     final k = cssPx(context);
     final list = [...items];
     if (sort) list.sort((a, b) => b.value.compareTo(a.value));
-    final most = list.fold<double>(0, (top, item) => math.max(top, item.value));
+    final most = max ?? list.fold<double>(0, (top, item) => math.max(top, item.value));
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: 8 * k,

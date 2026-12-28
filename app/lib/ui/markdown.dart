@@ -15,12 +15,14 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:markdown/markdown.dart' as md;
+import 'package:material_ui/material_ui.dart' show SelectionArea;
 
 import '../logic/chat_find.dart';
 import '../logic/md_preview.dart'
@@ -31,11 +33,21 @@ import '../logic/md_preview.dart'
         parsePreviewHtmlImageBlock,
         parsePreviewInlineHtmlImage;
 import '../logic/paths.dart' show fileNameOf, hasPathSeparator, isWindowsPath;
+import '../logic/chart_scale.dart' show niceCeiling;
+import '../logic/table_data.dart';
 import '../platform/open_url.dart';
 import '../theme/theme.dart';
 import '../theme/theme_css.dart';
+import 'charts/bar_list.dart';
+import 'charts/chart_legend.dart';
+import 'charts/chart_palette.dart';
+import 'charts/line_chart.dart';
 import 'code_tones.dart';
+import 'context_menu.dart';
+import 'controls.dart' show TouchHitPad;
 import 'find.dart';
+import 'float_portal.dart';
+import 'form.dart' show cssPx;
 import 'hover_reveal.dart';
 import 'key_focus.dart';
 import 'markdown_plugins.dart';
@@ -43,12 +55,17 @@ import 'icon.dart';
 import 'menu_focus.dart' show FocusRingPainter;
 import 'no_select_tap.dart';
 import 'outset.dart';
+import 'page_sheet.dart';
 import 'quote.dart';
+import 'sheet.dart';
 import 'theme_part.dart';
+import 'title_tip.dart';
 import 'ui_scale.dart';
 import 'view_prefs.dart';
 
 export 'markdown_plugins.dart' show CodeHighlighter, MathBuilder, BlockBuilder;
+
+part 'markdown_table.dart';
 
 /// 回覆裡的 Markdown 圖片（`![說明](路徑)`）畫成什麼：[src] 是寫的路徑或網址，[alt] 是說明文字，[missing] 是讀不到時
 /// 的樣子（網頁端的 .md-image-missing），讀不到時改畫它。對應網頁端 Conversation.tsx 的 MarkdownImage。
@@ -235,7 +252,8 @@ class _MarkdownViewState extends State<MarkdownView> {
   bool? _prefixMath;
   final _prefixNodes = <md.Node>[];
   Object? _prefixStyleKey;
-  final _prefixBlocks = <({md.Node node, _Block? block, List<GestureRecognizer> recognizers})>[];
+  // tables 是畫完這一塊時總共數過幾張表格（後面的表格接著編號，見 [_Builder.tableIndex]）。
+  final _prefixBlocks = <({md.Node node, _Block? block, List<GestureRecognizer> recognizers, int tables})>[];
 
   @override
   void initState() {
@@ -352,6 +370,8 @@ class _MarkdownViewState extends State<MarkdownView> {
     final theme = TapTheme.of(context);
     final dark = theme.dark;
     final excerpt = widget.excerpt;
+    // 表格的排序、圖表、複製與整頁：只有外面給了 [MarkdownTableScope] 的地方（對話的回覆、檔案預覽）才有。
+    final tables = excerpt == null ? MarkdownTableScope.of(context) : null;
     final canIncremental =
         excerpt == null &&
         find == null &&
@@ -385,12 +405,15 @@ class _MarkdownViewState extends State<MarkdownView> {
       Object.hashAll(PartScope.chainOf(context)),
       PartScope.protectedOf(context),
       part,
+      (tables?.memory, tables?.block),
     );
 
     _Builder makeBuilder({
       required bool unclosedFence,
       required List<GestureRecognizer> recognizers,
       required ({String query, int? current, FindTarget? target})? activeFind,
+      int tableIndex = 0,
+      bool tail = true,
     }) => _Builder(
       colors: colors,
       size: size,
@@ -420,6 +443,9 @@ class _MarkdownViewState extends State<MarkdownView> {
       theme: (nodes) => PartScope.resolve(context, nodes),
       root: part,
       context: context,
+      tables: tables,
+      tableIndex: tableIndex,
+      streaming: tail && (tables?.streaming ?? false),
     );
 
     if (canIncremental) {
@@ -458,7 +484,7 @@ class _MarkdownViewState extends State<MarkdownView> {
         _previewLimits = null;
       }
       final unclosedFence = _lastUnclosedFence;
-      final key = (null, null, widget.text, null, unclosedFence, null, prefixStyleKey);
+      final key = (null, null, widget.text, null, unclosedFence, null, prefixStyleKey, tables?.streaming);
       if (_built == null || key != _builtFor) {
         if (_prefixStyleKey != prefixStyleKey ||
             _prefixBlocks.length > _prefixNodes.length ||
@@ -469,14 +495,25 @@ class _MarkdownViewState extends State<MarkdownView> {
         for (var i = _prefixBlocks.length; i < _prefixNodes.length; i++) {
           final node = _prefixNodes[i];
           final blockRecognizers = <GestureRecognizer>[];
-          final builder = makeBuilder(unclosedFence: false, recognizers: blockRecognizers, activeFind: null);
+          final builder = makeBuilder(
+            unclosedFence: false,
+            recognizers: blockRecognizers,
+            activeFind: null,
+            tableIndex: _prefixBlocks.lastOrNull?.tables ?? 0,
+            tail: false,
+          );
           final builtBlock = builder.buildTopNode(node, builder.rootStyle);
-          _prefixBlocks.add((node: node, block: builtBlock, recognizers: blockRecognizers));
+          _prefixBlocks.add((node: node, block: builtBlock, recognizers: blockRecognizers, tables: builder.tableIndex));
         }
         final oldTail = _recognizers;
         _recognizers = [];
         final tailSlice = _prefixNodes.isEmpty ? _nodes : _nodes.sublist(_prefixNodes.length);
-        final tailBuilder = makeBuilder(unclosedFence: unclosedFence, recognizers: _recognizers, activeFind: null);
+        final tailBuilder = makeBuilder(
+          unclosedFence: unclosedFence,
+          recognizers: _recognizers,
+          activeFind: null,
+          tableIndex: _prefixBlocks.lastOrNull?.tables ?? 0,
+        );
         final tailBlocks = tailBuilder.buildTopNodes(tailSlice);
         final allBlocks = <_Block>[for (final entry in _prefixBlocks) ?entry.block, ...tailBlocks];
         _built = _Builder.assembleTopBlocks(allBlocks, shrinkWrap: widget.shrinkWrap);
@@ -522,6 +559,7 @@ class _MarkdownViewState extends State<MarkdownView> {
       unclosedFence,
       widget.anchors,
       prefixStyleKey,
+      tables?.streaming,
     );
     if (_built == null || key != _builtFor) {
       final old = _recognizers;
@@ -1247,6 +1285,13 @@ md.Element? _lastPreElement(List<md.Node> nodes) {
   return null;
 }
 
+/// 在最尾端、後面還沒有別的內容的那一張表格（在清單、引用裡的也算）；後面已經接著別的內容就是輸出完了。
+md.Element? _tailTable(List<md.Node> nodes) {
+  final last = nodes.lastOrNull;
+  if (last is! md.Element) return null;
+  return last.tag == 'table' ? last : _tailTable(last.children ?? const []);
+}
+
 // ── 解析：設定照 web/src/markdown.ts ─────────────────────────────────────────────────────────────────────────
 
 /// 解析 Markdown，傳回 package:markdown 的節點樹（規則見 [_blockSyntaxes]、[_inlineSyntaxes]）。[math] 是「图表与公式」
@@ -1382,11 +1427,33 @@ class _MathBlock extends md.BlockSyntax {
   }
 }
 
+/// GFM 的表格，另外記下原文的每一行（`source`）：排序後複製 Markdown 時照抄原本的那幾行，不從排好的字拼回去。列數不到
+/// [tableToolsMinRows] 的不提供複製，不記。
+class _TableSyntax extends md.TableSyntax {
+  const _TableSyntax();
+
+  @override
+  md.Node? parse(md.BlockParser parser) {
+    final node = super.parse(parser);
+    if (node is! md.Element) return node;
+    final rows = (node.children ?? const []).length < 2 ? 0 : (node.children![1] as md.Element).children!.length;
+    if (rows < tableToolsMinRows) return node;
+    // 表頭、分隔列，加上每一筆資料各一行：退回去抄，再走回原來的位置。
+    final count = rows + 2;
+    parser.retreatBy(count);
+    final source = [for (var i = 0; i < count; i++) parser.peek(i)!.content];
+    for (var i = 0; i < count; i++) {
+      parser.advance();
+    }
+    return node..attributes['source'] = source.join('\n');
+  }
+}
+
 /// 區塊：markdown-it 預設的那幾種加 GFM 的表格；沒有原始 HTML 的區塊（html: false，照字顯示），也沒有 markdown-it
 /// 不認得的待辦清單、註腳、提示框。
 const _blockSyntaxes = <md.BlockSyntax>[
   md.FencedCodeBlockSyntax(),
-  md.TableSyntax(),
+  _TableSyntax(),
   md.EmptyBlockSyntax(),
   md.SetextHeaderSyntax(),
   md.HeaderSyntax(),
@@ -2133,7 +2200,20 @@ class _Builder {
     this.theme,
     this.root = PartStyle.none,
     this.context,
+    this.tables,
+    this.tableIndex = 0,
+    this.streaming = false,
   }) : codeSize = codeSize ?? size * 0.84;
+
+  /// 表格的操作（見 [_TableTools]）：沒有時表格照原樣畫，什麼都不加。
+  final MarkdownTableScope? tables;
+
+  /// 畫到第幾張表格：表格的狀態照（哪一段內容、第幾張）記著，回覆接著輸出時前面的編號不變。
+  int tableIndex;
+
+  /// 這一段還在輸出：最後那一張表格可能還會多幾列（[_openTable]），先不提供操作。
+  final bool streaming;
+  md.Element? _openTable;
 
   /// 畫主題的表面要用（漸層、inset 的畫法照這一頁的主題）；沒有時照 BoxDecoration 畫。
   final BuildContext? context;
@@ -2257,6 +2337,7 @@ class _Builder {
 
   List<_Block> buildTopNodes(List<md.Node> nodes) {
     _unclosedPre = unclosedFence ? _lastPreElement(nodes) : null;
+    _openTable = streaming ? _tailTable(nodes) : null;
     return _blocks(nodes, rootStyle);
   }
 
@@ -2792,6 +2873,31 @@ class _Builder {
 
   /// 表格：字是正文的 0.92 倍，格子內距 5 10、1px border 的框（相鄰的框合成一條），表頭 surface 底、600。
   _Block _table(md.Element table, _Style style) {
+    final before = found;
+    final rows = _tableRows(table, style);
+    final index = tableIndex++;
+    final scope = tables;
+    final source = table.attributes['source'];
+    // 沒有操作的表格（列數不夠、還在輸出、不在對話與檔案預覽裡）照原樣畫，不多包任何一層。
+    final tools = scope != null && source != null && !identical(table, _openTable);
+    return _Block(
+      tools
+          ? _TableTools(
+              key: ValueKey(index),
+              node: table,
+              style: style,
+              builder: this,
+              rows: rows,
+              source: source,
+              state: scope.memory._of('${scope.block}#$index'),
+              found: found > before,
+            )
+          : _TableView(rows: rows, colors: colors),
+      ownBottom: 0.7 * style.size,
+    );
+  }
+
+  List<List<_Cell>> _tableRows(md.Element table, _Style style) {
     final rows = <List<_Cell>>[];
     for (final section in table.children?.whereType<md.Element>() ?? const <md.Element>[]) {
       for (final row in section.children?.whereType<md.Element>() ?? const <md.Element>[]) {
@@ -2816,10 +2922,7 @@ class _Builder {
         ]);
       }
     }
-    return _Block(
-      _TableView(rows: rows, colors: colors),
-      ownBottom: 0.7 * style.size,
-    );
+    return rows;
   }
 }
 
@@ -4215,6 +4318,9 @@ class FitMarkdownTables extends InheritedWidget {
   bool updateShouldNotify(FitMarkdownTables old) => false;
 }
 
+/// 一格表頭：格子多寬（含內距）、不換行的字多寬、一行多高。
+typedef _HeaderBox = ({double width, double text, double line});
+
 /// 表格的欄寬，依序看放不放得下：
 /// 1. 每一欄都不換行：照內容的寬度。
 /// 2. 每一欄都有可讀的寬度：剛好排滿，多出來的照（不換行的寬度−可讀的寬度）的比例分，內容長的欄分得多。
@@ -4222,10 +4328,17 @@ class FitMarkdownTables extends InheritedWidget {
 /// 兩種寬度都不超過那一欄不換行的寬度，只有短內容的欄（標籤、數字、表頭）因此不會折行。內容變長時三種寬度都不會變小，
 /// 回覆輸出途中排法只會往後換，不會來回跳。框線 1px、相鄰的合成一條（border-collapse），外框一半在格子外。
 class _TableView extends StatelessWidget {
-  const _TableView({required this.rows, required this.colors});
+  const _TableView({required this.rows, required this.colors, this.header, this.frame, this.content});
 
   final List<List<_Cell>> rows;
   final TapColors colors;
+
+  /// 包住每一格表頭（連同內距）：點擊排序與箭頭。[_HeaderBox] 說那一格多寬、字排到哪裡。
+  final Widget Function(int column, _HeaderBox box, Widget cell)? header;
+
+  /// 包住整張表看得到的那一塊（放不下時是捲動區）；[content] 包在捲動區裡面，跟著內容走。
+  final Widget Function(Widget table)? frame;
+  final Widget Function(Widget table)? content;
 
   /// 格子的左右內距 11×2。
   static const _horizontal = 22.0;
@@ -4243,6 +4356,7 @@ class _TableView extends StatelessWidget {
     final readable = List.filled(columns, _horizontal);
     final comfortable = List.filled(columns, _horizontal);
     final widest = List.filled(columns, _horizontal);
+    final titles = List.filled(columns, 0.0);
     final spans = [
       for (final row in rows) [for (final cell in row) cell.line.span()],
     ];
@@ -4259,6 +4373,7 @@ class _TableView extends StatelessWidget {
         readable[c] = math.max(readable[c], math.min(full, low) + _horizontal);
         comfortable[c] = math.max(comfortable[c], math.min(full, wide) + _horizontal);
         widest[c] = math.max(widest[c], full + _horizontal);
+        if (r == 0) titles[c] = full;
       }
     }
     final fit = FitMarkdownTables._of(context);
@@ -4285,26 +4400,33 @@ class _TableView extends StatelessWidget {
                     decoration: rows[r].any((cell) => cell.header) ? BoxDecoration(color: colors.surface) : null,
                     children: [
                       for (var c = 0; c < columns; c++)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
-                          child: c < rows[r].length && spans[r][c] != null
-                              ? rows[r][c].line.keyed(
-                                  _Text(
-                                    spans[r][c]!,
-                                    strut: rows[r][c].line.strut,
-                                    decorations: [
-                                      for (final decoration in rows[r][c].line.decorations)
-                                        decoration.clamp(rows[r][c].line._length),
-                                    ],
-                                    targets: [
-                                      for (final target in rows[r][c].line.targets)
-                                        target.clamp(rows[r][c].line._length),
-                                    ],
-                                    align: rows[r][c].align,
-                                    selection: colors.selectionBg,
-                                  ),
-                                )
-                              : const SizedBox.shrink(),
+                        _titled(
+                          r,
+                          c,
+                          widths[c],
+                          titles[c],
+                          scaler,
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+                            child: c < rows[r].length && spans[r][c] != null
+                                ? rows[r][c].line.keyed(
+                                    _Text(
+                                      spans[r][c]!,
+                                      strut: rows[r][c].line.strut,
+                                      decorations: [
+                                        for (final decoration in rows[r][c].line.decorations)
+                                          decoration.clamp(rows[r][c].line._length),
+                                      ],
+                                      targets: [
+                                        for (final target in rows[r][c].line.targets)
+                                          target.clamp(rows[r][c].line._length),
+                                      ],
+                                      align: rows[r][c].align,
+                                      selection: colors.selectionBg,
+                                    ),
+                                  )
+                                : const SizedBox.shrink(),
+                          ),
                         ),
                     ],
                   ),
@@ -4312,14 +4434,23 @@ class _TableView extends StatelessWidget {
             ),
           ),
         );
-        final grouped = _SelectionGroup(columns: columns, child: table);
+        final group = _SelectionGroup(columns: columns, child: table);
+        final grouped = content?.call(group) ?? group;
         // 太寬時只讓表格自己左右捲，頁面不會被撐寬，右側以漸隱遮罩提示可橫滑。
         if (total > constraints.maxWidth + 0.01) {
-          return _HorizontalFadeScroll(fadeColor: colors.bg, child: grouped);
+          final scroll = _HorizontalFadeScroll(fadeColor: colors.bg, child: grouped);
+          return frame?.call(scroll) ?? scroll;
         }
-        return Align(alignment: AlignmentDirectional.centerStart, child: grouped);
+        return Align(alignment: AlignmentDirectional.centerStart, child: frame?.call(grouped) ?? grouped);
       },
     );
+  }
+
+  Widget _titled(int row, int column, double width, double text, TextScaler scaler, Widget cell) {
+    final header = this.header;
+    if (header == null || row > 0 || column >= rows.first.length) return cell;
+    final style = rows.first[column].line.style;
+    return header(column, (width: width, text: text, line: scaler.scale(style.size) * style.height), cell);
   }
 
   static List<double> _widths(
@@ -5126,6 +5257,7 @@ class _CodeHeaderButton extends StatefulWidget {
     required this.onTap,
     this.activeColor,
     this.stroke,
+    this.menu = false,
   });
 
   final double px;
@@ -5134,9 +5266,14 @@ class _CodeHeaderButton extends StatefulWidget {
   final Color? activeColor;
   final TapIcon icon;
   final double? stroke;
+
+  /// 空的時候只有圖示。
   final String label;
   final String semantics;
   final VoidCallback onTap;
+
+  /// 點擊會打開選單：字後面一個小箭頭。
+  final bool menu;
 
   @override
   State<_CodeHeaderButton> createState() => _CodeHeaderButtonState();
@@ -5187,16 +5324,18 @@ class _CodeHeaderButtonState extends State<_CodeHeaderButton> {
                     spacing: 4 * k,
                     children: [
                       TapIconView(widget.icon, size: 12.5 * k, stroke: widget.stroke, color: actionColor),
-                      Text(
-                        widget.label,
-                        style: TapText.sans(
-                          11.0 * k,
-                          height: 15.0 * k,
-                          weight: FontWeight.w500,
-                          color: actionColor,
-                          letterSpacing: noSpacing,
+                      if (widget.label.isNotEmpty)
+                        Text(
+                          widget.label,
+                          style: TapText.sans(
+                            11.0 * k,
+                            height: 15.0 * k,
+                            weight: FontWeight.w500,
+                            color: actionColor,
+                            letterSpacing: noSpacing,
+                          ),
                         ),
-                      ),
+                      if (widget.menu) TapIconView(TapIcon.chevronDown, size: 10 * k, color: actionColor),
                     ],
                   ),
                 ),

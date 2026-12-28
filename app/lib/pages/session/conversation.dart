@@ -76,7 +76,15 @@ import '../../ui/find.dart';
 import '../../ui/jump_button.dart';
 import '../../ui/key_focus.dart';
 import '../../ui/markdown.dart'
-    show FindText, MarkdownImageBuilder, MarkdownView, markdownFindCount, parseMarkdown, previewPath;
+    show
+        FindText,
+        MarkdownImageBuilder,
+        MarkdownTableMemory,
+        MarkdownTableScope,
+        MarkdownView,
+        markdownFindCount,
+        parseMarkdown,
+        previewPath;
 import '../../ui/markdown_plugins.dart' show markdownPlugins;
 import '../../ui/menu_focus.dart' show MenuFocus;
 import '../../ui/weave/yarn_strip.dart';
@@ -611,6 +619,9 @@ class _ConversationState extends State<Conversation> {
   // ── 選字工具列（web/src/QuoteBar.tsx）：清單外包一層選取容器，照它的選取範圍算工具列的位置；選好了（放開滑鼠、
   // 放開選取把手）才出現，選的時候先藏起來，捲動時跟著走、捲出對話區就先藏起來。 ──
   final _quoteDelegate = ScrollSelectionDelegate();
+
+  /// 回覆裡的表格現在怎麼排、在看表格還是圖表（捲出畫面再回來不重設）。
+  final _tables = MarkdownTableMemory();
   final _quoteKey = GlobalKey(debugLabel: 'chat-quote');
   final _paneKey = GlobalKey(debugLabel: 'chat-pane');
   final _selectionArea = GlobalKey<SelectionAreaState>();
@@ -4077,6 +4088,9 @@ class _ConversationState extends State<Conversation> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   _Reply(
+                    tables: _tables,
+                    block: item.key,
+                    streaming: true,
                     text: item.text,
                     image: _markdownImage(item.uuid, itemKey: item.key),
                     reply: widget.reply,
@@ -4088,6 +4102,9 @@ class _ConversationState extends State<Conversation> {
                 ],
               )
             : _Reply(
+                tables: _tables,
+                block: item.key,
+                streaming: live && last,
                 text: item.text,
                 image: _markdownImage(item.uuid, itemKey: item.key),
                 reply: widget.reply,
@@ -4140,6 +4157,7 @@ class _ConversationState extends State<Conversation> {
         block: item.key,
         child: _Plan(
           item: item,
+          tables: _tables,
           image: _markdownImage(null, itemKey: item.key),
           reply: widget.reply,
           onFileAt: widget.onOpenFileAt,
@@ -5550,8 +5568,22 @@ class _OutputBlock extends StatelessWidget {
 
 /// CLI 的回覆（`.chat-assistant`）。畫回覆的 [reply] 在 [ReplyOrigin] 底下：回覆裡點了檔案時照它找相對路徑。
 class _Reply extends StatelessWidget {
-  const _Reply({required this.text, this.image, this.reply, this.uuid, this.cwd, this.onFileAt});
+  const _Reply({
+    required this.tables,
+    required this.block,
+    required this.streaming,
+    required this.text,
+    this.image,
+    this.reply,
+    this.uuid,
+    this.cwd,
+    this.onFileAt,
+  });
 
+  /// 表格的排序與圖表記在這裡，照這一則的 [block]；[streaming] 是這一則還可能再長，最後那張表格先不提供操作。
+  final MarkdownTableMemory tables;
+  final String block;
+  final bool streaming;
   final String text;
   final MarkdownImageBuilder? image;
   final Widget Function(String text, MarkdownImageBuilder? image)? reply;
@@ -5566,7 +5598,12 @@ class _Reply extends StatelessWidget {
       uuid: uuid,
       cwd: cwd,
       onFileAt: onFileAt,
-      child: reply?.call(text, image) ?? Text(text, style: ChatText.style(context, height: 1.6, color: c.fg)),
+      child: MarkdownTableScope(
+        memory: tables,
+        block: block,
+        streaming: streaming,
+        child: reply?.call(text, image) ?? Text(text, style: ChatText.style(context, height: 1.6, color: c.fg)),
+      ),
     );
   }
 }
@@ -7467,9 +7504,10 @@ class _ThinkingRow extends StatelessWidget {
 
 /// 計劃（`.chat-plan`）：「计划」與確認的狀態，下面是計劃的內容。
 class _Plan extends StatelessWidget {
-  const _Plan({required this.item, this.image, this.reply, this.onFileAt});
+  const _Plan({required this.item, required this.tables, this.image, this.reply, this.onFileAt});
 
   final PlanItem item;
+  final MarkdownTableMemory tables;
   final MarkdownImageBuilder? image;
   final Widget Function(String text, MarkdownImageBuilder? image)? reply;
   final void Function(String path, int? line, int? endLine)? onFileAt;
@@ -7512,7 +7550,15 @@ class _Plan extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 6),
-          _Reply(text: item.text, image: image, reply: reply, onFileAt: onFileAt),
+          _Reply(
+            tables: tables,
+            block: item.key,
+            streaming: false,
+            text: item.text,
+            image: image,
+            reply: reply,
+            onFileAt: onFileAt,
+          ),
         ],
       ),
     );
