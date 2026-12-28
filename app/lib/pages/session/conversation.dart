@@ -3550,7 +3550,7 @@ class _ConversationState extends State<Conversation> {
       ? (first ? 0 : unit.insert!.gap)
       : switch (unit.type) {
           ItemType.user || ItemType.command => first ? 0 : (UiScale.mobileOf(context) ? 26 : 32),
-          ItemType.steps || ItemType.thought => -5,
+          ItemType.steps || ItemType.thought || ItemType.fabricated => -5,
           ItemType.turn => _turnTop(unit),
           null => -5,
           _ => 0,
@@ -3561,7 +3561,7 @@ class _ConversationState extends State<Conversation> {
       ? 0
       : switch (unit.type) {
           ItemType.user => 6,
-          ItemType.steps || ItemType.thought => -5,
+          ItemType.steps || ItemType.thought || ItemType.fabricated => -5,
           // 收起的過程（`.chat-work`）下面靠近 5；下面接著縮圖列（`.chat-fold-images`，另一項、沒有外距）時，單位的底是縮圖列，
           // 跟下一項照清單的間距隔開。
           null => _foldImages(unit) ? 0 : -5,
@@ -4183,6 +4183,7 @@ class _ConversationState extends State<Conversation> {
       ),
       ErrorItem() => _Notice(icon: TapIcon.triangleAlert, error: true, block: item.key, text: errorText(item)),
       NoticeItem() => _Notice(icon: TapIcon.info, block: item.key, text: item.text),
+      FabricatedItem() => _Fabricated(item, open: _clamps.contains(item.key), onToggle: () => toggleClamp(item.key)),
       FallbackItem() => _Notice(icon: TapIcon.arrowLeftRight, block: item.key, text: fallbackText(item.from, item.to)),
     };
   }
@@ -8249,6 +8250,54 @@ class _Divider extends StatelessWidget {
         Text(text, style: TapText.sans(10.6786, color: c.mutedFg)),
         const SizedBox(width: 10),
         Expanded(child: Container(height: 1, color: c.border)),
+      ],
+    );
+  }
+}
+
+/// 模型自行寫入的系統訊息、使用者訊息：跟步驟那一行同樣的字級與列高，前面是警告色的圖示；點擊展開原文。原文不是回覆，照純文字
+/// 顯示，不當 Markdown 排版。
+class _Fabricated extends StatelessWidget {
+  const _Fabricated(this.item, {required this.open, required this.onToggle});
+
+  final FabricatedItem item;
+  final bool open;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = TapTheme.colorsOf(context);
+    final k = cssPx(context);
+    final label = fabricatedText(item);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TraceHead(
+          open: open,
+          onToggle: onToggle,
+          label: label,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TapIconView(TapIcon.triangleAlert, size: 12 * k, color: c.warning),
+                SizedBox(width: 5 * k),
+                Flexible(child: Text(label, style: traceText(context))),
+              ],
+            ),
+          ],
+        ),
+        if (open)
+          Container(
+            margin: EdgeInsets.only(top: 4 * k, bottom: 2 * k),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              color: c.bg,
+              borderRadius: BorderRadius.circular(TapSizes.radiusSm),
+              border: Border.all(color: c.border),
+            ),
+            child: Text(item.text, style: TapText.mono(11.1429, height: 17.2714, color: c.fg2)),
+          ),
       ],
     );
   }

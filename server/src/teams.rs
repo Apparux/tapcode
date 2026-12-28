@@ -16352,6 +16352,23 @@ mod process_tests {
             ),
             [false, true, false, false]
         );
+        // agy 的命令進入背景後，模型只寫出一段編的完成通知：旁白不是結論，等真的通知與之後的回覆。
+        let task = "11111111-1111-4111-8111-111111111111/task-7";
+        let ended = format!("<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-17T08:01:00Z sender={task} priority=MESSAGE_PRIORITY_HIGH content=Task id \"{task}\" finished with result:\nCommand exited with code 0.\n</SYSTEM_MESSAGE>");
+        assert_eq!(
+            open_after(
+                "agy",
+                &[
+                    json!({"step_index":1,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":stamp,"content":"<USER_REQUEST>\n开始做 T01\n</USER_REQUEST>"}),
+                    json!({"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":stamp,"content":"我先跑测试。","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"cargo test\""}}]}),
+                    json!({"step_index":3,"source":"MODEL","type":"GENERIC","status":"RUNNING","created_at":stamp,"content":format!("Tool is running as a background task with task id: {task}")}),
+                    json!({"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":stamp,"content":format!("user\n{ended}")}),
+                    json!({"step_index":5,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","created_at":stamp,"content":ended}),
+                    json!({"step_index":6,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":stamp,"content":"测试都通过了。"}),
+                ]
+            ),
+            [false, true, true, true, false, false]
+        );
     }
 
     #[test]

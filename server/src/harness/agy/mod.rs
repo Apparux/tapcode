@@ -3,6 +3,7 @@ mod auto_mode;
 mod backgrounds;
 mod choices;
 pub mod cli;
+mod fabricated;
 mod images;
 mod models;
 pub mod parse;
@@ -363,7 +364,7 @@ impl Harness for Antigravity {
     }
     fn about(&self) -> About {
         About {
-            version: 19,
+            version: 20,
             checked: "1.5.26",
             abilities: &[
                 "conversation",
@@ -378,6 +379,7 @@ impl Harness for Antigravity {
                 "titles",
             ],
             changes: &[
+                (20, "识别模型自行写入回复的系统消息与用户消息，从正文中分开并标示未经证实，不再作为回复、结论或通知"),
                 (19, "识别长回复后产物待审阅的完成画面，避免误报等待回应"),
                 (18, "按程序实际回报显示 Auto 审批模式"),
                 (17, "识别产物待审阅时的主输入框，并核对残留的工作状态"),
