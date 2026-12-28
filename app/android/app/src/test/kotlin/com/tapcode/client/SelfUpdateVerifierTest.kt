@@ -11,7 +11,9 @@ import java.io.FileOutputStream
 import java.net.URL
 import java.nio.file.Files
 import java.security.KeyStore
+import java.util.zip.CRC32
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
 class SelfUpdateVerifierTest {
@@ -328,16 +330,39 @@ class SelfUpdateVerifierTest {
             val certADigest = readCertSha256(ksA, "aliasA", "passA123")
             val certBDigest = readCertSha256(ksB, "aliasB", "passB123")
 
-            // 建立超過 1 MiB 的多段內容以同時覆蓋跨 1 MiB 分塊摘要計算。
+            // 建立超過 1 MiB 的多段內容（classes.dex 未壓縮 STORED + lib/arm64-v8a/libapp.so 壓縮 DEFLATED），
+            // 貼近正式版 useLegacyPackaging=true 的 APK 結構並覆蓋跨 1 MiB 分塊摘要計算。
             val unsignedApk = File(dir, "unsigned.apk")
             ZipOutputStream(FileOutputStream(unsignedApk)).use { zos ->
                 zos.putNextEntry(ZipEntry("AndroidManifest.xml"))
                 zos.write("manifest-placeholder".toByteArray(Charsets.UTF_8))
                 zos.closeEntry()
-                zos.putNextEntry(ZipEntry("classes.dex"))
-                val big = ByteArray(1_350_000) { idx -> ((idx * 17 + 3) and 0xff).toByte() }
-                zos.write(big)
+
+                val dexBytes = ByteArray(256_000) { idx -> ((idx * 13 + 7) and 0xff).toByte() }
+                val dexCrc = CRC32().apply { update(dexBytes) }.value
+                val dexEntry = ZipEntry("classes.dex").apply {
+                    method = ZipEntry.STORED
+                    size = dexBytes.size.toLong()
+                    compressedSize = dexBytes.size.toLong()
+                    crc = dexCrc
+                }
+                zos.putNextEntry(dexEntry)
+                zos.write(dexBytes)
                 zos.closeEntry()
+
+                val soEntry = ZipEntry("lib/arm64-v8a/libapp.so").apply {
+                    method = ZipEntry.DEFLATED
+                }
+                zos.putNextEntry(soEntry)
+                val soBytes = ByteArray(1_350_000) { idx -> ((idx * 17 + (idx shr 7)) and 0xff).toByte() }
+                zos.write(soBytes)
+                zos.closeEntry()
+            }
+            ZipFile(unsignedApk).use { zf ->
+                assertEquals(ZipEntry.STORED, zf.getEntry("classes.dex").method)
+                val so = zf.getEntry("lib/arm64-v8a/libapp.so")
+                assertEquals(ZipEntry.DEFLATED, so.method)
+                assertTrue(so.compressedSize < so.size)
             }
 
             // 與正式建置相同：關閉 v1，只簽 v2 與 v3。

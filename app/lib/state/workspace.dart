@@ -14,6 +14,7 @@ import '../api/models.dart';
 import '../api/transport.dart';
 import '../logic/backend_info.dart';
 import '../logic/composer.dart' show HistoryState, emptyHistory;
+import '../logic/format.dart' show isSessionBusy, sessionState;
 import '../logic/machine.dart' show MemoryGuardIncident, MemoryGuardState, upsertMemoryGuardIncident;
 import '../logic/pool.dart' show PoolArchiveConfirm, PoolArchiveReport, PoolPresync, poolCloneTimeout;
 import '../logic/seen.dart' show needsYou;
@@ -119,9 +120,34 @@ class ServerSpace extends ChangeNotifier {
     if (!_disposed) super.notifyListeners();
   }
 
-  List<Session> sessions = const [];
-  List<Project> projects = const [];
-  List<TeamSummary> teams = const [];
+  int _structuralRevision = 0;
+
+  /// 會話、專案或團隊清單發生結構或狀態變更時遞增；僅更新 `lastOutputAt` 且未翻轉忙碌態的 20Hz `output` 批次不遞增。
+  int get structuralRevision => _structuralRevision;
+
+  List<Session> _sessions = const [];
+  List<Session> get sessions => _sessions;
+  set sessions(List<Session> value) {
+    if (identical(_sessions, value)) return;
+    _sessions = value;
+    _structuralRevision++;
+  }
+
+  List<Project> _projects = const [];
+  List<Project> get projects => _projects;
+  set projects(List<Project> value) {
+    if (identical(_projects, value)) return;
+    _projects = value;
+    _structuralRevision++;
+  }
+
+  List<TeamSummary> _teams = const [];
+  List<TeamSummary> get teams => _teams;
+  set teams(List<TeamSummary> value) {
+    if (identical(_teams, value)) return;
+    _teams = value;
+    _structuralRevision++;
+  }
 
   /// 記錄事件連線或本機操作更新 `teams` 的代數，避免較舊的 HTTP `/teams` 回應蓋掉較新快照。
   int _teamsEpoch = 0;
@@ -777,9 +803,28 @@ class ServerSpace extends ChangeNotifier {
               _checkBoot();
             },
             output: (batch) {
-              sessions = [
-                for (final item in sessions) batch.containsKey(item.id) ? item.withOutput(batch[item.id]!) : item,
+              final now = DateTime.now().millisecondsSinceEpoch;
+              var changed = false;
+              var busyFlipped = false;
+              final next = <Session>[
+                for (final item in _sessions)
+                  if (batch[item.id] case final at? when item.lastOutputAt != at)
+                    () {
+                      changed = true;
+                      final updated = item.withOutput(at);
+                      if (item.cli == null &&
+                          (isSessionBusy(item, now) != isSessionBusy(updated, now) ||
+                              sessionState(item, now) != sessionState(updated, now))) {
+                        busyFlipped = true;
+                      }
+                      return updated;
+                    }()
+                  else
+                    item,
               ];
+              if (!changed) return;
+              _sessions = next;
+              if (busyFlipped) _structuralRevision++;
               notifyListeners();
             },
             projects: (list) {
@@ -1591,9 +1636,9 @@ class Workspace extends ChangeNotifier {
   }
 
   Map<String, TeamSessionInfo>? _teamIndexCache;
-  List<(ServerSpace, List<Session>, List<TeamSummary>)> _teamIndexKey = const [];
+  List<(ServerSpace, int, List<TeamSummary>)> _teamIndexKey = const [];
 
-  /// 嚴格單向血緣的團隊會話索引：依各伺服器的 `sessions` 與 `teams` 清單參照快取，避免單次建置重複計算。
+  /// 嚴格單向血緣的團隊會話索引：依各伺服器的結構修訂號與 `teams` 清單參照快取，避免 20Hz 輸出時間戳更新反覆重算。
   Map<String, TeamSessionInfo> get teamIndex {
     final currentSpaces = spaces;
     final cached = _teamIndexCache;
@@ -1602,7 +1647,7 @@ class Workspace extends ChangeNotifier {
       for (var i = 0; i < currentSpaces.length; i++) {
         final space = currentSpaces[i];
         final prev = _teamIndexKey[i];
-        if (!identical(space, prev.$1) || !identical(space.sessions, prev.$2) || !identical(space.teams, prev.$3)) {
+        if (!identical(space, prev.$1) || space.structuralRevision != prev.$2 || !identical(space.teams, prev.$3)) {
           same = false;
           break;
         }
@@ -1610,7 +1655,7 @@ class Workspace extends ChangeNotifier {
       if (same) return cached;
     }
     final next = teamSessionIndex(sessions, teams);
-    _teamIndexKey = [for (final space in currentSpaces) (space, space.sessions, space.teams)];
+    _teamIndexKey = [for (final space in currentSpaces) (space, space.structuralRevision, space.teams)];
     _teamIndexCache = next;
     return next;
   }

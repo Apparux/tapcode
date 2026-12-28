@@ -594,6 +594,15 @@ fn build_tasks(args: &Map<String, Value>) -> Option<Vec<TaskItem>> {
     (!items.is_empty()).then_some(items)
 }
 
+/// 快速位元組預篩：略過不可能命中任何處理分支的串流中間行（例如一般 `status == "RUNNING"` 步驟），
+/// 僅在出現 `DONE`、`ERROR`（含 `ERROR_MESSAGE`）或背景任務啟動字樣時才反序列化 JSON DOM。
+fn may_handle_agy_line(raw: &[u8]) -> bool {
+    memchr::memmem::find(raw, b"DONE").is_some()
+        || memchr::memmem::find(raw, b"ERROR").is_some()
+        || memchr::memmem::find(raw, b"Background").is_some()
+        || memchr::memmem::find(raw, b"background").is_some()
+}
+
 impl LineParser for Parser {
     fn retain_full_replies(&mut self) {
         self.full_replies = true;
@@ -610,6 +619,9 @@ impl LineParser for Parser {
     }
 
     fn parse_line_at(&mut self, offset: u64, raw: &[u8], out: &mut Vec<Event>) {
+        if !may_handle_agy_line(raw) {
+            return;
+        }
         let Ok(value) = serde_json::from_slice::<Value>(raw) else {
             return;
         };
@@ -2810,6 +2822,190 @@ mod tests {
         assert_eq!(
             extract_agy_checkpoint_text(raw).as_deref(),
             Some("真正最新的进度摘要")
+        );
+    }
+
+    #[test]
+    fn byte_prefilter_skips_streaming_running_lines_and_matches_full_json_parsing() {
+        let conv = "00000000-0000-4000-8000-000000000001";
+        let task_id = format!("{conv}/task-7");
+
+        // 確認串流中的一般 RUNNING 中間行在進入 serde_json::from_slice 前即被位元組預篩攔下。
+        let streaming_lines = [
+            serde_json::json!({
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "RUNNING",
+                "created_at": "2026-10-15T07:15:01Z",
+                "thinking": "正在檢視程式碼與規劃步驟…",
+                "content": "稍候，先讀取設定檔。"
+            })
+            .to_string(),
+            serde_json::json!({
+                "step_index": 2,
+                "type": "GENERIC",
+                "status": "RUNNING",
+                "created_at": "2026-10-15T07:15:02Z",
+                "content": "Executing read_file on /work/app/src/lib.rs"
+            })
+            .to_string(),
+            serde_json::json!({
+                "step_index": 3,
+                "type": "CHECKPOINT",
+                "status": "RUNNING",
+                "created_at": "2026-10-15T07:15:03Z",
+                "content": ""
+            })
+            .to_string(),
+        ];
+        for raw in &streaming_lines {
+            assert!(!may_handle_agy_line(raw.as_bytes()), "{raw}");
+        }
+
+        // 涵蓋完整會話流程：RUNNING 中間行、DONE 提問與規劃、GENERIC RUNNING 背景命令啟動、Pause、
+        // SYSTEM_MESSAGE 背景完成、GENERIC ERROR、ERROR_MESSAGE（RUNNING 與 DONE）及 CHECKPOINT DONE。
+        let mixed_lines = vec![
+            serde_json::json!({
+                "step_index": 0,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "created_at": "2026-10-15T07:15:00Z",
+                "content": "<USER_REQUEST>\n执行后台构建并检查状态\n</USER_REQUEST>"
+            })
+            .to_string(),
+            streaming_lines[0].clone(),
+            serde_json::json!({
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "created_at": "2026-10-15T07:15:01.500Z",
+                "model": "gemini-3-pro",
+                "thinking": "启动后台命令",
+                "content": "开始在后台运行检查。",
+                "tool_calls": [{
+                    "name": "run_command",
+                    "args": {
+                        "CommandLine": "\"./scripts/check.sh\"",
+                        "toolSummary": "\"Run check script\""
+                    }
+                }]
+            })
+            .to_string(),
+            streaming_lines[1].clone(),
+            // GENERIC + RUNNING 背景任務啟動行必須通過預篩並登記背景任務，使後續無工具回覆發出 Pause。
+            serde_json::json!({
+                "step_index": 2,
+                "type": "GENERIC",
+                "status": "RUNNING",
+                "created_at": "2026-10-15T07:15:02.200Z",
+                "content": format!("Tool is running as a background task with task id: {task_id}")
+            })
+            .to_string(),
+            serde_json::json!({
+                "step_index": 3,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "created_at": "2026-10-15T07:15:02.800Z",
+                "content": "等待后台脚本完成。"
+            })
+            .to_string(),
+            serde_json::json!({
+                "step_index": 4,
+                "type": "SYSTEM_MESSAGE",
+                "status": "DONE",
+                "created_at": "2026-10-15T07:15:04Z",
+                "content": format!("<SYSTEM_MESSAGE>\nTask id \"{task_id}\" finished with result:\nCommand exited with code 0.\n\nCommand output:\nall green\n</SYSTEM_MESSAGE>")
+            })
+            .to_string(),
+            serde_json::json!({
+                "step_index": 5,
+                "type": "GENERIC",
+                "status": "ERROR",
+                "created_at": "2026-10-15T07:15:05Z",
+                "error": "step execution failed"
+            })
+            .to_string(),
+            serde_json::json!({
+                "step_index": 6,
+                "type": "ERROR_MESSAGE",
+                "status": "RUNNING",
+                "created_at": "2026-10-15T07:15:06Z",
+                "message": "transient stream warning"
+            })
+            .to_string(),
+            serde_json::json!({
+                "step_index": 6,
+                "type": "ERROR_MESSAGE",
+                "status": "DONE",
+                "created_at": "2026-10-15T07:15:06.500Z",
+                "message": "rate limit exceeded"
+            })
+            .to_string(),
+            streaming_lines[2].clone(),
+            serde_json::json!({
+                "step_index": 7,
+                "type": "CHECKPOINT",
+                "status": "DONE",
+                "created_at": "2026-10-15T07:15:07Z",
+                "content": "<summary>\n已完成\n</summary>"
+            })
+            .to_string(),
+            serde_json::json!({
+                "step_index": 8,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "created_at": "2026-10-15T07:15:08Z",
+                "content": "全部检查已完成。"
+            })
+            .to_string(),
+        ];
+
+        assert!(may_handle_agy_line(mixed_lines[4].as_bytes()));
+        assert!(may_handle_agy_line(mixed_lines[7].as_bytes()));
+        assert!(may_handle_agy_line(mixed_lines[9].as_bytes()));
+
+        let mut parser = Parser::new(Some("/work/app".into()));
+        let mut events = Vec::new();
+        for line in &mixed_lines {
+            parser.parse_line(line.as_bytes(), &mut events);
+        }
+
+        // 對照注入無害欄位（強制通過 may_handle_agy_line 走 serde_json::from_slice）的完整 JSON 解析結果，確保事件完全一致。
+        let mut full_parser = Parser::new(Some("/work/app".into()));
+        let mut full_events = Vec::new();
+        for (idx, line) in mixed_lines.iter().enumerate() {
+            let offset = idx as u64 * 1000;
+            let mut val: Value = serde_json::from_str(line).unwrap();
+            val["_prefilter_force"] = Value::String("DONE".into());
+            let forced_raw = serde_json::to_vec(&val).unwrap();
+            full_parser.parse_line_at(offset, &forced_raw, &mut full_events);
+        }
+
+        let mut offset_parser = Parser::new(Some("/work/app".into()));
+        let mut offset_events = Vec::new();
+        for (idx, line) in mixed_lines.iter().enumerate() {
+            offset_parser.parse_line_at(idx as u64 * 1000, line.as_bytes(), &mut offset_events);
+        }
+        assert_eq!(offset_events, full_events);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            Event::Pause {
+                workflows: Some(1),
+                ..
+            }
+        )));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, Event::Result { ok: true, .. })));
+        assert!(events.iter().any(|e| matches!(e, Event::Compact { .. })));
+        assert!(events.iter().any(|e| matches!(e, Event::Turn { .. })));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::Error { .. }))
+                .count(),
+            2
         );
     }
 }

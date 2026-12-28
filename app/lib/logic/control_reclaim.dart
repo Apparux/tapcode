@@ -49,6 +49,51 @@ ReclaimStep reclaimStep(bool reclaiming, bool mine, bool occupied) {
 /// 接回最多等這麼久；還沒回到手上就照最後收到的狀態處理（例如真的被另一台接走）。
 const reclaimWait = Duration(milliseconds: 3000);
 
+/// 前景可見會話串流的靜默心跳間隔：對齊中轉 WebSocket 的 20 秒探測週期，涵蓋常見 30–60 秒 NAT／代理閒置逾時；
+/// 期間若已有輸出或狀態訊框到達則略過當輪 ping，不在背景或非當前分頁發送。
+const streamHeartbeatInterval = Duration(seconds: 20);
+
+/// 會話串流 `ping` 的回應逾時（與 `wake()` 及事件連線一致為 4 秒）：容忍行動網路抖動，無回應即重連。
+const streamProbeTimeout = Duration(seconds: 4);
+
+/// 點擊「切换到这台」送出 `takeover` 後若限定時間內仍未取得輸入權（例如舊連線已無聲斷開），自動重連並再接管一次。
+const takeoverRetryTimeout = Duration(milliseconds: 1800);
+
+/// 目前連線清單中是否存在「非本裝置」的其他裝置（`device` 為憑據 ID 或中轉憑據加原裝置識別，同一裝置的多個視窗相同）。
+bool hasOtherConnectedDevice(Iterable<({String id, String device})> devices, String? selfId) {
+  ({String id, String device})? self;
+  for (final item in devices) {
+    if (item.id == selfId) {
+      self = item;
+      break;
+    }
+  }
+  for (final item in devices) {
+    if (item.id == selfId) continue;
+    if (self == null || self.device.isEmpty || item.device.isEmpty || item.device != self.device) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// HTTP 409 回應是否為會話或團隊統籌的輸入權拒絕（含結構化 `code` 與舊版文字回落）。
+bool isHttpInputControlDenied(int status, String? code, String message) {
+  if (status != 409) return false;
+  if (code != null) return code == 'input_control_required' || code == 'control_required';
+  final hasWord = message.contains('输入权') || message.contains('控制权');
+  if (!hasWord) return false;
+  return message.contains('切换到这台') || message.contains('尚未取得') || message.contains('保留') || message.contains('属于其他设备');
+}
+
+/// 已確認場上只有這一台裝置（無其他連線裝置、亦無後端串流明確回報的離線他台保留）時，不顯示「另一台设备」「其他设备」等說法。
+String sanitizeControlDenialMessage(String raw, {required bool knownSingleDevice}) {
+  if (knownSingleDevice && (raw.contains('另一台设备') || raw.contains('其他设备'))) {
+    return '当前设备尚未取得输入权，请先切换到这台';
+  }
+  return raw;
+}
+
 /// 代表這一頁的識別碼，接上會話串流時放在登入訊息裡（server/src/stream.rs 的 `page`）：同一個串流（api/stream.dart 的
 /// SessionStream）重新連線時沿用，新開的串流換新的；背景補齊那一條（ReplayFetch）不帶。
 ///

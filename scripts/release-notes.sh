@@ -290,7 +290,7 @@ if [[ -n $SINCE ]] && git merge-base --is-ancestor "$SINCE" "$rev" 2>/dev/null; 
 fi
 
 if [[ $LINE == app ]]; then
-  pathspecs=(app bridge plugins themes package.json package-lock.json scripts/build-plugins.mjs scripts/release-extensions.sh scripts/theme-check scripts/release-neutral-build.sh scripts/install.sh scripts/tap-code.sh)
+  pathspecs=(app bridge plugins themes package.json package-lock.json scripts/build-plugins.mjs scripts/release-extensions.sh scripts/web-bundle.mjs scripts/theme-check scripts/release-neutral-build.sh scripts/install.sh scripts/tap-code.sh)
 else
   pathspecs=(server app/web/icons/icon-192.png app/assets/zhtw/zhtw.json scripts/release-rustflags.sh scripts/tap-code.sh scripts/tap-code.ps1 scripts/tap-code.cmd scripts/uninstall.ps1 scripts/package-release.sh scripts/macos-release.sh scripts/windows-release.sh)
 fi

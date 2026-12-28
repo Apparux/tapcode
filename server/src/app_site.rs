@@ -31,7 +31,8 @@ use std::{
     },
     time::Duration,
 };
-use tower_http::services::ServeDir;
+
+mod packed;
 
 /// 舊的主要頁面選項仍可解析；所有已支援的設定都提供 Flutter。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1679,7 +1680,8 @@ pub async fn hosted_cache(
     apply_cache_for_dir(&bundle.app_dir, request, next).await
 }
 
-/// 非 API 的前端靜態資源 fallback：已掛載時由 `ServeDir` 提供（支援 `.br`／`.gz` 預壓縮），未掛載時對 GET/HEAD 回 503 提示頁。
+/// 非 API 的前端靜態資源 fallback：已掛載時由 [`packed::serve`] 提供（支援 `.br`／`.gz` 預壓縮，也支援只有 `.br` 的
+/// 檔），未掛載時對 GET/HEAD 回 503 提示頁。
 pub async fn serve_hosted_fallback(hosted: &HostedWeb, request: Request) -> Response {
     let path = request.uri().path();
     if path == "/api" || path.starts_with("/api/") {
@@ -1690,15 +1692,7 @@ pub async fn serve_hosted_fallback(hosted: &HostedWeb, request: Request) -> Resp
         None => hosted.active(),
     };
     match bundle {
-        Some(bundle) => {
-            let mut service = ServeDir::new(&bundle.app_dir)
-                .precompressed_br()
-                .precompressed_gzip();
-            match service.try_call(request).await {
-                Ok(response) => response.into_response(),
-                Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-            }
-        }
+        Some(bundle) => packed::serve(&bundle.app_dir, request).await,
         None => match *request.method() {
             Method::GET => (
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -2088,7 +2082,8 @@ fn is_immutable_asset(path: &str) -> bool {
     false
 }
 
-/// 頁面資料夾裡那個檔的 ETag（大小與修改時間）；不是單純的檔案路徑（要解碼的、跳出資料夾的）就不給。
+/// 頁面資料夾裡那個檔的 ETag（大小與修改時間；只有 `.br` 時照 `.br` 的）；不是單純的檔案路徑（要解碼的、跳出資料夾
+/// 的）就不給。
 fn etag_of(dir: &FsPath, path: &str) -> Option<String> {
     let relative = path.trim_start_matches('/');
     let relative = if relative.is_empty() {
@@ -2106,9 +2101,12 @@ fn etag_of(dir: &FsPath, path: &str) -> Option<String> {
     if !simple {
         return None;
     }
-    let meta = std::fs::metadata(dir.join(relative))
-        .ok()
-        .filter(|meta| meta.is_file())?;
+    let file = |name: &str| {
+        std::fs::metadata(dir.join(name))
+            .ok()
+            .filter(|meta| meta.is_file())
+    };
+    let meta = file(relative).or_else(|| file(&format!("{relative}.br")))?;
     let modified = meta
         .modified()
         .ok()?

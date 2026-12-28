@@ -136,6 +136,105 @@ impl Drop for Backend {
     }
 }
 
+async fn brotli(plain: &[u8]) -> Vec<u8> {
+    use tokio::io::AsyncWriteExt;
+    let mut encoder = async_compression::tokio::write::BrotliEncoder::new(Vec::new());
+    encoder.write_all(plain).await.unwrap();
+    encoder.shutdown().await.unwrap();
+    encoder.into_inner()
+}
+
+async fn gunzip(packed: &[u8]) -> Vec<u8> {
+    use tokio::io::AsyncReadExt;
+    let mut plain = Vec::new();
+    async_compression::tokio::bufread::GzipDecoder::new(packed)
+        .read_to_end(&mut plain)
+        .await
+        .unwrap();
+    plain
+}
+
+/// 網頁版包裡的大檔只存 `.br`：不接受 br 的瀏覽器一樣拿得到，快取規則不變；只有原檔的 Wasm（桌面用戶端附帶的網頁版）
+/// 送出前壓縮。
+#[tokio::test]
+async fn files_kept_only_as_brotli_or_only_as_originals_reach_every_browser() {
+    let backend = Backend::start();
+    let app = backend._pages.path().join("app-web");
+    let plain: Vec<u8> = (0..30_000u32)
+        .flat_map(|n| format!("{n:08};").into_bytes())
+        .collect();
+    let packed = brotli(&plain).await;
+    std::fs::write(app.join("main.dart.a1b2c3d4.wasm.br"), &packed).unwrap();
+    std::fs::write(app.join("part.js.br"), &packed).unwrap();
+    std::fs::write(app.join("canvaskit/a1b2c3d4/canvaskit.wasm"), &plain).unwrap();
+    let client = reqwest::Client::new();
+    let get = |path: &str, headers: &[(&str, &str)]| {
+        let mut request = client.get(format!("http://{}{path}", backend.main));
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        request.send()
+    };
+    let br = [("accept-encoding", "gzip, deflate, br, zstd")];
+    let gzip = [("accept-encoding", "gzip, deflate")];
+
+    let response = get("/main.dart.a1b2c3d4.wasm", &br).await.unwrap();
+    assert_eq!(response.headers()["content-encoding"], "br");
+    assert_eq!(response.headers()["content-type"], "application/wasm");
+    assert_eq!(response.bytes().await.unwrap(), packed);
+    for path in [
+        "/main.dart.a1b2c3d4.wasm",
+        "/canvaskit/a1b2c3d4/canvaskit.wasm",
+    ] {
+        let response = get(path, &gzip).await.unwrap();
+        assert_eq!(response.status(), 200, "{path}");
+        assert_eq!(response.headers()["content-encoding"], "gzip", "{path}");
+        assert_eq!(response.headers()["content-type"], "application/wasm");
+        // 跨來源的設定另有自己的一個 Vary。
+        let vary = response.headers().get_all("vary");
+        assert!(vary.iter().any(|v| v == "accept-encoding"), "{path}");
+        assert_eq!(
+            response.headers()["cache-control"],
+            "public, max-age=31536000, immutable"
+        );
+        let body = response.bytes().await.unwrap();
+        assert!(body.len() < plain.len() / 2, "{path}");
+        assert_eq!(gunzip(&body).await, plain, "{path}");
+    }
+    // 檔名沒有雜湊的每次都問：ETag 照 `.br`，沒變就回 304；不照修改時間比。
+    let response = get("/part.js", &gzip).await.unwrap();
+    assert_eq!(response.headers()["cache-control"], "no-cache");
+    let etag = response.headers()["etag"].to_str().unwrap().to_string();
+    assert_eq!(get("/part.js", &br).await.unwrap().headers()["etag"], etag);
+    let again = get("/part.js", &[("if-none-match", &etag)]).await.unwrap();
+    assert_eq!(again.status(), 304);
+    let later = [("if-modified-since", "Fri, 01 Jan 2100 00:00:00 GMT")];
+    let again = get("/part.js", &later).await.unwrap();
+    assert_eq!(again.status(), 200);
+    assert_eq!(again.headers()["content-length"], plain.len().to_string());
+    assert_eq!(again.bytes().await.unwrap(), plain);
+    let part = get("/part.js", &[("range", "bytes=9-17"), gzip[0]])
+        .await
+        .unwrap();
+    assert_eq!(part.status(), 206);
+    assert_eq!(part.text().await.unwrap(), "00000001;");
+    for (headers, length) in [(&gzip[..], None), (&[][..], Some(plain.len()))] {
+        let mut request = client.head(format!("http://{}/part.js", backend.main));
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let head = request.send().await.unwrap();
+        assert_eq!(head.status(), 200);
+        assert_eq!(
+            head.headers()
+                .get("content-length")
+                .map(|value| value.to_str().unwrap().to_string()),
+            length.map(|length| length.to_string()),
+        );
+    }
+    assert_eq!(get("/none.js", &gzip).await.unwrap().status(), 404);
+}
+
 #[tokio::test]
 async fn both_ports_serve_flutter_with_shared_api_and_cache_rules() {
     let backend = Backend::start();

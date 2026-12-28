@@ -19,11 +19,17 @@ use crate::{
 use serde_json::Value;
 use std::{
     collections::HashMap,
-    fs::File,
-    io::{BufRead, BufReader},
+    fs::{self, File},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::Mutex,
 };
+
+/// 子代理紀錄檔首指紋長度（偵測原地截斷重寫或整檔替換）。
+const HEAD_SAMPLE_BYTES: usize = 128;
+/// 子代理與父對話快取的檔案數上限。
+const CHILD_LIMIT: usize = 2048;
+const PARENT_LIMIT: usize = 256;
 
 /// Codex 父對話裡的一次 `spawn_agent`。
 #[derive(Debug, Clone, Default)]
@@ -53,10 +59,9 @@ struct Parent {
     spawns: Vec<Spawn>,
 }
 
-/// Codex 子代理的紀錄算出來的部分（同 `Stats`，另外記著從第幾行開始是它自己的、名字與角色）。
-#[derive(Debug, Clone)]
+/// Codex 子代理的紀錄算出來的部分。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct CodexStats {
-    len: u64,
     nickname: Option<String>,
     role: Option<String>,
     started_at: Option<u64>,
@@ -72,11 +77,235 @@ struct CodexStats {
     started_after_complete: bool,
 }
 
-/// 掃過的父對話與子代理的紀錄，檔案沒變就沿用。
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum MaybeU64 {
+    Num(u64),
+    Other(serde::de::IgnoredAny),
+}
+
+/// 略過從父對話繼承的前段上下文（`ordinal < start`）時只串流讀取 `ordinal`，不為數十 MB 的工具輸出建立 `Value` DOM。
+#[derive(serde::Deserialize)]
+struct OrdinalOnly {
+    #[serde(default)]
+    ordinal: Option<MaybeU64>,
+}
+
+/// 單一 Codex 子代理 rollout 的增量掃描器：保存解析器去重狀態、位移與檔首指紋，變長時只讀新追加的完整行。
+struct CodexChildScan {
+    len: u64,
+    scanned: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    head: [u8; HEAD_SAMPLE_BYTES],
+    head_len: usize,
+    initialized: bool,
+    start: u64,
+    past_fork_prefix: bool,
+    parser: super::rollout::Parser,
+    stats: CodexStats,
+}
+
+impl Default for CodexChildScan {
+    fn default() -> Self {
+        Self {
+            len: 0,
+            scanned: 0,
+            modified: None,
+            #[cfg(unix)]
+            dev: 0,
+            #[cfg(unix)]
+            ino: 0,
+            head: [0u8; HEAD_SAMPLE_BYTES],
+            head_len: 0,
+            initialized: false,
+            start: 0,
+            past_fork_prefix: false,
+            parser: super::rollout::Parser::subagent(None, 0),
+            stats: CodexStats::default(),
+        }
+    }
+}
+
+impl CodexChildScan {
+    fn matches_meta(&self, meta: &fs::Metadata) -> bool {
+        if !self.initialized {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if self.dev != meta.dev() || self.ino != meta.ino() {
+                return false;
+            }
+        }
+        self.len == meta.len() && self.modified == meta.modified().ok()
+    }
+
+    /// 驗證檔首指紋並從 `scanned` 增量讀取至 `meta.len()` 的完整行；首行 `session_meta` 尚未寫完時傳回 `None`。
+    fn advance(
+        &mut self,
+        path: &Path,
+        meta: &fs::Metadata,
+        #[cfg(test)] value_parses: &std::sync::atomic::AtomicU64,
+    ) -> Option<u64> {
+        let len = meta.len();
+        let mut file = File::open(path).ok()?;
+        let sample_len = (len as usize).min(HEAD_SAMPLE_BYTES);
+        let mut current_head = [0u8; HEAD_SAMPLE_BYTES];
+        if sample_len > 0 && file.read_exact(&mut current_head[..sample_len]).is_err() {
+            return None;
+        }
+        let inode_changed = {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                self.scanned > 0 && (self.dev != meta.dev() || self.ino != meta.ino())
+            }
+            #[cfg(not(unix))]
+            {
+                false
+            }
+        };
+        let head_changed = self.head_len > 0
+            && (sample_len < self.head_len
+                || current_head[..self.head_len] != self.head[..self.head_len]);
+        if len < self.scanned || inode_changed || head_changed {
+            *self = Self::default();
+        }
+        if !self.initialized {
+            let session_meta = read_complete_session_meta(&mut file, len)?;
+            let start = session_meta["subagent_history_start_ordinal"]
+                .as_u64()
+                .unwrap_or(0);
+            self.start = start;
+            self.past_fork_prefix = start == 0;
+            self.parser = super::rollout::Parser::subagent(None, start);
+            self.stats = CodexStats {
+                nickname: session_meta["agent_nickname"].as_str().map(String::from),
+                role: session_meta["agent_role"].as_str().map(String::from),
+                ..CodexStats::default()
+            };
+            self.initialized = true;
+        }
+        if sample_len > self.head_len {
+            self.head[..sample_len].copy_from_slice(&current_head[..sample_len]);
+            self.head_len = sample_len;
+        }
+        let prev_scanned = self.scanned;
+        if len > self.scanned {
+            file.seek(SeekFrom::Start(self.scanned)).ok()?;
+            let reader = BufReader::with_capacity(64 * 1024, file.take(len - self.scanned));
+            let start = self.start;
+            let past_fork_prefix = &mut self.past_fork_prefix;
+            let parser = &mut self.parser;
+            let stats = &mut self.stats;
+            let mut events = Vec::new();
+            let end = transcript::for_each_line_from(
+                reader,
+                transcript::LINE_LIMIT,
+                self.scanned,
+                |_, raw| {
+                    if start > 0 && !*past_fork_prefix {
+                        let Ok(probe) = serde_json::from_slice::<OrdinalOnly>(raw) else {
+                            return true;
+                        };
+                        if matches!(probe.ordinal, Some(MaybeU64::Num(ordinal)) if ordinal < start)
+                        {
+                            return true;
+                        }
+                        *past_fork_prefix = true;
+                    }
+                    let Ok(value) = serde_json::from_slice::<Value>(raw) else {
+                        return true;
+                    };
+                    #[cfg(test)]
+                    value_parses.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if value["ordinal"]
+                        .as_u64()
+                        .is_some_and(|ordinal| ordinal < start)
+                    {
+                        return true;
+                    }
+                    let at = value["timestamp"]
+                        .as_str()
+                        .and_then(transcript::parse_timestamp);
+                    if let Some(at) = at {
+                        stats.started_at = stats.started_at.or(Some(at));
+                        stats.updated_at = Some(at);
+                    }
+                    if value["type"] == "event_msg" {
+                        match value["payload"]["type"].as_str() {
+                            Some("task_started") => {
+                                stats.finished = false;
+                                stats.aborted = false;
+                                stats.last_started_at = at.or(stats.last_started_at);
+                                if stats.has_completed {
+                                    stats.started_after_complete = true;
+                                }
+                            }
+                            Some("task_complete") => {
+                                stats.finished = true;
+                                stats.aborted = false;
+                                stats.has_completed = true;
+                                stats.started_after_complete = false;
+                            }
+                            Some("turn_aborted") => {
+                                stats.aborted = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                    events.clear();
+                    parser.value(&value, &mut events);
+                    stats.tools += events
+                        .iter()
+                        .filter(|event| matches!(event, Event::Tool { .. }))
+                        .count() as u32;
+                    true
+                },
+            )
+            .ok()?;
+            self.scanned = end;
+        }
+        self.len = len;
+        self.modified = meta.modified().ok();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            self.dev = meta.dev();
+            self.ino = meta.ino();
+        }
+        Some(self.scanned.saturating_sub(prev_scanned))
+    }
+}
+
+/// 從已開啟的 rollout 讀取第一行完整 `session_meta`（若檔案只有未換行的半行，視為尚未寫完回 `None`，下次重試）。
+fn read_complete_session_meta(file: &mut File, len: u64) -> Option<Value> {
+    file.seek(SeekFrom::Start(0)).ok()?;
+    let mut line = Vec::new();
+    BufReader::new((&mut *file).take(len.min(1024 * 1024)))
+        .read_until(b'\n', &mut line)
+        .ok()?;
+    if line.last() != Some(&b'\n') {
+        return None;
+    }
+    let value = serde_json::from_slice::<Value>(&line).ok()?;
+    (value["type"].as_str() == Some("session_meta")).then(|| value["payload"].clone())
+}
+
+/// 掃過的父對話與子代理的紀錄，檔案沒變就沿用，變長時只增量往後讀。
 #[derive(Default)]
 pub struct Cache {
     parents: Mutex<HashMap<PathBuf, Parent>>,
-    codex: Mutex<HashMap<PathBuf, CodexStats>>,
+    codex: Mutex<HashMap<PathBuf, CodexChildScan>>,
+    #[cfg(test)]
+    child_bytes: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    value_parses: std::sync::atomic::AtomicU64,
 }
 
 impl Cache {
@@ -159,6 +388,9 @@ impl Cache {
         let Ok(mut parents) = self.parents.lock() else {
             return Vec::new();
         };
+        if parents.len() >= PARENT_LIMIT && !parents.contains_key(parent) {
+            parents.clear();
+        }
         let index = parents.entry(parent.to_path_buf()).or_default();
         let len = parent.metadata().map_or(0, |meta| meta.len());
         if len < index.scanned {
@@ -171,21 +403,35 @@ impl Cache {
     }
 
     fn codex_stats(&self, path: &Path) -> Option<CodexStats> {
-        let len = path.metadata().ok()?.len();
-        if let Some(hit) = self
-            .codex
-            .lock()
-            .ok()?
-            .get(path)
-            .filter(|stats| stats.len == len)
-        {
-            return Some(hit.clone());
+        let meta = path.metadata().ok()?;
+        let mut scan = {
+            let mut guard = self.codex.lock().ok()?;
+            if let Some(hit) = guard.get(path).filter(|scan| scan.matches_meta(&meta)) {
+                return Some(hit.stats.clone());
+            }
+            guard.remove(path).unwrap_or_default()
+        };
+        let _read = scan.advance(
+            path,
+            &meta,
+            #[cfg(test)]
+            &self.value_parses,
+        )?;
+        #[cfg(test)]
+        self.child_bytes
+            .fetch_add(_read, std::sync::atomic::Ordering::Relaxed);
+        let stats = scan.stats.clone();
+        if let Ok(mut guard) = self.codex.lock() {
+            let keep_existing = guard.get(path).is_some_and(|existing| {
+                existing.matches_meta(&meta) && existing.scanned >= scan.scanned
+            });
+            if !keep_existing {
+                if guard.len() >= CHILD_LIMIT && !guard.contains_key(path) {
+                    guard.clear();
+                }
+                guard.insert(path.to_path_buf(), scan);
+            }
         }
-        let stats = scan_codex(path, len)?;
-        self.codex
-            .lock()
-            .ok()?
-            .insert(path.to_path_buf(), stats.clone());
         Some(stats)
     }
 
@@ -207,7 +453,6 @@ impl Cache {
 
 /// 從上次讀到的地方往後讀父對話，找 `spawn_agent` 的呼叫與「子代理開始／完成」。
 fn scan_parent(path: &Path, index: &mut Parent) -> std::io::Result<()> {
-    use std::io::{Read, Seek, SeekFrom};
     let mut file = File::open(path)?;
     file.seek(SeekFrom::Start(index.scanned))?;
     let mut reader = BufReader::with_capacity(256 * 1024, file.take(u64::MAX));
@@ -407,78 +652,6 @@ fn scan_parent(path: &Path, index: &mut Parent) -> std::io::Result<()> {
     }
     index.scanned = at;
     Ok(())
-}
-
-/// 讀一遍 Codex 子代理的紀錄：從它自己的那一行開始，算開始與最後的時間、做完了沒，工具次數用
-/// 跟預覽同一個解析器數（兩種紀錄方式重複寫入的呼叫只算一次）。
-fn scan_codex(path: &Path, len: u64) -> Option<CodexStats> {
-    let meta = super::rollout::session_meta(path)?;
-    let start = meta["subagent_history_start_ordinal"].as_u64().unwrap_or(0);
-    let mut stats = CodexStats {
-        len,
-        nickname: meta["agent_nickname"].as_str().map(String::from),
-        role: meta["agent_role"].as_str().map(String::from),
-        started_at: None,
-        updated_at: None,
-        tools: 0,
-        finished: false,
-        aborted: false,
-        last_started_at: None,
-        has_completed: false,
-        started_after_complete: false,
-    };
-    let mut parser = super::rollout::Parser::subagent(None, start);
-    let mut events = Vec::new();
-    let file = File::open(path).ok()?;
-    for line in BufReader::new(file).split(b'\n').map_while(Result::ok) {
-        if line.len() > transcript::LINE_LIMIT {
-            continue;
-        }
-        let Ok(value) = serde_json::from_slice::<Value>(&line) else {
-            continue;
-        };
-        if value["ordinal"]
-            .as_u64()
-            .is_some_and(|ordinal| ordinal < start)
-        {
-            continue;
-        }
-        let at = value["timestamp"]
-            .as_str()
-            .and_then(transcript::parse_timestamp);
-        if let Some(at) = at {
-            stats.started_at = stats.started_at.or(Some(at));
-            stats.updated_at = Some(at);
-        }
-        if value["type"] == "event_msg" {
-            match value["payload"]["type"].as_str() {
-                Some("task_started") => {
-                    stats.finished = false;
-                    stats.aborted = false;
-                    stats.last_started_at = at.or(stats.last_started_at);
-                    if stats.has_completed {
-                        stats.started_after_complete = true;
-                    }
-                }
-                Some("task_complete") => {
-                    stats.finished = true;
-                    stats.aborted = false;
-                    stats.has_completed = true;
-                    stats.started_after_complete = false;
-                }
-                Some("turn_aborted") => {
-                    stats.aborted = true;
-                }
-                _ => {}
-            }
-        }
-        parser.value(&value, &mut events);
-    }
-    stats.tools = events
-        .iter()
-        .filter(|event| matches!(event, Event::Tool { .. }))
-        .count() as u32;
-    Some(stats)
 }
 
 /// 讀 Codex 子代理的過程：跳過從父對話複製來的上下文；從頭讀時，最前面放父對話給它的指示。
@@ -1056,5 +1229,131 @@ mod tests {
             "stopped",
             "close_agent 后写入 turn_aborted 时不得判为 done"
         );
+    }
+
+    #[test]
+    fn incremental_codex_child_scan_skips_forked_prefix_dom_and_matches_full_scan() {
+        use std::io::Write;
+        use std::sync::atomic::Ordering;
+
+        let home = tempfile::tempdir().unwrap();
+        let day = home.path().join("sessions/2026/12/11");
+        fs::create_dir_all(&day).unwrap();
+        let parent_id = "01a26372-0389-74a0-bb8c-c58d497886d5";
+        let child_id = "01a26372-03f2-7c41-bb8f-0ea2b8a356ef";
+        let parent = day.join(format!("rollout-2026-12-11T04-52-25-{parent_id}.jsonl"));
+        let child = day.join(format!("rollout-2026-12-11T04-52-25-{child_id}.jsonl"));
+
+        let now_iso = jiff::Timestamp::now().to_string();
+        write(
+            &parent,
+            &[
+                json!({"timestamp":&now_iso,"type":"session_meta","payload":{"id":parent_id,"cwd":"/work/app"}}),
+                json!({"timestamp":&now_iso,"type":"response_item","payload":{"type":"function_call","name":"spawn_agent","namespace":"collaboration","call_id":"call_inc","arguments":"{\"task_name\":\"inc_probe\",\"agent_type\":\"explorer\",\"message\":\"增量核对\"}"}}),
+                json!({"timestamp":&now_iso,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"SubAgentActivity","id":"call_inc","kind":"started","agent_thread_id":child_id,"agent_path":"/agent/inc_probe"}}}),
+            ],
+        );
+
+        // 建立 25 筆繼承自父對話的上下文（ordinal 0..25，含大型工具輸出）與子代理自身兩輪事件（ordinal 25..32）。
+        let mut lines = Vec::new();
+        lines.push(json!({
+            "timestamp": &now_iso,
+            "ordinal": 0,
+            "type": "session_meta",
+            "payload": {
+                "id": child_id,
+                "parent_thread_id": parent_id,
+                "cwd": "/work/app",
+                "agent_nickname": "Noether",
+                "agent_role": "explorer",
+                "subagent_history_start_ordinal": 25
+            }
+        }));
+        let big_output = "y".repeat(16 * 1024);
+        for ord in 1..25u64 {
+            lines.push(json!({
+                "timestamp": &now_iso,
+                "ordinal": ord,
+                "type": "response_item",
+                "payload": {
+                    "type": "function_call_output",
+                    "call_id": format!("parent_call_{ord}"),
+                    "output": &big_output
+                }
+            }));
+        }
+        let own_start_idx = lines.len();
+        lines.extend([
+            json!({"timestamp":&now_iso,"ordinal":25,"type":"event_msg","payload":{"type":"task_started"}}),
+            json!({"timestamp":&now_iso,"ordinal":26,"type":"response_item","payload":{"type":"function_call","name":"shell","call_id":"c_dup_1","arguments":"{\"command\":[\"bash\",\"-lc\",\"ls\"]}"}}),
+            // 同一 call_id 在另一條流重複寫入：跨增量批次仍須由同一個 Parser 去重，只計 1 次工具呼叫。
+            json!({"timestamp":&now_iso,"ordinal":27,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"c_dup_1","command":"ls","status":"completed","exit_code":0,"aggregated_output":"a\n"}}}),
+            json!({"timestamp":&now_iso,"ordinal":28,"type":"response_item","payload":{"type":"function_call_output","call_id":"c_dup_1","output":"{\"output\":\"a\\n\",\"metadata\":{\"exit_code\":0}}"}}),
+            json!({"timestamp":&now_iso,"ordinal":29,"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"第一轮完成"}}),
+            json!({"timestamp":&now_iso,"ordinal":30,"type":"event_msg","payload":{"type":"task_started"}}),
+            json!({"timestamp":&now_iso,"ordinal":31,"type":"response_item","payload":{"type":"function_call","name":"shell","call_id":"c_2","arguments":"{\"command\":[\"bash\",\"-lc\",\"pwd\"]}"}}),
+        ]);
+        let own_line_count = (lines.len() - own_start_idx) as u64;
+
+        let incremental = Cache::default();
+        fs::write(&child, "").unwrap();
+        // 首行 session_meta 尚未寫出時為 None 且不快取壞狀態。
+        assert!(incremental.codex_stats(&child).is_none());
+
+        let mut total_bytes = 0u64;
+        for (idx, line) in lines.iter().enumerate() {
+            let text = format!("{line}\n");
+            let bytes = text.as_bytes();
+            if idx >= own_start_idx {
+                let mid = bytes.len() / 2;
+                let prev = incremental.codex_stats(&child).unwrap();
+                {
+                    let mut f = fs::OpenOptions::new().append(true).open(&child).unwrap();
+                    f.write_all(&bytes[..mid]).unwrap();
+                }
+                assert_eq!(incremental.codex_stats(&child).unwrap(), prev);
+                {
+                    let mut f = fs::OpenOptions::new().append(true).open(&child).unwrap();
+                    f.write_all(&bytes[mid..]).unwrap();
+                }
+            } else {
+                let mut f = fs::OpenOptions::new().append(true).open(&child).unwrap();
+                f.write_all(bytes).unwrap();
+            }
+            total_bytes += bytes.len() as u64;
+
+            let inc_stats = incremental.codex_stats(&child).unwrap();
+            let full_stats = Cache::default().codex_stats(&child).unwrap();
+            assert_eq!(inc_stats, full_stats, "step {idx}");
+            assert_eq!(
+                serde_json::to_value(incremental.list(&parent, home.path(), true)).unwrap(),
+                serde_json::to_value(Cache::default().list(&parent, home.path(), true)).unwrap(),
+                "list at step {idx}"
+            );
+        }
+
+        // 25 筆 ordinal < 25 的父對話上下文皆由零配置 OrdinalOnly 略過，只有子代理自身 7 行進入 Value 解析。
+        assert_eq!(
+            incremental.value_parses.load(Ordering::Relaxed),
+            own_line_count,
+            "ordinal < start 的继承行不应构建 serde_json::Value DOM"
+        );
+        assert_eq!(incremental.child_bytes.load(Ordering::Relaxed), total_bytes);
+        assert_eq!(incremental.codex_stats(&child).unwrap().tools, 2);
+
+        // 截斷或原地覆寫重設：工具數與狀態回到新檔結果。
+        write(
+            &child,
+            &[
+                json!({"timestamp":&now_iso,"ordinal":0,"type":"session_meta","payload":{"id":child_id,"parent_thread_id":parent_id,"cwd":"/work/app","agent_nickname":"Emmy","subagent_history_start_ordinal":1}}),
+                json!({"timestamp":&now_iso,"ordinal":1,"type":"event_msg","payload":{"type":"task_started"}}),
+                json!({"timestamp":&now_iso,"ordinal":2,"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"重置后完成"}}),
+            ],
+        );
+        let reset = incremental.codex_stats(&child).unwrap();
+        assert_eq!(reset, Cache::default().codex_stats(&child).unwrap());
+        assert_eq!(reset.nickname.as_deref(), Some("Emmy"));
+        assert_eq!(reset.tools, 0);
+        assert!(reset.finished);
     }
 }

@@ -330,3 +330,216 @@ async fn last_device_keeps_control_offline_until_takeover_or_explicit_disconnect
     until(&mut kicked, |m| m["type"] == "control" && m["mine"] == true).await;
     typed(&mut kicked, 2, "explicit\n").await;
 }
+
+#[tokio::test]
+async fn input_failure_when_controlling_does_not_misleadingly_blame_input_control() {
+    let backend = Backend::start();
+    let project = tempfile::tempdir().unwrap();
+    let added = backend
+        .post(
+            "/projects",
+            json!({"path": project.path(), "name": "stream-err"}),
+        )
+        .await;
+    let session = backend
+        .post(
+            "/sessions",
+            json!({"projectId": added["id"], "agent": "shell"}),
+        )
+        .await;
+    let id = session["id"].as_str().unwrap();
+
+    let mut ws = backend
+        .attach(
+            id,
+            0,
+            json!({"ownerKey": "install-1", "page": "page-1", "acquire": true}),
+        )
+        .await;
+    let (_, control) = attached(&mut ws).await;
+    assert_eq!(control["mine"], true);
+
+    // 結束會話程序，但串流連線仍保持開啟且握著輸入權；此時送出 submit 因程序已結束而失敗，不應誤導使用者去檢查控制權。
+    backend
+        .post(&format!("/sessions/{id}/terminate"), json!({}))
+        .await;
+    until(&mut ws, |m| {
+        m["type"] == "status" && m["status"] != "running"
+    })
+    .await;
+
+    text(
+        &mut ws,
+        json!({"type": "submit", "id": 77, "text": "hello", "enter": true}),
+    )
+    .await;
+    let got = until(&mut ws, |m| m["type"] == "error" && m["id"] == 77).await;
+    let err = got
+        .into_iter()
+        .find(|m| m["type"] == "error" && m["id"] == 77)
+        .unwrap();
+    assert_eq!(err["code"], "input_failed");
+    let msg = err["message"].as_str().unwrap_or_default();
+    assert!(
+        !msg.contains("控制权") && !msg.contains("输入权"),
+        "輸入權正常而程序已結束時，錯誤訊息不應誤導為控制權問題：{msg}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn team_messages_allow_offline_reserved_same_device_and_recover_after_backend_restart() {
+    let mut backend = Backend::start();
+    let workspace = tempfile::tempdir().unwrap();
+    let project = backend
+        .post(
+            "/projects",
+            json!({"name": "重启恢复组", "path": workspace.path()}),
+        )
+        .await;
+    let team = backend
+        .post(
+            "/teams",
+            json!({
+                "projectId": project["id"],
+                "name": "连接恢复组",
+                "autoWorktree": false,
+                "members": [
+                    {"displayName": "统筹", "agent": "shell"},
+                    {"displayName": "成员", "agent": "shell"},
+                ],
+            }),
+        )
+        .await;
+    let team_id = team["id"].as_str().unwrap().to_string();
+    let leader_placeholder = team["members"][0]["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let woke = backend
+        .post(
+            &format!("/teams/{team_id}/members/{leader_placeholder}/wake"),
+            json!({}),
+        )
+        .await;
+    let leader_id = woke["sessionId"].as_str().unwrap().to_string();
+
+    let owner_key = "mac-installation-01";
+    let page_1 = "tab-page-01";
+    let page_2 = "tab-page-02";
+
+    // 1. 原裝置連上統籌會話串流並取得輸入權，接著串流斷線（輸入權保留給離線的原安裝）。
+    let mut ws1 = backend
+        .attach(
+            &leader_id,
+            0,
+            json!({"ownerKey": owner_key, "page": page_1, "acquire": true}),
+        )
+        .await;
+    let (_, control1) = attached(&mut ws1).await;
+    assert_eq!(control1["mine"], true);
+    drop(ws1);
+
+    // 等後端處理完串流斷開（controller 清空、轉為離線保留）。
+    let client = reqwest::Client::new();
+    let send_team = |addr: &str, token: &str, body: Value| {
+        let url = format!("http://{addr}/api/v1/teams/{team_id}/messages");
+        let token = token.to_string();
+        let client = client.clone();
+        async move {
+            let resp = client
+                .post(url)
+                .bearer_auth(token)
+                .header("content-type", "application/json")
+                .body(body.to_string())
+                .send()
+                .await
+                .unwrap();
+            let status = resp.status().as_u16();
+            let val: Value = serde_json::from_slice(&resp.bytes().await.unwrap()).unwrap();
+            (status, val)
+        }
+    };
+
+    // 共用同一把 token 的另一個安裝必須被拒絕（確認串流已進入離線保留狀態）。
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let (status, body) = send_team(
+            &backend.inner.address,
+            &backend.tokens[0],
+            json!({"text": "别台试探", "ownerKey": "other-install", "page": "other-page"}),
+        )
+        .await;
+        if status == 409 && body["error"].as_str().unwrap_or_default().contains("保留") {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "等待離線保留狀態逾時：{status} {body}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    // 另一把憑據帶著相同 ownerKey 亦必須拒絕。
+    let (status_other_cred, _) = send_team(
+        &backend.inner.address,
+        &backend.tokens[1],
+        json!({"text": "他凭据试探", "ownerKey": owner_key, "page": page_2}),
+    )
+    .await;
+    assert_eq!(status_other_cred, 409);
+
+    // 同一台裝置、同一個安裝（即使頁面重新整理換了 page，串流尚未接回）直接經 HTTP 送出統籌訊息應放行！
+    let (status_same, ok_body) = send_team(
+        &backend.inner.address,
+        &backend.tokens[0],
+        json!({"text": "离线保留期间同一装置直接送出", "ownerKey": owner_key, "page": page_2}),
+    )
+    .await;
+    assert_eq!(
+        status_same, 200,
+        "原控制裝置離線保留期間送出應放行：{ok_body}"
+    );
+
+    // 2. 執行內核重新啟動（保管程序讓統籌會話保持執行）：重啟後記憶中的輸入權清空。
+    backend.inner.restart_with(|_, _| {});
+
+    // 串流重連之前首次 HTTP 送出：回 409「尚未取得输入权」（不得誤報「另一台设备」）。
+    let (status_after_restart, err_after_restart) = send_team(
+        &backend.inner.address,
+        &backend.tokens[0],
+        json!({"text": "重启后第一条", "ownerKey": owner_key, "page": page_2}),
+    )
+    .await;
+    assert_eq!(status_after_restart, 409);
+    let err_msg = err_after_restart["error"].as_str().unwrap_or_default();
+    assert!(
+        err_msg.contains("尚未取得") && !err_msg.contains("另一台设备"),
+        "重啟後無其他裝置時不應提示另一台設備：{err_after_restart}"
+    );
+
+    // 用戶端自動重連串流（帶 acquire: true）立即取回輸入權，重送同一則訊息立即成功。
+    let mut ws2 = backend
+        .attach(
+            &leader_id,
+            0,
+            json!({"ownerKey": owner_key, "page": page_2, "acquire": true}),
+        )
+        .await;
+    let (_, control2) = attached(&mut ws2).await;
+    assert_eq!(
+        control2["mine"], true,
+        "重啟後重連應立即取回輸入權：{control2}"
+    );
+
+    let (status_resent, resent_body) = send_team(
+        &backend.inner.address,
+        &backend.tokens[0],
+        json!({"text": "重启后第一条", "ownerKey": owner_key, "page": page_2}),
+    )
+    .await;
+    assert_eq!(
+        status_resent, 200,
+        "重連取回輸入權後重送應成功：{resent_body}"
+    );
+}

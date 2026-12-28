@@ -211,16 +211,31 @@ class MarkdownView extends StatefulWidget {
   State<MarkdownView> createState() => _MarkdownViewState();
 }
 
+/// 回傳目前 [MarkdownView] 已凍結快取的前綴頂層區塊數（僅供測試驗證串流增量快取與參考定義回退）。
+@visibleForTesting
+int debugMarkdownPrefixBlockCount(Element element) => element is StatefulElement && element.state is _MarkdownViewState
+    ? (element.state as _MarkdownViewState)._prefixBlocks.length
+    : 0;
+
 class _MarkdownViewState extends State<MarkdownView> {
   String? _source;
   bool? _sourceMath;
   bool? _sourceHtmlImages;
+  var _lastUnclosedFence = false;
   List<md.Node> _nodes = const [];
   List<md.Node>? _preview;
   (int, int, bool)? _previewLimits;
   Widget? _built;
   Object? _builtFor;
   var _recognizers = <GestureRecognizer>[];
+
+  // 串流增量前綴快取：將已完成且與後文無語法耦合的前段頂層區塊凍結，僅解析與建置末尾至少最後兩個頂層區塊，
+  // 使長篇串流回覆每幀更新維持 O(1)，並保留前段已掛載區塊的元件實例、選取節點與點擊手勢辨識器。
+  var _prefixText = '';
+  bool? _prefixMath;
+  final _prefixNodes = <md.Node>[];
+  Object? _prefixStyleKey;
+  final _prefixBlocks = <({md.Node node, _Block? block, List<GestureRecognizer> recognizers})>[];
 
   @override
   void initState() {
@@ -233,12 +248,51 @@ class _MarkdownViewState extends State<MarkdownView> {
     if (mounted) setState(() {});
   }
 
+  void _disposeAfterFrame(List<GestureRecognizer> retired) {
+    if (retired.isEmpty) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      for (final recognizer in retired) {
+        recognizer.dispose();
+      }
+    });
+  }
+
+  void _clearPrefixBlocks({required bool immediate}) {
+    if (_prefixBlocks.isEmpty) {
+      _prefixStyleKey = null;
+      return;
+    }
+    if (immediate) {
+      for (final entry in _prefixBlocks) {
+        for (final recognizer in entry.recognizers) {
+          recognizer.dispose();
+        }
+      }
+      _prefixBlocks.clear();
+      _prefixStyleKey = null;
+      return;
+    }
+    final retired = <GestureRecognizer>[for (final entry in _prefixBlocks) ...entry.recognizers];
+    _prefixBlocks.clear();
+    _prefixStyleKey = null;
+    _disposeAfterFrame(retired);
+  }
+
+  void _clearPrefixAst({required bool immediate}) {
+    _prefixText = '';
+    _prefixMath = null;
+    _prefixNodes.clear();
+    _clearPrefixBlocks(immediate: immediate);
+  }
+
   @override
   void dispose() {
     markdownPlugins.removeListener(_pluginsChanged);
+    _clearPrefixBlocks(immediate: true);
     for (final recognizer in _recognizers) {
       recognizer.dispose();
     }
+    _recognizers = [];
     super.dispose();
   }
 
@@ -293,37 +347,19 @@ class _MarkdownViewState extends State<MarkdownView> {
     final plugins = markdownPlugins.value;
     final highlight = widget.highlight ?? plugins.highlight;
     final math = widget.live ? plugins.math : null;
+    final useMath = math != null;
     final blocks = widget.live ? plugins.blocks : const <String, BlockBuilder>{};
-    final dark = TapTheme.of(context).dark;
-    if (_source != widget.text || _sourceMath != (math != null) || _sourceHtmlImages != widget.richPreview) {
-      _source = widget.text;
-      _sourceMath = math != null;
-      _sourceHtmlImages = widget.richPreview;
-      _nodes = parseMarkdown(widget.text, math: math != null, htmlImages: widget.richPreview);
-      _preview = null;
-      _previewLimits = null;
-    }
+    final theme = TapTheme.of(context);
+    final dark = theme.dark;
     final excerpt = widget.excerpt;
-    if (excerpt == null) {
-      _preview = null;
-      _previewLimits = null;
-    } else if (_previewLimits != (excerpt.characters, excerpt.lines, excerpt.wrap)) {
-      _previewLimits = (excerpt.characters, excerpt.lines, excerpt.wrap);
-      // 啟用畫面行數折疊（wrap）時，AST 截斷只作為超大文本的效能安全上限，避免把寬螢幕上只有兩三行的
-      // 多段文字或短清單提前切斷；真正的折疊條件交由 _RenderExcerptBounds 依實際排版行數判斷。
-      final maxBlocks = excerpt.wrap ? (excerpt.lines + 8 > 24 ? excerpt.lines + 8 : 24) : excerpt.lines;
-      _preview = _MarkdownPreview(excerpt.characters, maxBlocks, codePoints: excerpt.wrap).cut(_nodes);
-    }
-    final hasMore = excerpt != null && _preview != null;
-    final shortened = hasMore && !excerpt.open;
-    final unclosedFence = !shortened && _hasUnclosedFence(widget.text);
-    // 回覆很長、對話又常常重畫：內容、配色、字級沒變時沿用畫好的元件樹，不重新解析、不重建。
-    final key = (
-      find?.query,
-      find?.current,
-      widget.text,
-      shortened ? _preview : null,
-      unclosedFence,
+    final canIncremental =
+        excerpt == null &&
+        find == null &&
+        widget.anchors == null &&
+        !widget.richPreview &&
+        !_hasReferenceDefinitions(widget.text);
+
+    final prefixStyleKey = (
       colors,
       size,
       face,
@@ -338,62 +374,167 @@ class _MarkdownViewState extends State<MarkdownView> {
       widget.image != null,
       widget.richImage != null,
       widget.richPreview,
-      widget.anchors,
       widget.codeBlockTools,
       widget.codeOutset,
       widget.shrinkWrap,
       TapText.code,
       code,
       px,
-      // 掛勾樣式：主題（含讀到的 theme.css）、外層的掛勾、受保護的畫面、這個元素算好的樣子。
-      themePartsOf(TapTheme.of(context).look),
+      themePartsOf(theme.look),
+      theme.look == null ? null : MediaQuery.sizeOf(context),
       Object.hashAll(PartScope.chainOf(context)),
       PartScope.protectedOf(context),
       part,
     );
+
+    _Builder makeBuilder({
+      required bool unclosedFence,
+      required List<GestureRecognizer> recognizers,
+      required ({String query, int? current, FindTarget? target})? activeFind,
+    }) => _Builder(
+      colors: colors,
+      size: size,
+      codeSize: code,
+      px: px,
+      face: face,
+      height: widget.lineHeight,
+      compact: widget.compact,
+      color: widget.color,
+      highlight: highlight,
+      formula: math,
+      blocks: blocks,
+      dark: dark,
+      codeBlockTools: widget.codeBlockTools,
+      codeOutset: widget.codeOutset,
+      shrinkWrap: widget.shrinkWrap,
+      unclosedFence: unclosedFence,
+      files: _hasFileHandler,
+      onFile: _openFile,
+      onLink: _openLink,
+      image: widget.image == null ? null : _image,
+      richImage: widget.richImage == null ? null : _richImage,
+      richPreview: widget.richPreview,
+      anchors: widget.anchors,
+      recognizers: recognizers,
+      find: activeFind,
+      theme: (nodes) => PartScope.resolve(context, nodes),
+      root: part,
+      context: context,
+    );
+
+    if (canIncremental) {
+      if (_source != widget.text || _sourceMath != useMath || _sourceHtmlImages != false) {
+        if (_prefixMath != useMath || !widget.text.startsWith(_prefixText)) {
+          _clearPrefixAst(immediate: false);
+          _prefixMath = useMath;
+        }
+        final splits = _findSafeBlockSplits(widget.text, from: _prefixText.length, math: useMath);
+        var fallbackFull = false;
+        if (splits.length >= 2) {
+          final newPrefixEnd = splits[splits.length - 2];
+          final deltaText = widget.text.substring(_prefixText.length, newPrefixEnd);
+          final deltaNodes = parseMarkdown(deltaText, math: useMath, htmlImages: false);
+          if (deltaNodes.every((n) => n is md.Element && _Builder._blockTags.contains(n.tag))) {
+            _prefixNodes.addAll(deltaNodes);
+            _prefixText = widget.text.substring(0, newPrefixEnd);
+          } else {
+            fallbackFull = true;
+          }
+        }
+        if (fallbackFull) {
+          _clearPrefixAst(immediate: false);
+          _nodes = parseMarkdown(widget.text, math: useMath, htmlImages: false);
+          _lastUnclosedFence = _hasUnclosedFence(widget.text);
+        } else {
+          final tailText = widget.text.substring(_prefixText.length);
+          final tailNodes = parseMarkdown(tailText, math: useMath, htmlImages: false);
+          _lastUnclosedFence = _hasUnclosedFence(tailText);
+          _nodes = _prefixNodes.isEmpty ? tailNodes : [..._prefixNodes, ...tailNodes];
+        }
+        _source = widget.text;
+        _sourceMath = useMath;
+        _sourceHtmlImages = false;
+        _preview = null;
+        _previewLimits = null;
+      }
+      final unclosedFence = _lastUnclosedFence;
+      final key = (null, null, widget.text, null, unclosedFence, null, prefixStyleKey);
+      if (_built == null || key != _builtFor) {
+        if (_prefixStyleKey != prefixStyleKey ||
+            _prefixBlocks.length > _prefixNodes.length ||
+            (_prefixBlocks.isNotEmpty && !identical(_prefixBlocks.last.node, _prefixNodes[_prefixBlocks.length - 1]))) {
+          _clearPrefixBlocks(immediate: false);
+          _prefixStyleKey = prefixStyleKey;
+        }
+        for (var i = _prefixBlocks.length; i < _prefixNodes.length; i++) {
+          final node = _prefixNodes[i];
+          final blockRecognizers = <GestureRecognizer>[];
+          final builder = makeBuilder(unclosedFence: false, recognizers: blockRecognizers, activeFind: null);
+          final builtBlock = builder.buildTopNode(node, builder.rootStyle);
+          _prefixBlocks.add((node: node, block: builtBlock, recognizers: blockRecognizers));
+        }
+        final oldTail = _recognizers;
+        _recognizers = [];
+        final tailSlice = _prefixNodes.isEmpty ? _nodes : _nodes.sublist(_prefixNodes.length);
+        final tailBuilder = makeBuilder(unclosedFence: unclosedFence, recognizers: _recognizers, activeFind: null);
+        final tailBlocks = tailBuilder.buildTopNodes(tailSlice);
+        final allBlocks = <_Block>[for (final entry in _prefixBlocks) ?entry.block, ...tailBlocks];
+        _built = _Builder.assembleTopBlocks(allBlocks, shrinkWrap: widget.shrinkWrap);
+        _builtFor = key;
+        _disposeAfterFrame(oldTail);
+      }
+      return _built!;
+    }
+
+    if (_prefixText.isNotEmpty || _prefixNodes.isNotEmpty || _prefixBlocks.isNotEmpty) {
+      final hadFrozenText = _prefixText.isNotEmpty;
+      _clearPrefixAst(immediate: false);
+      if (hadFrozenText) _source = null;
+    }
+    if (_source != widget.text || _sourceMath != useMath || _sourceHtmlImages != widget.richPreview) {
+      _source = widget.text;
+      _sourceMath = useMath;
+      _sourceHtmlImages = widget.richPreview;
+      _nodes = parseMarkdown(widget.text, math: useMath, htmlImages: widget.richPreview);
+      _lastUnclosedFence = _hasUnclosedFence(widget.text);
+      _preview = null;
+      _previewLimits = null;
+    }
+    if (excerpt == null) {
+      _preview = null;
+      _previewLimits = null;
+    } else if (_previewLimits != (excerpt.characters, excerpt.lines, excerpt.wrap)) {
+      _previewLimits = (excerpt.characters, excerpt.lines, excerpt.wrap);
+      // 啟用畫面行數折疊（wrap）時，AST 截斷只作為超大文本的效能安全上限，避免把寬螢幕上只有兩三行的
+      // 多段文字或短清單提前切斷；真正的折疊條件交由 _RenderExcerptBounds 依實際排版行數判斷。
+      final maxBlocks = excerpt.wrap ? (excerpt.lines + 8 > 24 ? excerpt.lines + 8 : 24) : excerpt.lines;
+      _preview = _MarkdownPreview(excerpt.characters, maxBlocks, codePoints: excerpt.wrap).cut(_nodes);
+    }
+    final hasMore = excerpt != null && _preview != null;
+    final shortened = hasMore && !excerpt.open;
+    final unclosedFence = !shortened && _lastUnclosedFence;
+    // 回覆很長、對話又常常重畫：內容、配色、字級沒變時沿用畫好的元件樹，不重新解析、不重建。
+    final key = (
+      find?.query,
+      find?.current,
+      widget.text,
+      shortened ? _preview : null,
+      unclosedFence,
+      widget.anchors,
+      prefixStyleKey,
+    );
     if (_built == null || key != _builtFor) {
       final old = _recognizers;
       _recognizers = [];
-      _built = _Builder(
-        colors: colors,
-        size: size,
-        codeSize: code,
-        px: px,
-        face: face,
-        height: widget.lineHeight,
-        compact: widget.compact,
-        color: widget.color,
-        highlight: highlight,
-        formula: math,
-        blocks: blocks,
-        dark: dark,
-        codeBlockTools: widget.codeBlockTools,
-        codeOutset: widget.codeOutset,
-        shrinkWrap: widget.shrinkWrap,
+      // 預覽尾端的省略號不算搜尋結果。命中時由時間軸打開全文。
+      _built = makeBuilder(
         unclosedFence: unclosedFence,
-        files: _hasFileHandler,
-        onFile: _openFile,
-        onLink: _openLink,
-        image: widget.image == null ? null : _image,
-        richImage: widget.richImage == null ? null : _richImage,
-        richPreview: widget.richPreview,
-        anchors: widget.anchors,
         recognizers: _recognizers,
-        // 預覽尾端的省略號不算搜尋結果。命中時由時間軸打開全文。
-        find: shortened ? null : find,
-        theme: (nodes) => PartScope.resolve(context, nodes),
-        root: part,
-        context: context,
+        activeFind: shortened ? null : find,
       ).build(shortened ? _preview! : _nodes);
       _builtFor = key;
       // 舊的元件樹這一格還掛著它們：畫完這一格再收掉。
-      if (old.isNotEmpty) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          for (final recognizer in old) {
-            recognizer.dispose();
-          }
-        });
-      }
+      _disposeAfterFrame(old);
     }
     if (excerpt != null && excerpt.wrap) {
       final lineExtent = MediaQuery.textScalerOf(context).scale(size) * widget.lineHeight;
@@ -900,6 +1041,175 @@ String? previewPath(String text, {bool strict = true}) {
 }
 
 final _fenceOpenRe = RegExp(r'^[ ]{0,3}(`{3,}|~{3,})(.*)$');
+final _listFenceOpenRe = RegExp(r'^[ \t]*(`{3,}|~{3,})(.*)$');
+final _listMarkerAtCol0 = RegExp(r'^(?:[-*+][ \t]|[-*+]$|\d{1,9}[.)](?:[ \t]|$))');
+final _listMarkerAnyIndent = RegExp(r'^[ ]{0,3}(?:[-*+][ \t]|[-*+]$|\d{1,9}[.)](?:[ \t]|$))');
+final _listMarkerStripRe = RegExp(r'^[ ]{0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+');
+final _thematicBreakRe = RegExp(r'^[ ]{0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$');
+final _topMathOpenRe = RegExp(r'^ {0,3}(\$\$|\\\[)');
+final _listMathOpenRe = RegExp(r'^[ \t]*(\$\$|\\\[)');
+
+/// 快速偵測圍欄程式碼區塊以外是否含有 `[label]:` 參考連結定義（可能回溯改變前文 `[label]` 解析結果）。
+bool _hasReferenceDefinitions(String text) {
+  if (!text.contains(']:')) return false;
+  String? fenceChar;
+  var fenceLen = 0;
+  var sawBracketInPara = false;
+  var start = 0;
+  while (start < text.length) {
+    var end = text.indexOf('\n', start);
+    if (end < 0) end = text.length;
+    var lineEnd = end;
+    if (lineEnd > start && text.codeUnitAt(lineEnd - 1) == 0x0D) lineEnd--;
+    final line = text.substring(start, lineEnd);
+    start = end + 1;
+
+    if (fenceChar == null) {
+      final match = _fenceOpenRe.firstMatch(line);
+      if (match != null) {
+        final marker = match[1]!;
+        final info = match[2] ?? '';
+        if (!(marker.startsWith('`') && info.contains('`'))) {
+          fenceChar = marker[0];
+          fenceLen = marker.length;
+          sawBracketInPara = false;
+          continue;
+        }
+      }
+      if (line.trim().isEmpty) {
+        sawBracketInPara = false;
+      } else {
+        if (line.contains('[')) sawBracketInPara = true;
+        if (sawBracketInPara && line.contains(']:')) return true;
+      }
+    } else {
+      final trimmed = line.replaceFirst(RegExp(r'^[ ]{0,3}'), '').trimRight();
+      if (trimmed.length >= fenceLen && trimmed.codeUnits.every((c) => c == fenceChar!.codeUnitAt(0))) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+    }
+  }
+  return false;
+}
+
+/// 自 [from]（0 或上一次已驗證的安全切分偏移）掃描頂層區塊的安全切分位置：
+/// 必須位於所有程式碼圍欄與獨立公式區塊之外，且在空行之後緊接第 0 欄非清單標記的頂層行。
+List<int> _findSafeBlockSplits(String text, {required int from, required bool math}) {
+  final splits = <int>[];
+  var sawContent = false;
+  var prevBlank = false;
+  var inList = false;
+  String? fenceChar;
+  var fenceLen = 0;
+  var fenceInList = false;
+  String? mathClose;
+  var mathInList = false;
+
+  var start = from;
+  while (start < text.length) {
+    final lineStart = start;
+    var end = text.indexOf('\n', start);
+    if (end < 0) end = text.length;
+    var lineEnd = end;
+    if (lineEnd > start && text.codeUnitAt(lineEnd - 1) == 0x0D) lineEnd--;
+    final line = text.substring(start, lineEnd);
+    start = end + 1;
+
+    if (line.trim().isEmpty) {
+      prevBlank = true;
+      continue;
+    }
+
+    final firstUnit = line.codeUnitAt(0);
+    final atCol0 = firstUnit != 0x20 && firstUnit != 0x09;
+    final col0NonList = atCol0 && !_listMarkerAtCol0.hasMatch(line);
+
+    if (prevBlank && col0NonList) {
+      if (inList) {
+        inList = false;
+        if (fenceInList) {
+          fenceChar = null;
+          fenceLen = 0;
+          fenceInList = false;
+        }
+        if (mathInList) {
+          mathClose = null;
+          mathInList = false;
+        }
+      }
+      if (sawContent && fenceChar == null && mathClose == null) {
+        splits.add(lineStart);
+      }
+    }
+
+    prevBlank = false;
+    sawContent = true;
+
+    if (fenceChar != null) {
+      final afterIndent = fenceInList
+          ? line.replaceFirst(RegExp(r'^[ \t]*'), '')
+          : line.replaceFirst(RegExp(r'^[ ]{0,3}'), '');
+      final trimmed = afterIndent.trimRight();
+      if (trimmed.length >= fenceLen && trimmed.codeUnits.every((c) => c == fenceChar!.codeUnitAt(0))) {
+        fenceChar = null;
+        fenceLen = 0;
+        fenceInList = false;
+      }
+      continue;
+    }
+
+    if (mathClose != null) {
+      final stripped = line.replaceFirst(RegExp(r'^[ \t]+'), '').trimRight();
+      if (stripped.endsWith(mathClose)) {
+        mathClose = null;
+        mathInList = false;
+      }
+      continue;
+    }
+
+    final isHr = _thematicBreakRe.hasMatch(line);
+    var probeLine = line;
+    var openedOnListMarker = false;
+    if (!isHr && _listMarkerAnyIndent.hasMatch(line)) {
+      inList = true;
+      probeLine = line.replaceFirst(_listMarkerStripRe, '');
+      openedOnListMarker = true;
+    } else if (atCol0 && (isHr || line.startsWith('#'))) {
+      inList = false;
+    }
+
+    final fenceMatch = (inList ? _listFenceOpenRe : _fenceOpenRe).firstMatch(probeLine);
+    if (fenceMatch != null) {
+      final marker = fenceMatch[1]!;
+      final info = fenceMatch[2] ?? '';
+      if (!(marker.startsWith('`') && info.contains('`'))) {
+        if (atCol0 && !openedOnListMarker) inList = false;
+        fenceChar = marker[0];
+        fenceLen = marker.length;
+        fenceInList = inList && (!atCol0 || openedOnListMarker);
+        continue;
+      }
+    }
+
+    if (math) {
+      final mathMatch = (inList ? _listMathOpenRe : _topMathOpenRe).firstMatch(probeLine);
+      if (mathMatch != null) {
+        final stripped = probeLine.replaceFirst(RegExp(r'^[ \t]+'), '');
+        final (open, close) = stripped.startsWith(r'$$') ? (r'$$', r'$$') : (r'\[', r'\]');
+        final rest = stripped.substring(open.length);
+        final closedSameLine = rest.trimRight().endsWith(close) && rest.trim().length > close.length;
+        if (!closedSameLine) {
+          if (atCol0 && !openedOnListMarker) inList = false;
+          mathClose = close;
+          mathInList = inList && (!atCol0 || openedOnListMarker);
+          continue;
+        }
+      }
+    }
+  }
+  return splits;
+}
 
 /// 判斷 Markdown 原文尾端是否仍有尚未閉合的圍欄程式碼區塊。
 bool _hasUnclosedFence(String text) {
@@ -1935,13 +2245,22 @@ class _Builder {
     return recognizer;
   }
 
-  Widget build(List<md.Node> nodes) {
+  _Style get rootStyle => themed(_Style(size: size, height: height, color: color ?? colors.fg, face: face), root);
+
+  _Block? buildTopNode(md.Node node, _Style style) {
+    if (node is md.Element && _blockTags.contains(node.tag)) {
+      return _block(node, style);
+    }
+    final text = _paragraph([node], style);
+    return text == null ? null : _Block(text);
+  }
+
+  List<_Block> buildTopNodes(List<md.Node> nodes) {
     _unclosedPre = unclosedFence ? _lastPreElement(nodes) : null;
-    anchors?._reset();
-    final blocks = _blocks(
-      nodes,
-      themed(_Style(size: size, height: height, color: color ?? colors.fg, face: face), root),
-    );
+    return _blocks(nodes, rootStyle);
+  }
+
+  static Widget assembleTopBlocks(List<_Block> blocks, {required bool shrinkWrap}) {
     if (blocks.isEmpty) return const SizedBox.shrink();
     // `.md > :first-child` 沒有上外距、`:last-child` 沒有下外距。更裡面合併上來的外距留在回覆裡：回覆是 flex 項目，
     // 裡面的外距不會穿出去。
@@ -1954,6 +2273,11 @@ class _Builder {
         child: stack.child,
       ),
     );
+  }
+
+  Widget build(List<md.Node> nodes) {
+    anchors?._reset();
+    return assembleTopBlocks(buildTopNodes(nodes), shrinkWrap: shrinkWrap);
   }
 
   static final _blockTags = 'p h1 h2 h3 h4 h5 h6 ul ol li blockquote pre table hr section div mathblock htmlimgblock'
@@ -2338,15 +2662,15 @@ class _Builder {
             ),
           );
 
+    final fullRecognizer = target == null ? null : tap(() => onFile(target.path, target.line, target.endLine));
+
     Widget buildCodeText(String body, {required bool full}) {
       if (body.isEmpty) return const SizedBox.shrink();
       final bodyColored = language.isEmpty ? null : highlight?.call(body, language, colors);
       final bodyCurrent = full ? current : null;
       final bodyHits = full ? hits : const <_Decoration>[];
       final bodyTarget = full ? target : null;
-      final bodyRecognizer = bodyTarget == null
-          ? null
-          : tap(() => onFile(bodyTarget.path, bodyTarget.line, bodyTarget.endLine));
+      final bodyRecognizer = bodyTarget == null ? null : fullRecognizer;
       return _Text(
         TextSpan(
           style: base,
@@ -2395,10 +2719,8 @@ class _Builder {
       );
     }
 
-    final codeWidget = buildCodeText(text, full: true);
-
     // 對話模式啟用程式碼塊頂部工具列（語言、長區塊行數與橫滾/折行/收起展開、快捷複製按鈕）；長到要收合的另有左側精準折行對齊
-    // 的行號槽，短的一眼數得完，不寫行號，字才跟正文對齊。
+    // 的行號槽，短的一眼數得完，不寫行號，字才跟正文對齊。收合中的長區塊延後至實際展開時才對全文做語法上色。
     final Widget box;
     if (codeBlockTools && text.isNotEmpty) {
       final lineStarts = codeBlockLineStarts(text);
@@ -2407,6 +2729,20 @@ class _Builder {
       final previewWidget = isLong
           ? buildCodeText(text.substring(0, lineStarts[_codePreviewLines] - 1), full: false)
           : null;
+      final fullCode = isLong ? null : buildCodeText(text, full: true);
+      final fullCodeCacheKey = (
+        text,
+        language,
+        base,
+        strut,
+        colors.codeFg,
+        colors.selectionBg,
+        colors.brand,
+        highlight,
+        hits.length,
+        current,
+        find?.query,
+      );
       final numberStyle = base.copyWith(
         color: codeColor.withValues(alpha: 0.42),
         fontFeatures: const [ui.FontFeature.tabularFigures()],
@@ -2429,7 +2765,9 @@ class _Builder {
         previewLineStarts: previewLineStarts,
         numberStyle: numberStyle,
         strut: strut,
-        fullCode: codeWidget,
+        fullCode: fullCode,
+        fullCodeBuilder: isLong ? () => buildCodeText(text, full: true) : null,
+        fullCodeCacheKey: fullCodeCacheKey,
         previewCode: previewWidget,
         forceExpand: hits.isNotEmpty,
       );
@@ -2438,7 +2776,7 @@ class _Builder {
         padding: EdgeInsets.symmetric(horizontal: pad, vertical: 10 * px),
         decoration: decoration,
         // 空的程式碼區塊沒有行框，只剩內距與框線。
-        child: codeWidget,
+        child: buildCodeText(text, full: true),
       );
     }
     // 選字整段在程式碼裡時，引用照原樣包在 ``` 裡（見 quote.dart）。
@@ -4462,7 +4800,9 @@ class _CodeBlockCard extends StatefulWidget {
     required this.previewLineStarts,
     required this.numberStyle,
     required this.strut,
-    required this.fullCode,
+    this.fullCode,
+    this.fullCodeBuilder,
+    this.fullCodeCacheKey,
     required this.previewCode,
     required this.forceExpand,
   });
@@ -4483,7 +4823,9 @@ class _CodeBlockCard extends StatefulWidget {
   final List<int>? previewLineStarts;
   final TextStyle numberStyle;
   final StrutStyle strut;
-  final Widget fullCode;
+  final Widget? fullCode;
+  final Widget Function()? fullCodeBuilder;
+  final Object? fullCodeCacheKey;
   final Widget? previewCode;
   final bool forceExpand;
 
@@ -4497,13 +4839,22 @@ class _CodeBlockCardState extends State<_CodeBlockCard> {
   var _horizontal = false;
   var _hover = false;
   Timer? _reset;
+  Widget? _fullCodeCache;
 
   bool get _isLong => widget.previewCode != null && widget.previewLineStarts != null;
+
+  Widget _resolveFullCode() => widget.fullCode ?? (_fullCodeCache ??= widget.fullCodeBuilder!());
 
   @override
   void didUpdateWidget(_CodeBlockCard old) {
     super.didUpdateWidget(old);
     if (widget.forceExpand && !old.forceExpand) _expanded = true;
+    if (widget.fullCode != null ||
+        widget.fullCodeCacheKey != old.fullCodeCacheKey ||
+        widget.rawText != old.rawText ||
+        widget.language != old.language) {
+      _fullCodeCache = null;
+    }
   }
 
   @override
@@ -4530,7 +4881,7 @@ class _CodeBlockCardState extends State<_CodeBlockCard> {
     final isLong = _isLong;
     final collapsed = isLong && !_expanded;
     final remaining = widget.lineStarts.length - _codePreviewLines;
-    final activeCode = collapsed ? widget.previewCode! : widget.fullCode;
+    final activeCode = collapsed ? widget.previewCode! : _resolveFullCode();
     final activeLineStarts = collapsed ? widget.previewLineStarts! : widget.lineStarts;
 
     final gutterChild = _horizontal

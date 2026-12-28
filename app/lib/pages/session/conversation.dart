@@ -90,8 +90,9 @@ import '../../ui/scroll_anchor.dart' show ScrollAnchorBox, ScrollAnchorControlle
 import '../../ui/scroll_selection.dart';
 import '../../ui/seek_list.dart';
 import '../../ui/shell_text.dart';
+import '../../ui/smooth_wheel.dart';
 import '../../ui/theme_part.dart';
-import '../../ui/theme_surface.dart' show surfaceDecoration;
+import '../../ui/theme_surface.dart' show panelGlass, surfaceDecoration;
 import '../../ui/title_tip.dart';
 import '../../ui/toast.dart' show showToast;
 import '../../ui/form.dart' show cssPx;
@@ -564,8 +565,16 @@ class _ConversationState extends State<Conversation> {
   /// 送出後，畫好時要找最近的一處、捲過去。
   var _seek = false;
 
-  /// 捲動中：搜尋圓鈕淡出。
+  /// 捲動中：搜尋圓鈕淡出。[_wantScrolling] 記錄最新狀態，避免延後寫入期間讀到舊值而逐格切換或卡住。
   final _scrolling = ValueNotifier(false);
+  var _wantScrolling = false;
+  var _scrollingQueued = false;
+
+  /// 捲動進行中（含離散滾輪與慣性尾段，靜止 90ms 後歸零）：非毛玻璃主題於捲動期間略過浮動按鈕高斯模糊。
+  final _inMotion = ValueNotifier(false);
+  var _wantMotion = false;
+  var _motionQueued = false;
+  Timer? _motionIdle;
 
   /// 停下來讀了一會兒。手機上有一句停在頁頂時，搜尋鈕與輪次膠囊在它下面，正好壓著正文的前兩行：停下 2.5 秒後淡出，
   /// 手指一動、停下就再出現。
@@ -816,8 +825,10 @@ class _ConversationState extends State<Conversation> {
     _scroll.dispose();
     _listFocus.dispose();
     _rest?.cancel();
+    _motionIdle?.cancel();
     _resting.dispose();
     _scrolling.dispose();
+    _inMotion.dispose();
     _collapseTarget.dispose();
     _rowsSeen.dispose();
     _pinBottom.dispose();
@@ -1386,19 +1397,59 @@ class _ConversationState extends State<Conversation> {
     return true;
   }
 
-  /// 捲動中：排版時跳過去（jumpTo）也會送捲動的通知，那時不能重畫，等這一格畫完。
+  /// 捲動中：排版時跳過去（jumpTo）或動畫回呼途中也會送捲動的通知，延到格末並以最後一次的狀態為準。
   void _setScrolling(bool scrolling) {
+    _wantScrolling = scrolling;
     void apply() {
+      _scrollingQueued = false;
       if (!mounted) return;
-      _scrolling.value = scrolling;
+      if (_scrolling.value != _wantScrolling) {
+        _scrolling.value = _wantScrolling;
+      }
       _restSoon();
     }
 
     final phase = SchedulerBinding.instance.schedulerPhase;
-    if (phase == SchedulerPhase.idle || phase == SchedulerPhase.postFrameCallbacks) {
+    if (phase != SchedulerPhase.persistentCallbacks) {
       apply();
-    } else {
+    } else if (!_scrollingQueued) {
+      _scrollingQueued = true;
       WidgetsBinding.instance.addPostFrameCallback((_) => apply());
+    }
+  }
+
+  void _setMotion(bool active) {
+    _wantMotion = active;
+    void apply() {
+      _motionQueued = false;
+      if (!mounted || _inMotion.value == _wantMotion) return;
+      _inMotion.value = _wantMotion;
+    }
+
+    final phase = SchedulerBinding.instance.schedulerPhase;
+    if (phase != SchedulerPhase.persistentCallbacks) {
+      apply();
+    } else if (!_motionQueued) {
+      _motionQueued = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) => apply());
+    }
+  }
+
+  void _noteMotion(ScrollNotification notification) {
+    if (notification.depth != 0) return;
+    if (notification is ScrollStartNotification || notification is ScrollUpdateNotification) {
+      _motionIdle?.cancel();
+      if (!_wantMotion) _setMotion(true);
+      if (!_wantScrolling && notification is! ScrollStartNotification) {
+        _motionIdle = Timer(const Duration(milliseconds: 90), () {
+          if (mounted && !_wantScrolling) _setMotion(false);
+        });
+      }
+    } else if (notification is ScrollEndNotification) {
+      _motionIdle?.cancel();
+      _motionIdle = Timer(const Duration(milliseconds: 90), () {
+        if (mounted && !_wantScrolling) _setMotion(false);
+      });
     }
   }
 
@@ -2293,109 +2344,116 @@ class _ConversationState extends State<Conversation> {
           focusNode: _listFocus,
           includeSemantics: false,
           onFocusChange: _entered,
-          child: CustomScrollView(
-            key: _listKey,
+          child: SmoothWheelScroll(
             controller: _scroll,
-            reverse: true,
-            shrinkWrap: true,
-            semanticChildCount: itemCount,
-            slivers: [
-              SliverScrollAnchor(
-                minScrollOffset: 48,
-                controller: _anchor,
-                onCorrected: _onAnchorCorrected,
-                keepTop: widget.insertsOnly,
-                sliver: SliverPadding(
-                  padding: older ? padding : padding.copyWith(top: padding.top + pull),
-                  sliver: SeekSliverList(
-                    controller: _seekList,
-                    extents: _rows,
-                    delegate: SliverChildBuilderDelegate(
-                      (context, index) {
-                        // 等你的卡片在最下面，上面是 ⚡ 送進 CLI、還沒插入的訊息（網頁端的 `.chat-pending` 在清單與卡片之間）。
-                        if (index < lead && (footer == null || index > 0)) {
-                          return ScrollAnchorBox(
-                            key: const ValueKey('pending'),
-                            child: ScrollSelectionScope(
-                              delegate: _quoteDelegate,
-                              // 上面那一項的負下外距（過程 -5）也算進去：網頁端它在清單的 flex 裡，清單的底跟著往上縮。
-                              child: KeyedSubtree(
-                                key: _pendingKey,
-                                child: _pending(
-                                  context,
-                                  top: (14 + (units.isEmpty ? 0 : _bottomMargin(units.last))) * _cssPx,
-                                ),
-                              ),
-                            ),
-                          );
-                        }
-                        if (index < lead) {
-                          return ScrollAnchorBox(
-                            key: const ValueKey('waiting'),
-                            child: Padding(
-                              padding: const EdgeInsets.only(top: 14),
+            enabled: !UiScale.touchOf(context) && !_selecting,
+            child: CustomScrollView(
+              key: _listKey,
+              controller: _scroll,
+              reverse: true,
+              shrinkWrap: true,
+              semanticChildCount: itemCount,
+              slivers: [
+                SliverScrollAnchor(
+                  minScrollOffset: 48,
+                  controller: _anchor,
+                  onCorrected: _onAnchorCorrected,
+                  keepTop: widget.insertsOnly,
+                  sliver: SliverPadding(
+                    padding: older ? padding : padding.copyWith(top: padding.top + pull),
+                    sliver: SeekSliverList(
+                      controller: _seekList,
+                      extents: _rows,
+                      delegate: SliverChildBuilderDelegate(
+                        (context, index) {
+                          // 等你的卡片在最下面，上面是 ⚡ 送進 CLI、還沒插入的訊息（網頁端的 `.chat-pending` 在清單與卡片之間）。
+                          if (index < lead && (footer == null || index > 0)) {
+                            return ScrollAnchorBox(
+                              key: const ValueKey('pending'),
                               child: ScrollSelectionScope(
                                 delegate: _quoteDelegate,
-                                child: KeyedSubtree(key: _footerKey, child: footer!),
-                              ),
-                            ),
-                          );
-                        }
-                        index -= lead;
-                        if (index == units.length) {
-                          return ScrollAnchorBox(
-                            key: const ValueKey('older'),
-                            child: ScrollSelectionScope(
-                              delegate: _quoteDelegate,
-                              child: _Older(
-                                loading: widget.feed.older,
-                                failed: _olderFailed,
-                                onTap: _tapOlder,
-                                pull: pull,
-                              ),
-                            ),
-                          );
-                        }
-                        final at = units.length - 1 - index;
-                        final unit = units[at];
-                        final top = at == 0 ? 0.0 : _spacing(units[at - 1], unit);
-                        final shown = _Shown(
-                          id: unit.key,
-                          shown: _shown,
-                          child: Builder(
-                            builder: (context) => _unit(context, unit, items, lastStepsIndex, lastAssistantIndex, live),
-                          ),
-                        );
-                        final selectable = ScrollSelectionScope(delegate: _quoteDelegate, child: shown);
-                        // 前一項的負下外距加上這一項的負上外距比間距還多（手機上收尾列緊接在步驟後面：10 − 5 − 6）：往上疊（CSS 的外距
-                        // 可以是負的，Padding 不行）。
-                        return ScrollAnchorBox(
-                          key: ValueKey(unit.key),
-                          controller: _anchor,
-                          tag: unit.key,
-                          topInset: top,
-                          child: top < 0
-                              ? PullUp(by: -top, child: selectable)
-                              : Padding(
-                                  padding: EdgeInsets.only(top: top),
-                                  child: selectable,
+                                // 上面那一項的負下外距（過程 -5）也算進去：網頁端它在清單的 flex 裡，清單的底跟著往上縮。
+                                child: KeyedSubtree(
+                                  key: _pendingKey,
+                                  child: _pending(
+                                    context,
+                                    top: (14 + (units.isEmpty ? 0 : _bottomMargin(units.last))) * _cssPx,
+                                  ),
                                 ),
-                        );
-                      },
-                      childCount: itemCount,
-                      // 照 key 找回同一項（展開、新內容進來時位置變了，元件與它的狀態跟著走，不重建）。
-                      findChildIndexCallback: (key) {
-                        if (key == const ValueKey('waiting')) return footer != null ? 0 : null;
-                        if (key == const ValueKey('pending')) return lead > (footer == null ? 0 : 1) ? lead - 1 : null;
-                        if (key == const ValueKey('older')) return older ? lead + units.length : null;
-                        final at = key is ValueKey<String> ? _indexOf[key.value] : null;
-                        return at == null ? null : lead + units.length - 1 - at;
-                      },
+                              ),
+                            );
+                          }
+                          if (index < lead) {
+                            return ScrollAnchorBox(
+                              key: const ValueKey('waiting'),
+                              child: Padding(
+                                padding: const EdgeInsets.only(top: 14),
+                                child: ScrollSelectionScope(
+                                  delegate: _quoteDelegate,
+                                  child: KeyedSubtree(key: _footerKey, child: footer!),
+                                ),
+                              ),
+                            );
+                          }
+                          index -= lead;
+                          if (index == units.length) {
+                            return ScrollAnchorBox(
+                              key: const ValueKey('older'),
+                              child: ScrollSelectionScope(
+                                delegate: _quoteDelegate,
+                                child: _Older(
+                                  loading: widget.feed.older,
+                                  failed: _olderFailed,
+                                  onTap: _tapOlder,
+                                  pull: pull,
+                                ),
+                              ),
+                            );
+                          }
+                          final at = units.length - 1 - index;
+                          final unit = units[at];
+                          final top = at == 0 ? 0.0 : _spacing(units[at - 1], unit);
+                          final shown = _Shown(
+                            id: unit.key,
+                            shown: _shown,
+                            child: Builder(
+                              builder: (context) =>
+                                  _unit(context, unit, items, lastStepsIndex, lastAssistantIndex, live),
+                            ),
+                          );
+                          final selectable = ScrollSelectionScope(delegate: _quoteDelegate, child: shown);
+                          // 前一項的負下外距加上這一項的負上外距比間距還多（手機上收尾列緊接在步驟後面：10 − 5 − 6）：往上疊（CSS 的外距
+                          // 可以是負的，Padding 不行）。
+                          return ScrollAnchorBox(
+                            key: ValueKey(unit.key),
+                            controller: _anchor,
+                            tag: unit.key,
+                            topInset: top,
+                            child: top < 0
+                                ? PullUp(by: -top, child: selectable)
+                                : Padding(
+                                    padding: EdgeInsets.only(top: top),
+                                    child: selectable,
+                                  ),
+                          );
+                        },
+                        childCount: itemCount,
+                        // 照 key 找回同一項（展開、新內容進來時位置變了，元件與它的狀態跟著走，不重建）。
+                        findChildIndexCallback: (key) {
+                          if (key == const ValueKey('waiting')) return footer != null ? 0 : null;
+                          if (key == const ValueKey('pending')) {
+                            return lead > (footer == null ? 0 : 1) ? lead - 1 : null;
+                          }
+                          if (key == const ValueKey('older')) return older ? lead + units.length : null;
+                          final at = key is ValueKey<String> ? _indexOf[key.value] : null;
+                          return at == null ? null : lead + units.length - 1 - at;
+                        },
+                      ),
                     ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -3018,7 +3076,8 @@ class _ConversationState extends State<Conversation> {
               order: const NumericFocusOrder(1),
               child: ListenableBuilder(
                 listenable: Listenable.merge([_scrolling, _resting, _pinBottom]),
-                builder: (context, _) => ChatSearchButton(hidden: _aside(mobile), onTap: _openFind),
+                builder: (context, _) =>
+                    ChatSearchButton(hidden: _aside(mobile), scrolling: _inMotion, onTap: _openFind),
               ),
             ),
           )
@@ -3048,12 +3107,15 @@ class _ConversationState extends State<Conversation> {
               },
               child: NotificationListener<ScrollNotification>(
                 onNotification: (notification) {
-                  final scrolling = switch (notification) {
-                    ScrollStartNotification() => true,
-                    ScrollEndNotification() => false,
-                    _ => _scrolling.value,
-                  };
-                  if (notification.depth == 0 && scrolling != _scrolling.value) _setScrolling(scrolling);
+                  if (notification.depth == 0) {
+                    final scrolling = switch (notification) {
+                      ScrollStartNotification() => true,
+                      ScrollEndNotification() => false,
+                      _ => _wantScrolling,
+                    };
+                    if (scrolling != _wantScrolling) _setScrolling(scrolling);
+                  }
+                  _noteMotion(notification);
                   // 捲動時工具列跟著選取範圍走；跳轉點跟著讀到的那一輪。
                   if (_quote != null && notification is ScrollUpdateNotification) _selectionMoved();
                   if (notification.depth == 0 && notification is ScrollUpdateNotification) _queueReading();
@@ -3089,7 +3151,7 @@ class _ConversationState extends State<Conversation> {
               top: widget.linkPillShown ? 64 : 8,
               left: 10,
               child: ListenableBuilder(
-                listenable: Listenable.merge([_scrolling, _resting, _pinBottom, _collapseTarget, _rail]),
+                listenable: Listenable.merge([_scrolling, _inMotion, _resting, _pinBottom, _collapseTarget, _rail]),
                 builder: (context, _) {
                   final total = _rail.total;
                   final current = (_rail.base + _rail.reading + 1).clamp(1, math.max(1, total)).toInt();
@@ -3097,6 +3159,7 @@ class _ConversationState extends State<Conversation> {
                     current: current,
                     total: total,
                     hidden: _aside(mobile) || _collapseTarget.value != null,
+                    scrolling: _inMotion.value,
                     onTap: _openRail,
                   );
                 },
@@ -4220,11 +4283,18 @@ class _CollapseBar extends StatelessWidget {
 
 /// 行動端頂角輕量「轮次大纲」膠囊（與右上搜尋圓鈕視覺統一，捲動或頂部收起條出現時淡出避讓）。
 class _TurnOutlinePill extends StatelessWidget {
-  const _TurnOutlinePill({required this.current, required this.total, required this.hidden, required this.onTap});
+  const _TurnOutlinePill({
+    required this.current,
+    required this.total,
+    required this.hidden,
+    this.scrolling = false,
+    required this.onTap,
+  });
 
   final int current;
   final int total;
   final bool hidden;
+  final bool scrolling;
   final VoidCallback onTap;
 
   @override
@@ -4232,6 +4302,33 @@ class _TurnOutlinePill extends StatelessWidget {
     final theme = TapTheme.of(context);
     final c = theme.colors;
     final radius = BorderRadius.circular(TapSizes.radiusPill);
+    final keepBlur = panelGlass(context) || !scrolling;
+    final inner = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      decoration: BoxDecoration(
+        borderRadius: radius,
+        color: c.panelBg.withValues(alpha: keepBlur ? 0.85 : 0.95),
+        border: Border.all(color: c.border),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        spacing: 5,
+        children: [
+          TapIconView(TapIcon.layers, size: 13.5, color: c.mutedFg),
+          Text(
+            '$current/$total',
+            maxLines: 1,
+            softWrap: false,
+            style: TapText.sans(
+              11.5,
+              height: 15,
+              weight: FontWeight.w500,
+              color: c.fg2,
+            ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+          ),
+        ],
+      ),
+    );
     return IgnorePointer(
       ignoring: hidden,
       child: AnimatedOpacity(
@@ -4261,35 +4358,9 @@ class _TurnOutlinePill extends StatelessWidget {
                   ).withInset(theme.shadows.floatInset),
                   child: ClipRRect(
                     borderRadius: radius,
-                    child: BackdropFilter(
-                      filter: ImageFilter.blur(sigmaX: 5, sigmaY: 5),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                        decoration: BoxDecoration(
-                          borderRadius: radius,
-                          color: c.panelBg.withValues(alpha: 0.85),
-                          border: Border.all(color: c.border),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          spacing: 5,
-                          children: [
-                            TapIconView(TapIcon.layers, size: 13.5, color: c.mutedFg),
-                            Text(
-                              '$current/$total',
-                              maxLines: 1,
-                              softWrap: false,
-                              style: TapText.sans(
-                                11.5,
-                                height: 15,
-                                weight: FontWeight.w500,
-                                color: c.fg2,
-                              ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
+                    child: keepBlur
+                        ? BackdropFilter(filter: ImageFilter.blur(sigmaX: 5, sigmaY: 5), child: inner)
+                        : inner,
                   ),
                 ),
               ),
@@ -7675,99 +7746,130 @@ class _TurnFooterState extends State<_TurnFooter> {
     final touch = UiScale.mobileOf(context) || UiScale.touchOf(context);
     final k = cssPx(context);
     final meta = _metaPart(context);
-    TextStyle small(Color color) => PartText.style(meta, codaText(context, color: color));
     final outcome = item.prompt == null ? null : widget.outcome;
     final files = _files;
     final lines = _lines;
     final tests = outcome?.tests ?? TestStatus.none;
+    final nowMs = clock.now().millisecondsSinceEpoch;
     final usage = [
       if (item.cost case final cost? when cost > 0) formatUsd(cost),
       if (item.ms > 0) duration(item.ms),
-      if (item.at case final at?) format.clock(at, clock.now().millisecondsSinceEpoch),
+      if (item.at case final at?) format.clock(at, nowMs),
     ];
-    // 不能點的文字也佔滿一行的高度：折成幾行時，只有文字的那一行才不會貼著上面的回覆。
-    Widget plain(Widget child) => Container(
-      constraints: BoxConstraints(minHeight: UiScale.touchOf(context) ? 42 : 24 * k),
-      padding: EdgeInsets.symmetric(horizontal: 6 * k),
-      child: Align(widthFactor: 1, heightFactor: 1, child: child),
-    );
-    final row = TrailingWrap(
-      // 每一段左右各帶 6 的內距（可以點的滑過時是淡灰底的邊），間隔扣掉它，看起來仍是 14。整行往外伸出同樣的 6，折成
-      // 幾行時每一行的字都貼齊正文的左緣。
-      spacing: 2 * k,
-      children: [
-        if (files > 0 || (_changed && (lines.added != 0 || lines.removed != 0)))
-          plain(
-            Text.rich(
-              TextSpan(
-                children: [
-                  if (files > 0) TextSpan(text: '改了 $files 个文件'),
-                  // 沒有行數可寫的（例如 CLI 沒給差異）不寫 +0 −0：那不是「沒有改動」。
-                  if (lines.added != 0 || lines.removed != 0) ...[
-                    if (files > 0) const TextSpan(text: '\u3000'),
-                    TextSpan(
-                      text: '+${lines.added}',
-                      style: TextStyle(color: c.success),
-                    ),
-                    const TextSpan(text: ' '),
-                    TextSpan(
-                      text: '−${lines.removed}',
-                      style: TextStyle(color: c.destructive),
-                    ),
+    final hasFiles = files > 0 || (_changed && (lines.added != 0 || lines.removed != 0));
+    final hasLines = lines.added != 0 || lines.removed != 0;
+    final testsText = tests != TestStatus.none || files > 0 ? outcomeTests(outcome!) : null;
+    final usageTexts = [for (final part in usage) PartText.text(meta, part)];
+
+    Widget buildFooterRow(_TouchFooterDensity density) {
+      TextStyle small(Color color) => PartText.style(meta, codaText(context, color: color, size: density.fontSize));
+      // 不能點的文字也佔滿一行的高度：折成幾行時，只有文字的那一行才不會貼著上面的回覆。
+      Widget plain(Widget child) => Container(
+        constraints: BoxConstraints(minHeight: UiScale.touchOf(context) ? 42 : 24 * k),
+        padding: EdgeInsets.symmetric(horizontal: density.pad * k),
+        child: Align(widthFactor: 1, heightFactor: 1, child: child),
+      );
+      final row = TrailingWrap(
+        // 每一段左右各帶 pad 的內距（可以點的滑過時是淡灰底的邊），整行往外伸出同樣的 pad，折成幾行時每一行的字都貼齊正文的左緣。
+        spacing: density.spacing * k,
+        children: [
+          if (hasFiles)
+            plain(
+              Text.rich(
+                TextSpan(
+                  children: [
+                    if (files > 0) TextSpan(text: '改了 $files 个文件'),
+                    // 沒有行數可寫的（例如 CLI 沒給差異）不寫 +0 −0：那不是「沒有改動」。
+                    if (hasLines) ...[
+                      if (files > 0) const TextSpan(text: '\u3000'),
+                      TextSpan(
+                        text: '+${lines.added}',
+                        style: TextStyle(color: c.success),
+                      ),
+                      const TextSpan(text: ' '),
+                      TextSpan(
+                        text: '−${lines.removed}',
+                        style: TextStyle(color: c.destructive),
+                      ),
+                    ],
                   ],
-                ],
-              ),
-              style: small(c.mutedFg),
-            ),
-          ),
-        // 測試沒過、還沒跑完：點了看交付卡裡的結果。沒跑測試只在改了檔案時寫，問答的一輪不必提醒。
-        if (tests != TestStatus.none)
-          CodaLink(
-            label: '${outcomeTests(outcome!)}，查看结果',
-            tip: '查看测试结果',
-            color: tests == TestStatus.fail ? c.destructive : null,
-            onTap: _result,
-            builder: (context, color) => Text(outcomeTests(outcome), style: small(color)),
-          )
-        else if (files > 0)
-          plain(Text(outcomeTests(outcome!), style: small(c.mutedFg))),
-        if (usage.isNotEmpty)
-          _statsButton(
-            (onTap) => CodaLink(
-              label: _statsLabel,
-              tip: '查看 token 与缓存',
-              color: _stats ? null : c.mutedFg,
-              on: _stats,
-              onTap: onTap,
-              builder: (context, color) => Row(
-                mainAxisSize: MainAxisSize.min,
-                spacing: 10 * k,
-                children: [for (final part in usage) Text(PartText.text(meta, part), style: small(color))],
+                ),
+                style: small(c.mutedFg),
               ),
             ),
+          // 測試沒過、還沒跑完：點了看交付卡裡的結果。沒跑測試只在改了檔案時寫，問答的一輪不必提醒。
+          if (tests != TestStatus.none)
+            CodaLink(
+              label: '${testsText!}，查看结果',
+              tip: '查看测试结果',
+              color: tests == TestStatus.fail ? c.destructive : null,
+              horizontalPadding: density.pad,
+              onTap: _result,
+              builder: (context, color) => Text(testsText, style: small(color)),
+            )
+          else if (files > 0)
+            plain(Text(testsText!, style: small(c.mutedFg))),
+          if (usageTexts.isNotEmpty)
+            _statsButton(
+              (onTap) => CodaLink(
+                label: _statsLabel,
+                tip: '查看 token 与缓存',
+                color: _stats ? null : c.mutedFg,
+                on: _stats,
+                horizontalPadding: density.pad,
+                onTap: onTap,
+                builder: (context, color) => Row(
+                  mainAxisSize: MainAxisSize.min,
+                  spacing: density.usageGap * k,
+                  children: [for (final part in usageTexts) Text(part, style: small(color))],
+                ),
+              ),
+            ),
+          if (_changed)
+            CodaLink(
+              label: '这一轮新增 ${lines.added} 行、删除 ${lines.removed} 行，查看改动',
+              horizontalPadding: density.pad,
+              onTap: _changes,
+              builder: (context, color) => Text('查看改动', style: small(color)),
+            ),
+          ValueListenableBuilder(
+            valueListenable: widget.hovered,
+            builder: (context, hovered, child) => HoverReveal(
+              shown: touch || hovered == item.key || _menu || _more || _stats || _copied || _imaging != null,
+              child: child!,
+            ),
+            child: Row(mainAxisSize: MainAxisSize.min, children: _buttons(touch, density)),
           ),
-        if (_changed)
-          CodaLink(
-            label: '这一轮新增 ${lines.added} 行、删除 ${lines.removed} 行，查看改动',
-            onTap: _changes,
-            builder: (context, color) => Text('查看改动', style: small(color)),
-          ),
-        ValueListenableBuilder(
-          valueListenable: widget.hovered,
-          builder: (context, hovered, child) => HoverReveal(
-            shown: touch || hovered == item.key || _menu || _more || _stats || _copied || _imaging != null,
-            child: child!,
-          ),
-          child: Row(mainAxisSize: MainAxisSize.min, children: _buttons(touch)),
-        ),
-      ],
-    );
+        ],
+      );
+      // 右邊伸出的是按鈕圖示外面的留白：最後一顆的圖示貼齊正文的右緣。
+      return Outset(left: density.pad * k, right: touch ? density.rightOutset : 6 * k, child: row);
+    }
+
     final recap = item.recap;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // 右邊伸出的是按鈕圖示外面的留白：最後一顆的圖示貼齊正文的右緣。
-        Outset(left: 6 * k, right: touch ? 10 : 6 * k, child: row),
+        if (touch)
+          LayoutBuilder(
+            builder: (context, constraints) => buildFooterRow(
+              _pickTouchDensity(
+                context: context,
+                baseWidth: constraints.maxWidth,
+                k: k,
+                meta: meta,
+                mutedFg: c.mutedFg,
+                files: files,
+                lines: lines,
+                hasFiles: hasFiles,
+                hasLines: hasLines,
+                testsText: testsText,
+                usageTexts: usageTexts,
+              ),
+            ),
+          )
+        else
+          buildFooterRow(_TouchFooterDensity.regular),
         if (recap != null) ...[
           SizedBox(height: 6 * k),
           _Recap(
@@ -7782,8 +7884,100 @@ class _TurnFooterState extends State<_TurnFooter> {
     );
   }
 
+  /// 手機端當跨日時間戳、高額花費與長耗時並存時，預設間距可能將右側四顆操作鈕單獨擠到下一行；此時按需收緊間距與按鈕寬度，
+  /// 讓最後一行文字（「$17.08 … 查看改动」）與右側操作鈕保持同行，僅在極窄螢幕或大字級確實放不下時維持原折行。
+  _TouchFooterDensity _pickTouchDensity({
+    required BuildContext context,
+    required double baseWidth,
+    required double k,
+    required PartStyle meta,
+    required Color mutedFg,
+    required int files,
+    required ({int added, int removed}) lines,
+    required bool hasFiles,
+    required bool hasLines,
+    required String? testsText,
+    required List<String> usageTexts,
+  }) {
+    if (!baseWidth.isFinite) return _TouchFooterDensity.regular;
+    final item = widget.item;
+    final text = item.text;
+    final buttonCount =
+        (text != null && text.isNotEmpty ? 1 : 0) +
+        1 +
+        (item.prompt != null ? 1 : 0) +
+        (_actions(true).isNotEmpty ? 1 : 0);
+    if (buttonCount == 0) return _TouchFooterDensity.regular;
+
+    final baseStyle = DefaultTextStyle.of(context).style;
+    final scaler = MediaQuery.textScalerOf(context);
+    final dir = Directionality.of(context);
+    final locale = Localizations.maybeLocaleOf(context);
+    final filesSample = hasFiles
+        ? [
+            if (files > 0) '改了 $files 个文件',
+            if (hasLines) ...[if (files > 0) '\u3000', '+${lines.added} −${lines.removed}'],
+          ].join()
+        : null;
+
+    ({int rows, bool sharesLastTextRow}) evaluate(_TouchFooterDensity d, {required double slack}) {
+      final style = baseStyle.merge(PartText.style(meta, codaText(context, color: mutedFg, size: d.fontSize)));
+      double measure(String s) {
+        final painter = TextPainter(
+          text: TextSpan(text: s, style: style),
+          textDirection: dir,
+          textScaler: scaler,
+          locale: locale,
+        )..layout();
+        final width = painter.width;
+        painter.dispose();
+        return width;
+      }
+
+      final padPx = d.pad * k;
+      final segments = <double>[
+        if (filesSample != null) measure(filesSample) + 2 * padPx,
+        if (testsText != null) measure(testsText) + 2 * padPx,
+        if (usageTexts.isNotEmpty)
+          usageTexts.fold<double>(0, (sum, part) => sum + measure(part)) +
+              math.max(0, usageTexts.length - 1) * d.usageGap * k +
+              2 * padPx,
+        if (_changed) measure('查看改动') + 2 * padPx,
+      ];
+      if (segments.isEmpty) return (rows: 1, sharesLastTextRow: true);
+
+      final wrapWidth = baseWidth + padPx + d.rightOutset;
+      final sp = d.spacing * k;
+      var rows = 1;
+      var x = 0.0;
+      var onRow = 0;
+      for (final w in segments) {
+        if (onRow > 0 && x + sp + w > wrapWidth + 0.01) {
+          rows++;
+          x = 0;
+          onRow = 0;
+        }
+        final left = onRow == 0 ? 0.0 : x + sp;
+        x = left + w;
+        onRow++;
+      }
+      final buttonsWidth = buttonCount * d.buttonWidth;
+      final shares = x + sp + buttonsWidth <= wrapWidth + 0.01 - slack;
+      if (!shares) rows++;
+      return (rows: rows, sharesLastTextRow: shares);
+    }
+
+    final regular = evaluate(_TouchFooterDensity.regular, slack: 0);
+    if (regular.sharesLastTextRow) return _TouchFooterDensity.regular;
+    for (final candidate in const [_TouchFooterDensity.compact, _TouchFooterDensity.tight]) {
+      final result = evaluate(candidate, slack: 1);
+      if (result.sharesLastTextRow && result.rows < regular.rows) return candidate;
+    }
+    return _TouchFooterDensity.regular;
+  }
+
   /// 右邊的按鈕：複製、复制为图片、回到提问（手機在「更多」裡）、交付、更多。手機上長按複製可打開「分段复制」。
-  List<Widget> _buttons(bool touch) {
+  List<Widget> _buttons(bool touch, _TouchFooterDensity density) {
     final item = widget.item;
     final text = item.text;
     Widget button(
@@ -7801,6 +7995,8 @@ class _TurnFooterState extends State<_TurnFooter> {
             label: label,
             hint: hint,
             on: on,
+            width: density.buttonWidth,
+            iconSize: density.iconSize,
             onTap: onTap,
             onLongPress: onLongPress,
           )
@@ -7893,7 +8089,58 @@ class _DeskActionState extends State<_DeskAction> {
   }
 }
 
-/// 收尾列的按鈕（`.turn-action`，視覺 36×36，佔 42 高、整塊點得到）；[on] 時淡灰底、字變深。
+/// 手機收尾列的橫向密度檔位：預設維持寬鬆排版，當長時間戳／高額花費與「查看改动」將右側操作鈕擠到獨立新行時按需收緊。
+class _TouchFooterDensity {
+  const _TouchFooterDensity({
+    required this.fontSize,
+    required this.pad,
+    required this.spacing,
+    required this.usageGap,
+    required this.buttonWidth,
+    required this.iconSize,
+    required this.rightOutset,
+  });
+
+  final double fontSize;
+  final double pad;
+  final double spacing;
+  final double usageGap;
+  final double buttonWidth;
+  final double iconSize;
+  final double rightOutset;
+
+  static const regular = _TouchFooterDensity(
+    fontSize: 12.5,
+    pad: 6,
+    spacing: 2,
+    usageGap: 10,
+    buttonWidth: 36,
+    iconSize: 16.5,
+    rightOutset: 10,
+  );
+
+  static const compact = _TouchFooterDensity(
+    fontSize: 11.5,
+    pad: 4,
+    spacing: 1,
+    usageGap: 5,
+    buttonWidth: 28,
+    iconSize: 15.5,
+    rightOutset: 6.25,
+  );
+
+  static const tight = _TouchFooterDensity(
+    fontSize: 11,
+    pad: 3.5,
+    spacing: 1,
+    usageGap: 4,
+    buttonWidth: 25,
+    iconSize: 15,
+    rightOutset: 5,
+  );
+}
+
+/// 收尾列的按鈕（`.turn-action`，預設視覺 36×36、緊湊時收窄寬度，佔 42 高、整塊點得到）；[on] 時淡灰底、字變深。
 class _TurnAction extends StatelessWidget {
   const _TurnAction({
     required this.icon,
@@ -7903,6 +8150,8 @@ class _TurnAction extends StatelessWidget {
     this.onLongPress,
     this.stroke,
     this.on = false,
+    this.width = 36,
+    this.iconSize = 16.5,
   });
 
   final TapIcon icon;
@@ -7912,21 +8161,24 @@ class _TurnAction extends StatelessWidget {
   final VoidCallback? onLongPress;
   final double? stroke;
   final bool on;
+  final double width;
+  final double iconSize;
 
   @override
   Widget build(BuildContext context) {
     final c = TapTheme.colorsOf(context);
     final inner = Container(
-      width: 36,
+      width: width,
       height: 36,
       alignment: Alignment.center,
       decoration: on
           ? BoxDecoration(color: c.muted, borderRadius: BorderRadius.circular(TapSizes.radiusSm * 7 / 8))
           : null,
-      child: TapIconView(icon, size: 16.5, stroke: stroke, color: on ? c.fg : c.mutedFg),
+      child: TapIconView(icon, size: iconSize, stroke: stroke, color: on ? c.fg : c.mutedFg),
     );
     return TouchHitPad(
-      minWidth: 40,
+      minWidth: width >= 36 ? 40 : width,
+      minHeight: 42,
       child: FocusTap(
         onTap: onTap,
         radius: TapSizes.radiusSm * 7 / 8,

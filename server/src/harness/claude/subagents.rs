@@ -11,13 +11,17 @@ use serde_json::Value;
 use std::{
     collections::HashMap,
     fs::{self, File},
-    io::{BufRead, BufReader, Read, Seek, SeekFrom},
+    io::{BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::Mutex,
 };
 
 /// 首次掃描大型主對話時最多往回讀的位元組數（後續變長時只增量往後讀）。
 const PARENT_TAIL: u64 = 4 * 1024 * 1024;
+/// 子代理紀錄檔首指紋長度（偵測原地截斷重寫或整檔替換）。
+const HEAD_SAMPLE_BYTES: usize = 128;
+/// 子代理紀錄快取的檔案數上限。
+const CHILD_LIMIT: usize = 2048;
 
 /// 主對話從程序登記（`sessions/<pid>.json`）讀到的忙閒狀態。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -31,10 +35,9 @@ pub enum RegistryState {
     Busy { started_at: Option<u64> },
 }
 
-/// 子代理的紀錄裡算出來的部分。檔案沒變就沿用：主對話可能開過幾十個子代理，不必每次重讀。
-#[derive(Debug, Clone, PartialEq)]
+/// 子代理的紀錄裡算出來的部分。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Stats {
-    len: u64,
     started_at: Option<u64>,
     updated_at: Option<u64>,
     tools: u32,
@@ -43,6 +46,110 @@ struct Stats {
     aborted: bool,
     /// 最後一行顯示仍在等待模型回應或仍在串流輸出區塊。
     waiting_model: bool,
+}
+
+/// 單一子代理紀錄檔的增量掃描狀態：記住最後一個完整行之後的位移與檔首指紋，檔案變長時只讀新追加的完整行，
+/// 截斷或改寫時自動從頭重掃。
+#[derive(Debug, Clone)]
+struct ChildScan {
+    len: u64,
+    scanned: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    head: [u8; HEAD_SAMPLE_BYTES],
+    head_len: usize,
+    stats: Stats,
+}
+
+impl Default for ChildScan {
+    fn default() -> Self {
+        Self {
+            len: 0,
+            scanned: 0,
+            modified: None,
+            #[cfg(unix)]
+            dev: 0,
+            #[cfg(unix)]
+            ino: 0,
+            head: [0u8; HEAD_SAMPLE_BYTES],
+            head_len: 0,
+            stats: Stats::default(),
+        }
+    }
+}
+
+impl ChildScan {
+    fn matches_meta(&self, meta: &fs::Metadata) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if self.dev != meta.dev() || self.ino != meta.ino() {
+                return false;
+            }
+        }
+        self.len == meta.len() && self.modified == meta.modified().ok()
+    }
+
+    /// 驗證檔首指紋並從 `scanned` 增量讀取至 `meta.len()` 的完整換行結尾行，傳回本次新掃描的位元組數。
+    fn advance(&mut self, path: &Path, meta: &fs::Metadata) -> Option<u64> {
+        let len = meta.len();
+        let mut file = File::open(path).ok()?;
+        let sample_len = (len as usize).min(HEAD_SAMPLE_BYTES);
+        let mut current_head = [0u8; HEAD_SAMPLE_BYTES];
+        if sample_len > 0 && file.read_exact(&mut current_head[..sample_len]).is_err() {
+            return None;
+        }
+        let inode_changed = {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                self.scanned > 0 && (self.dev != meta.dev() || self.ino != meta.ino())
+            }
+            #[cfg(not(unix))]
+            {
+                false
+            }
+        };
+        let head_changed = self.head_len > 0
+            && (sample_len < self.head_len
+                || current_head[..self.head_len] != self.head[..self.head_len]);
+        if len < self.scanned || inode_changed || head_changed {
+            *self = Self::default();
+        }
+        if sample_len > self.head_len {
+            self.head[..sample_len].copy_from_slice(&current_head[..sample_len]);
+            self.head_len = sample_len;
+        }
+        let prev_scanned = self.scanned;
+        if len > self.scanned {
+            file.seek(SeekFrom::Start(self.scanned)).ok()?;
+            let reader = BufReader::with_capacity(64 * 1024, file.take(len - self.scanned));
+            let stats = &mut self.stats;
+            let end = transcript::for_each_line_from(
+                reader,
+                transcript::LINE_LIMIT,
+                self.scanned,
+                |_, raw| {
+                    apply_child_line(raw, stats);
+                    true
+                },
+            )
+            .ok()?;
+            self.scanned = end;
+        }
+        self.len = len;
+        self.modified = meta.modified().ok();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            self.dev = meta.dev();
+            self.ino = meta.ino();
+        }
+        Some(self.scanned.saturating_sub(prev_scanned))
+    }
 }
 
 /// 主對話逐字稿增量整理出的結清與停止狀態，搭配 `parse::paused` 按檔案長度快取。
@@ -57,11 +164,13 @@ struct ParentState {
     stopped_tasks: HashMap<String, Option<u64>>,
 }
 
-/// 子代理的紀錄與主對話狀態快取，檔案長度沒變就沿用。
+/// 子代理的紀錄與主對話狀態快取，檔案未變時沿用，變長時只增量往後讀。
 #[derive(Default)]
 pub struct Cache {
-    cache: Mutex<HashMap<PathBuf, Stats>>,
+    cache: Mutex<HashMap<PathBuf, ChildScan>>,
     parents: Mutex<HashMap<PathBuf, ParentState>>,
+    #[cfg(test)]
+    child_bytes: std::sync::atomic::AtomicU64,
 }
 
 /// 主對話的紀錄（`<會話>.jsonl`）→ 它的子代理資料夾（`<會話>/subagents/`）。
@@ -181,22 +290,29 @@ impl Cache {
     }
 
     fn stats(&self, path: &Path) -> Option<Stats> {
-        let len = path.metadata().ok()?.len();
-        if let Some(hit) = self
-            .cache
-            .lock()
-            .ok()?
-            .get(path)
-            .filter(|stats| stats.len == len)
-        {
-            return Some(hit.clone());
-        }
-        let stats = scan(path, len)?;
-        if let Ok(mut guard) = self.cache.lock() {
-            if guard.len() >= 2048 {
-                guard.clear();
+        let meta = path.metadata().ok()?;
+        let mut scan = {
+            let mut guard = self.cache.lock().ok()?;
+            if let Some(hit) = guard.get(path).filter(|scan| scan.matches_meta(&meta)) {
+                return Some(hit.stats.clone());
             }
-            guard.insert(path.to_path_buf(), stats.clone());
+            guard.remove(path).unwrap_or_default()
+        };
+        let _read = scan.advance(path, &meta)?;
+        #[cfg(test)]
+        self.child_bytes
+            .fetch_add(_read, std::sync::atomic::Ordering::Relaxed);
+        let stats = scan.stats.clone();
+        if let Ok(mut guard) = self.cache.lock() {
+            let keep_existing = guard.get(path).is_some_and(|existing| {
+                existing.matches_meta(&meta) && existing.scanned >= scan.scanned
+            });
+            if !keep_existing {
+                if guard.len() >= CHILD_LIMIT && !guard.contains_key(path) {
+                    guard.clear();
+                }
+                guard.insert(path.to_path_buf(), scan);
+            }
         }
         Some(stats)
     }
@@ -233,139 +349,126 @@ impl Cache {
     }
 }
 
-/// 讀一遍子代理的紀錄：開始與最後的時間、工具呼叫次數、是否正常完成、是否明確中止、是否仍在等模型或輸出中。
-fn scan(path: &Path, len: u64) -> Option<Stats> {
-    let file = File::open(path).ok()?;
-    let mut stats = Stats {
-        len,
-        started_at: None,
-        updated_at: None,
-        tools: 0,
-        finished: false,
-        aborted: false,
-        waiting_model: false,
+/// 處理子代理紀錄的單一完整行：更新開始與最後時間、工具呼叫次數、是否正常完成、是否明確中止、是否仍在等模型或輸出中。
+fn apply_child_line(line: &[u8], stats: &mut Stats) {
+    if line.len() > transcript::LINE_LIMIT {
+        return;
+    }
+    let Ok(value) = serde_json::from_slice::<Value>(line) else {
+        return;
     };
-    for line in BufReader::new(file).split(b'\n').map_while(Result::ok) {
-        if line.len() > transcript::LINE_LIMIT {
-            continue;
+    let kind = value["type"].as_str();
+    let at = value["timestamp"]
+        .as_str()
+        .and_then(transcript::parse_timestamp);
+    match kind {
+        Some("assistant") => {
+            if let Some(at) = at {
+                stats.started_at = stats.started_at.or(Some(at));
+                stats.updated_at = Some(at);
+            }
+            if value["isApiErrorMessage"].as_bool() == Some(true) {
+                stats.finished = false;
+                stats.aborted = true;
+                stats.waiting_model = false;
+                return;
+            }
+            let blocks = value["message"]["content"].as_array();
+            let calls: Vec<&str> = blocks
+                .into_iter()
+                .flatten()
+                .filter(|block| block["type"] == "tool_use")
+                .map(|block| block["name"].as_str().unwrap_or_default())
+                .collect();
+            stats.tools += calls
+                .iter()
+                .filter(|name| **name != "SubagentHandback")
+                .count() as u32;
+            if !calls.is_empty() {
+                stats.finished = false;
+                stats.aborted = false;
+                stats.waiting_model = false;
+                return;
+            }
+            let text = blocks
+                .into_iter()
+                .flatten()
+                .any(|block| block["type"] == "text");
+            let thinking = blocks.into_iter().flatten().any(|block| {
+                matches!(
+                    block["type"].as_str(),
+                    Some("thinking" | "redacted_thinking")
+                )
+            });
+            match value["message"]["stop_reason"].as_str() {
+                // 僅有文字或 thinking、且 stop_reason 為 tool_use：後續大型工具呼叫仍在輸出中。
+                Some("tool_use") => {
+                    stats.finished = false;
+                    stats.aborted = false;
+                    stats.waiting_model = text || thinking;
+                }
+                // 僅有 thinking 的 end_turn 行仍在輸出文字；寫出文字（或無 thinking）後本輪完成。
+                Some("end_turn") => {
+                    let still_streaming = thinking && !text;
+                    stats.finished = !still_streaming;
+                    stats.aborted = false;
+                    stats.waiting_model = still_streaming;
+                }
+                // 相容未寫 stop_reason 欄位的舊版紀錄。
+                None => {
+                    stats.finished = text;
+                    stats.aborted = false;
+                    stats.waiting_model = thinking && !text;
+                }
+                // refusal、stop_sequence、max_tokens 等其他結束原因視為本輪已中止結束。
+                Some(_) => {
+                    stats.finished = false;
+                    stats.aborted = true;
+                    stats.waiting_model = false;
+                }
+            }
         }
-        let Ok(value) = serde_json::from_slice::<Value>(&line) else {
-            continue;
-        };
-        let kind = value["type"].as_str();
-        let at = value["timestamp"]
-            .as_str()
-            .and_then(transcript::parse_timestamp);
-        match kind {
-            Some("assistant") => {
-                if let Some(at) = at {
-                    stats.started_at = stats.started_at.or(Some(at));
-                    stats.updated_at = Some(at);
-                }
-                if value["isApiErrorMessage"].as_bool() == Some(true) {
-                    stats.finished = false;
-                    stats.aborted = true;
-                    stats.waiting_model = false;
-                    continue;
-                }
-                let blocks = value["message"]["content"].as_array();
-                let calls: Vec<&str> = blocks
-                    .into_iter()
-                    .flatten()
-                    .filter(|block| block["type"] == "tool_use")
-                    .map(|block| block["name"].as_str().unwrap_or_default())
-                    .collect();
-                stats.tools += calls
-                    .iter()
-                    .filter(|name| **name != "SubagentHandback")
-                    .count() as u32;
-                if !calls.is_empty() {
-                    stats.finished = false;
-                    stats.aborted = false;
-                    stats.waiting_model = false;
-                    continue;
-                }
-                let text = blocks
-                    .into_iter()
-                    .flatten()
-                    .any(|block| block["type"] == "text");
-                let thinking = blocks.into_iter().flatten().any(|block| {
-                    matches!(
-                        block["type"].as_str(),
-                        Some("thinking" | "redacted_thinking")
-                    )
-                });
-                match value["message"]["stop_reason"].as_str() {
-                    // 僅有文字或 thinking、且 stop_reason 為 tool_use：後續大型工具呼叫仍在輸出中。
-                    Some("tool_use") => {
-                        stats.finished = false;
-                        stats.aborted = false;
-                        stats.waiting_model = text || thinking;
-                    }
-                    // 僅有 thinking 的 end_turn 行仍在輸出文字；寫出文字（或無 thinking）後本輪完成。
-                    Some("end_turn") => {
-                        let still_streaming = thinking && !text;
-                        stats.finished = !still_streaming;
-                        stats.aborted = false;
-                        stats.waiting_model = still_streaming;
-                    }
-                    // 相容未寫 stop_reason 欄位的舊版紀錄。
-                    None => {
-                        stats.finished = text;
-                        stats.aborted = false;
-                        stats.waiting_model = thinking && !text;
-                    }
-                    // refusal、stop_sequence、max_tokens 等其他結束原因視為本輪已中止結束。
-                    Some(_) => {
-                        stats.finished = false;
-                        stats.aborted = true;
-                        stats.waiting_model = false;
-                    }
-                }
+        Some("user") => {
+            if let Some(at) = at {
+                stats.started_at = stats.started_at.or(Some(at));
+                stats.updated_at = Some(at);
             }
-            Some("user") => {
-                if let Some(at) = at {
-                    stats.started_at = stats.started_at.or(Some(at));
-                    stats.updated_at = Some(at);
-                }
-                if value["toolEndsTurn"] == true {
-                    stats.finished = true;
-                    stats.aborted = false;
-                    stats.waiting_model = false;
-                } else if is_user_interrupt(&value) {
-                    stats.finished = false;
-                    stats.aborted = true;
-                    stats.waiting_model = false;
-                } else {
-                    stats.finished = false;
-                    stats.aborted = false;
-                    stats.waiting_model = true;
-                }
-            }
-            Some("api-request") => {
-                if let Some(at) = at {
-                    stats.started_at = stats.started_at.or(Some(at));
-                    stats.updated_at = Some(at);
-                }
+            if value["toolEndsTurn"] == true {
+                stats.finished = true;
+                stats.aborted = false;
+                stats.waiting_model = false;
+            } else if is_user_interrupt(&value) {
+                stats.finished = false;
+                stats.aborted = true;
+                stats.waiting_model = false;
+            } else {
                 stats.finished = false;
                 stats.aborted = false;
                 stats.waiting_model = true;
             }
-            Some("system") => {
-                if value["subtype"] == "api_error" {
-                    if let Some(at) = at {
-                        stats.started_at = stats.started_at.or(Some(at));
-                        stats.updated_at = Some(at);
-                    }
-                    stats.waiting_model = value["retryInMs"].is_number();
-                } else if value["subtype"] == "turn_duration" {
-                    stats.waiting_model = false;
-                }
-            }
-            _ => {}
         }
+        Some("api-request") => {
+            if let Some(at) = at {
+                stats.started_at = stats.started_at.or(Some(at));
+                stats.updated_at = Some(at);
+            }
+            stats.finished = false;
+            stats.aborted = false;
+            stats.waiting_model = true;
+        }
+        Some("system") => {
+            if value["subtype"] == "api_error" {
+                if let Some(at) = at {
+                    stats.started_at = stats.started_at.or(Some(at));
+                    stats.updated_at = Some(at);
+                }
+                stats.waiting_model = value["retryInMs"].is_number();
+            } else if value["subtype"] == "turn_duration" {
+                stats.waiting_model = false;
+            }
+        }
+        _ => {}
     }
-    Some(stats)
 }
 
 fn is_user_interrupt(line: &Value) -> bool {
@@ -1188,6 +1291,122 @@ mod tests {
         let by_id: HashMap<&str, &Subagent> = list.iter().map(|a| (a.id.as_str(), a)).collect();
         assert_eq!(by_id["sixhr1"].state, "stopped");
         assert_eq!(by_id["curfg1"].state, "running");
+    }
+
+    #[test]
+    fn incremental_child_scan_matches_full_scan_across_appends_partial_lines_and_truncation() {
+        use std::io::Write;
+        use std::sync::atomic::Ordering;
+
+        let directory = tempfile::tempdir().unwrap();
+        let main = directory
+            .path()
+            .join("00000000-0000-4000-8000-000000000199.jsonl");
+        fs::write(&main, "").unwrap();
+        let dir = folder(&main);
+        fs::create_dir_all(&dir).unwrap();
+        let now = now_ms();
+        let at = |ms: u64| chrono_like((ms / 1000) as i64);
+
+        let agent_path = dir.join("agent-inc1.jsonl");
+        fs::write(
+            dir.join("agent-inc1.meta.json"),
+            r#"{"agentType":"Explore","description":"增量扫描核对","toolUseId":"toolu_inc","requestShape":"background"}"#,
+        )
+        .unwrap();
+
+        let steps = [
+            json!({"type":"user","isSidechain":true,"timestamp":at(now - 50_000),"message":{"role":"user","content":"逐步执行"}}),
+            json!({"type":"api-request","id":"r1","timestamp":at(now - 49_000)}),
+            json!({"type":"assistant","isSidechain":true,"timestamp":at(now - 45_000),"message":{"stop_reason":"tool_use","content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"/work/a.rs"}}]}}),
+            json!({"type":"user","isSidechain":true,"timestamp":at(now - 40_000),"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"fn a() {}"}]}}),
+            json!({"type":"system","subtype":"api_error","retryInMs":1000,"timestamp":at(now - 35_000)}),
+            json!({"type":"assistant","isSidechain":true,"timestamp":at(now - 30_000),"message":{"stop_reason":"tool_use","content":[{"type":"tool_use","id":"t2","name":"Grep","input":{"pattern":"main"}}]}}),
+            json!({"type":"user","isSidechain":true,"timestamp":at(now - 25_000),"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","content":"src/main.rs"}]}}),
+            json!({"type":"assistant","isSidechain":true,"timestamp":at(now - 20_000),"message":{"stop_reason":"end_turn","content":[{"type":"thinking","thinking":"整理中","signature":"s"}]}}),
+            json!({"type":"assistant","isSidechain":true,"timestamp":at(now - 10_000),"message":{"stop_reason":"end_turn","content":[{"type":"text","text":"已完成全部核对。"}]}}),
+        ];
+
+        let incremental = Cache::default();
+        fs::write(&agent_path, "").unwrap();
+        let mut expected_total_bytes = 0u64;
+
+        for step in &steps {
+            let full_line = format!("{step}\n");
+            let bytes = full_line.as_bytes();
+            let mid = bytes.len() / 2;
+
+            // 先追加未帶換行的半截 JSON：不得破壞既有狀態，也不應提前推進游標。
+            let stats_before_partial = incremental.stats(&agent_path).unwrap();
+            {
+                let mut f = fs::OpenOptions::new()
+                    .append(true)
+                    .open(&agent_path)
+                    .unwrap();
+                f.write_all(&bytes[..mid]).unwrap();
+            }
+            assert_eq!(
+                incremental.stats(&agent_path).unwrap(),
+                stats_before_partial
+            );
+
+            // 補齊後半行與換行後，增量結果必須與全新 Cache 從頭完整掃描完全一致。
+            {
+                let mut f = fs::OpenOptions::new()
+                    .append(true)
+                    .open(&agent_path)
+                    .unwrap();
+                f.write_all(&bytes[mid..]).unwrap();
+            }
+            expected_total_bytes += bytes.len() as u64;
+
+            let inc_stats = incremental.stats(&agent_path).unwrap();
+            let fresh_stats = Cache::default().stats(&agent_path).unwrap();
+            assert_eq!(inc_stats, fresh_stats);
+            assert_eq!(
+                serde_json::to_value(incremental.list(&main, true)).unwrap(),
+                serde_json::to_value(Cache::default().list(&main, true)).unwrap()
+            );
+        }
+
+        // 每個完整位元組只被掃描一次；檔案未變時重複查詢讀 0 位元組。
+        assert_eq!(
+            incremental.child_bytes.load(Ordering::Relaxed),
+            expected_total_bytes
+        );
+        let _ = incremental.list(&main, true);
+        assert_eq!(
+            incremental.child_bytes.load(Ordering::Relaxed),
+            expected_total_bytes
+        );
+
+        // 1) 截斷重寫為較短內容：自動重置狀態並與全新掃描一致。
+        write(
+            &agent_path,
+            &[
+                json!({"type":"user","isSidechain":true,"timestamp":at(now - 5_000),"message":{"role":"user","content":"重开短记录"}}),
+                json!({"type":"user","isSidechain":true,"timestamp":at(now - 4_000),"message":{"role":"user","content":"[Request interrupted by user]"}}),
+            ],
+        );
+        assert_eq!(
+            incremental.stats(&agent_path),
+            Cache::default().stats(&agent_path)
+        );
+        assert_eq!(incremental.list(&main, true)[0].state, "stopped");
+
+        // 2) 原地覆寫為比先前更長但檔首不同的新紀錄：依檔首指紋偵測並從頭重掃，工具數不累加舊紀錄。
+        let padded = "x".repeat((expected_total_bytes as usize) + 256);
+        write(
+            &agent_path,
+            &[
+                json!({"type":"user","isSidechain":true,"timestamp":at(now - 3_000),"message":{"role":"user","content":padded}}),
+                json!({"type":"assistant","isSidechain":true,"timestamp":at(now - 2_000),"message":{"stop_reason":"tool_use","content":[{"type":"tool_use","id":"t_new","name":"Bash","input":{"command":"pwd"}}]}}),
+            ],
+        );
+        let reset_stats = incremental.stats(&agent_path).unwrap();
+        assert_eq!(reset_stats, Cache::default().stats(&agent_path).unwrap());
+        assert_eq!(reset_stats.tools, 1);
+        assert_eq!(incremental.list(&main, true)[0].state, "running");
     }
 
     /// 測試用：秒數 → RFC 3339 時間（UTC）。

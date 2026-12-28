@@ -21,13 +21,13 @@
 //   不受影響）；補齊的終端換上之後 [SessionStream.adoptFull] 讓這一條從那裡接著寫（網頁端 fullReplay.ts 照這裡做）。
 //   那一條的回放也等它自己收到的 PTY 大小到了才交出去，之後改大小照它收到的順序（見 [ReplayFetch]）。
 // - 終端較早的輸出沒有保留（gap）：記下那一刻（[SessionStream.gap]），畫面看終端時提示。
-// - 原生版登入時說解得開壓縮（`deflate: true`），後端之後的訊息放進同一條 deflate 串流（platform 的 Inflater）；網頁版
-//   還沒有，照原樣收。
+// - 原生版與網頁版建立 Inflater 後在登入時送 `deflate: true`，同一條連線共用 deflate 串流。
 // 還沒做的：看不到的會話暫停串流。
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../logic/control_reclaim.dart';
@@ -80,11 +80,14 @@ class SessionDevice {
   final String? via;
 }
 
-/// 輸入沒送成（帶著給使用者看的原因）。
+/// 輸入沒送成（帶著給使用者看的原因與後端錯誤代碼）。
 class InputError implements Exception {
-  const InputError(this.message);
+  const InputError(this.message, {this.code});
 
   final String message;
+  final String? code;
+
+  bool get isNotController => code == 'not_controller';
 
   @override
   String toString() => message;
@@ -125,6 +128,7 @@ class SessionStream {
     this.onResize,
     this.onReplay,
     this.onModes,
+    this.onBatch,
     ControlKeys? identity,
     this.tail = _alwaysTail,
     this.tailLimits,
@@ -161,6 +165,9 @@ class SessionStream {
 
   /// `tail` 跳過較早輸出時，後端掃描前段得出的關鍵 DEC 私有模式還原序列（在重設終端後、回放訊框寫入前套用）。
   final void Function(String modes)? onModes;
+
+  /// 批次傾倒接上初期攢著的多筆回放與改大小訊框時包裹外層，供終端合併監聽器通知。
+  final void Function(void Function() fn)? onBatch;
 
   /// 從頭接上時要不要只拿最近一段（手機只看對話時）：連上那一刻才問（要不要看終端，得看那時的畫面）。
   final bool Function() tail;
@@ -232,6 +239,7 @@ class SessionStream {
   var _fatal = false;
   var _attempts = 0;
   var _cursor = 0;
+  bool _adoptedAhead = false;
   var _authAfter = 0;
   var _replayed = 0;
   var _generation = 0;
@@ -248,10 +256,39 @@ class SessionStream {
 
   /// 握著輸入權時為了完整回放自己重新接上：接上時只申請空著的輸入權，期間不把輸入權當成被拿走。
   var _reclaim = false;
+  var _skipReclaimHoldOnce = false;
+  var _grantedBeforeAttached = false;
+  var _sawControlOnSocket = false;
+  var _sawDevicesOnSocket = false;
+  var _everSawDevices = false;
+  var _lastKnownHasOtherDevice = false;
+  var _serverReserved = false;
+  var _active = false;
+  var _foreground = true;
+  var _lastInboundMs = 0;
+  var _pendingTakeover = false;
   Timer? _reclaimTimer;
+  Timer? _heartbeat;
+  Timer? _takeoverRetry;
   ({bool mine, bool occupied})? _lastControl;
   Timer? _retry;
   Timer? _probe;
+  final _reclaimWaiters = <Completer<bool>>[];
+
+  /// 目前連線清單中是否有這台以外的其他裝置。
+  bool get hasOtherDevice =>
+      hasOtherConnectedDevice([for (final item in devices) (id: item.id, device: item.device)], selfId);
+
+  /// 後端串流 `control` 訊息明確回報輸入權正保留給另一台離線裝置。
+  bool get serverReserved => _serverReserved;
+
+  /// 已收到伺服器裝置清單、確認場上沒有這台以外的任何裝置，且後端未標記離線他台保留。
+  bool get knownSingleDevice {
+    if (_serverReserved) return false;
+    if (_sawDevicesOnSocket) return !hasOtherDevice;
+    if (_everSawDevices) return !_lastKnownHasOtherDevice;
+    return false;
+  }
 
   /// 等 `input_ack` 的輸入：完成值是執行內核帶回的送出記錄 ID（只有直接送出的訊息有，按鍵與舊版內核是 null）。
   final _pending = <int, ({Completer<String?> done, Timer timer})>{};
@@ -275,7 +312,13 @@ class SessionStream {
     final generation = ++_generation;
     _retry?.cancel();
     _retry = null;
-    _reclaim = _holding;
+    final skipHold = _skipReclaimHoldOnce;
+    _skipReclaimHoldOnce = false;
+    _reclaim = skipHold ? false : _holding;
+    _lastControl = null;
+    _sawControlOnSocket = false;
+    _sawDevicesOnSocket = false;
+    _serverReserved = false;
     link = _attempts > 0 ? StreamLink.reconnecting : StreamLink.connecting;
     _release();
     onChanged();
@@ -303,8 +346,11 @@ class SessionStream {
     final inflater = _inflater = createInflater();
     final after = _cursor;
     _authAfter = after;
+    _adoptedAhead = false;
     final wanted = after == 0 && !_full && tail();
     final limits = wanted ? (tailLimits?.call() ?? replayTail) : null;
+    final wantAcquire = _reclaim || shouldAcquireControl(_opened, _holding);
+    _grantedBeforeAttached = false;
     if (after == 0) {
       partial = wanted;
       hasOlder = false;
@@ -318,6 +364,7 @@ class SessionStream {
         'after': after,
         if (limits != null) ...{'tail': limits.bytes, 'tailLines': limits.lines},
         if (inflater != null) 'deflate': true,
+        if (wantAcquire) 'acquire': true,
         // 「设备」那一層的名稱：原生版「Tap-Code 应用」，網頁版「Tap-Code 网页应用」（pairing.dart 的 clientLabel）。
         'client': clientLabel,
         'page': page,
@@ -342,6 +389,11 @@ class SessionStream {
 
   void _handle(TapSocket socket, Object? data, Inflater? inflater) {
     if (_disposed || _socket != socket) return;
+    _lastInboundMs = clock.now().millisecondsSinceEpoch;
+    if (_probe != null) {
+      _probe?.cancel();
+      _probe = null;
+    }
     // 壓縮過的：解開成原本的文字或二進位再處理；解不開就斷線重連（網頁端也是）。
     if (data is List<int> && inflater != null && data.isNotEmpty && data[0] == packedMark) {
       try {
@@ -353,6 +405,14 @@ class SessionStream {
     }
     if (data is List<int>) {
       final frame = decodeOutput(data is Uint8List ? data : Uint8List.fromList(data));
+      // 舊核心的合併框只有結尾序號；若跳過補齊點，無法從位元組猜出分界。從補齊點續接。
+      if (_adoptedAhead && frame != null) {
+        if (frame.sequence > _cursor) {
+          reconnect();
+          return;
+        }
+        if (frame.sequence == _cursor) _adoptedAhead = false;
+      }
       if (frame != null && frame.sequence > _cursor) {
         final live = frame.sequence > _replayed;
         // PTY 的大小還沒到：先攢著（游標照樣往前，重連、補齊照收到的算）。
@@ -388,14 +448,37 @@ class SessionStream {
         link = StreamLink.online;
         _connected = true;
         _attempts = 0;
+        _syncHeartbeat();
         final status = (message['session'] as Map?)?['status'];
         if (status is String) processStatus = status;
+        final attachedMine =
+            message['mine'] == true || (message['control'] is Map && (message['control'] as Map)['mine'] == true);
+        if (attachedMine) _grantedBeforeAttached = true;
+        if (_pendingTakeover) {
+          _pendingTakeover = false;
+          _takeoverRetry?.cancel();
+          _takeoverRetry = null;
+          if (!attachedMine) {
+            _send({'type': 'takeover'});
+            acquiring = true;
+          }
+        }
         // 接回：後端還記著自己剛關掉的舊連線握著輸入權，等待它釋放後續接；等太久就照最後收到的狀態處理。後端認得同一頁
         // （登入時帶的 page）時，舊連線握著的輸入權在接上時就交給這一條，接上那一刻的狀態就是你的。
         // 送出申請到拿到之前不算「在別台」：後端先送接上那一刻的狀態（不是你的），處理完申請才送新的。
         if (_reclaim || shouldAcquireControl(_opened, _holding)) {
-          _send({'type': 'acquire'});
-          acquiring = true;
+          if (_grantedBeforeAttached) {
+            acquiring = false;
+            if (_reclaim) {
+              _reclaim = false;
+              _reclaimTimer?.cancel();
+            }
+            if (!mine) _applyControl(true, true);
+            _settleReclaimWaiters();
+          } else if (!acquiring) {
+            _send({'type': 'acquire'});
+            acquiring = true;
+          }
         }
         if (_reclaim) {
           _reclaimTimer?.cancel();
@@ -410,9 +493,17 @@ class SessionStream {
       case 'control':
         // 後端先送大小再送輸入權：還在攢的話是沒送大小，照收到的順序先交出去。
         _flushEarly();
+        _sawControlOnSocket = true;
         final nowMine = message['mine'] == true;
+        if (nowMine) {
+          _pendingTakeover = false;
+          _takeoverRetry?.cancel();
+          _takeoverRetry = null;
+        }
+        if (!_connected && nowMine) _grantedBeforeAttached = true;
         final busy = message['occupied'] == true;
         reserved = message['reserved'] == true && busy && !nowMine;
+        _serverReserved = reserved;
         _lastControl = (mine: nowMine, occupied: busy);
         switch (reclaimStep(_reclaim, nowMine, busy)) {
           case ReclaimStep.wait:
@@ -426,12 +517,17 @@ class SessionStream {
           case ReclaimStep.apply:
             _applyControl(nowMine, busy);
         }
+        _settleReclaimWaiters();
       case 'devices':
         devices = [
           if (message['items'] is List)
             for (final item in message['items'] as List)
               if (item is Map) SessionDevice(item.cast<String, dynamic>()),
         ].where((device) => device.id != _fetchAttachment).toList();
+        _sawDevicesOnSocket = true;
+        _everSawDevices = true;
+        _lastKnownHasOtherDevice = hasOtherDevice;
+        _settleReclaimWaiters();
       case 'resize':
         {
           // 回放裡記著的一次改大小（序號 after 那一框之後）：排在攢著的輸出後面；不在攢時照順序改終端。畫面不必重畫。
@@ -508,7 +604,14 @@ class SessionStream {
         final failed = _pending.remove((message['id'] as num?)?.toInt());
         if (failed != null) {
           failed.timer.cancel();
-          failed.done.completeError(InputError(message['message'] as String? ?? '无法输入'));
+          final code = message['code'] is String ? message['code'] as String : null;
+          if (code == 'not_controller') {
+            _reclaim = false;
+            _reclaimTimer?.cancel();
+            _waitAcquire(false);
+            mine = false;
+          }
+          failed.done.completeError(InputError(message['message'] as String? ?? '无法输入', code: code));
           break;
         }
         if (message['code'] == 'kicked') {
@@ -549,8 +652,17 @@ class SessionStream {
     }
     final modes = _pendingModes;
     _pendingModes = null;
-    if (modes != null) onModes?.call(modes);
-    _early.release((frame) => onOutput?.call(frame.data, frame.live), onResize);
+    void flush() {
+      if (modes != null) onModes?.call(modes);
+      _early.release((frame) => onOutput?.call(frame.data, frame.live), onResize);
+    }
+
+    final batch = onBatch;
+    if (batch != null && (modes != null || _early.holding)) {
+      batch(flush);
+    } else {
+      flush();
+    }
   }
 
   void _applyControl(bool nowMine, bool busy) {
@@ -582,13 +694,88 @@ class SessionStream {
         _acquireTimer = null;
         if (_disposed || !acquiring) return;
         acquiring = false;
+        _settleReclaimWaiters();
         onChanged();
       });
     }
   }
 
+  void _settleReclaimWaiters({bool forceFail = false}) {
+    if (_reclaimWaiters.isEmpty) return;
+    if (forceFail) {
+      final waiters = List<Completer<bool>>.of(_reclaimWaiters);
+      _reclaimWaiters.clear();
+      for (final waiter in waiters) {
+        if (!waiter.isCompleted) waiter.complete(false);
+      }
+      return;
+    }
+    if (!_connected || !_sawControlOnSocket) return;
+    if (!mine && (_reclaim || acquiring)) return;
+    final granted = mine;
+    final waiters = List<Completer<bool>>.of(_reclaimWaiters);
+    _reclaimWaiters.clear();
+    // 排入微任務：讓同一批送達的緊鄰 `devices` 訊框先處理完，呼叫端拿到最新裝置清單後再決定後續提示。
+    scheduleMicrotask(() {
+      for (final waiter in waiters) {
+        if (!waiter.isCompleted) waiter.complete(granted && !_disposed);
+      }
+    });
+  }
+
+  void _syncHeartbeat() {
+    final shouldRun = !_disposed && !_fatal && _active && _foreground && _connected && _socket != null;
+    if (!shouldRun) {
+      _heartbeat?.cancel();
+      _heartbeat = null;
+      return;
+    }
+    _heartbeat ??= Timer.periodic(streamHeartbeatInterval, (_) {
+      if (_disposed || _fatal || !_active || !_foreground || !_connected || _socket == null || _probe != null) return;
+      final nowMs = clock.now().millisecondsSinceEpoch;
+      if (_lastInboundMs > 0 && nowMs - _lastInboundMs < streamHeartbeatInterval.inMilliseconds ~/ 2) return;
+      _probeSocket();
+    });
+  }
+
+  void _probeSocket() {
+    final socket = _socket;
+    if (_disposed || _fatal || socket == null) return;
+    _probe?.cancel();
+    _probe = Timer(streamProbeTimeout, () {
+      _probe = null;
+      if (_disposed || _fatal || _socket != socket) return;
+      _forceReconnectSocket(socket);
+    });
+    _send({'type': 'ping'});
+  }
+
+  void _forceReconnectSocket(TapSocket socket) {
+    _socket = null;
+    _closeInflater();
+    unawaited(socket.close());
+    _dropEarly();
+    _reclaim = false;
+    _reclaimTimer?.cancel();
+    _reclaimTimer = null;
+    _lastControl = null;
+    _release();
+    for (final item in _pending.values) {
+      item.timer.cancel();
+      item.done.completeError(const InputError('连接中断，发送状态未知；请查看会话后再决定是否重发'));
+    }
+    _pending.clear();
+    _retry?.cancel();
+    _retry = null;
+    _attempts = 0;
+    _generation++;
+    _opening = null;
+    unawaited(_connect());
+  }
+
   void _release() {
     _connected = false;
+    _syncHeartbeat();
     devices = const [];
     // 申請是這一條連線的：新的一條接上時再決定要不要申請。
     _waitAcquire(false);
@@ -602,12 +789,16 @@ class SessionStream {
     _socket = null;
     _closeInflater();
     _probe?.cancel();
+    _probe = null;
     _dropEarly();
     link = StreamLink.offline;
     // 真的斷線：不再接回，照常放掉輸入權。
     _reclaim = false;
     _reclaimTimer?.cancel();
+    _lastControl = null;
+    _serverReserved = false;
     _release();
+    _settleReclaimWaiters(forceFail: true);
     for (final item in _pending.values) {
       item.timer.cancel();
       item.done.completeError(const InputError('连接中断，发送状态未知；请查看会话后再决定是否重发'));
@@ -630,6 +821,8 @@ class SessionStream {
     final timer = Timer(timeout, () {
       if (_pending.remove(id) != null) {
         done.completeError(const InputError('未收到输入确认，发送状态未知；请查看会话后再决定是否重发'));
+        // 送出逾時可能代表底層連線已無聲中斷，立即發起一次 ping 探測以盡快重連恢復。
+        if (_connected && _socket != null && _probe == null) _probeSocket();
       }
     });
     _pending[id] = (done: done, timer: timer);
@@ -667,17 +860,89 @@ class SessionStream {
   /// 接過輸入權（「在这台设备上输入」）。
   void takeover() => _send({'type': 'takeover'});
 
+  /// 點擊「切换到这台」：若目前未連上或送出 `takeover` 後在 [retryAfter] 內無回應（例如舊連線已無聲斷開），
+  /// 自動重新連線並在新連線接上後再送一次 `takeover`。
+  void takeoverWithReconnect({Duration retryAfter = takeoverRetryTimeout}) {
+    if (_disposed) return;
+    _takeoverRetry?.cancel();
+    _takeoverRetry = null;
+    if (!_connected || _socket == null) {
+      _pendingTakeover = true;
+      reconnect(keepPendingTakeover: true);
+      return;
+    }
+    _pendingTakeover = true;
+    final sentOn = _socket;
+    _send({'type': 'takeover'});
+    _takeoverRetry = Timer(retryAfter, () {
+      _takeoverRetry = null;
+      if (_disposed || mine || !_pendingTakeover) return;
+      if (_socket == sentOn || !_connected) {
+        reconnect(keepPendingTakeover: true);
+      }
+    });
+  }
+
+  /// 送出訊息被拒絕、但用戶端原本認為輸入權在這台時：強制重新建立會話串流，僅以 `acquire`（不送 `takeover`，絕不搶走
+  /// 已接管的其他裝置）嘗試取回輸入權，並回傳重連後是否確實握有輸入權。
+  Future<bool> reclaimAfterDenial({Duration timeout = streamProbeTimeout}) {
+    if (_disposed || _fatal) return Future.value(false);
+    _holding = true;
+    _skipReclaimHoldOnce = true;
+    final waiter = Completer<bool>();
+    _reclaimWaiters.add(waiter);
+    reconnect();
+    return waiter.future.timeout(
+      timeout,
+      onTimeout: () {
+        _reclaimWaiters.remove(waiter);
+        return mine && _connected;
+      },
+    );
+  }
+
   /// 看過了（「有新回复」的圓點不再亮）。
   void seen() => _send({'type': 'seen'});
 
-  /// 正在看這個會話（分頁選中、App 在前景）：會話的「设备」照它寫。
-  void presence(bool active) => _send({'type': 'presence', 'active': active});
+  /// 正在看這個會話（分頁選中、App 在前景）：會話的「设备」照它寫，並只在可見時啟動前景靜默心跳。
+  void presence(bool active) {
+    final becameActive = active && !_active;
+    _active = active;
+    _syncHeartbeat();
+    if (_connected) {
+      _send({'type': 'presence', 'active': active});
+      if (becameActive && _foreground) probeIfStale();
+    }
+  }
+
+  /// 同步會話畫面是否真正在前景螢幕上（例如瀏覽器分頁隱藏或 App 退至背景時為 false，立即暫停心跳計時）。
+  void setForeground(bool foreground) {
+    if (_foreground == foreground) return;
+    _foreground = foreground;
+    _syncHeartbeat();
+  }
+
+  /// 若目前斷線則立即重連；若已連線且距上一次收到伺服器訊框已達 [threshold]，送一次 `ping` 探測存活。
+  void probeIfStale([Duration threshold = streamHeartbeatInterval]) {
+    if (_fatal || _disposed) return;
+    if (_socket == null) {
+      _retry?.cancel();
+      _retry = null;
+      _attempts = 0;
+      unawaited(_connect());
+      return;
+    }
+    final nowMs = clock.now().millisecondsSinceEpoch;
+    if (_probe == null && _lastInboundMs > 0 && nowMs - _lastInboundMs >= threshold.inMilliseconds) {
+      _probeSocket();
+    }
+  }
 
   /// 這個頁面在看終端畫面、剛好塞滿幾欄幾列：後端照所有在看的頁面決定終端的大小。
   void view({required bool active, int? cols, int? rows}) =>
       _send({'type': 'view', 'active': active, 'cols': ?cols, 'rows': ?rows});
 
-  /// App 回到前景：斷線退避中立即清退避並重連；在線時送 ping 探測，4 秒無 pong 立即強關舊連線並重連。
+  /// App 回到前景或事件連線恢復：斷線退避中立即清退避並重連；在線時送 ping 探測，4 秒無回應立即強關舊連線並重連。
   void wake() {
     if (_fatal || _disposed) return;
     final socket = _socket;
@@ -688,31 +953,7 @@ class SessionStream {
       unawaited(_connect());
       return;
     }
-    _probe?.cancel();
-    _probe = Timer(const Duration(seconds: 4), () {
-      _probe = null;
-      if (_disposed || _fatal || _socket != socket) return;
-      _socket = null;
-      _closeInflater();
-      unawaited(socket.close());
-      _dropEarly();
-      _reclaim = false;
-      _reclaimTimer?.cancel();
-      _reclaimTimer = null;
-      _release();
-      for (final item in _pending.values) {
-        item.timer.cancel();
-        item.done.completeError(const InputError('连接中断，发送状态未知；请查看会话后再决定是否重发'));
-      }
-      _pending.clear();
-      _retry?.cancel();
-      _retry = null;
-      _attempts = 0;
-      _generation++;
-      _opening = null;
-      unawaited(_connect());
-    });
-    _send({'type': 'ping'});
+    _probeSocket();
   }
 
   /// 只拿了最近一段（[partial]），現在要完整的回放（要看終端）：從頭重新接上（照著畫的終端經 onReplay 清掉），回放都到了
@@ -721,6 +962,7 @@ class SessionStream {
   void loadAll({void Function()? done}) {
     if (_disposed) return;
     _reclaim = _holding;
+    _lastControl = null;
     _full = true;
     _cursor = 0;
     _authAfter = 0;
@@ -780,13 +1022,16 @@ class SessionStream {
     _full = !stillPartial;
     partial = stillPartial;
     hasOlder = stillPartial;
-    if (sequence > _cursor) _cursor = sequence;
+    if (sequence > _cursor) {
+      _cursor = sequence;
+      _adoptedAhead = true;
+    }
     // 還攢著、等大小的那幾框裡，補齊的那一份已經有的不再交出去。
     _early.drop(sequence);
   }
 
   /// 被斷開或連線卡死時，使用者按「重新连接」：推進世代號取消舊握手、先關閉並置空舊連線，再立刻重連。
-  void reconnect() {
+  void reconnect({bool keepPendingTakeover = false}) {
     if (_disposed) return;
     _fatal = false;
     kicked = false;
@@ -798,6 +1043,11 @@ class SessionStream {
     _retry = null;
     _probe?.cancel();
     _probe = null;
+    if (!keepPendingTakeover) {
+      _pendingTakeover = false;
+      _takeoverRetry?.cancel();
+      _takeoverRetry = null;
+    }
     final socket = _socket;
     _socket = null;
     _closeInflater();
@@ -806,6 +1056,8 @@ class SessionStream {
     _reclaim = false;
     _reclaimTimer?.cancel();
     _reclaimTimer = null;
+    _lastControl = null;
+    _serverReserved = false;
     _release();
     for (final item in _pending.values) {
       item.timer.cancel();
@@ -822,8 +1074,11 @@ class SessionStream {
     _closeInflater();
     _retry?.cancel();
     _probe?.cancel();
+    _heartbeat?.cancel();
+    _takeoverRetry?.cancel();
     _reclaimTimer?.cancel();
     _acquireTimer?.cancel();
+    _settleReclaimWaiters(forceFail: true);
     // 切走並銷毀會話畫面時直接清除待確認的輸入請求而不完成 Future：已送出的 submit 多半已寫入後端，
     // 不回傳失敗避免誤還原；輸入卡在送出期間已由宿主保護本機草稿存檔。
     for (final item in _pending.values) {
@@ -908,10 +1163,7 @@ class ReplayFetch implements FullReplay {
         'type': 'auth',
         'token': _stream.token,
         'after': 0,
-        if (_tailBytes != null) ...{
-          'tail': _tailBytes,
-          if (_tailLines != null) 'tailLines': _tailLines,
-        },
+        if (_tailBytes != null) ...{'tail': _tailBytes, if (_tailLines != null) 'tailLines': _tailLines},
         if (inflater != null) 'deflate': true,
         'client': 'Tap-Code 应用',
       }),

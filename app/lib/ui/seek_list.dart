@@ -24,6 +24,9 @@ abstract interface class SeekExtents {
 class SeekListController {
   RenderSeekSliverList? _render;
 
+  /// 還沒排過的清單第一次從第幾項開始排（null 是從頭），用過就清掉。捲動的起點由呼叫的人照 [SeekExtents.before] 設好。
+  int? first;
+
   /// 下一次排版從第 [index] 項接著排；它已經建出來時不必跳（傳回 false）。
   bool seek(int index) => _render?._seekTo(index) ?? false;
 }
@@ -108,21 +111,30 @@ class RenderSeekSliverList extends RenderSliverList {
 
   @override
   void performLayout() {
-    final seek = _seek;
-    _seek = null;
-    if (seek != null && firstChild != null) {
+    final first = _controller.first;
+    final seek = firstChild == null && first != null ? (index: first, at: extents.before(first)) : _seek;
+    _seek = _controller.first = null;
+    if (seek != null) {
       childManager.didStartLayout();
-      collectGarbage(childCount, 0);
+      if (firstChild != null) collectGarbage(childCount, 0);
       // 建不出那一項（清單剛好變短了）：照原本的做法從頭排。
       _estimated = addInitialChild(index: seek.index, layoutOffset: seek.at);
     }
+    final anchor = _estimated ? firstChild : null;
+    final at = anchor == null ? 0.0 : childScrollOffset(anchor)!;
     super.performLayout();
     final laid = geometry!;
     if (laid.scrollOffsetCorrection != null) return;
     for (var child = firstChild; child != null; child = childAfter(child)) {
       extents.measured(indexOf(child), paintExtentOf(child));
     }
-    if (_estimated) _settle();
+    if (!_estimated) return;
+    _settle();
+    // 估得比實際高：排到第一項時 SliverList 把整段移回起點，捲動位置跟著補，畫面不動。已經捲到起點的補不回來。
+    final moved = _estimated || anchor?.parent != this ? 0.0 : childScrollOffset(anchor!)! - at;
+    if (moved.abs() > 0.5 && constraints.scrollOffset + moved >= 0) {
+      geometry = SliverGeometry(scrollOffsetCorrection: moved);
+    }
   }
 
   /// 估的位置接近起點時改成對的：整段一起移，捲動位置跟著補同樣多，畫面不動。

@@ -81,7 +81,10 @@ fi
 is_public_repo() {
   local lower
   lower=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
-  [[ $lower == tapaixx/tapcode || $lower == tapaixx/tap-code-releases ]]
+  case "$lower" in
+    tapaixx/tapcode|tapaixx/tap-code-releases|tapaixx/tap-code) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 if [[ $channel == dev ]] && is_public_repo "$REPO"; then
@@ -162,7 +165,7 @@ not_found='未能找到可安装的版本。'
 private_auth_required="无法访问 ${REPO}：私有仓库需要登录。请在终端执行 gh auth login 后重试。"
 private_token_denied="无法访问 ${REPO}：私有仓库访问被拒绝，请检查私有仓库名称与 GitHub 访问令牌权限。"
 
-# 凭据隔离：公开仓（tapaixx/tapcode 及旧名 tapaixx/tap-code-releases，不区分大小写）的正式版与预览版绝不发送 TAP_CODE_GITHUB_TOKEN。
+# 凭据隔离：公开仓（tapaixx/tapcode、tapaixx/Tap-Code 及旧名 tapaixx/tap-code-releases，不区分大小写）的正式版与预览版绝不发送 TAP_CODE_GITHUB_TOKEN。
 auth_cfg=''
 has_token=0
 if [[ $channel == dev ]] || ! is_public_repo "$REPO"; then
@@ -450,7 +453,7 @@ def key(v):
     if m and v != '0.0':
         return (int(m[1]), int(m[2]), 0)
     return None
-need, have = level(web.get('minCoreLevel')), level(core.get('coreApiLevel'))
+need, have = level(web.get('webMinCoreLevel', web.get('minCoreLevel'))), level(core.get('coreApiLevel'))
 if need is not None and have is not None:
     ok = have >= need
 else:
@@ -779,19 +782,19 @@ if [[ $platform == linux-x64 && ! -f $root/app-web/index.html ]]; then
   if (( use_gh )); then
     if ! GH_PROMPT_DISABLED=1 gh release download "$web_tag" --repo "$REPO" --dir "$work" \
       --pattern "$web_name" --pattern "$web_name.sha256"; then
-      die 'GitHub CLI 未能下载网页客户端安装包。'
+      die 'GitHub CLI 未能下载网页客户端安装包，尚未更改本机；请检查网络后重新运行安装。'
     fi
   elif (( has_token )) && [[ -n $web_asset_url && -n $web_sha_url ]]; then
     curl -q -K "$auth_cfg" -fL --retry 3 --progress-bar \
       -H 'Accept: application/octet-stream' -H 'X-GitHub-Api-Version: 2022-11-28' \
-      -o "$work/$web_name" "$web_asset_url" || die '未能下载网页客户端安装包。'
+      -o "$work/$web_name" "$web_asset_url" || die '未能下载网页客户端安装包，尚未更改本机；请检查网络后重新运行安装。'
     curl -q -K "$auth_cfg" -fsSL --retry 3 \
       -H 'Accept: application/octet-stream' -H 'X-GitHub-Api-Version: 2022-11-28' \
-      -o "$work/$web_name.sha256" "$web_sha_url" || die '未能下载网页客户端校验文件。'
+      -o "$work/$web_name.sha256" "$web_sha_url" || die '未能下载网页客户端校验文件，尚未更改本机；请检查网络后重新运行安装。'
   else
     web_dl_url="https://github.com/$REPO/releases/download/$web_tag"
-    curl -fL --retry 3 --progress-bar -o "$work/$web_name" "$web_dl_url/$web_name" || die '未能下载网页客户端安装包。'
-    curl -fsSL --retry 3 -o "$work/$web_name.sha256" "$web_dl_url/$web_name.sha256" || die '未能下载网页客户端校验文件。'
+    curl -fL --retry 3 --progress-bar -o "$work/$web_name" "$web_dl_url/$web_name" || die '未能下载网页客户端安装包，尚未更改本机；请检查网络后重新运行安装。'
+    curl -fsSL --retry 3 -o "$work/$web_name.sha256" "$web_dl_url/$web_name.sha256" || die '未能下载网页客户端校验文件，尚未更改本机；请检查网络后重新运行安装。'
   fi
   web_expected=$(awk 'NR == 1 { print tolower($1) }' "$work/$web_name.sha256")
   [[ $web_expected =~ ^[0-9a-f]{64}$ ]] || die '网页客户端校验文件格式有误。'

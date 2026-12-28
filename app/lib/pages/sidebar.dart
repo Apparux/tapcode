@@ -35,7 +35,7 @@ import '../api/api.dart';
 import '../api/events.dart';
 import '../api/models.dart';
 import '../cli/index.dart' show clis;
-import '../logic/agent_kinds.dart' show agentNameOf;
+import '../logic/agent_kinds.dart' show agentNameOf, hasTranscript;
 import '../logic/automations.dart' show inbox, needsLook;
 import '../logic/compat.dart' show assessServerCompat;
 import '../logic/context_detail.dart' show contextDetailFor;
@@ -89,6 +89,7 @@ import '../state/restarts.dart';
 import '../state/self_update.dart';
 import '../state/session_handles.dart';
 import '../state/session_ops.dart';
+import '../state/transcript_snapshot_cache.dart';
 import '../state/update_all_controller.dart';
 import '../state/workspace.dart';
 import '../theme/color_mix.dart' show MixSpace;
@@ -96,6 +97,7 @@ import '../theme/theme.dart';
 import '../ui/agent_icon.dart';
 import '../ui/context_menu.dart';
 import '../ui/controls.dart';
+import '../ui/drawer.dart' show TapDrawer;
 import '../ui/float_portal.dart' show RouteBackScope;
 import '../ui/glyph.dart';
 import '../ui/harness_theme.dart';
@@ -186,6 +188,7 @@ class Sidebar extends StatefulWidget {
     this.onTeamArchived,
     this.onInboxCount,
     this.browse,
+    this.liveIds,
   });
 
   /// 正在查看的團隊 ID。
@@ -251,6 +254,9 @@ class Sidebar extends StatefulWidget {
 
   /// 打開著的會話（列上左邊那道短線）。
   final Set<String> openIds;
+
+  /// 已掛載並持續接收即時更新的會話（預取時略過，避免重複下載）。
+  final Set<String>? liveIds;
   final ValueChanged<Session> onSelect;
   final VoidCallback onClose;
 
@@ -290,6 +296,17 @@ class Sidebar extends StatefulWidget {
 
 enum _ListFilter { all, active, waiting }
 
+/// 手機抽屜完全收合時給內層 [ListenableBuilder] 掛載的靜止監聽源，避免背景 `workspace` 通知觸發子樹重建。
+class _InertListenable implements Listenable {
+  const _InertListenable();
+
+  @override
+  void addListener(VoidCallback listener) {}
+
+  @override
+  void removeListener(VoidCallback listener) {}
+}
+
 class SidebarState extends State<Sidebar> {
   /// 收起的資料夾、伺服器、團隊（`team:<id>`）與展開了「已结束」的資料夾，透過 [Prefs] 依直連伺服器持久化。
   late final _collapsed = widget.folds?.collapsed ?? {...?widget.prefs?.sidebarCollapsed};
@@ -322,6 +339,52 @@ class SidebarState extends State<Sidebar> {
   /// 外部「在侧栏中定位」請求的會話 ID 與各列 BuildContext 索引。
   final _rowContexts = <String, BuildContext>{};
 
+  static const _hoverPrefetchDelay = Duration(milliseconds: 80);
+  Timer? _prefetchHoverTimer;
+  String? _prefetchHoverSessionId;
+
+  bool _canPrefetchSession(Session? session) {
+    if (session == null || _selecting || !widget.onScreen) return false;
+    if (widget.activeTeamId == null && session.id == widget.activeId) return false;
+    final mountedIds =
+        widget.liveIds ?? (widget.mobile && widget.activeTeamId == null ? widget.openIds : const <String>{});
+    if (mountedIds.contains(session.id)) return false;
+    if (!hasTranscript(session.agent)) return false;
+    if (widget.workspace.isProjectRemoving(session.projectId)) return false;
+    final space = widget.workspace.spaceOf(session.id);
+    if (space == null || TranscriptSnapshotCache.shared.isLive(space, session.id)) return false;
+    return true;
+  }
+
+  void _cancelPrefetchHover([String? sessionId]) {
+    if (sessionId != null && _prefetchHoverSessionId != sessionId) return;
+    _prefetchHoverTimer?.cancel();
+    _prefetchHoverTimer = null;
+    _prefetchHoverSessionId = null;
+  }
+
+  void _prefetchSessionNow(Session? session) {
+    if (!_canPrefetchSession(session)) return;
+    _cancelPrefetchHover(session!.id);
+    final space = widget.workspace.spaceOf(session.id);
+    if (space == null) return;
+    unawaited(TranscriptSnapshotCache.shared.prefetch(space, session.id, agent: session.agent));
+  }
+
+  void _scheduleSessionHoverPrefetch(Session? session) {
+    if (!_canPrefetchSession(session)) return;
+    final target = session!;
+    if (_prefetchHoverSessionId == target.id && _prefetchHoverTimer?.isActive == true) return;
+    _cancelPrefetchHover();
+    _prefetchHoverSessionId = target.id;
+    _prefetchHoverTimer = Timer(_hoverPrefetchDelay, () {
+      _prefetchHoverTimer = null;
+      _prefetchHoverSessionId = null;
+      if (!mounted) return;
+      _prefetchSessionNow(target);
+    });
+  }
+
   /// 正在翻看的那一個：突出的那一列先跟著它走，放開才真的打開。
   String? get _browsing => _framed ? widget.browse?.value : null;
 
@@ -340,6 +403,28 @@ class SidebarState extends State<Sidebar> {
 
   /// 上一次回報的定時任務待看數。
   int _reportedInbox = -1;
+
+  /// 手機抽屜完全收合期間快取的子樹：略過背景輸出與無關通知的重建，抽屜露出當幀立即丟棄並以最新狀態重畫。
+  static const _inertListenable = _InertListenable();
+  Widget? _offscreenCache;
+  Widget? _offscreenInnerCache;
+  List<Object?>? _offscreenToken;
+  var _wasDrawerShown = true;
+  var _pendingRevealActive = false;
+
+  static List<Object?> _offscreenTokenOf(Workspace workspace) => [
+    workspace.servers.active?.id,
+    workspace.servers.list.length,
+    for (final s in workspace.spaces) ...[s, s.structuralRevision, s.loaded, s.link, s.info, s.bootedAt],
+  ];
+
+  static bool _sameOffscreenToken(List<Object?>? a, List<Object?> b) {
+    if (a == null || a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
 
   static const _teamsSectionFoldKey = 'teams:section';
   static const _localServerFoldKey = 'server:local';
@@ -1091,15 +1176,46 @@ class SidebarState extends State<Sidebar> {
   }
 
   @override
+  void setState(VoidCallback fn) {
+    if (_wasDrawerShown) {
+      _offscreenCache = null;
+      _offscreenInnerCache = null;
+    }
+    super.setState(fn);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_wasDrawerShown) {
+      _offscreenCache = null;
+      _offscreenInnerCache = null;
+    }
+  }
+
+  @override
   void didUpdateWidget(Sidebar oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (_wasDrawerShown) {
+      _offscreenCache = null;
+      _offscreenInnerCache = null;
+    }
     if (oldWidget.browse != widget.browse) {
       oldWidget.browse?.removeListener(_browseChanged);
       widget.browse?.addListener(_browseChanged);
     }
-    // 抽屜收起：滑開的列收回（網頁端 onScreen 變了時 setSwiped(null)）。
-    if (!widget.onScreen && _swiped != null) _swiped = null;
-    if (widget.activeId != oldWidget.activeId) WidgetsBinding.instance.addPostFrameCallback((_) => _revealActive());
+    // 抽屜收起：滑開的列收回（網頁端 onScreen 變了時 setSwiped(null)），並取消懸停預取計時器。
+    if (!widget.onScreen) {
+      if (_swiped != null) _swiped = null;
+      _cancelPrefetchHover();
+    }
+    if (widget.activeId != oldWidget.activeId) {
+      if (_wasDrawerShown) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _revealActive());
+      } else {
+        _pendingRevealActive = true;
+      }
+    }
   }
 
   @override
@@ -1127,6 +1243,7 @@ class SidebarState extends State<Sidebar> {
     _rowHold.dispose();
     _life.dispose();
     _clock.cancel();
+    _cancelPrefetchHover();
     _undoTimer?.cancel();
     _peekWait?.cancel();
     _peekEnd?.cancel();
@@ -1320,14 +1437,50 @@ class SidebarState extends State<Sidebar> {
 
   @override
   Widget build(BuildContext context) {
-    final c = TapTheme.colorsOf(context);
     final workspace = widget.workspace;
+    final drawerShown = TapDrawer.shownOf(context) ?? true;
+    if (!drawerShown) {
+      if (_wasDrawerShown) {
+        _wasDrawerShown = false;
+        _offscreenCache = null;
+      }
+      final nextToken = _offscreenTokenOf(workspace);
+      if (!_sameOffscreenToken(_offscreenToken, nextToken)) {
+        _offscreenToken = nextToken;
+        _syncLocalPoolShares();
+        _projectPathByKey = {for (final p in workspace.projects) '${p.server ?? ''}:${p.id}': p.path};
+        _trackPoolSessionTransitions(workspace.sessions);
+      }
+      final cached = _offscreenCache;
+      if (cached != null) return cached;
+    } else {
+      if (!_wasDrawerShown) {
+        _wasDrawerShown = true;
+        _offscreenCache = null;
+        _offscreenInnerCache = null;
+        _offscreenToken = null;
+        _now = DateTime.now().millisecondsSinceEpoch;
+        _clockSig = _computeClockSig(_now);
+        if (_pendingRevealActive) {
+          _pendingRevealActive = false;
+          WidgetsBinding.instance.addPostFrameCallback((_) => _revealActive());
+        }
+      } else {
+        _offscreenCache = null;
+        _offscreenInnerCache = null;
+      }
+    }
     // 整個側欄範圍（含分組標題、空白處、底部列）統一屏蔽瀏覽器原生右鍵選單，僅放行行內改名輸入框。
-    return BrowserContextMenuGuard(
+    final outer = BrowserContextMenuGuard(
       allowEditable: true,
       child: ListenableBuilder(
-        listenable: workspace,
+        listenable: drawerShown ? workspace : _inertListenable,
         builder: (context, _) {
+          if (!drawerShown) {
+            final inner = _offscreenInnerCache;
+            if (inner != null) return inner;
+          }
+          final c = TapTheme.colorsOf(context);
           _syncLocalPoolShares();
           _rowHold.menu(_menuOpen);
           _projectPathByKey = {for (final p in workspace.projects) '${p.server ?? ''}:${p.id}': p.path};
@@ -1601,139 +1754,172 @@ class SidebarState extends State<Sidebar> {
               ? (machineSpace.remote?.name ?? '中转主机')
               : (isLocalRootSpace(machineSpace) ? '本机' : rootName);
 
-          // 清單的每一項都有 key（會話列自己帶著）：上面多了一段時各項帶著自己的 RenderObject 移動，捲動錨定才跟得對項目。
-          Widget keyed(String id, Widget child) => KeyedSubtree(key: ValueKey('nav:$id'), child: child);
-          final items = [
-            if (widget.restart case final restart?
-                when !_selecting && (activeScope == null || activeScope == rootServerScope))
-              keyed('restart', RestartNote(prompt: restart)),
-            keyed(
-              'heading',
-              _heading(
-                c,
-                waitingCount: totalWaiting,
-                filter: activeFilter,
-                unreadSessions: allUnreadSessions,
-                collapsibleKeys: allCollapsibleKeys,
-              ),
+          // 清單的每一項皆以唯一 key 與延遲建構器收集，交由 SliverChildBuilderDelegate 按視窗建立並以 O(1) 索引追蹤捲動錨定。
+          final rows = <({Key key, WidgetBuilder build})>[];
+          final indexByKey = <Key, int>{};
+          void addRow(String id, WidgetBuilder build) {
+            var key = ValueKey<String>('nav:$id');
+            if (indexByKey.containsKey(key)) {
+              key = ValueKey<String>('nav:$id#${rows.length}');
+            }
+            indexByKey[key] = rows.length;
+            rows.add((key: key, build: (context) => KeyedSubtree(key: key, child: build(context))));
+          }
+
+          if (widget.restart case final restart?
+              when !_selecting && (activeScope == null || activeScope == rootServerScope)) {
+            addRow('restart', (_) => RestartNote(prompt: restart));
+          }
+          addRow(
+            'heading',
+            (_) => _heading(
+              c,
+              waitingCount: totalWaiting,
+              filter: activeFilter,
+              unreadSessions: allUnreadSessions,
+              collapsibleKeys: allCollapsibleKeys,
             ),
-            if (hasVisibleTeams && !_selecting) ...[
-              keyed(
-                'teams-head',
-                _teamsHeader(
+          );
+          if (hasVisibleTeams && !_selecting) {
+            addRow(
+              'teams-head',
+              (_) => _teamsHeader(
+                c,
+                count: totalTeamCount,
+                activeCount:
+                    visibleTeams.fold(0, (sum, t) => sum + t.activeMembers.where((m) => m.isRunning).length) +
+                    visibleFallbackTeams.fold(0, (sum, g) => sum + g.sessions.where((s) => s.running).length),
+                alerts: teamAlertsTotal,
+                folded: teamsSectionFolded,
+                isFiltered: isFiltered,
+              ),
+            );
+            if (!teamsSectionFolded) {
+              for (final team in visibleTeams) {
+                addRow('team:${team.id}', (_) => _teamGroup(c, team, totalTeams: totalTeamCount));
+              }
+              for (final group in visibleFallbackTeams) {
+                addRow('team:${group.teamId}', (_) => _fallbackTeamGroup(c, group, totalTeams: totalTeamCount));
+              }
+            }
+          }
+          if (layout.pinned.isNotEmpty) {
+            if (hasVisibleTeams && !_selecting) addRow('pinned-gap', (_) => SizedBox(height: 6 * _px));
+            addRow('pinned', (_) => _label(c, '置顶', icon: TapIcon.pin));
+            for (final (index, session) in layout.pinned.indexed) {
+              addRow(
+                'row:pinned:${session.id}',
+                (_) => _row(c, session, where: 'pinned', pinSlot: index < 9 ? index + 1 : null),
+              );
+            }
+          }
+          if (_sort == NavSort.timeline) {
+            if (timelineRows.isNotEmpty && (hasVisibleTeams || layout.pinned.isNotEmpty)) {
+              addRow('timeline-gap', (_) => SizedBox(height: 4 * _px));
+            }
+            for (final session in timelineRows) {
+              addRow('row:timeline:${session.id}', (_) => _row(c, session, where: 'timeline', showPlace: true));
+            }
+          } else if (activeScope != null) {
+            // 已篩選至單台伺服器時，省去外層伺服器分組樹殼層，項目直接置於頂層縮排以釋放橫向寬度。
+            for (final group in layout.groups) {
+              addRow('folder:${group.key}', (_) => _folder(c, group, forceOpen: isFiltered));
+            }
+          } else {
+            if (relays.isNotEmpty && localGroups.isNotEmpty) {
+              if ((hasVisibleTeams || layout.pinned.isNotEmpty) && !_selecting) {
+                addRow('local-gap', (_) => SizedBox(height: 6 * _px));
+              }
+              addRow(
+                'local-head',
+                (_) => _localServerHeader(
                   c,
-                  count: totalTeamCount,
-                  activeCount:
-                      visibleTeams.fold(0, (sum, t) => sum + t.activeMembers.where((m) => m.isRunning).length) +
-                      visibleFallbackTeams.fold(0, (sum, g) => sum + g.sessions.where((s) => s.running).length),
-                  alerts: teamAlertsTotal,
-                  folded: teamsSectionFolded,
+                  local: local,
+                  displayName: rootName,
+                  isLocalRoot: isLocalRoot,
+                  host: localHostName,
+                  folded: localFolded,
                   isFiltered: isFiltered,
+                  localSessions: [
+                    for (final s in filteredShown)
+                      if (s.server == null) s,
+                  ],
+                ),
+              );
+            }
+            if (!localFolded) {
+              for (final group in localGroups) {
+                addRow('folder:${group.key}', (_) => _folder(c, group, forceOpen: isFiltered));
+              }
+            }
+            // 根伺服器與已連上／異常的中轉伺服器之間一條細分隔線。
+            if (shownActiveRelays.isNotEmpty && localGroups.isNotEmpty) {
+              addRow(
+                'servers-line',
+                (_) => Container(
+                  height: 1,
+                  margin: EdgeInsets.fromLTRB(8, _fine ? 10 * desktopPx : 10, 8, _fine ? 2 * desktopPx : 2),
+                  color: c.border,
+                ),
+              );
+            }
+            for (final (index, space) in shownActiveRelays.indexed) {
+              addRow(
+                'server:${space.server.id}',
+                (_) => _serverSection(
+                  c,
+                  space,
+                  filteredShown,
+                  layout.groups,
+                  forceOpen: isFiltered,
+                  top: index > 0 && _endsWithNote(shownActiveRelays[index - 1], layout.groups) ? 6 : 4,
+                ),
+              );
+            }
+            if (!isFiltered) {
+              for (final space in disconnectedRelays) {
+                addRow('server-off:${space.server.id}', (_) => _disconnectedRelayRow(c, space));
+              }
+            }
+          }
+          if (scopedLoaded &&
+              !hasVisibleSessions &&
+              (activeScope != null || relays.isEmpty) &&
+              !hasVisibleTeams &&
+              !isFiltered &&
+              (layout.groups.isEmpty || hidden > 0)) {
+            addRow(
+              'empty',
+              (_) => Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 16),
+                child: Text(
+                  hidden > 0
+                      ? '会话均已隐藏。点击${widget.mobile ? '下方' : '上方'}「新会话」新建，或在下方「已隐藏」中查看。'
+                      : '尚无会话。点击${widget.mobile ? '下方' : '上方'}的「新会话」，选择项目和 CLI 即可开始。',
+                  style: TapText.sans(12.0714, height: 20.5, color: c.mutedFg),
                 ),
               ),
-              if (!teamsSectionFolded) ...[
-                for (final team in visibleTeams)
-                  keyed('team:${team.id}', _teamGroup(c, team, totalTeams: totalTeamCount)),
-                for (final group in visibleFallbackTeams)
-                  keyed('team:${group.teamId}', _fallbackTeamGroup(c, group, totalTeams: totalTeamCount)),
-              ],
-            ],
-            if (layout.pinned.isNotEmpty) ...[
-              if (hasVisibleTeams && !_selecting) keyed('pinned-gap', SizedBox(height: 6 * _px)),
-              keyed('pinned', _label(c, '置顶', icon: TapIcon.pin)),
-              for (final (index, session) in layout.pinned.indexed)
-                _row(c, session, where: 'pinned', pinSlot: index < 9 ? index + 1 : null),
-            ],
-            if (_sort == NavSort.timeline) ...[
-              if (timelineRows.isNotEmpty && (hasVisibleTeams || layout.pinned.isNotEmpty))
-                keyed('timeline-gap', SizedBox(height: 4 * _px)),
-              for (final session in timelineRows) _row(c, session, where: 'timeline', showPlace: true),
-            ] else if (activeScope != null) ...[
-              // 已篩選至單台伺服器時，省去外層伺服器分組樹殼層，項目直接置於頂層縮排以釋放橫向寬度。
-              for (final group in layout.groups) keyed('folder:${group.key}', _folder(c, group, forceOpen: isFiltered)),
-            ] else ...[
-              if (relays.isNotEmpty && localGroups.isNotEmpty) ...[
-                if ((hasVisibleTeams || layout.pinned.isNotEmpty) && !_selecting)
-                  keyed('local-gap', SizedBox(height: 6 * _px)),
-                keyed(
-                  'local-head',
-                  _localServerHeader(
-                    c,
-                    local: local,
-                    displayName: rootName,
-                    isLocalRoot: isLocalRoot,
-                    host: localHostName,
-                    folded: localFolded,
-                    isFiltered: isFiltered,
-                    localSessions: [
-                      for (final s in filteredShown)
-                        if (s.server == null) s,
-                    ],
-                  ),
-                ),
-              ],
-              if (!localFolded)
-                for (final group in localGroups) keyed('folder:${group.key}', _folder(c, group, forceOpen: isFiltered)),
-              // 根伺服器與已連上／異常的中轉伺服器之間一條細分隔線。
-              if (shownActiveRelays.isNotEmpty && localGroups.isNotEmpty)
-                keyed(
-                  'servers-line',
-                  Container(
-                    height: 1,
-                    margin: EdgeInsets.fromLTRB(8, _fine ? 10 * desktopPx : 10, 8, _fine ? 2 * desktopPx : 2),
-                    color: c.border,
-                  ),
-                ),
-              for (final (index, space) in shownActiveRelays.indexed)
-                keyed(
-                  'server:${space.server.id}',
-                  _serverSection(
-                    c,
-                    space,
-                    filteredShown,
-                    layout.groups,
-                    forceOpen: isFiltered,
-                    top: index > 0 && _endsWithNote(shownActiveRelays[index - 1], layout.groups) ? 6 : 4,
-                  ),
-                ),
-              if (!isFiltered)
-                for (final space in disconnectedRelays)
-                  keyed('server-off:${space.server.id}', _disconnectedRelayRow(c, space)),
-            ],
-            if (scopedLoaded &&
-                !hasVisibleSessions &&
-                (activeScope != null || relays.isEmpty) &&
-                !hasVisibleTeams &&
-                !isFiltered)
-              if (layout.groups.isEmpty || hidden > 0)
-                keyed(
-                  'empty',
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 16),
-                    child: Text(
-                      hidden > 0
-                          ? '会话均已隐藏。点击${widget.mobile ? '下方' : '上方'}「新会话」新建，或在下方「已隐藏」中查看。'
-                          : '尚无会话。点击${widget.mobile ? '下方' : '上方'}的「新会话」，选择项目和 CLI 即可开始。',
-                      style: TapText.sans(12.0714, height: 20.5, color: c.mutedFg),
-                    ),
-                  ),
-                ),
-            if (scopedLoaded && isFiltered && !hasVisibleSessions && !hasVisibleTeams)
-              keyed(
-                'filter-empty',
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 16),
-                  child: Text(
-                    waitingFilter ? '没有待处理的会话。' : '当前没有运行中的活跃会话。',
-                    style: TapText.sans(12.0714, height: 20.5, color: c.mutedFg),
-                  ),
+            );
+          }
+          if (scopedLoaded && isFiltered && !hasVisibleSessions && !hasVisibleTeams) {
+            addRow(
+              'filter-empty',
+              (_) => Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 16),
+                child: Text(
+                  waitingFilter ? '没有待处理的会话。' : '当前没有运行中的活跃会话。',
+                  style: TapText.sans(12.0714, height: 20.5, color: c.mutedFg),
                 ),
               ),
-            if (loaded && recent.isNotEmpty && !_selecting && !isFiltered) keyed('recent', _recentSection(c, recent)),
-            if (scopedLoaded && hidden > 0 && !_selecting && !isFiltered && widget.onHidden != null)
-              keyed('hidden', _hiddenRow(c, hidden)),
-          ];
-          return RouteBackScope(
+            );
+          }
+          if (loaded && recent.isNotEmpty && !_selecting && !isFiltered) {
+            addRow('recent', (_) => _recentSection(c, recent));
+          }
+          if (scopedLoaded && hidden > 0 && !_selecting && !isFiltered && widget.onHidden != null) {
+            addRow('hidden', (_) => _hiddenRow(c, hidden));
+          }
+          final built = RouteBackScope(
             active: _selecting && widget.onScreen,
             onPop: _finish,
             child: SafeArea(
@@ -1796,14 +1982,20 @@ class SidebarState extends State<Sidebar> {
                                     controller: _scroll,
                                     // 正在看的那一列離得遠、還沒排出來時，這一格把整份清單排出來（見 _revealActive）。
                                     scrollCacheExtent: _revealAll ? const ScrollCacheExtent.pixels(1e6) : null,
-                                    semanticChildCount: items.length,
+                                    semanticChildCount: rows.length,
                                     slivers: [
                                       // 捲過之後上面的段落長出來（「等你回应」多了一列、其他伺服器的清單到了）：看得到的那幾列留在
                                       // 原處（網頁端 `.session-nav` 靠瀏覽器的捲動錨定，見 ui/scroll_anchor.dart）。
                                       SliverScrollAnchor(
                                         sliver: SliverPadding(
                                           padding: const EdgeInsets.fromLTRB(8, 2, 8, 12),
-                                          sliver: SliverList(delegate: SliverChildListDelegate(items)),
+                                          sliver: SliverList(
+                                            delegate: SliverChildBuilderDelegate(
+                                              (context, index) => rows[index].build(context),
+                                              childCount: rows.length,
+                                              findChildIndexCallback: (key) => indexByKey[key],
+                                            ),
+                                          ),
                                         ),
                                       ),
                                     ],
@@ -1909,9 +2101,15 @@ class SidebarState extends State<Sidebar> {
               ),
             ),
           );
+          _offscreenInnerCache = built;
+          return built;
         },
       ),
     );
+    if (!drawerShown) {
+      _offscreenCache = outer;
+    }
+    return outer;
   }
 
   /// 清單最下面的「已隐藏 N 个」（`.nav-hidden`）：跟分區標題同一欄的一行安靜的字，前面 12 的 EyeOff，最後 13 的箭頭；
@@ -3883,6 +4081,7 @@ class SidebarState extends State<Sidebar> {
     bool trailingMono = false,
     required MarkKind mark,
     required VoidCallback onTap,
+    Session? prefetchSession,
     ValueChanged<Offset>? onSecondary,
     ValueChanged<BuildContext>? onHold,
   }) {
@@ -3897,6 +4096,9 @@ class SidebarState extends State<Sidebar> {
       shadows: card ? _activeCardShadow(context, px) : null,
       hover: _fine,
       onTap: onTap,
+      onPointerDown: prefetchSession == null ? null : () => _prefetchSessionNow(prefetchSession),
+      onHoverEnter: _fine && prefetchSession != null ? () => _scheduleSessionHoverPrefetch(prefetchSession) : null,
+      onHoverExit: _fine && prefetchSession != null ? () => _cancelPrefetchHover(prefetchSession.id) : null,
       onSecondary: onSecondary,
       onHold: onHold,
       child: ConstrainedBox(
@@ -4168,6 +4370,7 @@ class SidebarState extends State<Sidebar> {
               contextPercent: contextPercent,
               trailingLabel: trailingLabel,
               trailingMono: member.taskCode != null,
+              prefetchSession: projectRemoving ? null : session,
               onTap: () {
                 if (projectRemoving) return;
                 if (session != null) {
@@ -4418,6 +4621,7 @@ class SidebarState extends State<Sidebar> {
               active: activeMember,
               time: relativeTime(lastActive(session), _now),
               trailingLabel: !session.running ? '已结束' : null,
+              prefetchSession: projectRemoving ? null : session,
               onTap: () {
                 if (projectRemoving) return;
                 widget.onSelect(session);
@@ -6417,6 +6621,9 @@ class SidebarState extends State<Sidebar> {
             checked: _selecting ? (checked ? Check.on : Check.off) : null,
             hover: _fine,
             onTap: () => _tapRow(session, where: where, bundled: bundled),
+            onPointerDown: _selecting ? null : () => _prefetchSessionNow(session),
+            onHoverEnter: _fine && !_selecting ? () => _scheduleSessionHoverPrefetch(session) : null,
+            onHoverExit: _fine && !_selecting ? () => _cancelPrefetchHover(session.id) : null,
             // 長按（觸控）在這一列左下打開選單（網頁端 rect.left + 24、rect.bottom - 2）；右鍵在指標旁邊。選擇時都沒有。
             onHold: _selecting
                 ? null
@@ -7328,6 +7535,9 @@ class _Pressable extends StatefulWidget {
     this.hover = false,
     this.focusable = true,
     this.accessibleTap = false,
+    this.onPointerDown,
+    this.onHoverEnter,
+    this.onHoverExit,
     this.onHold,
     this.onSecondary,
     this.hint,
@@ -7341,6 +7551,11 @@ class _Pressable extends StatefulWidget {
 
   /// 無障礙的說明（名稱之後念；worktree 的分支與 base）。
   final String? hint;
+
+  /// 主鍵或觸控按下當下立即觸發（用於會話切換前的 0ms 意圖預取）。
+  final VoidCallback? onPointerDown;
+  final VoidCallback? onHoverEnter;
+  final VoidCallback? onHoverExit;
 
   /// 觸控長按（按住 500ms、手指移動不超過 10，網頁端 longPress.ts 的 HOLD、HOLD_SLOP）：拿到這一塊的 context（選單照它的
   /// 位置擺）；長按之後放開手指不算點擊。
@@ -7377,6 +7592,16 @@ class _Pressable extends StatefulWidget {
 class _PressableState extends State<_Pressable> {
   bool _down = false;
   bool _over = false;
+  PointerDeviceKind? _downKind;
+
+  void _handleTap() {
+    final kind = _downKind;
+    _downKind = null;
+    if (kind != PointerDeviceKind.mouse) {
+      widget.onPointerDown?.call();
+    }
+    widget.onTap();
+  }
 
   Widget _box(TapColors c, bool hot) {
     final core = BoxDecoration(
@@ -7424,7 +7649,7 @@ class _PressableState extends State<_Pressable> {
     final hot = _down || (widget.hover && _over);
     // 鍵盤焦點（ui/key_focus.dart）：會話欄的一列、資料夾、分段標題都是 button，外框照圓角。
     return FocusTap(
-      onTap: widget.onTap,
+      onTap: _handleTap,
       radius: widget.radius,
       enabled: widget.focusable,
       traverse: widget.focusable,
@@ -7437,36 +7662,60 @@ class _PressableState extends State<_Pressable> {
         label: widget.label,
         hint: widget.hint,
         excludeSemantics: true,
-        onTap: widget.accessibleTap ? widget.onTap : null,
+        onTap: widget.accessibleTap ? _handleTap : null,
         onLongPress: widget.onHold == null ? null : () => widget.onHold!(context),
         child: MouseRegion(
           cursor: widget.accessibleTap ? SystemMouseCursors.click : MouseCursor.defer,
-          onEnter: widget.hover ? (_) => setState(() => _over = true) : null,
-          onExit: widget.hover ? (_) => setState(() => _over = false) : null,
-          child: RawGestureDetector(
-            behavior: HitTestBehavior.opaque,
-            gestures: {
-              TapGestureRecognizer: GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
-                () => TapGestureRecognizer(debugOwner: this),
-                (recognizer) => recognizer
-                  ..onTapDown = ((_) => setState(() => _down = true))
-                  ..onTapCancel = (() => setState(() => _down = false))
-                  ..onTapUp = ((_) => setState(() => _down = false))
-                  ..onTap = widget.onTap
-                  ..onSecondaryTapUp = widget.onSecondary == null
-                      ? null
-                      : (details) => widget.onSecondary!(details.globalPosition),
-              ),
-              if (widget.onHold != null)
-                _Hold: GestureRecognizerFactoryWithHandlers<_Hold>(
-                  () => _Hold(debugOwner: this),
-                  (recognizer) => recognizer.onLongPress = () {
-                    HapticFeedback.selectionClick();
-                    widget.onHold!(context);
+          onEnter: (widget.hover || widget.onHoverEnter != null)
+              ? (event) {
+                  if (widget.hover) setState(() => _over = true);
+                  if (event.kind == PointerDeviceKind.mouse) widget.onHoverEnter?.call();
+                }
+              : null,
+          onExit: (widget.hover || widget.onHoverExit != null)
+              ? (event) {
+                  if (widget.hover) setState(() => _over = false);
+                  if (event.kind == PointerDeviceKind.mouse) widget.onHoverExit?.call();
+                }
+              : null,
+          child: Listener(
+            behavior: HitTestBehavior.translucent,
+            onPointerDown: widget.onPointerDown == null
+                ? null
+                : (event) {
+                    _downKind = event.kind;
+                    if (event.kind != PointerDeviceKind.mouse) return;
+                    if ((event.buttons & kPrimaryButton) == 0) return;
+                    widget.onPointerDown!();
                   },
+            child: RawGestureDetector(
+              behavior: HitTestBehavior.opaque,
+              gestures: {
+                TapGestureRecognizer: GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
+                  () => TapGestureRecognizer(debugOwner: this),
+                  (recognizer) => recognizer
+                    ..onTapDown = ((_) => setState(() => _down = true))
+                    ..onTapCancel = (() {
+                      _downKind = null;
+                      setState(() => _down = false);
+                    })
+                    ..onTapUp = ((_) => setState(() => _down = false))
+                    ..onTap = _handleTap
+                    ..onSecondaryTapUp = widget.onSecondary == null
+                        ? null
+                        : (details) => widget.onSecondary!(details.globalPosition),
                 ),
-            },
-            child: _box(c, hot),
+                if (widget.onHold != null)
+                  _Hold: GestureRecognizerFactoryWithHandlers<_Hold>(
+                    () => _Hold(debugOwner: this),
+                    (recognizer) => recognizer.onLongPress = () {
+                      HapticFeedback.selectionClick();
+                      widget.onHold!(context);
+                    },
+                  ),
+              },
+              child: _box(c, hot),
+            ),
           ),
         ),
       ),

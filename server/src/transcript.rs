@@ -633,57 +633,277 @@ impl<P: LineParser + ?Sized> LineParser for &mut P {
     }
 }
 
-/// 剛解析好的結果留多久給別的連線用。
+/// 增量讀取（`Window::After`）剛解析好的結果留多久給同時在看的其他連線共用。
 const SHARE_FOR: std::time::Duration = std::time::Duration::from_secs(3);
+/// 完整頁（`Window::Tail`／`Window::Before`）熱快取的頁數上限。
+const PAGE_CACHE_MAX_ENTRIES: usize = 32;
+/// 完整頁熱快取跨所有項目的事件總數上限，限制常駐記憶體。
+const PAGE_CACHE_MAX_EVENTS: usize = 32_000;
 
-type SharedKey = (
-    std::path::PathBuf,
-    Window,
-    String,
-    u64,
-    Option<std::time::SystemTime>,
-);
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct SharedKey {
+    path: PathBuf,
+    window: Window,
+    variant: String,
+    identity: Option<(u64, u64)>,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
 type SharedSlot = std::sync::Arc<std::sync::OnceLock<Result<Page, (io::ErrorKind, String)>>>;
 
-/// 好幾個頁面（電腦與手機）在看同一份紀錄時，同一次寫入只解析一次：同一個檔案（大小與修改時間
-/// 都一樣）、同一個視窗、同一種解析（`variant`），剛解析好的直接拿去用；正在解析的，等它解析完。
-/// 每條連線之後各自序列化、壓縮自己的那一份（游標與壓縮串流是各自的）。
+struct LruEntry {
+    slot: SharedSlot,
+    /// 已計入 `total_events` 的事件數；首次解析尚未完成時為 `None`。
+    accounted_events: Option<usize>,
+    last_tick: u64,
+}
+
+#[derive(Default)]
+struct SharedCacheInner {
+    recent_after: HashMap<SharedKey, (std::time::Instant, SharedSlot)>,
+    pages: HashMap<SharedKey, LruEntry>,
+    total_events: usize,
+    tick: u64,
+}
+
+impl SharedCacheInner {
+    fn next_tick(&mut self) -> u64 {
+        self.tick = self.tick.wrapping_add(1);
+        self.tick
+    }
+
+    fn remove_page(&mut self, key: &SharedKey) -> Option<LruEntry> {
+        let removed = self.pages.remove(key)?;
+        if let Some(count) = removed.accounted_events {
+            self.total_events = self.total_events.saturating_sub(count);
+        }
+        Some(removed)
+    }
+
+    fn evict_lru_page(&mut self) -> bool {
+        let Some(oldest_key) = self
+            .pages
+            .iter()
+            .min_by_key(|(_, entry)| entry.last_tick)
+            .map(|(key, _)| key.clone())
+        else {
+            return false;
+        };
+        self.remove_page(&oldest_key).is_some()
+    }
+
+    fn evict_lru_accounted_except(&mut self, keep: &SharedKey) -> bool {
+        let Some(oldest_key) = self
+            .pages
+            .iter()
+            .filter(|(key, entry)| *key != keep && entry.accounted_events.unwrap_or(0) > 0)
+            .min_by_key(|(_, entry)| entry.last_tick)
+            .map(|(key, _)| key.clone())
+        else {
+            return false;
+        };
+        self.remove_page(&oldest_key).is_some()
+    }
+}
+
+#[derive(Default)]
+struct SharedCache {
+    inner: std::sync::Mutex<SharedCacheInner>,
+}
+
+#[cfg(unix)]
+fn file_identity(meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    Some((meta.dev(), meta.ino()))
+}
+
+#[cfg(not(unix))]
+fn file_identity(_meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+    None
+}
+
+impl SharedCache {
+    fn read_at(
+        &self,
+        path: &Path,
+        window: Window,
+        variant: &str,
+        at: std::time::Instant,
+        read: impl FnOnce() -> io::Result<Page>,
+    ) -> io::Result<Page> {
+        let Ok(meta) = std::fs::metadata(path) else {
+            return read();
+        };
+        let key = SharedKey {
+            path: path.to_path_buf(),
+            window,
+            variant: variant.to_string(),
+            identity: file_identity(&meta),
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        };
+        if matches!(window, Window::After(_)) {
+            let slot = {
+                let mut inner = self.inner.lock().unwrap();
+                inner
+                    .recent_after
+                    .retain(|_, (born, _)| at.saturating_duration_since(*born) < SHARE_FOR);
+                let (_, slot) = inner
+                    .recent_after
+                    .entry(key.clone())
+                    .or_insert_with(|| (at, SharedSlot::default()));
+                std::sync::Arc::clone(slot)
+            };
+            let mut parsed = false;
+            let result = slot.get_or_init(|| {
+                parsed = true;
+                read().map_err(|error| (error.kind(), error.to_string()))
+            });
+            if parsed && result.is_err() {
+                let mut inner = self.inner.lock().unwrap();
+                if inner
+                    .recent_after
+                    .get(&key)
+                    .is_some_and(|(_, current)| std::sync::Arc::ptr_eq(current, &slot))
+                {
+                    inner.recent_after.remove(&key);
+                }
+            }
+            crate::metrics::metrics().parse(!parsed);
+            return result
+                .clone()
+                .map_err(|(kind, message)| io::Error::new(kind, message));
+        }
+
+        let slot = {
+            let mut inner = self.inner.lock().unwrap();
+            let tick = inner.next_tick();
+            if let Some(entry) = inner.pages.get_mut(&key) {
+                entry.last_tick = tick;
+                std::sync::Arc::clone(&entry.slot)
+            } else {
+                // 同一份紀錄檔增長或被取代後，舊長度的 Tail 項目不可能再次命中，先行回收以免擠掉其他閒置會話。
+                if matches!(window, Window::Tail) {
+                    let stale_keys: Vec<SharedKey> = inner
+                        .pages
+                        .keys()
+                        .filter(|existing| {
+                            existing.window == Window::Tail
+                                && existing.path == key.path
+                                && existing.variant == key.variant
+                        })
+                        .cloned()
+                        .collect();
+                    for stale in stale_keys {
+                        inner.remove_page(&stale);
+                    }
+                }
+                while inner.pages.len() >= PAGE_CACHE_MAX_ENTRIES {
+                    if !inner.evict_lru_page() {
+                        break;
+                    }
+                }
+                let slot = SharedSlot::default();
+                inner.pages.insert(
+                    key.clone(),
+                    LruEntry {
+                        slot: std::sync::Arc::clone(&slot),
+                        accounted_events: None,
+                        last_tick: tick,
+                    },
+                );
+                slot
+            }
+        };
+
+        let mut parsed = false;
+        let result = slot.get_or_init(|| {
+            parsed = true;
+            read().map_err(|error| (error.kind(), error.to_string()))
+        });
+        if parsed {
+            let mut inner = self.inner.lock().unwrap();
+            match result {
+                Err(_) => {
+                    if inner
+                        .pages
+                        .get(&key)
+                        .is_some_and(|entry| std::sync::Arc::ptr_eq(&entry.slot, &slot))
+                    {
+                        inner.remove_page(&key);
+                    }
+                }
+                Ok(page) if page.events.len() > PAGE_CACHE_MAX_EVENTS => {
+                    if inner
+                        .pages
+                        .get(&key)
+                        .is_some_and(|entry| std::sync::Arc::ptr_eq(&entry.slot, &slot))
+                    {
+                        inner.remove_page(&key);
+                    }
+                }
+                Ok(page) => {
+                    let count = page.events.len();
+                    let accounted = if let Some(entry) = inner.pages.get_mut(&key) {
+                        if std::sync::Arc::ptr_eq(&entry.slot, &slot)
+                            && entry.accounted_events.is_none()
+                        {
+                            entry.accounted_events = Some(count);
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    if accounted {
+                        inner.total_events += count;
+                        while inner.total_events > PAGE_CACHE_MAX_EVENTS {
+                            if !inner.evict_lru_accounted_except(&key) {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        crate::metrics::metrics().parse(!parsed);
+        result
+            .clone()
+            .map_err(|(kind, message)| io::Error::new(kind, message))
+    }
+
+    fn clear(&self) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.recent_after.clear();
+        inner.pages.clear();
+        inner.total_events = 0;
+    }
+}
+
+fn shared_cache() -> &'static SharedCache {
+    static CACHE: std::sync::OnceLock<SharedCache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(SharedCache::default)
+}
+
+/// 清除對話紀錄的共用解析快取（在「清除解析缓存」、回退索引重置或模型價格更新時一併呼叫）。
+pub fn clear_shared_cache() {
+    shared_cache().clear();
+}
+
+/// 好幾個頁面（電腦與手機）在看同一份紀錄，或切換回未變動的會話／重新整理頁面時共用解析結果：
+/// - `Window::After` 維持短時間（`SHARE_FOR`）單飛共用，避免歷史增量切片長期留存；
+/// - `Window::Tail` 與 `Window::Before` 以有界 LRU 快取保存（同時限制頁數與事件總數，並核對檔案
+///   `(dev, ino)`、大小與修改時間），正在解析的鍵由後到呼叫者等待同一個 `OnceLock` 完成。
+/// 每條連線之後各自附掛來源標記、序列化與壓縮自己的那一份。
 pub fn shared_read(
     path: &Path,
     window: Window,
     variant: &str,
     read: impl FnOnce() -> io::Result<Page>,
 ) -> io::Result<Page> {
-    static RECENT: std::sync::OnceLock<
-        std::sync::Mutex<HashMap<SharedKey, (std::time::Instant, SharedSlot)>>,
-    > = std::sync::OnceLock::new();
-    let Ok(meta) = std::fs::metadata(path) else {
-        return read();
-    };
-    let key = (
-        path.to_path_buf(),
-        window,
-        variant.to_string(),
-        meta.len(),
-        meta.modified().ok(),
-    );
-    let slot = {
-        let mut recent = RECENT.get_or_init(Default::default).lock().unwrap();
-        recent.retain(|_, (at, _)| at.elapsed() < SHARE_FOR);
-        let (_, slot) = recent
-            .entry(key)
-            .or_insert_with(|| (std::time::Instant::now(), SharedSlot::default()));
-        std::sync::Arc::clone(slot)
-    };
-    let mut parsed = false;
-    let result = slot.get_or_init(|| {
-        parsed = true;
-        read().map_err(|error| (error.kind(), error.to_string()))
-    });
-    crate::metrics::metrics().parse(!parsed);
-    result
-        .clone()
-        .map_err(|(kind, message)| io::Error::new(kind, message))
+    shared_cache().read_at(path, window, variant, std::time::Instant::now(), read)
 }
 
 /// 以指定的解析器依視窗讀取任一種 JSONL 紀錄（初始視窗、游標之後、某位置之前）。
@@ -2460,5 +2680,336 @@ mod tests {
             relative("/work/app/src/lib.rs", Some("/work/app")),
             "src/lib.rs"
         );
+    }
+
+    fn dummy_page(count: usize, tag: &str) -> Page {
+        let events: Vec<Event> = (0..count)
+            .map(|i| Event::User {
+                uuid: Some(format!("{tag}-{i}")),
+                at: Some(1_000 + i as u64),
+                text: format!("{tag}-{i}"),
+                images: None,
+                origin: None,
+            })
+            .collect();
+        let offsets = vec![Some(0); events.len()];
+        Page {
+            start: 0,
+            cursor: count as u64,
+            size: count as u64,
+            reset: false,
+            more: false,
+            events,
+            offsets,
+            rounds_before: None,
+        }
+    }
+
+    #[test]
+    fn shared_read_tail_lru_persists_beyond_ttl_invalidates_on_growth_or_replace_and_clears() {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant, UNIX_EPOCH};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let fixed_mtime = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        {
+            let mut file = File::create(&path).unwrap();
+            writeln!(file, "{{\"line\":1}}").unwrap();
+            file.set_modified(fixed_mtime).unwrap();
+        }
+
+        let cache = SharedCache::default();
+        let t0 = Instant::now();
+        let reads = AtomicUsize::new(0);
+
+        // 1. Window::Tail 跨超過 SHARE_FOR（10 秒 > 3 秒）仍直接命中 LRU，不重新解析磁碟。
+        let p1 = cache
+            .read_at(&path, Window::Tail, "claude:/work/app", t0, || {
+                reads.fetch_add(1, Ordering::Relaxed);
+                Ok(dummy_page(2, "v1"))
+            })
+            .unwrap();
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+        assert_eq!(p1.events.len(), 2);
+
+        let p2 = cache
+            .read_at(
+                &path,
+                Window::Tail,
+                "claude:/work/app",
+                t0 + Duration::from_secs(10),
+                || {
+                    reads.fetch_add(1, Ordering::Relaxed);
+                    Ok(dummy_page(2, "unexpected"))
+                },
+            )
+            .unwrap();
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+        assert_eq!(p2.events, p1.events);
+
+        // Window::After 維持 3 秒內單飛共用、超過 3 秒自動釋放，不長期堆積增量切片。
+        let after_reads = AtomicUsize::new(0);
+        let _ = cache
+            .read_at(&path, Window::After(0), "claude:/work/app", t0, || {
+                after_reads.fetch_add(1, Ordering::Relaxed);
+                Ok(dummy_page(1, "a1"))
+            })
+            .unwrap();
+        let _ = cache
+            .read_at(
+                &path,
+                Window::After(0),
+                "claude:/work/app",
+                t0 + Duration::from_secs(1),
+                || {
+                    after_reads.fetch_add(1, Ordering::Relaxed);
+                    Ok(dummy_page(1, "a2"))
+                },
+            )
+            .unwrap();
+        assert_eq!(after_reads.load(Ordering::Relaxed), 1);
+        let _ = cache
+            .read_at(
+                &path,
+                Window::After(0),
+                "claude:/work/app",
+                t0 + Duration::from_secs(4),
+                || {
+                    after_reads.fetch_add(1, Ordering::Relaxed);
+                    Ok(dummy_page(1, "a3"))
+                },
+            )
+            .unwrap();
+        assert_eq!(after_reads.load(Ordering::Relaxed), 2);
+
+        // 2. 檔案長度增長時立即失效重讀，且同路徑舊長度的 Tail 項目自動回收不佔槽位。
+        {
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            writeln!(file, "{{\"line\":2}}").unwrap();
+            file.set_modified(fixed_mtime).unwrap();
+        }
+        let p3 = cache
+            .read_at(
+                &path,
+                Window::Tail,
+                "claude:/work/app",
+                t0 + Duration::from_secs(12),
+                || {
+                    reads.fetch_add(1, Ordering::Relaxed);
+                    Ok(dummy_page(3, "v2"))
+                },
+            )
+            .unwrap();
+        assert_eq!(reads.load(Ordering::Relaxed), 2);
+        assert_eq!(p3.events.len(), 3);
+        assert_eq!(cache.inner.lock().unwrap().pages.len(), 1);
+
+        // 3. Unix 下同路徑檔案被新 inode 原子取代（即使大小與 mtime 完全相同）時亦不誤命中舊檔案。
+        #[cfg(unix)]
+        {
+            let cur_len = std::fs::metadata(&path).unwrap().len() as usize;
+            let replacement = dir.path().join("replacement.jsonl");
+            {
+                let mut file = File::create(&replacement).unwrap();
+                file.write_all(&vec![b'x'; cur_len]).unwrap();
+                file.set_modified(fixed_mtime).unwrap();
+            }
+            std::fs::rename(&replacement, &path).unwrap();
+            let p4 = cache
+                .read_at(
+                    &path,
+                    Window::Tail,
+                    "claude:/work/app",
+                    t0 + Duration::from_secs(13),
+                    || {
+                        reads.fetch_add(1, Ordering::Relaxed);
+                        Ok(dummy_page(4, "replaced"))
+                    },
+                )
+                .unwrap();
+            assert_eq!(reads.load(Ordering::Relaxed), 3);
+            assert_eq!(p4.events.len(), 4);
+        }
+
+        // 4. 公開 shared_read 與 clear_shared_cache() 端到端清除驗證。
+        let global_path = dir.path().join("global-cache.jsonl");
+        std::fs::write(&global_path, "{\"ok\":true}\n").unwrap();
+        let global_reads = AtomicUsize::new(0);
+        let _ = shared_read(&global_path, Window::Tail, "agy:/work/app", || {
+            global_reads.fetch_add(1, Ordering::Relaxed);
+            Ok(dummy_page(1, "g1"))
+        })
+        .unwrap();
+        let _ = shared_read(&global_path, Window::Tail, "agy:/work/app", || {
+            global_reads.fetch_add(1, Ordering::Relaxed);
+            Ok(dummy_page(1, "g2"))
+        })
+        .unwrap();
+        assert_eq!(global_reads.load(Ordering::Relaxed), 1);
+        clear_shared_cache();
+        let after_clear = shared_read(&global_path, Window::Tail, "agy:/work/app", || {
+            global_reads.fetch_add(1, Ordering::Relaxed);
+            Ok(dummy_page(1, "g3"))
+        })
+        .unwrap();
+        assert_eq!(global_reads.load(Ordering::Relaxed), 2);
+        assert_eq!(after_clear.events, dummy_page(1, "g3").events);
+    }
+
+    #[test]
+    fn shared_read_lru_evicts_under_entry_cap_and_total_event_cap() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Instant;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("paged.jsonl");
+        std::fs::write(&path, "{\"line\":1}\n").unwrap();
+
+        let cache = SharedCache::default();
+        let now = Instant::now();
+
+        // 1. 頁數上限（32 筆）：填滿 1..=32 後碰觸第 1 筆，插入第 33 筆時應淘汰最久未用的第 2 筆並保留第 1 筆。
+        for i in 1..=(PAGE_CACHE_MAX_ENTRIES as u64) {
+            cache
+                .read_at(
+                    &path,
+                    Window::Before(i * 100),
+                    "codex:/work/app",
+                    now,
+                    || Ok(dummy_page(2, &format!("p{i}"))),
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            cache.inner.lock().unwrap().pages.len(),
+            PAGE_CACHE_MAX_ENTRIES
+        );
+
+        let hit_one = AtomicUsize::new(0);
+        cache
+            .read_at(&path, Window::Before(100), "codex:/work/app", now, || {
+                hit_one.fetch_add(1, Ordering::Relaxed);
+                Ok(dummy_page(2, "reparse-1"))
+            })
+            .unwrap();
+        assert_eq!(hit_one.load(Ordering::Relaxed), 0);
+
+        cache
+            .read_at(&path, Window::Before(3300), "codex:/work/app", now, || {
+                Ok(dummy_page(2, "p33"))
+            })
+            .unwrap();
+        assert_eq!(
+            cache.inner.lock().unwrap().pages.len(),
+            PAGE_CACHE_MAX_ENTRIES
+        );
+
+        // 第 1 筆剛被讀取，仍在快取內；第 2 筆已被淘汰，再次讀取會觸發解析。
+        cache
+            .read_at(&path, Window::Before(100), "codex:/work/app", now, || {
+                hit_one.fetch_add(1, Ordering::Relaxed);
+                Ok(dummy_page(2, "reparse-1"))
+            })
+            .unwrap();
+        assert_eq!(hit_one.load(Ordering::Relaxed), 0);
+
+        let miss_two = AtomicUsize::new(0);
+        cache
+            .read_at(&path, Window::Before(200), "codex:/work/app", now, || {
+                miss_two.fetch_add(1, Ordering::Relaxed);
+                Ok(dummy_page(2, "reparse-2"))
+            })
+            .unwrap();
+        assert_eq!(miss_two.load(Ordering::Relaxed), 1);
+
+        // 2. 事件總數上限（32,000 則）：每頁 12,000 則，放入第 3 頁（36,000 > 32,000）時自動淘汰最舊頁。
+        cache.clear();
+        for i in [1u64, 2] {
+            cache
+                .read_at(
+                    &path,
+                    Window::Before(i * 10_000),
+                    "codex:/work/app",
+                    now,
+                    || Ok(dummy_page(12_000, &format!("big{i}"))),
+                )
+                .unwrap();
+        }
+        assert_eq!(cache.inner.lock().unwrap().total_events, 24_000);
+
+        // 碰觸 big1，使 big2 成為最久未用。
+        cache
+            .read_at(
+                &path,
+                Window::Before(10_000),
+                "codex:/work/app",
+                now,
+                || panic!("big1 should hit cache"),
+            )
+            .unwrap();
+        cache
+            .read_at(
+                &path,
+                Window::Before(30_000),
+                "codex:/work/app",
+                now,
+                || Ok(dummy_page(12_000, "big3")),
+            )
+            .unwrap();
+        {
+            let inner = cache.inner.lock().unwrap();
+            assert_eq!(inner.pages.len(), 2);
+            assert_eq!(inner.total_events, 24_000);
+        }
+        cache
+            .read_at(
+                &path,
+                Window::Before(10_000),
+                "codex:/work/app",
+                now,
+                || panic!("big1 should remain cached"),
+            )
+            .unwrap();
+        cache
+            .read_at(
+                &path,
+                Window::Before(30_000),
+                "codex:/work/app",
+                now,
+                || panic!("big3 should remain cached"),
+            )
+            .unwrap();
+        let big2_reparsed = AtomicUsize::new(0);
+        cache
+            .read_at(
+                &path,
+                Window::Before(20_000),
+                "codex:/work/app",
+                now,
+                || {
+                    big2_reparsed.fetch_add(1, Ordering::Relaxed);
+                    Ok(dummy_page(12_000, "big2-again"))
+                },
+            )
+            .unwrap();
+        assert_eq!(big2_reparsed.load(Ordering::Relaxed), 1);
+
+        // 單頁超過 PAGE_CACHE_MAX_EVENTS 時正常回傳結果且不撐破總事件上限。
+        let huge = cache
+            .read_at(
+                &path,
+                Window::Before(90_000),
+                "codex:/work/app",
+                now,
+                || Ok(dummy_page(PAGE_CACHE_MAX_EVENTS + 100, "huge")),
+            )
+            .unwrap();
+        assert_eq!(huge.events.len(), PAGE_CACHE_MAX_EVENTS + 100);
+        assert!(cache.inner.lock().unwrap().total_events <= PAGE_CACHE_MAX_EVENTS);
     }
 }

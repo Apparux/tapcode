@@ -1,6 +1,7 @@
 // 搬自 web/src/updateNotice.test.ts：同一批案例、同樣的預期值（「這個分頁按的換版本」在 App 是「這台按的」：做完不重新
 // 載入，照新的摘要寫）。網頁端的 parseUpdated、updatedText 是頁面重新載入用的，App 沒有，不搬。
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tap_code/logic/compat.dart' show CoreCompat;
 import 'package:tap_code/logic/update.dart';
 import 'package:tap_code/logic/update_all.dart';
 
@@ -643,6 +644,25 @@ void main() {
   });
 
   group('新格式对外版本与双线更新摘要', () {
+    // 網頁版要的執行內核比原生用戶端新時，發佈資訊把 minCoreVersion 寫成標籤的名稱、不寫 minCoreLevel
+    // （scripts/release-number.sh 的 coreRequirement）：已經發出去的用戶端讀不出版本就不比，原生用戶端照樣能更新。
+    test('minCoreVersion 写成标签名称时不与执行内核的版本比较', () {
+      final release = ClientRelease.fromJson({
+        'build': 1000,
+        'url': 'https://example.com/dmg',
+        'version': 'dev-0.0.27',
+        'minCoreVersion': 'core-dev-0.0.22',
+      }, platform: 'macos')!;
+      const core = CoreCompat(known: true);
+      expect(isClientCompatibleWithCore(release, coreCompat: core, coreVersion: 'dev-0.0.21'), isTrue);
+      final numbered = ClientRelease.fromJson({
+        'build': 1000,
+        'url': 'https://example.com/dmg',
+        'minCoreVersion': 'dev-0.0.22',
+      }, platform: 'macos')!;
+      expect(isClientCompatibleWithCore(numbered, coreCompat: core, coreVersion: 'dev-0.0.21'), isFalse);
+    });
+
     test('新格式版本号前面加种类，旧格式与本机 0.1.0 原样保留', () {
       expect(isNewVersionFormat('pre-0.1.3'), isTrue);
       expect(isNewVersionFormat('pre-0.0.37-local.2'), isTrue);
