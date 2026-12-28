@@ -344,6 +344,7 @@ impl Harness for Claude {
     }
 
     fn forget(&self) {
+        crate::transcript::clear_shared_cache();
         self.paths.lock().unwrap().clear();
         self.subagents.clear();
         self.images.clear();

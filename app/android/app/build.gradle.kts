@@ -97,6 +97,15 @@ android {
         includeInApk = false
         includeInBundle = false
     }
+
+    // 原生程式庫（lib/arm64-v8a/*.so）改為壓縮存放以縮小 APK 下載體積；AGP 會同步在合併後的 AndroidManifest.xml
+    // 寫入 android:extractNativeLibs="true"，安裝時由系統解開至應用目錄（安裝後佔用空間會多出解開的 .so）。
+    // classes.dex 維持現狀不壓縮，不設定 dex.useLegacyPackaging。
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
 }
 
 kotlin {

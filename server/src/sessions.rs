@@ -144,6 +144,14 @@ fn reconcile_statusline_backgrounds(
     harness.reconcile_backgrounds(list, statusline, created_at)
 }
 
+#[derive(Default)]
+struct HeldAck {
+    persisted: AtomicU64,
+}
+
+/// 後端關閉時等待所有受保管會話送出最後 `ACK` 的總時間上限，避免異常保管程序拖住停機。
+const SHUTDOWN_ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(400);
+
 /// CLI 狀態的細節與判斷時用的快取（見 `Manager::cli_view`）。
 #[derive(Default)]
 pub struct CliExtra {
@@ -475,6 +483,10 @@ pub struct Runtime {
     pub hibernating: AtomicBool,
     /// 保管程序拿著這個 CLI（見 holder.rs）：調大小、後端要關時斷開都經它；本機開的終端沒有。
     pub held: Mutex<Option<Arc<holder::Link>>>,
+    /// 已寫入回放與已向保管程序回報確認的輸出位元組位置（供合併確認與優雅停機前補齊）。
+    held_ack: HeldAck,
+    /// 多條串流可能各自換上不同的游標。即使其中一條已離開，積壓的輸出仍須保留這些分界。
+    pub(crate) merge_after: AtomicU64,
     /// 你看過這個會話到哪一刻（後端時鐘，各裝置共用）：之後 CLI 做完一輪就算「有新回复」。
     pub seen: Mutex<Option<u64>>,
     /// CLI 經 PermissionRequest hook 交來、等你在網頁上決定的權限請求（見 approvals.rs）。
@@ -557,6 +569,8 @@ pub struct Manager {
     /// 這個後端看著結束或刪掉的會話與時間：結束滿 `REAP_AFTER` 才收掉它留下的程式（見
     /// `reap_leftovers`）。刪掉的會話資料庫裡沒有了，記在這裡才認得。
     ended: Arc<Mutex<HashMap<String, std::time::Instant>>>,
+    /// 已保存的主會話目錄快照快取（以 `(sessions_catalog_revision, data_version)` 為鍵），省去每次 `list()` 全掃 6 張表與反序列化。
+    stored_catalog_cache: std::sync::RwLock<Option<((u64, i64), Arc<Vec<(String, Value)>>)>>,
 }
 
 /// 要更新對話主題的會話（見 `Manager::topic_targets`）。
@@ -920,6 +934,7 @@ impl Manager {
             stopping: Arc::new(AtomicBool::new(false)),
             holder: None,
             ended: Arc::new(Mutex::new(HashMap::new())),
+            stored_catalog_cache: std::sync::RwLock::new(None),
         }
     }
 
@@ -1610,27 +1625,63 @@ impl Manager {
     /// 已保存的會話清單；仍在記憶體中的會話改用即時狀態。
     /// 附屬終端不在裡面（會話欄、標籤列、搜尋、提醒都看這份），另由 `shells` 依主會話列出。
     pub fn list(&self) -> Result<Vec<Value>> {
-        let stored = self.store.sessions()?;
-        let names = self.store.session_names().unwrap_or_default();
-        let topics = self.store.session_topics().unwrap_or_default();
-        let pins = self.store.session_pins().unwrap_or_default();
-        let hidden = self.store.session_hidden().unwrap_or_default();
-        let mut reviews = self.store.session_reviews().unwrap_or_default();
-        stored
-            .into_iter()
-            .filter(|info| info.parent.is_none())
-            .map(|info| match self.live_runtime(&info.id) {
-                Some(runtime) => Ok(runtime.snapshot()),
-                None => {
-                    let name = names.get(&info.id).cloned();
-                    let topic = topics.get(&info.id).cloned();
-                    let pinned = pins.get(&info.id).copied();
-                    let hidden = hidden.get(&info.id).copied();
-                    let review = reviews.remove(&info.id);
-                    stored_entry(&info, name, topic, pinned, hidden, review)
-                }
+        let key_before = (
+            self.store.sessions_catalog_revision(),
+            self.store.external_data_version(),
+        );
+        let cached = {
+            let guard = self
+                .stored_catalog_cache
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard
+                .as_ref()
+                .filter(|(k, _)| *k == key_before)
+                .map(|(_, entries)| Arc::clone(entries))
+        };
+        let entries = if let Some(cached) = cached {
+            cached
+        } else {
+            let stored = self.store.sessions()?;
+            let names = self.store.session_names().unwrap_or_default();
+            let topics = self.store.session_topics().unwrap_or_default();
+            let pins = self.store.session_pins().unwrap_or_default();
+            let hidden = self.store.session_hidden().unwrap_or_default();
+            let mut reviews = self.store.session_reviews().unwrap_or_default();
+            let mut built = Vec::with_capacity(stored.len());
+            for info in stored.into_iter().filter(|info| info.parent.is_none()) {
+                let id = info.id.clone();
+                let value = stored_entry(
+                    &info,
+                    names.get(&id).cloned(),
+                    topics.get(&id).cloned(),
+                    pins.get(&id).copied(),
+                    hidden.get(&id).copied(),
+                    reviews.remove(&id),
+                )?;
+                built.push((id, value));
+            }
+            let arc = Arc::new(built);
+            let key_after = (
+                self.store.sessions_catalog_revision(),
+                self.store.external_data_version(),
+            );
+            if key_after == key_before {
+                *self
+                    .stored_catalog_cache
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                    Some((key_before, Arc::clone(&arc)));
+            }
+            arc
+        };
+        Ok(entries
+            .iter()
+            .map(|(id, stored_val)| match self.live_runtime(id) {
+                Some(runtime) => runtime.snapshot(),
+                None => stored_val.clone(),
             })
-            .collect()
+            .collect())
     }
 
     /// 清單裡的一筆（跟 `list` 給的一樣）：只讀這一個會話，不必整份清單讀出來再找。
@@ -2116,12 +2167,18 @@ impl Manager {
         self.store.session(id).context("会话不存在")?;
         let at = hidden.then(now);
         self.store.set_session_hidden(id, at)?;
-        if let Some(runtime) = self.live.lock().unwrap().get(id) {
+        if let Some(runtime) = self.live_runtime(id) {
             *runtime.hidden.lock().unwrap() = at;
-            // 與刪除相同：送出結束訊號就好，進程已經不在時也不算失敗。
+            // 與刪除相同：先放開清單與會話鎖再送出結束訊號，進程已經不在時也不算失敗。
             if hidden {
                 runtime.ending.store(true, Ordering::Relaxed);
-                if let Some(killer) = runtime.killer.lock().unwrap().as_mut() {
+                let killer = runtime
+                    .killer
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map(|k| k.clone_killer());
+                if let Some(mut killer) = killer {
                     let _ = killer.kill();
                 }
             }
@@ -2199,6 +2256,7 @@ impl Manager {
             [id],
         )? != 0;
         if updated {
+            self.store.bump_sessions_catalog();
             if let Some(info) = info.as_mut().filter(|info| info.status == "interrupted") {
                 info.interrupted_at = None;
             }
@@ -2636,7 +2694,13 @@ impl Manager {
         if let Some(runtime) = &runtime {
             runtime.ending.store(true, Ordering::Relaxed);
             runtime.reconnect.lock().unwrap().exited();
-            if let Some(killer) = runtime.killer.lock().unwrap().as_mut() {
+            let killer = runtime
+                .killer
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|k| k.clone_killer());
+            if let Some(mut killer) = killer {
                 let _ = killer.kill();
             }
             let _ = runtime.events.send(Event::Status);
@@ -2941,6 +3005,7 @@ impl Manager {
             "UPDATE sessions SET data=json_remove(data,'$.replaces','$.teamId','$.teamName','$.memberName') WHERE id=?1",
             [id],
         )?;
+        self.store.bump_sessions_catalog();
         if let Some(info) = info.as_mut() {
             info.replaces = None;
             info.team_id = None;
@@ -3006,6 +3071,9 @@ impl Manager {
             }
             drop(db);
             drop(info);
+            if updated > 0 {
+                self.store.bump_sessions_catalog();
+            }
             if updated > 0 || mem_changed {
                 changed = true;
                 if let Some(rt) = runtime {
@@ -3935,6 +4003,8 @@ impl Manager {
             ending: AtomicBool::new(false),
             hibernating: AtomicBool::new(false),
             held: Mutex::new(held),
+            held_ack: Default::default(),
+            merge_after: AtomicU64::new(0),
             seen: Mutex::new(None),
             approvals: Mutex::new(Vec::new()),
             screen_approval: Mutex::new(Default::default()),
@@ -4010,15 +4080,6 @@ impl Manager {
             if !socket.exists() {
                 continue;
             }
-            let (link, welcome, reader) = match holder::Link::connect(&socket, None) {
-                Ok(connected) => connected,
-                Err(error) => {
-                    // 保管程序不在了（或版本不一樣）：照舊標成這次重啟停掉的。
-                    crate::log_warn!("未能接回会话 {}：{error:#}", info.title);
-                    let _ = std::fs::remove_file(&socket);
-                    continue;
-                }
-            };
             let journal =
                 match Journal::open(&self.root.join(&info.id), 1024 * 1024, 8 * 1024 * 1024) {
                     Ok(journal) => journal,
@@ -4027,10 +4088,19 @@ impl Manager {
                             "未能接回会话 {}：无法打开终端记录（{error:#}）",
                             info.title
                         );
-                        link.detach();
                         continue;
                     }
                 };
+            // v1 已支援明確位移；舊回放沒有分段起點時才沿用保管程序的 ACK。
+            let (link, welcome, reader) = match holder::Link::connect(&socket, journal.held_end()) {
+                Ok(connected) => connected,
+                Err(error) => {
+                    // 保管程序不在了（或版本不一樣）：照舊標成這次重啟停掉的。
+                    crate::log_warn!("未能接回会话 {}：{error:#}", info.title);
+                    let _ = std::fs::remove_file(&socket);
+                    continue;
+                }
+            };
             let id = info.id.clone();
             let queue = Queue::recover(self.store.clone(), &id, &info.title)
                 .with_wake(Arc::clone(&self.queue_wake));
@@ -4189,6 +4259,8 @@ impl Manager {
             ending: AtomicBool::new(false),
             hibernating: AtomicBool::new(false),
             held: Mutex::new(None),
+            held_ack: Default::default(),
+            merge_after: AtomicU64::new(0),
             seen: Mutex::new(None),
             approvals: Mutex::new(Vec::new()),
             screen_approval: Mutex::new(Default::default()),
@@ -4364,44 +4436,15 @@ impl Manager {
             let mut page = transcript::shared_read(&path, window, &variant, || {
                 harness.read(&path, window, &limits, project.as_deref())
             })?;
-            let keys = crate::message_origin::page_event_keys(&page);
-            if !keys.is_empty() {
-                let mut confirmed = crate::message_origin::load_confirmed_for_keys(
-                    &self.store,
-                    &agent_session_id,
-                    &keys,
-                );
-                let missing: Vec<String> = keys
-                    .iter()
-                    .filter(|key| !confirmed.contains_key(*key))
-                    .cloned()
-                    .collect();
-                if !missing.is_empty() {
-                    if observed_to.get().is_none_or(|seen| page.size > seen)
-                        && crate::message_origin::session_has_pending(&self.store, id, now())
-                    {
-                        observed_to.set(Some(page.size));
-                        if let Err(error) = crate::message_origin::observe(
-                            &self.store,
-                            id,
-                            &agent_session_id,
-                            &path,
-                            now(),
-                            || harness.parser(project.clone()),
-                        ) {
-                            crate::log_warn!("无法核对消息来源记录：{error:#}");
-                        }
-                    }
-                    // 兩個裝置同時觀看或背景輪詢搶先確認並清掉快取時，本次呼叫的 observe 可能未執行或回 false；
-                    // 只要頁內仍有未命中的鍵，一律走唯一索引補查一次，確保首次推送即帶 origin。
-                    confirmed.extend(crate::message_origin::load_confirmed_for_keys(
-                        &self.store,
-                        &agent_session_id,
-                        &missing,
-                    ));
-                }
-                crate::message_origin::attach(&confirmed, &mut page);
-            }
+            crate::message_origin::attach_page_origins(
+                &self.store,
+                id,
+                &agent_session_id,
+                &path,
+                &observed_to,
+                &mut page,
+                || harness.parser(project.clone()),
+            );
             Ok(page)
         };
         let written_at = std::fs::metadata(&path)
@@ -4635,8 +4678,13 @@ impl Manager {
             let _ = self.touched.send(id.to_string());
         }
         self.changed.notify_waiters();
-        let mut killer = session.killer.lock().unwrap();
-        if let Some(killer) = killer.as_mut() {
+        let killer = session
+            .killer
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|k| k.clone_killer());
+        if let Some(mut killer) = killer {
             killer.kill()?;
         }
         Ok(())
@@ -4646,15 +4694,40 @@ impl Manager {
     /// 下次啟動時 `Store::recover_except` 標成這次重啟停掉的，頁面提示一鍵恢復。
     pub fn shutdown(&self) {
         self.stopping.store(true, Ordering::Relaxed);
-        for session in self.live.lock().unwrap().values() {
-            // 保管程序拿著的：只斷開，CLI 照樣跑，下一個後端接回去。
-            if let Some(link) = session.held.lock().unwrap().as_ref() {
-                link.detach();
+        let sessions = self.live_runtimes();
+        let mut held_links = Vec::new();
+        let mut local_killers = Vec::new();
+        for session in &sessions {
+            // 先取出連線參考並釋放 `live` 與 `held` 鎖，絕不持鎖對保管程序做 I/O。
+            let held = session.held.lock().unwrap().clone();
+            if let Some(link) = held {
+                let persisted = session.held_ack.persisted.load(Ordering::Acquire);
+                if persisted > 0 {
+                    link.ack(persisted);
+                }
+                held_links.push(link);
                 continue;
             }
-            if let Some(killer) = session.killer.lock().unwrap().as_mut() {
-                let _ = killer.kill();
+            if let Some(killer) = session
+                .killer
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|k| k.clone_killer())
+            {
+                local_killers.push(killer);
             }
+        }
+        let deadline = std::time::Instant::now() + SHUTDOWN_ACK_TIMEOUT;
+        for link in &held_links {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if !remaining.is_zero() {
+                let _ = link.flush_ack(remaining);
+            }
+            link.detach();
+        }
+        for mut killer in local_killers {
+            let _ = killer.kill();
         }
     }
 }
@@ -5021,12 +5094,18 @@ impl Pump {
                 .ok();
             (signal, handle)
         });
-        let mut feed = |bytes: &[u8]| {
-            {
+        let mut feed = |bytes: &[u8], offset: Option<u64>| {
+            let saved = {
                 let mut journal = runtime.journal.lock().unwrap();
-                match journal.append(bytes) {
+                if runtime.events.receiver_count() > 1 {
+                    runtime
+                        .merge_after
+                        .store(journal.latest() + 1, Ordering::Release);
+                }
+                match journal.append_at(bytes, offset) {
                     Ok(frame) => {
                         let _ = runtime.events.send(Event::Output(frame));
+                        true
                     }
                     Err(_) => {
                         *runtime.disk_error.lock().unwrap() =
@@ -5038,9 +5117,10 @@ impl Pump {
                         let _ = runtime
                             .events
                             .send(Event::Error("输出回放写入失败，请检查后端磁盘".into()));
+                        false
                     }
                 }
-            }
+            };
             scanner.feed(bytes, &mut signals);
             let at = now();
             let observed = runtime.observe(at, &mut signals);
@@ -5062,6 +5142,7 @@ impl Pump {
                 let info = runtime.info.lock().unwrap().clone();
                 let _ = self.store.update_session(&info);
             }
+            saved
         };
         let ended = match source {
             Source::Local {
@@ -5094,7 +5175,9 @@ impl Pump {
                 loop {
                     match reader.read(&mut buffer) {
                         Ok(0) | Err(_) => break,
-                        Ok(length) => feed(&buffer[..length]),
+                        Ok(length) => {
+                            feed(&buffer[..length], None);
+                        }
                     }
                 }
                 Ended::Exited {
@@ -5105,45 +5188,73 @@ impl Pump {
             Source::Held {
                 mut reader,
                 mut link,
-            } => loop {
-                match reader.next() {
-                    holder::Incoming::Output { offset, data } => {
-                        feed(&data);
-                        // 寫進回放了：下一個後端從這之後接。
-                        link.ack(offset + data.len() as u64);
-                    }
-                    holder::Incoming::Exit(code) => {
-                        link.done();
-                        break Ended::Exited {
-                            code: Some(code),
-                            local: false,
-                        };
-                    }
-                    holder::Incoming::Closed if self.stopping.load(Ordering::Relaxed) => {
-                        break Ended::Detached;
-                    }
-                    // 斷了，後端卻沒在關：保管程序還在就重新接上（從寫進回放的地方接著讀）。
-                    holder::Incoming::Closed => {
-                        let again = self
-                            .socket
-                            .as_deref()
-                            .and_then(|socket| holder::Link::connect(socket, None).ok());
-                        let Some((next, _, next_reader)) = again else {
+            } => {
+                let initial = runtime.journal.lock().unwrap().held_end().unwrap_or(0);
+                if initial != 0 {
+                    runtime.held_ack.persisted.store(initial, Ordering::Release);
+                    link.ack(initial);
+                }
+                loop {
+                    match reader.next() {
+                        holder::Incoming::Output { offset, data } => {
+                            let end = offset + data.len() as u64;
+                            // v1 補送最多 256 KiB，回放每筆最多 64 KiB；每筆都能獨立接回。
+                            let mut start = offset;
+                            let mut saved = true;
+                            for chunk in data.chunks(64 * 1024) {
+                                saved &= feed(chunk, Some(start));
+                                start += chunk.len() as u64;
+                            }
+                            if !saved {
+                                continue;
+                            }
+                            // 先寫進回放才通知這條連線的獨立 ACK 執行緒送出最新位置；讀取執行緒絕不等待寫出。
+                            runtime.held_ack.persisted.store(end, Ordering::Release);
+                            link.ack(end);
+                        }
+                        holder::Incoming::Exit(code) => {
+                            let persisted = runtime.held_ack.persisted.load(Ordering::Acquire);
+                            if persisted > 0 {
+                                link.ack(persisted);
+                            }
+                            link.done();
                             break Ended::Exited {
-                                code: None,
+                                code: Some(code),
                                 local: false,
                             };
-                        };
-                        *runtime.writer.lock().unwrap() =
-                            Some(Box::new(holder::LinkWriter(Arc::clone(&next))));
-                        *runtime.killer.lock().unwrap() =
-                            Some(Box::new(holder::LinkKiller(Arc::clone(&next))));
-                        *runtime.held.lock().unwrap() = Some(Arc::clone(&next));
-                        link = next;
-                        reader = next_reader;
+                        }
+                        holder::Incoming::Closed if self.stopping.load(Ordering::Relaxed) => {
+                            break Ended::Detached;
+                        }
+                        // 斷了，後端卻沒在關：保管程序還在就重新接上（從實際已寫入回放的位置接著讀）。
+                        holder::Incoming::Closed => {
+                            let persisted = runtime.held_ack.persisted.load(Ordering::Acquire);
+                            let resume_from = (persisted > 0).then_some(persisted);
+                            let again = self
+                                .socket
+                                .as_deref()
+                                .and_then(|socket| holder::Link::connect(socket, resume_from).ok());
+                            let Some((next, _, next_reader)) = again else {
+                                break Ended::Exited {
+                                    code: None,
+                                    local: false,
+                                };
+                            };
+                            if persisted > 0 {
+                                next.ack(persisted);
+                            }
+                            *runtime.writer.lock().unwrap() =
+                                Some(Box::new(holder::LinkWriter(Arc::clone(&next))));
+                            *runtime.killer.lock().unwrap() =
+                                Some(Box::new(holder::LinkKiller(Arc::clone(&next))));
+                            let previous = runtime.held.lock().unwrap().replace(Arc::clone(&next));
+                            drop(previous);
+                            link = next;
+                            reader = next_reader;
+                        }
                     }
                 }
-            },
+            }
         };
         let Ended::Exited { code, local } = ended else {
             return;
@@ -5575,6 +5686,17 @@ impl Runtime {
 
     /// 同 `attend`，另記下經哪台中轉、原本是哪一台裝置（見 `Relayed`）。
     pub fn attend_from(&self, attendee: Attendee, relayed: Option<Relayed>) -> bool {
+        self.attend_from_with_acquire(attendee, relayed, false)
+    }
+
+    /// 接上會話並在同一臨界區內依 `acquire` 嘗試申請空出的輸入權（與後續送 `{"type":"acquire"}` 規則完全一致：
+    /// 不覆寫在線持有者、不取代他台離線保留權、被明確踢出的原控制端亦不自動取回）。
+    pub fn attend_from_with_acquire(
+        &self,
+        attendee: Attendee,
+        relayed: Option<Relayed>,
+        acquire: bool,
+    ) -> bool {
         // 先鎖輸入權再鎖清單（別處不會反過來同時拿著兩個）：交接的這一刻別的連線拿不到、也看不到一半的狀態。
         let mut controller = self.controller.lock().unwrap();
         let mut attendees = self.attendees.lock().unwrap();
@@ -5597,13 +5719,22 @@ impl Runtime {
             attendees.relayed.insert(attendee.id.clone(), relayed);
         }
         let owner = attendee.owner();
-        let moved = controller
+        let reclaimed = controller
             .as_ref()
             .is_some_and(|holder| stale.contains(holder))
             || (controller.is_none() && owner.is_some() && attendees.last_owner == owner);
+        let acquired = !reclaimed
+            && acquire
+            && !(owner.is_some() && owner == attendees.dismissed)
+            && controller.is_none()
+            && (attendees.last_owner.is_none() || attendees.last_owner == owner);
+        let moved = reclaimed || acquired;
         if moved {
             *controller = Some(attendee.id.clone());
             attendees.last_owner = owner;
+            if acquired {
+                attendees.dismissed = None;
+            }
         }
         attendees.connected.push(attendee);
         drop(attendees);
@@ -5618,6 +5749,15 @@ impl Runtime {
             Event::Devices
         });
         moved
+    }
+
+    pub(crate) fn has_attendee(&self, id: &str) -> bool {
+        self.attendees
+            .lock()
+            .unwrap()
+            .connected
+            .iter()
+            .any(|item| item.id == id)
     }
 
     /// 請求空位不改變離線裝置的保留權，只有明確接管才取代它。
@@ -5654,6 +5794,22 @@ impl Runtime {
         )
     }
 
+    fn reserved_matches_owner(
+        owner: &ControlOwner,
+        credential_id: &str,
+        page: Option<&String>,
+        owner_key: Option<&String>,
+    ) -> bool {
+        match owner {
+            ControlOwner::Device(credential, key) => {
+                credential == credential_id && owner_key == Some(key)
+            }
+            ControlOwner::Page(credential, held) => {
+                credential == credential_id && owner_key.is_none() && page == Some(held)
+            }
+        }
+    }
+
     fn check_team_leader_input_locked(
         controller: &Option<String>,
         attendees: &Attendance,
@@ -5682,8 +5838,18 @@ impl Runtime {
             };
         }
 
-        if attendees.last_owner.is_some() {
-            return Err(LeaderControlDenial::Reserved);
+        if let Some(owner) = attendees.last_owner.as_ref() {
+            // 輸入權保留給離線裝置時，若送出請求的正是同一台裝置的同一個安裝（串流尚未接回），直接放行。
+            return if Self::reserved_matches_owner(
+                owner,
+                auth.credential_id,
+                page.as_ref(),
+                owner_key.as_ref(),
+            ) {
+                Ok(())
+            } else {
+                Err(LeaderControlDenial::Reserved)
+            };
         }
 
         if auth.freshly_woken || !has_identity {
@@ -5742,7 +5908,7 @@ impl Runtime {
         if let Some(auth) = auth {
             let attendees = self.attendees.lock().unwrap();
             Self::check_team_leader_input_locked(&controller, &attendees, auth)?;
-            if controller.is_none() {
+            if controller.is_none() && attendees.last_owner.is_none() {
                 return Err(LeaderControlDenial::Unclaimed);
             }
         }
@@ -5959,30 +6125,27 @@ impl Runtime {
             || auth.owner_key.and_then(crate::stream::page_key).is_some();
         let relay_device = auth.relay_device.and_then(crate::stream::page_key);
         if identified {
+            if let Some(holder_id) = controller.as_deref() {
+                let holder_relay = attendees
+                    .relayed
+                    .get(holder_id)
+                    .map(|relayed| relayed.device.as_str());
+                if holder_relay != relay_device.as_deref() {
+                    return Err(LeaderControlDenial::Occupied);
+                }
+            } else if attendees.last_owner.is_some()
+                && attendees.reserved_relay.as_deref() != relay_device.as_deref()
+            {
+                return Err(LeaderControlDenial::Reserved);
+            }
             let leader_auth = LeaderInputAuth {
                 credential_id: auth.credential_id,
                 page: auth.page,
                 owner_key: auth.owner_key,
                 freshly_woken: false,
             };
-            let page = auth.page.and_then(crate::stream::page_key);
-            let owner_key = auth.owner_key.and_then(crate::stream::page_key);
-            // 保留給離線的就是這一台（同一個安裝或同一頁）：它的串流還沒接回來，照樣可以排。
-            let reserved_for_this =
-                attendees
-                    .last_owner
-                    .as_ref()
-                    .is_some_and(|owner| match owner {
-                        ControlOwner::Device(credential, key) => {
-                            credential == auth.credential_id && owner_key.as_ref() == Some(key)
-                        }
-                        ControlOwner::Page(credential, held) => {
-                            credential == auth.credential_id && page.as_ref() == Some(held)
-                        }
-                    });
             return match Self::check_team_leader_input_locked(controller, attendees, leader_auth) {
                 Err(LeaderControlDenial::Unclaimed) => Ok(()),
-                Err(LeaderControlDenial::Reserved) if reserved_for_this => Ok(()),
                 other => other,
             };
         }
@@ -7839,8 +8002,14 @@ impl Runtime {
         self.inputs.fetch_add(1, Ordering::AcqRel);
         let mut writer = self.writer.lock().unwrap();
         let writer = writer.as_mut().context("会话进程已结束")?;
-        writer.write_all(data)?;
-        writer.flush()?;
+        writer.write_all(data).map_err(|error| {
+            crate::log_warn!("无法写入会话终端：{error}");
+            anyhow::Error::new(error).context("无法写入会话终端")
+        })?;
+        writer.flush().map_err(|error| {
+            crate::log_warn!("无法写入会话终端：{error}");
+            anyhow::Error::new(error).context("无法写入会话终端")
+        })?;
         if data.iter().any(|byte| matches!(byte, b'\r' | b'\n')) {
             self.entered.store(now(), Ordering::Relaxed);
         }
@@ -7906,7 +8075,8 @@ impl Runtime {
         if !(10..=500).contains(&cols) || !(2..=300).contains(&rows) {
             bail!("终端尺寸超出范围");
         }
-        if let Some(link) = self.held.lock().unwrap().as_ref() {
+        let held = self.held.lock().unwrap().clone();
+        if let Some(link) = held {
             link.resize(cols, rows)?;
         } else {
             self.master
@@ -8852,6 +9022,8 @@ mod tests {
             ending: AtomicBool::new(false),
             hibernating: AtomicBool::new(false),
             held: Mutex::new(None),
+            held_ack: Default::default(),
+            merge_after: AtomicU64::new(0),
             seen: Mutex::new(None),
             approvals: Mutex::new(Vec::new()),
             screen_approval: Mutex::new(Default::default()),
@@ -12018,6 +12190,133 @@ mod tests {
     }
 
     #[test]
+    fn team_leader_input_allows_offline_reserved_same_installation_and_rejects_others() {
+        let fixture = fixture();
+        let runtime = writable(&fixture, &Captured::default());
+        *runtime.controller.lock().unwrap() = None;
+
+        let mk = |id: &str, device: &str, page: Option<&str>, owner: Option<&str>| Attendee {
+            id: id.into(),
+            device: device.into(),
+            name: id.into(),
+            agent: None,
+            client: None,
+            active: true,
+            since: 0,
+            page: page.map(str::to_owned),
+            owner_key: owner.map(str::to_owned),
+        };
+        let auth = |cred: &'static str,
+                    page: Option<&'static str>,
+                    owner: Option<&'static str>,
+                    freshly_woken: bool| LeaderInputAuth {
+            credential_id: cred,
+            page,
+            owner_key: owner,
+            freshly_woken,
+        };
+
+        // 1. 直連裝置 A（cred-a + own-a）取得輸入權後串流離線，輸入權保留給該安裝。
+        assert!(runtime.attend_from_with_acquire(
+            mk("att-a1", "cred-a", Some("tab-1"), Some("own-a")),
+            None,
+            true,
+        ));
+        runtime.leave("att-a1");
+
+        // 同一台裝置、同一個安裝（含用戶端更新或重開新分頁換了 page）：放行。
+        assert_eq!(
+            runtime.verify_team_leader_input(auth("cred-a", Some("tab-1"), Some("own-a"), false)),
+            Ok(())
+        );
+        assert_eq!(
+            runtime.verify_team_leader_input(auth("cred-a", Some("tab-new"), Some("own-a"), false)),
+            Ok(())
+        );
+        // 同一把憑據但不同安裝或未帶 owner_key：拒絕。
+        assert_eq!(
+            runtime.verify_team_leader_input(auth("cred-a", Some("tab-1"), Some("own-b"), false)),
+            Err(LeaderControlDenial::Reserved)
+        );
+        assert_eq!(
+            runtime.verify_team_leader_input(auth("cred-a", Some("tab-1"), None, false)),
+            Err(LeaderControlDenial::Reserved)
+        );
+        assert_eq!(
+            runtime.verify_team_leader_input(auth("cred-a", None, None, false)),
+            Err(LeaderControlDenial::Reserved)
+        );
+        // 不同憑據（即使偽造相同 owner_key）：拒絕。
+        assert_eq!(
+            runtime.verify_team_leader_input(auth("cred-b", Some("tab-1"), Some("own-a"), false)),
+            Err(LeaderControlDenial::Reserved)
+        );
+
+        // 2. 經同一台中轉（relay-cred）的兩台裝置：中轉已將各自本機憑據雜湊進 page 與 ownerKey。
+        runtime.attend_from(
+            mk(
+                "att-relay-1",
+                "relay-cred",
+                Some("scoped-page-dev1"),
+                Some("scoped-owner-dev1"),
+            ),
+            Some(Relayed {
+                device: "relay-dev-1".into(),
+                name: Some("手机".into()),
+                via: "中转".into(),
+            }),
+        );
+        runtime.claim_control("att-relay-1", true);
+        runtime.leave("att-relay-1");
+
+        // 經中轉的原控制裝置（同一安裝）放行；經同一中轉的另一台裝置或未帶識別的請求皆拒絕。
+        assert_eq!(
+            runtime.verify_team_leader_input(auth(
+                "relay-cred",
+                Some("scoped-page-dev1"),
+                Some("scoped-owner-dev1"),
+                false,
+            )),
+            Ok(())
+        );
+        assert_eq!(
+            runtime.verify_team_leader_input(auth(
+                "relay-cred",
+                Some("scoped-page-dev2"),
+                Some("scoped-owner-dev2"),
+                false,
+            )),
+            Err(LeaderControlDenial::Reserved)
+        );
+        assert_eq!(
+            runtime.verify_team_leader_input(auth("relay-cred", None, None, false)),
+            Err(LeaderControlDenial::Reserved)
+        );
+
+        // 3. 僅帶 page（無 owner_key）的舊用戶端保留時：僅同憑據且同 page（且無 owner_key）放行。
+        runtime.attend(mk("att-legacy", "cred-legacy", Some("page-only-1"), None));
+        runtime.claim_control("att-legacy", true);
+        runtime.leave("att-legacy");
+        assert_eq!(
+            runtime.verify_team_leader_input(auth("cred-legacy", Some("page-only-1"), None, false)),
+            Ok(())
+        );
+        assert_eq!(
+            runtime.verify_team_leader_input(auth("cred-legacy", Some("page-only-2"), None, false)),
+            Err(LeaderControlDenial::Reserved)
+        );
+        assert_eq!(
+            runtime.verify_team_leader_input(auth(
+                "cred-legacy",
+                Some("page-only-1"),
+                Some("own-new"),
+                false,
+            )),
+            Err(LeaderControlDenial::Reserved)
+        );
+    }
+
+    #[test]
     fn enqueue_team_parts_rejects_sender_if_another_device_takes_over_after_precheck() {
         let fixture = fixture();
         let runtime = writable(&fixture, &Captured::default());
@@ -12596,6 +12895,45 @@ mod tests {
         assert_eq!(runtime.sending.load(Ordering::Relaxed), 0);
     }
 
+    struct FailingWriteAll;
+
+    impl Write for FailingWriteAll {
+        fn write(&mut self, _data: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::from_raw_os_error(32))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct FailingFlush;
+
+    impl Write for FailingFlush {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::from_raw_os_error(32))
+        }
+    }
+
+    #[test]
+    fn write_os_error_reports_chinese_context_without_exposing_raw_os_error() {
+        let fixture = fixture();
+        let runtime = writable(&fixture, &Captured::default());
+        *runtime.controller.lock().unwrap() = Some("att-1".into());
+
+        *runtime.writer.lock().unwrap() = Some(Box::new(FailingWriteAll));
+        let write_err = runtime.input("att-1", b"abc").unwrap_err().to_string();
+        assert_eq!(write_err, "无法写入会话终端");
+        assert!(!write_err.contains("os error"), "{write_err}");
+
+        *runtime.writer.lock().unwrap() = Some(Box::new(FailingFlush));
+        let flush_err = runtime.input("att-1", b"abc").unwrap_err().to_string();
+        assert_eq!(flush_err, "无法写入会话终端");
+        assert!(!flush_err.contains("os error"), "{flush_err}");
+    }
+
     #[test]
     fn task_attempt_observer_runs_before_the_first_pty_byte() {
         let fixture = fixture();
@@ -12769,6 +13107,8 @@ mod tests {
             ending: AtomicBool::new(false),
             hibernating: AtomicBool::new(false),
             held: Mutex::new(None),
+            held_ack: Default::default(),
+            merge_after: AtomicU64::new(0),
             seen: Mutex::new(None),
             approvals: Mutex::new(Vec::new()),
             screen_approval: Mutex::new(Default::default()),
@@ -13182,6 +13522,8 @@ mod tests {
             ending: AtomicBool::new(false),
             hibernating: AtomicBool::new(false),
             held: Mutex::new(None),
+            held_ack: Default::default(),
+            merge_after: AtomicU64::new(0),
             seen: Mutex::new(None),
             approvals: Mutex::new(Vec::new()),
             screen_approval: Mutex::new(Default::default()),
@@ -14875,6 +15217,76 @@ mod tests {
         }
         assert_eq!(runtime.snapshot()["hibernated"], json!(true));
     }
+
+    #[test]
+    fn list_caches_stored_entries_overlays_live_runtimes_and_invalidates_on_mutations() {
+        let fixture = fixture();
+        let first = session(&fixture, "claude", Some(BOUND));
+        let killer = Killer::default();
+        let live = running(&fixture, &killer);
+        let live_id = live.info.lock().unwrap().id.clone();
+
+        // 首次 list() 建立已結束會話快取，同時即時疊加記憶體中運行會話快照。
+        let initial = fixture.manager.list().unwrap();
+        assert_eq!(initial.len(), 2);
+        let ptr_before = Arc::as_ptr(
+            &fixture
+                .manager
+                .stored_catalog_cache
+                .read()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .1,
+        );
+        let second_call = fixture.manager.list().unwrap();
+        let ptr_after = Arc::as_ptr(
+            &fixture
+                .manager
+                .stored_catalog_cache
+                .read()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .1,
+        );
+        assert_eq!(
+            ptr_before, ptr_after,
+            "目錄表未變動時應直接命中同一份快取切片"
+        );
+        assert_eq!(initial, second_call);
+
+        // 執行中會話的即時狀態更新無需重建儲存目錄快取即可反映在 list() 結果中。
+        *live.name.lock().unwrap() = Some("实时运行标题".into());
+        assert_eq!(listed(&fixture, &live_id)["name"], "实时运行标题");
+        assert_eq!(
+            Arc::as_ptr(
+                &fixture
+                    .manager
+                    .stored_catalog_cache
+                    .read()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .1
+            ),
+            ptr_before
+        );
+
+        // 修改自訂名稱、主題、置頂或隱藏皆立即使目錄快取失效並回傳最新值。
+        fixture
+            .store
+            .set_session_name(&first.id, Some("已重命名"))
+            .unwrap();
+        assert_eq!(listed(&fixture, &first.id)["name"], "已重命名");
+        fixture
+            .store
+            .set_session_topic(&first.id, Some("性能优化讨论"))
+            .unwrap();
+        assert_eq!(listed(&fixture, &first.id)["topic"], "性能优化讨论");
+        fixture.store.set_session_pin(&first.id, Some(777)).unwrap();
+        assert_eq!(listed(&fixture, &first.id)["pinnedAt"], 777);
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -15204,5 +15616,81 @@ mod agent_tests {
             None,
             directory.path()
         ));
+    }
+
+    #[test]
+    fn held_ack_worker_sends_interactive_chunk_immediately_and_coalesces_pty_bursts() {
+        let directory = tempfile::tempdir().unwrap();
+        let socket = holder::socket_path(directory.path(), "88888888-8888-4888-8888-888888888888");
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let listener = crate::system::ipc::Listener::bind_private(&socket).unwrap();
+
+        let server = std::thread::spawn(move || -> Vec<u64> {
+            let mut stream = listener.incoming().next().unwrap().unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+                .unwrap();
+            let mut hdr = [0u8; 5];
+            stream.read_exact(&mut hdr).unwrap();
+            let len = u32::from_be_bytes(hdr[1..].try_into().unwrap()) as usize;
+            let mut hello = vec![0u8; len];
+            stream.read_exact(&mut hello).unwrap();
+
+            let welcome = serde_json::to_vec(&serde_json::json!({
+                "version": holder::VERSION,
+                "pid": std::process::id(),
+                "start": 0,
+                "end": 0,
+                "from": 0,
+                "exit": null,
+                "cols": 80,
+                "rows": 24,
+                "meta": {},
+            }))
+            .unwrap();
+            stream.write_all(&[101]).unwrap();
+            stream
+                .write_all(&(welcome.len() as u32).to_be_bytes())
+                .unwrap();
+            stream.write_all(&welcome).unwrap();
+
+            let mut acks = Vec::new();
+            loop {
+                if stream.read_exact(&mut hdr).is_err() {
+                    break;
+                }
+                let plen = u32::from_be_bytes(hdr[1..].try_into().unwrap()) as usize;
+                let mut payload = vec![0u8; plen];
+                stream.read_exact(&mut payload).unwrap();
+                match hdr[0] {
+                    5 => acks.push(u64::from_be_bytes(payload.try_into().unwrap())),
+                    6 => break,
+                    _ => {}
+                }
+            }
+            acks
+        });
+
+        let (link, _, _reader) = holder::Link::connect(&socket, Some(0)).unwrap();
+        // 閒置後的第一筆小塊互動輸出立即送出 ACK，零計時器延遲。
+        let t0 = std::time::Instant::now();
+        link.ack(12);
+        assert!(link.flush_ack(std::time::Duration::from_millis(200)));
+        assert!(t0.elapsed() < std::time::Duration::from_millis(100));
+
+        // 連續 4095 位元組（Linux PTY 單次最大讀取量）應合併成 64 KiB 批次並只送最新位置，不會每塊各送一筆。
+        let mut end = 12u64;
+        for _ in 0..80 {
+            end += 4095;
+            link.ack(end);
+        }
+        link.done();
+        let acks = server.join().unwrap();
+        assert_eq!(acks.first().copied(), Some(12));
+        assert_eq!(acks.last().copied(), Some(end));
+        assert!(
+            acks.len() <= 10,
+            "80 筆 4095 位元組應合併成少量最新 ACK，實際：{acks:?}"
+        );
     }
 }

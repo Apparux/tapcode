@@ -119,8 +119,9 @@ fn scan_of(path: &Path) -> Arc<Mutex<Scan>> {
         .clone()
 }
 
-/// 清除解析快取：捨棄這些紀錄的掃描結果（記憶體中的與已存檔的），下次從頭掃描。傳回刪除的存檔數。
+/// 清除解析快取：捨棄這些紀錄的掃描結果（記憶體中的與已存檔的）與共用頁快取，下次從頭掃描。傳回刪除的存檔數。
 pub fn forget(paths: &[PathBuf]) -> usize {
+    crate::transcript::clear_shared_cache();
     if let Some(scans) = SCANS.get() {
         let mut scans = scans.lock().unwrap();
         for path in paths {

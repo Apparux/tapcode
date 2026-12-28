@@ -16,7 +16,13 @@ use axum::{
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 use tokio::time::timeout;
 use uuid::Uuid;
 
@@ -118,25 +124,23 @@ fn input_worker(
                         None => json!({ "type": "input_ack", "id": id }),
                     },
                     Err(error) => {
-                        let (code, message) = match error.to_string().as_str() {
+                        let text = error.to_string();
+                        let (code, message): (&str, String) = match text.as_str() {
                             "not_controller" => (
                                 "not_controller",
-                                "无法输入：请确认进程仍在运行且当前设备拥有控制权",
+                                "当前设备未持有输入权，请先切换到这台".into(),
                             ),
                             "统筹交接期间不能输入" => {
-                                ("leader_handover", "统筹交接期间不能输入")
+                                ("leader_handover", "统筹交接期间不能输入".into())
                             }
                             "multiline_unsupported" => (
                                 "multiline_unsupported",
-                                "此 CLI 尚未启用多行粘贴，请切换到直接键入完成输入",
+                                "此 CLI 尚未启用多行粘贴，请切换到直接键入完成输入".into(),
                             ),
                             crate::sessions::STARTUP_PROMPT => {
-                                ("startup_prompt", crate::sessions::STARTUP_PROMPT)
+                                ("startup_prompt", crate::sessions::STARTUP_PROMPT.into())
                             }
-                            _ => (
-                                "input_failed",
-                                "无法输入：请确认进程仍在运行且当前设备拥有控制权",
-                            ),
+                            _ => ("input_failed", format!("无法输入：{text}")),
                         };
                         json!({ "type": "error", "code": code, "message": message, "id": id })
                     }
@@ -156,6 +160,10 @@ fn input_worker(
 
 /// 比這短的訊息不壓縮（壓縮串流開著時也一樣，頁面兩種都收）。
 const PACK_FROM: usize = 256;
+/// 連續無改大小插入的終端輸出合併為單一 `0x11` 二進位訊框的上限（32 KiB，遠小於 WS 128 KiB 訊框上限）。
+const COALESCE_LIMIT: usize = 32 * 1024;
+/// 單輪事件迴圈最多連續排入這麼多即時輸出後先讓出給 `select!`，確保客戶端輸入與心跳不被餓死。
+const LIVE_BURST_LIMIT: usize = 64 * 1024;
 
 pub async fn upgrade(
     nearby: Option<axum::Extension<crate::http::nearby::Link>>,
@@ -222,6 +230,9 @@ struct Auth {
     /// 頁面解得開 deflate 壓縮（見 `Sender`）。
     #[serde(default)]
     deflate: bool,
+    /// 接上時一併申請空出的輸入權（與連上後送 `{"type":"acquire"}` 規則相同，省去一次往返）。
+    #[serde(default)]
+    acquire: Option<bool>,
     /// 頁面自己說是什麼（Tap-Code 应用、主屏幕 App、Safari…）：macOS App 的 WKWebView、iOS 27 主畫面 App 的
     /// User-Agent 分不出來，會話的「设备」照它寫。
     #[serde(default)]
@@ -295,7 +306,7 @@ impl Sender {
         self.deflate = Some(flate2::Compress::new(flate2::Compression::fast(), false));
     }
 
-    async fn deliver(&mut self, kind: u8, payload: Vec<u8>) -> anyhow::Result<()> {
+    fn prepare(&mut self, kind: u8, payload: Vec<u8>) -> anyhow::Result<Message> {
         let raw = payload.len();
         let mut packing = None;
         let message = match &mut self.deflate {
@@ -315,6 +326,22 @@ impl Sender {
             _ => 0,
         };
         crate::metrics::metrics().sent(raw, wire, packing);
+        Ok(message)
+    }
+
+    async fn feed(&mut self, kind: u8, payload: Vec<u8>) -> anyhow::Result<()> {
+        let message = self.prepare(kind, payload)?;
+        timeout(Duration::from_secs(5), self.sink.feed(message)).await??;
+        Ok(())
+    }
+
+    pub(crate) async fn flush(&mut self) -> anyhow::Result<()> {
+        timeout(Duration::from_secs(5), self.sink.flush()).await??;
+        Ok(())
+    }
+
+    async fn deliver(&mut self, kind: u8, payload: Vec<u8>) -> anyhow::Result<()> {
+        let message = self.prepare(kind, payload)?;
         timeout(Duration::from_secs(5), self.sink.send(message)).await??;
         Ok(())
     }
@@ -356,9 +383,9 @@ fn pack(deflate: &mut flate2::Compress, kind: u8, payload: &[u8]) -> std::io::Re
     }
 }
 
-pub(crate) async fn send(sender: &mut Sender, value: Value) -> anyhow::Result<()> {
-    if sender.nearby_events
-        && !matches!(
+fn allows_nearby_json(sender: &Sender, value: &Value) -> bool {
+    !sender.nearby_events
+        || matches!(
             value["type"].as_str(),
             Some(
                 "sessions"
@@ -373,23 +400,110 @@ pub(crate) async fn send(sender: &mut Sender, value: Value) -> anyhow::Result<()
                     | "error"
             )
         )
-    {
+}
+
+pub(crate) async fn send(sender: &mut Sender, value: Value) -> anyhow::Result<()> {
+    if !allows_nearby_json(sender, &value) {
         return Ok(());
     }
     sender.deliver(0, value.to_string().into_bytes()).await
 }
-async fn output(sender: &mut Sender, frame: &Frame) -> anyhow::Result<()> {
-    let mut data = Vec::with_capacity(9 + frame.data.len());
+
+async fn feed_json(sender: &mut Sender, value: Value) -> anyhow::Result<()> {
+    if !allows_nearby_json(sender, &value) {
+        return Ok(());
+    }
+    sender.feed(0, value.to_string().into_bytes()).await
+}
+
+fn encode_output_header(sequence: u64, capacity: usize) -> Vec<u8> {
+    let mut data = Vec::with_capacity(9 + capacity);
     data.push(0x11);
-    data.extend_from_slice(&frame.sequence.to_be_bytes());
-    data.extend_from_slice(&frame.data);
-    sender.deliver(1, data).await
+    data.extend_from_slice(&sequence.to_be_bytes());
+    data
+}
+
+fn update_output_sequence(raw: &mut [u8], sequence: u64) {
+    raw[1..9].copy_from_slice(&sequence.to_be_bytes());
 }
 
 /// 回放裡記著的一次改大小：序號 `after` 那一框之後 PTY 是這個大小（後端記下改大小之前的頁面不認得，不理它）。
-async fn resize(sender: &mut Sender, size: Resize) -> anyhow::Result<()> {
+async fn feed_resize(sender: &mut Sender, size: Resize) -> anyhow::Result<()> {
     let message = json!({"type":"resize","after":size.after,"cols":size.cols,"rows":size.rows});
-    send(sender, message).await
+    feed_json(sender, message).await
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ReplayItem {
+    Resize(Resize),
+    Output { sequence: u64, raw: Vec<u8> },
+}
+
+/// 依序合併中間沒有 `Resize` 邊界的連續回放輸出訊框（每框上限 `COALESCE_LIMIT`，序號取合併後最後一框，
+/// 與用戶端 `_cursor = frame.sequence` 及 `Resize.after` 核對完全一致）。
+/// 初次回放保留第一框不合併（`keep_first_unmerged`），確保用戶端若在收到 `size` 前斷線，`_dropEarly`
+/// 以 `first - 1` 回退游標時不會漏掉第一批被合併的訊框。
+struct CoalescedReplay<F: Iterator<Item = Frame>, S: Iterator<Item = Resize>> {
+    frames: std::iter::Peekable<F>,
+    sizes: std::iter::Peekable<S>,
+    keep_first_unmerged: bool,
+    merge_after: u64,
+}
+
+impl<F: Iterator<Item = Frame>, S: Iterator<Item = Resize>> CoalescedReplay<F, S> {
+    fn new(
+        frames: impl IntoIterator<Item = Frame, IntoIter = F>,
+        sizes: impl IntoIterator<Item = Resize, IntoIter = S>,
+        keep_first_unmerged: bool,
+        merge_after: u64,
+    ) -> Self {
+        Self {
+            frames: frames.into_iter().peekable(),
+            sizes: sizes.into_iter().peekable(),
+            keep_first_unmerged,
+            merge_after,
+        }
+    }
+}
+
+impl<F: Iterator<Item = Frame>, S: Iterator<Item = Resize>> Iterator for CoalescedReplay<F, S> {
+    type Item = ReplayItem;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if let Some(frame) = self.frames.peek() {
+            if let Some(size) = self.sizes.next_if(|size| size.after < frame.sequence) {
+                return Some(ReplayItem::Resize(size));
+            }
+        } else {
+            return self.sizes.next().map(ReplayItem::Resize);
+        }
+        let frame = self.frames.next()?;
+        let mut sequence = frame.sequence;
+        let unmerged = self.keep_first_unmerged || sequence <= self.merge_after;
+        self.keep_first_unmerged = false;
+        let mut raw = encode_output_header(sequence, frame.data.len());
+        raw.extend_from_slice(&frame.data);
+        drop(frame);
+        if !unmerged {
+            while let Some(next) = self.frames.peek() {
+                if self
+                    .sizes
+                    .peek()
+                    .is_some_and(|size| size.after < next.sequence)
+                {
+                    break;
+                }
+                if (raw.len() - 9) + next.data.len() > COALESCE_LIMIT {
+                    break;
+                }
+                let next = self.frames.next().unwrap();
+                sequence = next.sequence;
+                raw.extend_from_slice(&next.data);
+            }
+            update_output_sequence(&mut raw, sequence);
+        }
+        Some(ReplayItem::Output { sequence, raw })
+    }
 }
 struct Attachment {
     session: Arc<Runtime>,
@@ -414,13 +528,160 @@ fn defer_settle(session: &Arc<Runtime>) {
         });
     }
 }
-async fn control(sender: &mut Sender, attachment: &Attachment) -> anyhow::Result<()> {
+async fn feed_control(sender: &mut Sender, attachment: &Attachment) -> anyhow::Result<()> {
     let (mine, occupied, reserved) = attachment.session.control_state(&attachment.id);
-    send(
+    feed_json(
         sender,
         json!({"type":"control","mine":mine,"occupied":occupied,"reserved":reserved}),
     )
     .await
+}
+
+enum Step {
+    Continue,
+    Break,
+}
+
+async fn feed_non_output_event(
+    sender: &mut Sender,
+    attachment: &Attachment,
+    event: Event,
+) -> anyhow::Result<Step> {
+    match event {
+        Event::Output(_) => unreachable!(),
+        Event::Control => {
+            feed_control(sender, attachment).await?;
+            feed_json(sender, attachment.session.devices_message()).await?;
+        }
+        Event::Devices => {
+            feed_json(sender, attachment.session.devices_message()).await?;
+        }
+        Event::Kick(target) => {
+            if target == attachment.id {
+                feed_json(
+                    sender,
+                    json!({"type":"error","code":"kicked","message":"这个页面已在另一台设备上断开"}),
+                )
+                .await?;
+                sender.flush().await?;
+                return Ok(Step::Break);
+            }
+        }
+        // 同一頁已重新連上（見 `Runtime::attend`）：這一條是網路斷掉時留下的，直接斷開。
+        Event::Replaced(target) => {
+            if target == attachment.id {
+                sender.flush().await?;
+                return Ok(Step::Break);
+            }
+        }
+        // 照事件帶著的大小（改的那一刻的）：之後又改了也不會把前面的輸出照後來的大小解析。
+        Event::Resize { cols, rows } => {
+            feed_json(sender, json!({"type":"size","cols":cols,"rows":rows})).await?;
+        }
+        Event::Status => {
+            let info = attachment.session.info.lock().unwrap().clone();
+            feed_json(
+                sender,
+                json!({"type":"status","status":info.status,"exitCode":info.exit_code}),
+            )
+            .await?;
+        }
+        Event::Error(message) => {
+            feed_json(
+                sender,
+                json!({"type":"error","code":"replay_error","message":message}),
+            )
+            .await?;
+        }
+        Event::Screen => {
+            feed_json(sender, attachment.session.screen_message()).await?;
+        }
+    }
+    Ok(Step::Continue)
+}
+
+// 持回放鎖訂閱，記住另一條連線能立即取到的最後序號；不能等傳送時才看還有幾個人。
+fn subscribe(
+    events: &tokio::sync::broadcast::Sender<Event>,
+    merge_after: &AtomicU64,
+    latest: u64,
+) -> tokio::sync::broadcast::Receiver<Event> {
+    let rx = events.subscribe();
+    if events.receiver_count() > 1 {
+        merge_after.store(latest, Ordering::Release);
+    }
+    rx
+}
+
+// 回放鎖內一起取快照與訂閱。舊佇列中的大小沒有序號，不能靠輸出游標去重。
+fn catch_up(
+    journal: &crate::replay::Journal,
+    after: u64,
+    events: &tokio::sync::broadcast::Sender<Event>,
+) -> (
+    crate::replay::Batch,
+    tokio::sync::broadcast::Receiver<Event>,
+) {
+    (journal.after(after), events.subscribe())
+}
+
+/// 廣播通道落後（`RecvError::Lagged`）時原地從回放補齊遺漏的輸出與改大小，不斷開 WebSocket；
+/// 僅在回放環形緩衝已被超過 8 MiB 新輸出覆寫（`catchup.gap`）或此附著已被移除時才要求重連。
+async fn recover_lagged(
+    sender: &mut Sender,
+    attachment: &Attachment,
+    cursor: &mut u64,
+    events: &mut tokio::sync::broadcast::Receiver<Event>,
+) -> anyhow::Result<Step> {
+    if !attachment.session.has_attendee(&attachment.id) {
+        sender.flush().await?;
+        return Ok(Step::Break);
+    }
+    let after = *cursor;
+    let session = Arc::clone(&attachment.session);
+    let (catchup, (cols, rows), info, pending) = tokio::task::spawn_blocking(move || {
+        let journal = session.journal.lock().unwrap();
+        let size = *session.size.lock().unwrap();
+        let (catchup, pending) = catch_up(&journal, after, &session.events);
+        let info = session.info.lock().unwrap().clone();
+        (catchup, size, info, pending)
+    })
+    .await?;
+    *events = pending;
+    // 舊佇列可能也有斷開通知，換好訂閱再核對一次。
+    if !attachment.session.has_attendee(&attachment.id) {
+        sender.flush().await?;
+        return Ok(Step::Break);
+    }
+    if catchup.gap {
+        feed_json(sender, json!({"type":"resync_required"})).await?;
+        sender.flush().await?;
+        return Ok(Step::Break);
+    }
+    if !catchup.frames.is_empty() {
+        let merge_after = attachment.session.merge_after.load(Ordering::Acquire);
+        for item in CoalescedReplay::new(catchup.frames, catchup.sizes, false, merge_after) {
+            match item {
+                ReplayItem::Resize(size) => feed_resize(sender, size).await?,
+                ReplayItem::Output { sequence, raw } => {
+                    sender.feed(1, raw).await?;
+                    *cursor = sequence;
+                }
+            }
+        }
+    }
+    *cursor = (*cursor).max(catchup.latest);
+    feed_json(sender, json!({"type":"size","cols":cols,"rows":rows})).await?;
+    feed_control(sender, attachment).await?;
+    feed_json(sender, attachment.session.devices_message()).await?;
+    feed_json(
+        sender,
+        json!({"type":"status","status":info.status,"exitCode":info.exit_code}),
+    )
+    .await?;
+    feed_json(sender, attachment.session.screen_message()).await?;
+    sender.flush().await?;
+    Ok(Step::Continue)
 }
 
 async fn handle(
@@ -472,6 +733,7 @@ async fn handle(
         sender.compress();
     }
     let after = auth.as_ref().unwrap().after;
+    let acquire = auth.as_ref().unwrap().acquire == Some(true);
     let tail = auth.as_ref().unwrap().tail.filter(|_| after == 0);
     let tail_lines = auth.as_ref().unwrap().tail_lines.unwrap_or(u64::MAX);
     let client = auth
@@ -520,7 +782,7 @@ async fn handle(
     let session = Arc::clone(&attachment.session);
     let (batch, mut events, (cols, rows)) = tokio::task::spawn_blocking(move || {
         let journal = session.journal.lock().unwrap();
-        let events = session.events.subscribe();
+        let events = subscribe(&session.events, &session.merge_after, journal.latest());
         let size = *session.size.lock().unwrap();
         let batch = match tail {
             Some(bytes) => journal.tail(bytes, tail_lines),
@@ -541,7 +803,7 @@ async fn handle(
         name: original,
         via: name.clone(),
     });
-    attachment.session.attend_from(
+    attachment.session.attend_from_with_acquire(
         Attendee {
             id: attachment.id.clone(),
             device: credential.id.clone(),
@@ -554,6 +816,7 @@ async fn handle(
             owner_key,
         },
         relayed,
+        acquire,
     );
     let info = attachment.session.info.lock().unwrap().clone();
     let mut attached = json!({
@@ -566,33 +829,29 @@ async fn handle(
     if !batch.modes.is_empty() {
         attached["modes"] = Value::String(batch.modes);
     }
-    send(&mut sender, attached).await?;
+    feed_json(&mut sender, attached).await?;
     if batch.gap {
-        send(&mut sender,json!({"type":"gap","first":batch.first,"latest":batch.latest,"message":"终端较早的输出没有保留，下面从还留着的部分接着显示"})).await?;
+        feed_json(&mut sender,json!({"type":"gap","first":batch.first,"latest":batch.latest,"message":"终端较早的输出没有保留，下面从还留着的部分接着显示"})).await?;
     }
     let mut cursor = batch.latest;
     // 回放裡記著的改大小（replay.rs 的 `Resize`）照位置夾在輸出之間送：先是第一框那時的大小，之後每一次都在它記著的
-    // 那一框後面。頁面照順序改大小再解析；舊版的頁面不認得這種訊息、不理它，照最後的 size 解析（跟以前一樣）。
-    let mut sizes = batch.sizes.into_iter().peekable();
-    // 送一框放一框：回放（最多 8 MB）不跟著連線留到斷線為止（以前每條連線都留著一份）。
-    for frame in batch.frames {
-        while let Some(size) = sizes.next_if(|size| size.after < frame.sequence) {
-            resize(&mut sender, size).await?;
+    // 那一框後面。中間無改大小的連續輸出合併至 32 KiB 並經 `feed` 批次送出，送一框放一框，最後統一 `flush`。
+    for item in CoalescedReplay::new(batch.frames, batch.sizes, true, 0) {
+        match item {
+            ReplayItem::Resize(size) => feed_resize(&mut sender, size).await?,
+            ReplayItem::Output { raw, .. } => sender.feed(1, raw).await?,
         }
-        output(&mut sender, &frame).await?;
     }
-    for size in sizes {
-        resize(&mut sender, size).await?;
-    }
-    send(&mut sender, json!({"type":"size","cols":cols,"rows":rows})).await?;
-    control(&mut sender, &attachment).await?;
-    send(
+    feed_json(&mut sender, json!({"type":"size","cols":cols,"rows":rows})).await?;
+    feed_control(&mut sender, &attachment).await?;
+    feed_json(
         &mut sender,
         json!({"type":"status","status":info.status,"exitCode":info.exit_code}),
     )
     .await?;
     // 退路卡片的等待區域（CLI 等你時的畫面原文）只經這個會話自己的串流送：接上時送一次，之後變了再送（`Event::Screen`）。
-    send(&mut sender, attachment.session.screen_message()).await?;
+    feed_json(&mut sender, attachment.session.screen_message()).await?;
+    sender.flush().await?;
     let token_id = credential.id;
     let mut interval = tokio::time::interval(Duration::from_secs(2));
     let mut shutdown = state.shutdown.subscribe();
@@ -619,21 +878,81 @@ async fn handle(
                 sender.raw(Message::Ping(Vec::new().into())).await?;
             }
             event=events.recv()=>match event{
-                Ok(Event::Output(frame))=>if frame.sequence>cursor{output(&mut sender,&frame).await?;cursor=frame.sequence;},
-                Ok(Event::Control)=>{control(&mut sender,&attachment).await?;send(&mut sender,attachment.session.devices_message()).await?;},
-                Ok(Event::Devices)=>send(&mut sender,attachment.session.devices_message()).await?,
-                Ok(Event::Kick(target))=>if target==attachment.id{
-                    send(&mut sender,json!({"type":"error","code":"kicked","message":"这个页面已在另一台设备上断开"})).await?;
+                Ok(Event::Output(frame))=>{
+                    let mut current:Option<(u64,Vec<u8>)>=None;
+                    let mut total_fed=0usize;
+                    if frame.sequence>cursor{
+                        let mut raw=encode_output_header(frame.sequence,frame.data.len());
+                        raw.extend_from_slice(&frame.data);
+                        cursor=frame.sequence;
+                        current=Some((frame.sequence,raw));
+                    }
+                    let mut step=Step::Continue;
+                    let mut lagged=false;
+                    while total_fed<LIVE_BURST_LIMIT{
+                        match events.try_recv(){
+                            Ok(Event::Output(next))=>{
+                                if next.sequence<=cursor{continue;}
+                                cursor=next.sequence;
+                                if let Some((seq,raw))=&mut current{
+                                    if *seq>attachment.session.merge_after.load(Ordering::Acquire)&&(raw.len()-9)+next.data.len()<=COALESCE_LIMIT{
+                                        *seq=next.sequence;
+                                        raw.extend_from_slice(&next.data);
+                                        continue;
+                                    }
+                                    update_output_sequence(raw,*seq);
+                                    let finished=std::mem::take(raw);
+                                    total_fed+=finished.len()-9;
+                                    sender.feed(1,finished).await?;
+                                }
+                                let mut raw=encode_output_header(next.sequence,next.data.len());
+                                raw.extend_from_slice(&next.data);
+                                current=Some((next.sequence,raw));
+                            }
+                            Ok(other)=>{
+                                if let Some((seq,mut raw))=current.take(){
+                                    update_output_sequence(&mut raw,seq);
+                                    total_fed+=raw.len()-9;
+                                    sender.feed(1,raw).await?;
+                                }
+                                step=feed_non_output_event(&mut sender,&attachment,other).await?;
+                                if matches!(step,Step::Break){break;}
+                            }
+                            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+                            |Err(tokio::sync::broadcast::error::TryRecvError::Closed)=>break,
+                            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))=>{
+                                lagged=true;
+                                break;
+                            }
+                        }
+                    }
+                    if let Some((seq,mut raw))=current.take(){
+                        update_output_sequence(&mut raw,seq);
+                        sender.feed(1,raw).await?;
+                    }
+                    if matches!(step,Step::Break){break;}
+                    if lagged{
+                        if matches!(recover_lagged(&mut sender,&attachment,&mut cursor,&mut events).await?,Step::Break){
+                            break;
+                        }
+                    }else{
+                        sender.flush().await?;
+                    }
+                }
+                Ok(other)=>{
+                    let step=feed_non_output_event(&mut sender,&attachment,other).await?;
+                    if matches!(step,Step::Break){break;}
+                    sender.flush().await?;
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{
+                    if matches!(recover_lagged(&mut sender,&attachment,&mut cursor,&mut events).await?,Step::Break){
+                        break;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed)=>{
+                    send(&mut sender,json!({"type":"resync_required"})).await?;
                     break;
-                },
-                // 同一頁已重新連上（見 `Runtime::attend`）：這一條是網路斷掉時留下的，直接斷開。
-                Ok(Event::Replaced(target))=>if target==attachment.id{break;},
-                // 照事件帶著的大小（改的那一刻的）：之後又改了也不會把前面的輸出照後來的大小解析。
-                Ok(Event::Resize{cols,rows})=>send(&mut sender,json!({"type":"size","cols":cols,"rows":rows})).await?,
-                Ok(Event::Status)=>{let info=attachment.session.info.lock().unwrap().clone();send(&mut sender,json!({"type":"status","status":info.status,"exitCode":info.exit_code})).await?;},
-                Ok(Event::Error(message))=>send(&mut sender,json!({"type":"error","code":"replay_error","message":message})).await?,
-                Ok(Event::Screen)=>send(&mut sender,attachment.session.screen_message()).await?,
-                Err(_)=>{send(&mut sender,json!({"type":"resync_required"})).await?;break;},
+                }
             },
             message=receiver.next()=>match message{
                 Some(Ok(Message::Binary(data)))=>{
@@ -761,6 +1080,157 @@ mod tests {
         // 共用前面的內容：第二則一樣的快照只剩幾個位元組；一長串重複的字也很小。
         assert!(sizes[1] < 40 && sizes[1] * 3 < sizes[0], "{sizes:?}");
         assert!(sizes[2] < 200, "{sizes:?}");
+    }
+
+    #[test]
+    fn auth_parses_optional_zero_rtt_acquire_flag() {
+        let legacy: Auth = serde_json::from_str(r#"{"type":"auth","token":"t"}"#).unwrap();
+        assert_eq!(legacy.acquire, None);
+        let null_flag: Auth =
+            serde_json::from_str(r#"{"type":"auth","token":"t","acquire":null}"#).unwrap();
+        assert_eq!(null_flag.acquire, None);
+        let false_flag: Auth =
+            serde_json::from_str(r#"{"type":"auth","token":"t","acquire":false}"#).unwrap();
+        assert_eq!(false_flag.acquire, Some(false));
+        let true_flag: Auth =
+            serde_json::from_str(r#"{"type":"auth","token":"t","acquire":true}"#).unwrap();
+        assert_eq!(true_flag.acquire, Some(true));
+    }
+
+    #[test]
+    fn adopted_boundary_survives_second_receiver_closing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut journal = crate::replay::Journal::open(tmp.path(), 4096, 8192).unwrap();
+        let (tx, _primary) = tokio::sync::broadcast::channel::<Event>(4);
+        for b in 1..=2 {
+            journal.append(&[b]).unwrap();
+        }
+        let floor = AtomicU64::new(0);
+        let fetch = subscribe(&tx, &floor, journal.latest());
+        let adopted = journal.latest();
+        drop(fetch);
+        for b in 3..=5 {
+            journal.append(&[b]).unwrap();
+        }
+        let batch = journal.after(0);
+        let mut output = vec![1, 2];
+        let mut ends = vec![];
+        for item in CoalescedReplay::new(
+            batch.frames,
+            batch.sizes,
+            false,
+            floor.load(Ordering::Acquire),
+        ) {
+            if let ReplayItem::Output { sequence, raw } = item {
+                ends.push(sequence);
+                if sequence > adopted {
+                    output.extend_from_slice(&raw[9..]);
+                }
+            }
+        }
+        assert_eq!(output, [1, 2, 3, 4, 5]);
+        assert!(ends.contains(&2) && ends.last() == Some(&5) && ends.len() < 5);
+    }
+
+    #[test]
+    fn lag_recovery_keeps_only_events_after_snapshot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut journal = crate::replay::Journal::open(tmp.path(), 4096, 8192).unwrap();
+        let (tx, mut rx) = tokio::sync::broadcast::channel(4);
+        for cols in 80..83 {
+            journal.resized(cols, 24).unwrap();
+            assert!(tx.send(Event::Resize { cols, rows: 24 }).is_ok());
+            assert!(tx
+                .send(Event::Output(journal.append(&[cols as u8]).unwrap()))
+                .is_ok());
+        }
+        assert!(matches!(
+            rx.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))
+        ));
+        let (batch, mut rx) = catch_up(&journal, 0, &tx);
+        assert_eq!(batch.latest, 3);
+        assert!(tx
+            .send(Event::Resize {
+                cols: 100,
+                rows: 25
+            })
+            .is_ok());
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Event::Resize {
+                cols: 100,
+                rows: 25
+            })
+        ));
+    }
+
+    #[test]
+    fn coalesced_replay_merges_contiguous_frames_without_crossing_resize_boundaries() {
+        let frame = |sequence: u64, data: &[u8]| Frame {
+            sequence,
+            data: data.to_vec(),
+        };
+        let resize = |after: u64, cols: u16, rows: u16| Resize { after, cols, rows };
+        let decode = |item: ReplayItem| match item {
+            ReplayItem::Resize(r) => (0, Some(r), Vec::new()),
+            ReplayItem::Output { sequence, raw } => {
+                assert_eq!(raw[0], 0x11);
+                let header_seq = u64::from_be_bytes(raw[1..9].try_into().unwrap());
+                assert_eq!(header_seq, sequence);
+                (sequence, None, raw[9..].to_vec())
+            }
+        };
+
+        // 初次回放：第 1 框保持獨立以保護斷線游標回退，第 2 框停在 Resize(after=2) 前，第 3–5 框合併為單框（seq=5），最後緊跟 Resize(after=5)。
+        let items: Vec<_> = CoalescedReplay::new(
+            vec![
+                frame(1, b"a"),
+                frame(2, b"b"),
+                frame(3, b"c"),
+                frame(4, b"d"),
+                frame(5, b"e"),
+            ],
+            vec![resize(0, 80, 24), resize(2, 100, 30), resize(5, 120, 40)],
+            true,
+            0,
+        )
+        .map(decode)
+        .collect();
+        assert_eq!(
+            items,
+            vec![
+                (0, Some(resize(0, 80, 24)), Vec::new()),
+                (1, None, b"a".to_vec()),
+                (2, None, b"b".to_vec()),
+                (0, Some(resize(2, 100, 30)), Vec::new()),
+                (5, None, b"cde".to_vec()),
+                (0, Some(resize(5, 120, 40)), Vec::new()),
+            ]
+        );
+
+        // 超過 32 KiB 合併上限時自動分段，單框本身大於 32 KiB 時亦原樣送出。
+        let chunk_20k = vec![b'x'; 20 * 1024];
+        let chunk_48k = vec![b'y'; 48 * 1024];
+        let large_items: Vec<_> = CoalescedReplay::new(
+            vec![
+                frame(10, &chunk_20k),
+                frame(11, &chunk_20k),
+                frame(12, &chunk_48k),
+                frame(13, b"!"),
+            ],
+            Vec::new(),
+            false,
+            0,
+        )
+        .map(decode)
+        .collect();
+        assert_eq!(large_items.len(), 4);
+        assert_eq!(large_items[0].0, 10);
+        assert_eq!(large_items[1].0, 11);
+        assert_eq!(large_items[2].0, 12);
+        assert_eq!(large_items[2].2.len(), 48 * 1024);
+        assert_eq!(large_items[3], (13, None, b"!".to_vec()));
     }
 }
 

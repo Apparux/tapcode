@@ -6,7 +6,7 @@
 - **macOS 与 Windows**：执行内核包仅含纯执行内核，不再内置网页端；桌面客户端（`Tap Code`）自带网页客户端资源（`web-bundle`），在客户端打开并直连本机回环执行内核期间通过 WebSocket 租约动态挂载至同一端口，关闭桌面客户端后网页端立即停止提供，后台执行内核与 CLI 会话继续运行。
 - **所有原生客户端（Windows、macOS、Android、iOS）**：客户端更新直接向 GitHub Releases 查询与下载，不依赖任何已连接的执行内核；在未登录的登录页、离线重连卡、版本不兼容阻断页以及「设置 → 版本与更新」中均可独立检查、切换频道并维护客户端本地开发环境。
 
-> 目前发布的执行内核包处于过渡格式：在纯执行内核之外仍附带一份网页客户端、默认插件与默认主题，以便旧版本部署平滑升级；新版部署工具与更新器同时兼容过渡格式（`tap-code-core-*`）与纯执行内核包（`tap-code-kernel-*`）。
+> 执行内核发布包采用纯执行内核格式（`tap-code-kernel-*`），不再附带网页客户端、默认插件或默认主题；新版部署工具与更新器同时兼容纯执行内核包与历史过渡版本（`tap-code-core-*`）。
 
 面向用户的完整安装流程与命令参考见公开发布仓库的说明（<https://github.com/tapaixx/tapcode>）；本文补充权限、代理、停机、卸载、迁移与故障排查的细节。
 
@@ -36,7 +36,7 @@ sudo bash install.sh --preview --system      # 系统服务：root 且须明确�
 
 公开仓库目前只有预览版（`core-pre-*`／`app-pre-*` 独立标签），`/releases/latest` 尚未指向正式版：正式版发布前安装命令须加 `--preview`，发布后可省略。未加时安装脚本显示「尚未发布正式版。如需安装预览版，请加 --preview。」并返回 1，不自动改装预览版。`install.sh` 只在给出 `--preview`（或 `--version pre-*`）时向 `tap-code install` 传 `--channel preview`；未加时不传频道，新安装沿用安装包自身的频道，已安装的预览版实例重新运行也不会被提示切换到正式版。
 
-安装脚本先解析并验证全部参数，按频道解析目标版本（正式版读取 `releases/latest` 跳转取得 `core-aa.bb`；预览版经 GitHub Releases 列表挑选带有本平台附件的最新一版；`--version VER` 直接下载指定版本且不查询 API），下载 `tap-code-core-<ver>-linux-x64.tar.gz` 与 `.sha256`，在私有临时目录核对校验码与包内容，成功后才改动本机。随后执行包内的 `tap-code --name NAME install`，以健康检查确认启动。参数有误时返回 2，不下载也不改动本机；下载、校验或安装失败返回 1。
+安装脚本先解析并验证全部参数，按频道解析目标版本（正式版读取 `releases/latest` 跳转取得 `core-aa.bb`；预览版经 GitHub Releases 列表挑选带有本平台附件的最新一版；`--version VER` 直接下载指定版本且不查询 API），下载 `tap-code-kernel-<ver>-linux-x64.tar.gz`（指定历史过渡版本时回退 `tap-code-core-<ver>-linux-x64.tar.gz`）与 `.sha256`；Linux 新安装另行下载同一频道、与该执行内核兼容的网页客户端包 `Tap-Code-<ver>-web.tar.gz` 与 `.sha256`，在私有临时目录分别核对校验码与包内容，全部成功后才改动本机。随后执行包内的 `tap-code --name NAME install --web-bundle …`，以健康检查确认启动。参数有误时返回 2，不下载也不改动本机；下载、校验或安装失败返回 1。
 
 - **首次访问凭据**：首次安装且没有任何凭据时，执行内核（`tap-code-server bootstrap-credential`）建立一把标签为「初始访问凭据」的 token，只向控制终端显示一次「首次访问凭据：…」与「请保存在密码管理器中。登录后可在“设置 → 设备与登录”配对其他设备并撤销此凭据。」，不写入日志、命令输出或文件；root 运行时前面另有一行 root 提醒。重跑安装、已有凭据、凭据曾发出后已撤销，都不再新建或重印。没有控制终端时不建立凭据，显示「没有控制终端，未创建首次访问凭据。请在服务器终端执行：NAME token create --label '恢复登录'」；在 Tap-Code 自己的终端里安装（带 `TAP_CODE_SESSION`）时，终端回放会保存输出，同样不建立凭据，显示「此终端会保存回放，未创建首次访问凭据。请改用 SSH 终端，或在其中执行：NAME token create --label '恢复登录'」。凭据遗失时同样执行该命令，不必重装。
 - **安装摘要**：首次凭据先显示，安装摘要随后显示：「实例：NAME（当前用户|系统级）」「状态：运行中」（`--no-start` 时为「已安装，未启动」并加「请执行：NAME start」）「部署命令：…」「本机工作区：http://127.0.0.1:3001」与「远程连接请使用 SSH 隧道或 HTTPS 反向代理。请勿通过不受信任的网络发送访问凭据。」。普通用户未启用 linger 时之后另有「如需在退出登录后继续运行：loginctl enable-linger USER」，命令目录不在 `PATH` 时提示「请将 … 加入 PATH。」。
@@ -49,11 +49,12 @@ sudo bash install.sh --preview --system      # 系统服务：root 且须明确�
 
 ## 部署命令
 
-以下为发布包内 **`tap-code` 部署命令**的说明。手动部署时下载执行内核包（过渡格式为 `tap-code-core-<ver>-linux-x64.tar.gz`，纯执行内核为 `tap-code-kernel-<ver>-linux-x64.tar.gz`），解压后执行 `tap-code/tap-code install`：
+以下为发布包内 **`tap-code` 部署命令**的说明。手动部署时下载纯执行内核包 `tap-code-kernel-<ver>-linux-x64.tar.gz`（历史过渡版本为 `tap-code-core-<ver>-linux-x64.tar.gz`），解压后执行 `tap-code/tap-code install`：
 
-- 过渡格式的执行内核包自带网页客户端，安装时一并放入 `web-client/`。
-- 纯执行内核包不带网页客户端：另下载同一频道、与该执行内核兼容的 `Tap-Code-<ver>-web.tar.gz`，解压后加 `--web-bundle <解压出的 tap-code-web 目录>`。新安装先按要安装的执行内核检查网页客户端包，不兼容时不改动本机。
+- 纯执行内核包不含网页客户端：Linux 手动安装须另行下载同一频道、与该执行内核兼容的 `Tap-Code-<ver>-web.tar.gz`，解压后加 `--web-bundle <解压出的 tap-code-web 目录>`。新安装先按要安装的执行内核检查网页客户端包，不兼容时不改动本机。
+- 历史过渡版本自带网页客户端，安装时自动放入 `web-client/`。
 - 未装网页客户端时，打开网页显示「网页客户端尚未安装」；安装摘要会提示「网页客户端：尚未安装…」与补装方法：执行 `tap-code update`（执行内核已是最新时也会补装），无法访问 GitHub 时将网页客户端包传到本机并解压，再执行 `tap-code apply --web <解压出的 tap-code-web 目录>`。重新运行 `install.sh` 同样会补装，已安装的实例保留版本与设置。
+- 在 Mac 上以命令全新安装执行内核且从未打开桌面客户端时，默认插件与主题须打开一次桌面客户端后才会出现。
 
 `install` 新装时装成服务并启动，通过健康检查才算完成。已有执行内核时再执行 `install` 显示「执行内核已安装；保留现有版本、设置和运行状态。」与安装摘要，并处理旧服务管理器与旧入口的迁移，不改版本、监听地址、来源、频道与运行状态；更新请用 `tap-code update`。此时给出的设置不会生效，并提示改法：
 
@@ -117,9 +118,9 @@ irm https://raw.githubusercontent.com/tapaixx/tapcode/main/install.ps1 | iex
 
 ## 在 macOS 上运行
 
-日常管理请下载不含执行内核的「Tap Code」客户端（见下一节）。本节中的 `tap-code-core-<ver>-macos-arm64.tar.gz` 是**独立的执行内核部署载荷**，用于明确选择部署执行内核、更新现有服务及兼容旧版托管应用，不是 Mac 管理客户端安装包。
+日常管理请下载不含执行内核的「Tap Code」客户端（见下一节）。本节中的 `tap-code-kernel-<ver>-macos-arm64.tar.gz`（历史过渡版本为 `tap-code-core-<ver>-macos-arm64.tar.gz`）是**独立的执行内核部署载荷**，用于明确选择部署执行内核、更新现有服务及兼容旧版托管应用，不是 Mac 管理客户端安装包。
 
-新部署由当前用户的 LaunchAgent 管理，无需 sudo。推荐在 Flutter 客户端的「本机执行内核」安装、启动、停止或更新。命令行可解压 `tap-code-core-<ver>-macos-arm64.tar.gz`，运行 `tap-code/tap-code install`。程序、凭据、数据和 `server.env` 沿用旧路径；换版本时仍使用原来的更新与自动回滚机制。
+新部署由当前用户的 LaunchAgent 管理，无需 sudo。推荐在 Flutter 客户端的「本机执行内核」安装、启动、停止或更新。命令行可解压 `tap-code-kernel-<ver>-macos-arm64.tar.gz`，运行 `tap-code/tap-code install`。程序、凭据、数据和 `server.env` 沿用旧路径；换版本时仍使用原来的更新与自动回滚机制。
 
 如果本机执行内核仍由旧版托管应用（旧 Tap-Code.app）管理（`~/.config/<名称>/service-app` 记有该应用的位置），可通过以下两种方式迁移到 LaunchAgent：
 
@@ -302,7 +303,7 @@ tap.example.com, tap-5173.example.com {
 - **正式版**：标签为 `core-aa.bb` 或 `app-aa.bb`（例如 `core-0.1`、`app-0.1`），`Latest` 指向执行内核正式版。
 - **预览版**：标签为 `core-pre-aa.bb.cc`／`app-pre-aa.bb.cc`（每版一个独立 tag 与 Release）。
 
-网页客户端归属于客户端版本线（`Tap-Code-<ver>-web.tar.gz`，附 `minCoreLevel` 与 `minCore` 要求）：在 Linux 上安装至独立的 `web-client/` 目录，通过「设置 → 版本与更新」中的「网页客户端更新」单独检查、下载并在内存中热切换（零重启）；在 macOS 与 Windows 上随桌面客户端内置分发，随桌面客户端更新并在客户端开启期间按需挂载至本机执行内核端口。执行内核包目前为过渡格式（`tap-code-core-*`），附带一份网页客户端以便旧版本部署升级；纯执行内核包使用 `tap-code-kernel-*` 文件名，不再附带网页客户端。在本机构建的（`tap-code update --local-build`）记为 `<当前版本>-local.N`，不与发布的版本重号；Linux 上先换执行内核，再换上同一次构建的网页客户端（需要在服务外面重启时也一并带上）。更新执行内核时正在运行的 CLI 由各自的保管程序持有，保持运行，新的执行内核启动后接回。
+网页客户端归属于客户端版本线（`Tap-Code-<ver>-web.tar.gz`，附兼容等级与 `minCore` 要求）：在 Linux 上安装至独立的 `web-client/` 目录，通过「设置 → 版本与更新」中的「网页客户端更新」单独检查、下载并在内存中热切换（零重启）；在 macOS 与 Windows 上随桌面客户端内置分发，随桌面客户端更新并在客户端开启期间按需挂载至本机执行内核端口。执行内核包采用纯执行内核格式（`tap-code-kernel-*`），不再附带网页客户端；`core-pre-0.0.2` 及之后的部署可直接一次升级到纯执行内核包，首个公开预览版 `core-pre-0.0.1` 会先升级到保留的过渡版本（`tap-code-core-*`），再更新一次即到最新版本。在本机构建的（`tap-code update --local-build`）记为 `<当前版本>-local.N`，不与发布的版本重号；Linux 上先换执行内核，再换上同一次构建的网页客户端（需要在服务外面重启时也一并带上）。更新执行内核时正在运行的 CLI 由各自的保管程序持有，保持运行，新的执行内核启动后接回。
 
 ### 版本与更新中心
 
@@ -346,7 +347,7 @@ tap-code update --local-build      # 不经 GitHub：在仓库里构建最新的
 tap-code rollback
 ```
 
-把 `current` 换回前一份完整的发布版本；执行内核相同（只换过客户端）时不重启，不同时才重启服务。再执行一次就再往前一版；`tap-code update` 回到最新（会重新下载）。设置里的「回到上一版」做的是同一件事，确认时写明会不会重启。Linux 的网页客户端不随执行内核回退：回到的版本是纯执行内核且 `web-client/` 中的网页客户端与之不兼容时，命令会提示改用 `tap-code rollback --web`。
+把 `current` 换回前一份完整的发布版本；执行内核相同（只换过客户端）时不重启，不同时才重启服务。再执行一次就再往前一版；`tap-code update` 回到最新（会重新下载）。设置里的「回到上一版」做的是同一件事，确认时写明会不会重启。Linux 的网页客户端单独管理，与要回到的执行内核兼容时保持不变；不兼容时一并换回 `web-client/` 中与之兼容的最新一份，网页不会停在该执行内核无法提供的版本。清理旧版网页客户端时，会为仍可回退到的执行内核各保留一份兼容的版本。
 
 ```bash
 tap-code rollback --web

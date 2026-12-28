@@ -36,6 +36,22 @@ fn bump_channels() {
     crate::events::notify();
 }
 
+const CRED_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(2);
+
+struct CredSnapshot {
+    generation: u64,
+    data_version: i64,
+    checked_at: std::time::Instant,
+    entries: std::collections::HashMap<String, Option<u64>>,
+    negative: std::collections::HashSet<String>,
+}
+
+#[derive(Default)]
+struct CredCache {
+    generation: AtomicU64,
+    map: std::sync::RwLock<Option<CredSnapshot>>,
+}
+
 /// 資料庫，加上加密訪問凭据的值用的鑰匙（存在資料目錄的 credential.key），與項目清單改過幾次
 /// （新增、改名、移除；事件通道看到變了就把新的清單推給頁面）。
 pub struct Store(
@@ -46,6 +62,9 @@ pub struct Store(
     AtomicU64,
     pub(crate) AtomicU64,
     pub(crate) Mutex<Option<std::collections::HashSet<String>>>,
+    CredCache,
+    AtomicU64,
+    pub(crate) crate::message_origin::OriginCache,
 );
 
 const MEMORY_GUARD_KEY: &str = "memory_guard.v1";
@@ -489,6 +508,8 @@ impl Store {
         crate::system::access::set_mode(&database, 0o600)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch("PRAGMA journal_mode=WAL;
+            PRAGMA synchronous=NORMAL;
+            PRAGMA temp_store=MEMORY;
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS memory_guard_events (
                 event_id TEXT PRIMARY KEY, incident_id TEXT NOT NULL, at INTEGER NOT NULL, data TEXT NOT NULL
@@ -1263,6 +1284,9 @@ impl Store {
             AtomicU64::new(0),
             AtomicU64::new(0),
             Mutex::new(None),
+            CredCache::default(),
+            AtomicU64::new(0),
+            crate::message_origin::OriginCache::default(),
         );
         if let Err(error) = crate::teams::migrate_session_teams(&store) {
             crate::log_warn!("回填会话所属团队字段失败：{error:#}");
@@ -1763,6 +1787,7 @@ impl Store {
         )?;
         tx.execute("INSERT INTO settings (key,value) VALUES (?1,'1')", [KEY])?;
         tx.commit()?;
+        self.invalidate_credentials();
         Ok(Some(token))
     }
 
@@ -1781,17 +1806,21 @@ impl Store {
         let id = Uuid::new_v4().to_string();
         let hash = Sha256::digest(token.as_bytes());
         let sealed = self.seal(&token)?;
-        self.0.lock().unwrap().execute(
-            "INSERT INTO tokens (id,label,hash,created_at,expires_at,secret,kind) VALUES (?1,?2,?3,?4,?5,?6,'token')",
-            params![
-                id,
-                label,
-                hash.as_slice(),
-                now() as i64,
-                expires_at.map(|at| at as i64),
-                sealed
-            ],
-        )?;
+        {
+            let conn = self.0.lock().unwrap();
+            conn.execute(
+                "INSERT INTO tokens (id,label,hash,created_at,expires_at,secret,kind) VALUES (?1,?2,?3,?4,?5,?6,'token')",
+                params![
+                    id,
+                    label,
+                    hash.as_slice(),
+                    now() as i64,
+                    expires_at.map(|at| at as i64),
+                    sealed
+                ],
+            )?;
+            self.invalidate_credentials();
+        }
         Ok(serde_json::json!({"id":id, "label":label, "token":token, "expiresAt":expires_at}))
     }
 
@@ -1808,16 +1837,20 @@ impl Store {
         let token = random_secret();
         let id = Uuid::new_v4().to_string();
         let hash = Sha256::digest(token.as_bytes());
-        self.0.lock().unwrap().execute(
-            "INSERT INTO tokens (id,label,hash,created_at,expires_at,secret,kind) VALUES (?1,?2,?3,?4,?5,NULL,'pairing')",
-            params![
-                id,
-                label,
-                hash.as_slice(),
-                now() as i64,
-                expires_at.map(|at| at as i64)
-            ],
-        )?;
+        {
+            let conn = self.0.lock().unwrap();
+            conn.execute(
+                "INSERT INTO tokens (id,label,hash,created_at,expires_at,secret,kind) VALUES (?1,?2,?3,?4,?5,NULL,'pairing')",
+                params![
+                    id,
+                    label,
+                    hash.as_slice(),
+                    now() as i64,
+                    expires_at.map(|at| at as i64)
+                ],
+            )?;
+            self.invalidate_credentials();
+        }
         Ok(
             serde_json::json!({"id":id, "label":label, "expiresAt":expires_at, "kind":"pairing", "pairing":true}),
         )
@@ -1828,7 +1861,8 @@ impl Store {
         let token = random_secret();
         let hash = Sha256::digest(token.as_bytes());
         let sealed = self.seal(&token)?;
-        let updated = self.0.lock().unwrap().execute(
+        let conn = self.0.lock().unwrap();
+        let updated = conn.execute(
             "UPDATE tokens SET hash=?2, secret=?3 WHERE id=?1 AND kind='token'",
             params![id, hash.as_slice(), sealed],
         )? > 0;
@@ -1836,6 +1870,7 @@ impl Store {
             return Ok(None);
         }
         self.4.fetch_add(1, Ordering::Release);
+        self.invalidate_credentials();
         Ok(Some(serde_json::json!({"id": id, "token": token})))
     }
 
@@ -1955,6 +1990,18 @@ impl Store {
                 ));
             }
         }
+        if let Some((ref cred, _, _)) = found {
+            let missing_in_cache = self
+                .7
+                .map
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .as_ref()
+                .is_some_and(|snap| !snap.entries.contains_key(&cred.id));
+            if missing_in_cache {
+                self.invalidate_credentials();
+            }
+        }
         found
     }
 
@@ -1986,17 +2033,172 @@ impl Store {
             .ok()
     }
 
+    fn invalidate_credentials(&self) {
+        self.7.generation.fetch_add(1, Ordering::AcqRel);
+        *self
+            .7
+            .map
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+
+    fn load_credential_map(
+        conn: &Connection,
+    ) -> rusqlite::Result<std::collections::HashMap<String, Option<u64>>> {
+        let mut map: std::collections::HashMap<String, Option<u64>> =
+            std::collections::HashMap::new();
+        let mut merge = |id: String, exp: Option<u64>| {
+            map.entry(id)
+                .and_modify(|prev| {
+                    *prev = match (*prev, exp) {
+                        (None, _) | (_, None) => None,
+                        (Some(a), Some(b)) => Some(a.max(b)),
+                    };
+                })
+                .or_insert(exp);
+        };
+        let mut tokens = conn.prepare("SELECT id, expires_at FROM tokens")?;
+        for row in tokens.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<i64>>(1)?.map(|t| t.max(0) as u64),
+            ))
+        })? {
+            let (id, exp) = row?;
+            merge(id, exp);
+        }
+        let mut devices = conn.prepare(
+            "SELECT d.id, t.expires_at FROM devices d JOIN tokens t ON t.id = d.token_id",
+        )?;
+        for row in devices.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<i64>>(1)?.map(|t| t.max(0) as u64),
+            ))
+        })? {
+            let (id, exp) = row?;
+            merge(id, exp);
+        }
+        Ok(map)
+    }
+
     /// 憑據（token 或裝置）還在：連線中途被撤銷就斷開。
+    /// 記憶體快取保存憑據 ID 與到期時刻，按鍵與心跳不必鎖定 SQLite；增刪或修改憑據時立即遞增世代並清空快取，
+    /// 並定期以非阻塞 `PRAGMA data_version` 探測獨立外部程序（如 CLI `token revoke`）的資料庫寫入。
     pub fn credential_exists(&self, id: &str) -> bool {
-        self.0
+        self.credential_exists_with_ttl(id, CRED_CACHE_TTL)
+    }
+
+    fn credential_exists_with_ttl(&self, id: &str, ttl: std::time::Duration) -> bool {
+        let current = self.7.generation.load(Ordering::Acquire);
+        let mut stale_dv = None;
+        {
+            let guard = self
+                .7
+                .map
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(snap) = guard.as_ref() {
+                if snap.generation == current {
+                    if snap.checked_at.elapsed() < ttl {
+                        if let Some(exp) = snap.entries.get(id) {
+                            let at = now();
+                            return exp.is_none_or(|t| t > at);
+                        }
+                        if snap.negative.contains(id) {
+                            return false;
+                        }
+                    }
+                    stale_dv = Some(snap.data_version);
+                }
+            }
+        }
+        if let Some(prev_dv) = stale_dv {
+            match self.0.try_lock() {
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    let guard = self
+                        .7
+                        .map
+                        .read()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if let Some(snap) = guard.as_ref().filter(|s| s.generation == current) {
+                        let at = now();
+                        return snap
+                            .entries
+                            .get(id)
+                            .is_some_and(|exp| exp.is_none_or(|t| t > at));
+                    }
+                }
+                Ok(conn) => {
+                    return self.refresh_cred_cache_locked(&conn, id, Some(prev_dv));
+                }
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                    let conn = poisoned.into_inner();
+                    return self.refresh_cred_cache_locked(&conn, id, Some(prev_dv));
+                }
+            }
+        }
+        let conn = self
+            .0
             .lock()
-            .unwrap()
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM tokens WHERE id=?1 AND (expires_at IS NULL OR expires_at>?2)) OR EXISTS(SELECT 1 FROM devices d JOIN tokens t ON t.id=d.token_id WHERE d.id=?1 AND (t.expires_at IS NULL OR t.expires_at>?2))",
-                params![id, now() as i64],
-                |r| r.get(0),
-            )
-            .unwrap_or(false)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.refresh_cred_cache_locked(&conn, id, None)
+    }
+
+    fn refresh_cred_cache_locked(
+        &self,
+        conn: &Connection,
+        id: &str,
+        unchanged_dv: Option<i64>,
+    ) -> bool {
+        let g = self.7.generation.load(Ordering::Acquire);
+        let dv = conn
+            .query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
+            .unwrap_or(0);
+        if unchanged_dv == Some(dv) {
+            let mut guard = self
+                .7
+                .map
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(snap) = guard.as_mut().filter(|s| s.generation == g) {
+                snap.checked_at = std::time::Instant::now();
+                if let Some(exp) = snap.entries.get(id) {
+                    let at = now();
+                    return exp.is_none_or(|t| t > at);
+                }
+                if snap.negative.len() < 128 {
+                    snap.negative.insert(id.to_string());
+                }
+                return false;
+            }
+        }
+        let Ok(entries) = Self::load_credential_map(conn) else {
+            return false;
+        };
+        let at = now();
+        let exists = entries
+            .get(id)
+            .is_some_and(|exp| exp.is_none_or(|t| t > at));
+        let mut negative = std::collections::HashSet::new();
+        if !entries.contains_key(id) {
+            negative.insert(id.to_string());
+        }
+        let mut guard = self
+            .7
+            .map
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if self.7.generation.load(Ordering::Acquire) == g {
+            *guard = Some(CredSnapshot {
+                generation: g,
+                data_version: dv,
+                checked_at: std::time::Instant::now(),
+                entries,
+                negative,
+            });
+        }
+        exists
     }
 
     /// 撤銷 token：用它登入的裝置一起登出，這些憑據訂閱的推送一併刪除（那些裝置不再收到通知）。
@@ -2010,6 +2212,7 @@ impl Store {
         transaction.execute("DELETE FROM devices WHERE token_id=?1", [id])?;
         let revoked = transaction.execute("DELETE FROM tokens WHERE id=?1", [id])? > 0;
         transaction.commit()?;
+        self.invalidate_credentials();
         if revoked {
             self.4.fetch_add(1, Ordering::Release);
         }
@@ -2026,6 +2229,7 @@ impl Store {
         )? > 0;
         if changed {
             self.4.fetch_add(1, Ordering::Release);
+            self.invalidate_credentials();
         }
         Ok(changed)
     }
@@ -2073,6 +2277,7 @@ impl Store {
             "INSERT INTO devices (id,token_id,name,hash,agent,created_at,seen_at) VALUES (?1,?2,?3,?4,?5,?6,?6)",
             params![id, token_id, name, hash.as_slice(), agent, at],
         )?;
+        self.invalidate_credentials();
         Ok(serde_json::json!({"id":id, "name":name, "secret":secret}))
     }
 
@@ -2140,6 +2345,7 @@ impl Store {
         transaction.commit()?;
         if revoked {
             self.4.fetch_add(1, Ordering::Release);
+            self.invalidate_credentials();
         }
         Ok(revoked)
     }
@@ -2484,6 +2690,25 @@ impl Store {
         Ok(())
     }
 
+    /// 會話目錄資料表（`sessions`、`session_names`、`session_topics`、`session_pins`、
+    /// `session_hidden`、`session_reviews`）的變動修訂號。
+    pub fn sessions_catalog_revision(&self) -> u64 {
+        self.8.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn bump_sessions_catalog(&self) {
+        self.8.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// 讀取 SQLite 的 `PRAGMA data_version`（偵測其他程序或獨立連線對同一資料庫檔的提交）。
+    pub(crate) fn external_data_version(&self) -> i64 {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
+            .unwrap_or(0)
+    }
+
     /// 保存會話。有原生對話綁定時一併記下（同一段對話只記第一次的時間），
     /// 使用者在 CLI 裡 `/clear` 換了對話之後，之前的對話仍查得到（見 `session_bindings`）。
     pub fn save_session(&self, session: &SessionInfo) -> Result<()> {
@@ -2501,6 +2726,7 @@ impl Store {
             )?;
         }
         transaction.commit()?;
+        self.bump_sessions_catalog();
         Ok(())
     }
 
@@ -2523,6 +2749,9 @@ impl Store {
             }
         }
         transaction.commit()?;
+        if updated {
+            self.bump_sessions_catalog();
+        }
         Ok(updated)
     }
 
@@ -2690,6 +2919,7 @@ impl Store {
             )?,
             None => conn.execute("DELETE FROM session_topics WHERE id=?1", [id])?,
         };
+        self.bump_sessions_catalog();
         Ok(())
     }
 
@@ -2726,6 +2956,7 @@ impl Store {
                 params![id, serde_json::to_string(review)?],
             )?;
         }
+        self.bump_sessions_catalog();
         Ok(())
     }
 
@@ -2755,6 +2986,7 @@ impl Store {
             )?,
             None => conn.execute("DELETE FROM session_pins WHERE id=?1", [id])?,
         };
+        self.bump_sessions_catalog();
         Ok(())
     }
 
@@ -2785,6 +3017,7 @@ impl Store {
             )?,
             None => conn.execute("DELETE FROM session_hidden WHERE id=?1", [id])?,
         };
+        self.bump_sessions_catalog();
         Ok(())
     }
 
@@ -2797,6 +3030,7 @@ impl Store {
             )?,
             None => conn.execute("DELETE FROM session_names WHERE id=?1", [id])?,
         };
+        self.bump_sessions_catalog();
         Ok(())
     }
 
@@ -2853,7 +3087,7 @@ impl Store {
             transaction.execute("DELETE FROM session_reviews WHERE id=?1", [id])?;
             // 先清除該會話尚未綁定對話的來源記錄；已綁定對話的記錄統一在下方依每個對話只查一次是否仍有其他會話使用，
             // 避免對每一列來源執行相關子查詢掃描整張 sessions 表。
-            transaction.execute(
+            let mut deleted_origins = transaction.execute(
                 "DELETE FROM session_message_origins
                   WHERE session_id=?1 AND conversation_id IS NULL",
                 [id],
@@ -2866,13 +3100,17 @@ impl Store {
                     |row| row.get(0),
                 )?;
                 if !still_used {
-                    transaction.execute(
+                    deleted_origins += transaction.execute(
                         "DELETE FROM session_message_origins WHERE conversation_id IS NOT NULL AND conversation_id=?1",
                         [&conv],
                     )?;
                 }
             }
             transaction.commit()?;
+            if deleted_origins > 0 {
+                crate::message_origin::bump_revision(self);
+            }
+            self.bump_sessions_catalog();
         }
         // 放開資料庫鎖後再以 `store.6 -> store.0` 順序同步清理待配對快取，避免死鎖。
         crate::message_origin::maybe_clear_pending(self, id, now());
@@ -4824,6 +5062,189 @@ mod tests {
         let reloaded = store.session("legacy-s").unwrap();
         assert!(reloaded.hibernated);
         assert_eq!(serde_json::to_value(&reloaded).unwrap()["hibernated"], true);
+    }
+
+    #[test]
+    fn credential_cache_serves_without_sqlite_lock_and_tracks_expiry_and_revocations() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(&root.path().join("data")).unwrap();
+
+        {
+            let conn = store.0.lock().unwrap();
+            let sync_mode: i64 = conn
+                .query_row("PRAGMA synchronous", [], |r| r.get(0))
+                .unwrap();
+            let temp_store: i64 = conn
+                .query_row("PRAGMA temp_store", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(sync_mode, 1, "WAL 下 synchronous 应设为 NORMAL (1)");
+            assert_eq!(temp_store, 2, "temp_store 应设为 MEMORY (2)");
+        }
+
+        // 冷快取查詢未知憑據並寫入快取。
+        assert!(!store.credential_exists("missing"));
+
+        // bootstrap_token 應使快取失效並可查到新憑據。
+        let boot_secret = store.bootstrap_token().unwrap().unwrap();
+        let boot_cred = store.authenticate(&boot_secret).unwrap();
+        assert!(store.credential_exists(&boot_cred.id));
+
+        // 持有 SQLite Mutex 時，已預熱的快取路徑仍可零鎖定完成查詢（不碰 store.0）。
+        {
+            let _held_db = store.0.lock().unwrap();
+            assert!(store.credential_exists(&boot_cred.id));
+            assert!(!store.credential_exists("missing"));
+        }
+
+        // 建立可重用憑據與配對底座憑據，各自綁定裝置。
+        let reusable = store.create_token("桌面").unwrap();
+        let reusable_id = reusable["id"].as_str().unwrap().to_string();
+        let dev_a = store
+            .create_device(&reusable_id, "Mac", Some("UA-1"))
+            .unwrap();
+        let dev_a_id = dev_a["id"].as_str().unwrap().to_string();
+        let dev_b = store
+            .create_device(&reusable_id, "iPad", Some("UA-2"))
+            .unwrap();
+        let dev_b_id = dev_b["id"].as_str().unwrap().to_string();
+
+        let pairing = store
+            .create_pairing_token("扫码手机", Some(now() + 60_000))
+            .unwrap();
+        let pairing_id = pairing["id"].as_str().unwrap().to_string();
+        let paired_dev = store.create_device(&pairing_id, "iPhone", None).unwrap();
+        let paired_dev_id = paired_dev["id"].as_str().unwrap().to_string();
+
+        assert!(store.credential_exists(&reusable_id));
+        assert!(store.credential_exists(&dev_a_id));
+        assert!(store.credential_exists(&dev_b_id));
+        assert!(store.credential_exists(&pairing_id));
+        assert!(store.credential_exists(&paired_dev_id));
+
+        // 單獨撤銷一台裝置：不影響同 token 的另一台裝置；撤銷唯一配對裝置時孤兒底座一併失效。
+        assert!(store.revoke_device(&dev_a_id).unwrap());
+        assert!(!store.credential_exists(&dev_a_id));
+        assert!(store.credential_exists(&dev_b_id));
+        assert!(store.credential_exists(&reusable_id));
+
+        assert!(store.revoke_device(&paired_dev_id).unwrap());
+        assert!(!store.credential_exists(&paired_dev_id));
+        assert!(!store.credential_exists(&pairing_id));
+
+        // 到期邊界：快取在記憶體中即時比較當前時刻，過期後無需資料庫寫入即自動失效，延期後恢復。
+        let short_exp = now() + 200;
+        let expiring = store
+            .create_token_with("短期凭据", Some(short_exp))
+            .unwrap();
+        let exp_id = expiring["id"].as_str().unwrap().to_string();
+        let exp_dev = store.create_device(&exp_id, "临时浏览器", None).unwrap();
+        let exp_dev_id = exp_dev["id"].as_str().unwrap().to_string();
+        // 先強制預熱快取，確保後續持有 SQLite 鎖時走記憶體快取路徑。
+        let _ = store.credential_exists(&exp_id);
+        if now() + 10 < short_exp {
+            assert!(store.credential_exists(&exp_id));
+            assert!(store.credential_exists(&exp_dev_id));
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while now() <= short_exp {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        {
+            let _held_db = store.0.lock().unwrap();
+            assert!(!store.credential_exists(&exp_id));
+            assert!(!store.credential_exists(&exp_dev_id));
+        }
+        assert!(store
+            .set_token_expiry(&exp_id, Some(now() + 60_000))
+            .unwrap());
+        assert!(store.credential_exists(&exp_id));
+        assert!(store.credential_exists(&exp_dev_id));
+
+        // 外部獨立程序（如 CLI `token revoke`）改寫同一資料庫檔後，TTL 到期重驗 `data_version` 會立即同步失效。
+        let ext_tok = store.create_token("外部测试凭据").unwrap();
+        let ext_id = ext_tok["id"].as_str().unwrap().to_string();
+        assert!(store.credential_exists(&ext_id));
+        let external = Store::open(&root.path().join("data")).unwrap();
+        assert!(external.revoke(&ext_id).unwrap());
+        drop(external);
+        assert!(!store.credential_exists_with_ttl(&ext_id, std::time::Duration::ZERO));
+
+        // 撤銷上層 token 時，其關聯裝置憑據立即一併失效。
+        assert!(store.revoke(&reusable_id).unwrap());
+        assert!(!store.credential_exists(&reusable_id));
+        assert!(!store.credential_exists(&dev_b_id));
+
+        // 多執行緒並行讀寫與撤銷：快取世代保護不會回填舊快照。
+        std::thread::scope(|scope| {
+            for idx in 0..4 {
+                let s = &store;
+                let keep_id = exp_id.clone();
+                scope.spawn(move || {
+                    for round in 0..25 {
+                        assert!(s.credential_exists(&keep_id));
+                        let temp = s.create_token(&format!("t-{idx}-{round}")).unwrap();
+                        let tid = temp["id"].as_str().unwrap();
+                        assert!(s.credential_exists(tid));
+                        assert!(s.revoke(tid).unwrap());
+                        assert!(!s.credential_exists(tid));
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn sessions_catalog_revision_increments_on_every_catalog_table_mutation() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(&root.path().join("data")).unwrap();
+        let mut rev = store.sessions_catalog_revision();
+        let bump_checked = |prev: &mut u64, step: &str, f: &dyn Fn(&Store)| {
+            f(&store);
+            let next = store.sessions_catalog_revision();
+            assert!(next > *prev, "{step} 应递增 sessions_catalog_revision");
+            *prev = next;
+        };
+
+        let mut info: SessionInfo = serde_json::from_str(
+            r#"{"id":"s-cat","projectId":"p","title":"会话","agent":"claude","executable":"claude","args":[],"createdAt":1,"status":"running","exitCode":null}"#,
+        )
+        .unwrap();
+        bump_checked(&mut rev, "save_session", &|s| {
+            s.save_session(&info).unwrap()
+        });
+
+        info.title = "新标题".into();
+        bump_checked(&mut rev, "update_session", &|s| {
+            assert!(s.update_session(&info).unwrap());
+        });
+
+        let mut ghost = info.clone();
+        ghost.id = "missing".into();
+        assert!(!store.update_session(&ghost).unwrap());
+        assert_eq!(store.sessions_catalog_revision(), rev);
+
+        bump_checked(&mut rev, "set_session_name", &|s| {
+            s.set_session_name("s-cat", Some("自定义名")).unwrap();
+        });
+        bump_checked(&mut rev, "set_session_topic", &|s| {
+            s.set_session_topic("s-cat", Some("主题")).unwrap();
+        });
+        bump_checked(&mut rev, "set_session_pin", &|s| {
+            s.set_session_pin("s-cat", Some(100)).unwrap();
+        });
+        bump_checked(&mut rev, "set_session_hidden", &|s| {
+            s.set_session_hidden("s-cat", Some(200)).unwrap();
+        });
+        bump_checked(&mut rev, "set_session_review", &|s| {
+            let review: Review =
+                serde_json::from_str(r#"{"goal":{"text":"验证修订号","conditions":[],"at":300}}"#)
+                    .unwrap();
+            s.set_session_review("s-cat", &review).unwrap();
+        });
+        bump_checked(&mut rev, "delete_session", &|s| {
+            s.delete_session("s-cat").unwrap();
+        });
     }
 }
 

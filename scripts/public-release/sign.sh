@@ -54,6 +54,8 @@ rm "$out/$apk-unsigned.apk" "$out/$apk-unsigned.apk.sha256"
 
 apksigner=$(find "${ANDROID_HOME:?}/build-tools" -mindepth 2 -maxdepth 2 -name apksigner | sort -V | tail -n 1)
 [[ -x $apksigner && -x ${JAVA_HOME:?}/bin/java ]] || fail "找不到 apksigner 或 JDK"
+zipalign="${apksigner%/*}/zipalign"
+[[ -x $zipalign ]] || fail "找不到 zipalign（缺少 Android build-tools 对齐核对工具）"
 # apksigner 的包裝腳本執行 PATH 裡的 java。
 export PATH="$JAVA_HOME/bin:$PATH"
 unsigned=$build/$apk-unsigned.apk
@@ -88,13 +90,34 @@ for line in \
 done
 actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<<"$report")
 [[ $actual == "$expected" ]] || fail "APK 的签名证书不符：应为 ${expected}，实际为 ${actual:-（无）}"
-# 簽名前後的壓縮檔內容要逐項相同。
-python3 -I -B - "$unsigned" "$signed" <<'PY' || fail "签名后的 APK 内容与构建产物不同"
-import sys, zipfile
+"$zipalign" -c 4 "$signed" >/dev/null 2>&1 || fail "签名后的 APK 未通过 4 字节对齐核对"
+# 簽名前後的壓縮檔內容要逐項相同，且包內 .so 維持壓縮存放、classes.dex 維持未壓縮存放。
+python3 -I -B - "$unsigned" "$signed" <<'PY'
+import re, sys, zipfile
 def entries(path):
     with zipfile.ZipFile(path) as zf:
-        return sorted((i.filename, i.CRC, i.file_size, i.compress_type) for i in zf.infolist())
-raise SystemExit(entries(sys.argv[1]) != entries(sys.argv[2]))
+        return sorted((i.filename, i.CRC, i.file_size, i.compress_size, i.compress_type) for i in zf.infolist())
+before = entries(sys.argv[1])
+after = entries(sys.argv[2])
+if before != after:
+    sys.stderr.write("::error::签名后的 APK 内容与构建产物不同\n")
+    raise SystemExit(1)
+bad_so = [
+    name
+    for name, _, _, _, ctype in after
+    if name.startswith("lib/") and name.endswith(".so") and ctype != zipfile.ZIP_DEFLATED
+]
+if bad_so:
+    sys.stderr.write(f"::error::APK 里的 .so 程序文件必须为压缩存放：{', '.join(bad_so)}\n")
+    raise SystemExit(1)
+bad_dex = [
+    name
+    for name, _, _, _, ctype in after
+    if re.fullmatch(r"classes\d*\.dex", name) and ctype != zipfile.ZIP_STORED
+]
+if bad_dex:
+    sys.stderr.write(f"::error::APK 里的 classes.dex 应维持未压缩存放：{', '.join(bad_dex)}\n")
+    raise SystemExit(1)
 PY
 
 CLIENT_UPDATE_SIGNING_KEY_BASE64=$update_key "$repo/scripts/sign-client-artifact.sh" --platform macos "$out/$dmg"

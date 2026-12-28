@@ -650,11 +650,11 @@ async fn app_icon() -> impl IntoResponse {
     )
 }
 
-/// 值得壓縮的回應：JSON 與文字（HTML、JS、CSS、SVG…），而且超過 1KB。圖片、字型、影音這些本來就
-/// 壓縮過的不壓（壓了也不會變小，還多花 CPU）；只送一部分內容的（Range）不壓；WebSocket 升級
-/// 沒有內容型別，不碰。
+/// 值得壓縮的回應：JSON、文字（HTML、JS、CSS、SVG…）與 Wasm，而且超過 1KB。Wasm 是網頁版最大的檔，桌面用戶端
+/// 附帶的網頁版只有原檔，不壓就整份送出。圖片、字型、影音這些本來就壓縮過的不壓（壓了也不會變小，還多花 CPU）；
+/// 只送一部分內容的（Range）不壓；WebSocket 升級沒有內容型別，不碰。
 #[derive(Clone, Copy)]
-struct Compressible;
+pub(crate) struct Compressible;
 
 impl Predicate for Compressible {
     fn should_compress<B>(&self, response: &axum::http::Response<B>) -> bool
@@ -685,6 +685,7 @@ impl Predicate for Compressible {
                         "application/json"
                             | "application/javascript"
                             | "application/manifest+json"
+                            | "application/wasm"
                             | "application/xml"
                             | "image/svg+xml"
                     )

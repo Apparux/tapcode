@@ -567,84 +567,88 @@ void main() {
   });
 
   testWidgets('忙碌日時段收合保留失敗項、paused 顯示在「正在进行」灰點「已暂停 …」、cancelled 留在完成區、truncated 僅於為真時顯示、選單記憶', (tester) async {
-    tester.view.physicalSize = const Size(1280, 860);
-    tester.view.devicePixelRatio = 1.0;
-    addTearDown(tester.view.reset);
+    final fixedNow = DateTime.utc(2026, 12, 25, 17, 30);
+    await withClock(Clock.fixed(fixedNow), () async {
+      tester.view.physicalSize = const Size(1280, 860);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
 
-    var truncatedFlag = false;
-    final api = FakeApi()..answer = (_, _) => _busyTimelineJson(truncated: truncatedFlag);
-    final prefs = Prefs.memory();
-    final ctrl = TeamTimelineController(api: api, teamId: 'team-busy', supported: true);
-    addTearDown(() {
-      ctrl.dispose();
-      prefs.dispose();
-    });
+      var truncatedFlag = false;
+      final api = FakeApi()
+        ..answer = (_, _) => _busyTimelineJson(nowMs: fixedNow.millisecondsSinceEpoch, truncated: truncatedFlag);
+      final prefs = Prefs.memory();
+      final ctrl = TeamTimelineController(api: api, teamId: 'team-busy', supported: true);
+      addTearDown(() {
+        ctrl.dispose();
+        prefs.dispose();
+      });
 
-    String? openedVerifyId;
-    await tester.pumpWidget(
-      _wrapApp(
-        SingleChildScrollView(
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: TeamTimelineView(
-              controller: ctrl,
-              visible: true,
-              wide: true,
-              prefs: prefs,
-              serverId: 'srv-busy',
-              onOpenVerify: (id) => openedVerifyId = id,
+      String? openedVerifyId;
+      await tester.pumpWidget(
+        _wrapApp(
+          SingleChildScrollView(
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: TeamTimelineView(
+                controller: ctrl,
+                visible: true,
+                wide: true,
+                prefs: prefs,
+                serverId: 'srv-busy',
+                onOpenVerify: (id) => openedVerifyId = id,
+              ),
             ),
           ),
+          disableAnimations: true,
         ),
-        disableAnimations: true,
-      ),
-    );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 50));
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
 
-    // truncated 為 false 時（即使有 56 項已完成任務）絕不顯示截斷橫幅。
-    expect(find.byKey(const ValueKey('team-timeline-truncated')), findsNothing);
+      // truncated 為 false 時（即使有 56 項已完成任務）絕不顯示截斷橫幅。
+      expect(find.byKey(const ValueKey('team-timeline-truncated')), findsNothing);
 
-    // paused 任務在「正在进行」顯示「已暂停 15 分钟」且不落入完成區；cancelled 顯示「已取消」；failed 任務與失敗驗證皆不被收合且可點「查看日志」。
-    final runningSec = find.byKey(const ValueKey('team-timeline-running-section'));
-    final streamSec = find.byKey(const ValueKey('team-timeline-stream-section'));
-    expect(find.descendant(of: runningSec, matching: find.text('已暂停 15 分钟')), findsOneWidget);
-    expect(find.descendant(of: streamSec, matching: find.textContaining('已暂停')), findsNothing);
-    expect(find.descendant(of: streamSec, matching: find.text('已取消')), findsOneWidget);
-    expect(find.textContaining('已结束 56 项'), findsOneWidget);
-    expect(find.textContaining('展开本时段其余'), findsWidgets);
-    expect(find.text('T206'), findsOneWidget);
-    expect(find.byKey(const ValueKey('timeline-verify-log:vj-fail-busy')), findsOneWidget);
+      // paused 任務在「正在进行」顯示「已暂停 15 分钟」且不落入完成區；cancelled 顯示「已取消」；failed 任務與失敗驗證皆不被收合且可點「查看日志」。
+      final runningSec = find.byKey(const ValueKey('team-timeline-running-section'));
+      final streamSec = find.byKey(const ValueKey('team-timeline-stream-section'));
+      expect(find.descendant(of: runningSec, matching: find.text('已暂停 15 分钟')), findsOneWidget);
+      expect(find.descendant(of: streamSec, matching: find.textContaining('已暂停')), findsNothing);
+      expect(find.descendant(of: streamSec, matching: find.text('已取消')), findsOneWidget);
+      expect(find.textContaining('已结束 56 项'), findsOneWidget);
+      expect(find.textContaining('展开本时段其余'), findsWidgets);
+      expect(find.text('T206'), findsOneWidget);
+      expect(find.byKey(const ValueKey('timeline-verify-log:vj-fail-busy')), findsOneWidget);
 
-    await tester.tap(find.byKey(const ValueKey('timeline-verify-log:vj-fail-busy')));
-    await tester.pump();
-    expect(openedVerifyId, 'vj-fail-busy');
+      await tester.tap(find.byKey(const ValueKey('timeline-verify-log:vj-fail-busy')));
+      await tester.pump();
+      expect(openedVerifyId, 'vj-fail-busy');
 
-    // 後端實際回傳 truncated: true 時才顯示截斷提示。
-    truncatedFlag = true;
-    await ctrl.load();
-    await tester.pump();
-    expect(find.byKey(const ValueKey('team-timeline-truncated')), findsOneWidget);
+      // 後端實際回傳 truncated: true 時才顯示截斷提示。
+      truncatedFlag = true;
+      await ctrl.load();
+      await tester.pump();
+      expect(find.byKey(const ValueKey('team-timeline-truncated')), findsOneWidget);
 
-    // 成員篩選選單與時間範圍選單操作後寫入 Prefs 記憶。
-    await tester.tap(find.bySemanticsLabel('筛选成员：所有成员'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 260));
-    final memberItem = find.descendant(of: find.byKey(optionMenuKey), matching: find.bySemanticsLabel('全栈开发'));
-    await tester.tapAt(tester.getCenter(memberItem));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 260));
-    expect(prefs.teamTimelineMember('team-busy', serverId: 'srv-busy'), 's-fs');
+      // 成員篩選選單與時間範圍選單操作後寫入 Prefs 記憶。
+      await tester.tap(find.bySemanticsLabel('筛选成员：所有成员'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 260));
+      final memberItem = find.descendant(of: find.byKey(optionMenuKey), matching: find.bySemanticsLabel('全栈开发'));
+      await tester.tapAt(tester.getCenter(memberItem));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 260));
+      expect(prefs.teamTimelineMember('team-busy', serverId: 'srv-busy'), 's-fs');
 
-    await tester.tap(find.bySemanticsLabel('时间范围：近 24 小时'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 260));
-    final rangeItem = find.descendant(of: find.byKey(optionMenuKey), matching: find.bySemanticsLabel('近 3 天'));
-    await tester.tapAt(tester.getCenter(rangeItem));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 260));
-    expect(prefs.teamTimelineRange('team-busy', serverId: 'srv-busy'), '3d');
-    expect(ctrl.range, TimelineRange.days3);
+      await tester.tap(find.bySemanticsLabel('时间范围：近 24 小时'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 260));
+      final rangeItem = find.descendant(of: find.byKey(optionMenuKey), matching: find.bySemanticsLabel('近 3 天'));
+      await tester.tapAt(tester.getCenter(rangeItem));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 260));
+      expect(prefs.teamTimelineRange('team-busy', serverId: 'srv-busy'), '3d');
+      expect(ctrl.range, TimelineRange.days3);
+    });
   });
 
   testWidgets('離線與超過 60 秒未同步保留舊快照並顯示橫幅，自動重讀受 5 秒節流', (tester) async {

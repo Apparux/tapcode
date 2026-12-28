@@ -7,6 +7,7 @@ import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoTextField;
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
@@ -14,12 +15,14 @@ import '../../logic/chat_find.dart';
 import '../../logic/format.dart' show clock;
 import '../../theme/color_mix.dart' show MixSpace;
 import '../../theme/theme.dart';
+import '../../theme/theme_paint.dart' show ThemeBackdrop;
 import '../../ui/controls.dart' show Spinner, TouchHitPad, mix;
 import '../../ui/float_portal.dart' show RouteBackScope;
 import '../../ui/icon.dart';
 import '../../ui/key_focus.dart';
 import '../../ui/press_fill.dart';
 import '../../ui/theme_part.dart';
+import '../../ui/theme_surface.dart' show PanelBackdrop, panelGlass;
 import '../../platform/text_input.dart';
 import '../../ui/ui_scale.dart';
 
@@ -681,10 +684,13 @@ double _column(double inner, double pad) => math.min(inner, math.min(math.max(76
 
 /// 打開搜尋的圓鈕（`.chat-find-open`）：浮在對話右上角，半透明、毛玻璃；捲動中淡出，不擋內容。
 class ChatSearchButton extends StatelessWidget {
-  const ChatSearchButton({super.key, required this.hidden, required this.onTap});
+  const ChatSearchButton({super.key, required this.hidden, required this.onTap, this.scrolling});
 
   final bool hidden;
   final VoidCallback onTap;
+
+  /// 對話正在捲動（含滾輪與慣性尾段）：非毛玻璃主題在捲動期間略過即時高斯模糊，避免每幀離屏紋理拷貝。
+  final ValueListenable<bool>? scrolling;
 
   @override
   Widget build(BuildContext context) {
@@ -692,6 +698,80 @@ class ChatSearchButton extends StatelessWidget {
     final touch = UiScale.touchOf(context);
     final px = touch ? 1.0 : desktopPx;
     final size = 32 * px;
+    Widget buildButton(BuildContext context, PartStyle part, bool moving) {
+      final shadows = TapTheme.of(context).shadows;
+      if (part.isEmpty) {
+        final keepBlur = panelGlass(context) || !moving;
+        final inner = Container(
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: c.panelBg.withValues(alpha: keepBlur ? 0.85 : 0.95),
+            border: Border.all(color: c.border, width: px),
+          ),
+          alignment: Alignment.center,
+          child: TapIconView(TapIcon.search, size: 16 * px, color: c.mutedFg),
+        );
+        return Container(
+          width: size,
+          height: size,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            boxShadow: shadows.shadowFloat,
+          ).withInset(shadows.floatInset),
+          child: ClipOval(
+            child: keepBlur ? BackdropFilter(filter: ImageFilter.blur(sigmaX: 5, sigmaY: 5), child: inner) : inner,
+          ),
+        );
+      }
+      final rawBackdrop = part['backdrop-filter'];
+      final customBackdrop = rawBackdrop == null ? null : ThemeBackdrop.parse(rawBackdrop);
+      final explicitNone = rawBackdrop != null && rawBackdrop.trim().toLowerCase() == 'none';
+      final keepBlur = !explicitNone && (customBackdrop != null || panelGlass(context) || !moving);
+      final bgAlpha = keepBlur ? 0.85 : 0.95;
+      final surface = PartSurface(
+        part,
+        color: c.panelBg.withValues(alpha: bgAlpha),
+        border: Border.all(color: c.border, width: px),
+        shape: BoxShape.circle,
+        shadows: shadows.shadowFloat,
+        inset: shadows.floatInset,
+        current: c.mutedFg,
+        scale: px,
+        box: Size.square(size),
+      );
+      final radius = surface.radius ?? BorderRadius.circular(size / 2);
+      final inner = Container(
+        decoration: PartSurface(
+          part,
+          color: c.panelBg.withValues(alpha: bgAlpha),
+          border: Border.all(color: c.border, width: px),
+          radius: radius,
+          current: c.mutedFg,
+          scale: px,
+          inset: shadows.floatInset,
+        ).decoration(context),
+        alignment: Alignment.center,
+        child: TapIconView(
+          TapIcon.search,
+          size: 16 * px,
+          color: part.textColor(inherited: c.mutedFg) ?? c.mutedFg,
+        ),
+      );
+      return Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(borderRadius: radius, boxShadow: surface.shadows),
+        child: ClipRRect(
+          borderRadius: radius,
+          child: customBackdrop != null
+              ? PanelBackdrop(filter: customBackdrop, borderRadius: radius, child: inner)
+              : keepBlur
+              ? BackdropFilter(filter: ImageFilter.blur(sigmaX: 5, sigmaY: 5), child: inner)
+              : inner,
+        ),
+      );
+    }
+
     return IgnorePointer(
       ignoring: hidden,
       child: AnimatedOpacity(
@@ -719,70 +799,11 @@ class ChatSearchButton extends StatelessWidget {
                 child: ThemePart(
                   part: 'float-button',
                   builder: (context, part) {
-                    final shadows = TapTheme.of(context).shadows;
-                    if (part.isEmpty) {
-                      return Container(
-                        width: size,
-                        height: size,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          boxShadow: shadows.shadowFloat,
-                        ).withInset(shadows.floatInset),
-                        child: ClipOval(
-                          child: BackdropFilter(
-                            filter: ImageFilter.blur(sigmaX: 5, sigmaY: 5),
-                            child: Container(
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: c.panelBg.withValues(alpha: 0.85),
-                                border: Border.all(color: c.border, width: px),
-                              ),
-                              alignment: Alignment.center,
-                              child: TapIconView(TapIcon.search, size: 16 * px, color: c.mutedFg),
-                            ),
-                          ),
-                        ),
-                      );
-                    }
-                    final surface = PartSurface(
-                      part,
-                      color: c.panelBg.withValues(alpha: 0.85),
-                      border: Border.all(color: c.border, width: px),
-                      shape: BoxShape.circle,
-                      shadows: shadows.shadowFloat,
-                      inset: shadows.floatInset,
-                      current: c.mutedFg,
-                      scale: px,
-                      box: Size.square(size),
-                    );
-                    final radius = surface.radius ?? BorderRadius.circular(size / 2);
-                    return Container(
-                      width: size,
-                      height: size,
-                      decoration: BoxDecoration(borderRadius: radius, boxShadow: surface.shadows),
-                      child: ClipRRect(
-                        borderRadius: radius,
-                        child: BackdropFilter(
-                          filter: ImageFilter.blur(sigmaX: 5, sigmaY: 5),
-                          child: Container(
-                            decoration: PartSurface(
-                              part,
-                              color: c.panelBg.withValues(alpha: 0.85),
-                              border: Border.all(color: c.border, width: px),
-                              radius: radius,
-                              current: c.mutedFg,
-                              scale: px,
-                              inset: shadows.floatInset,
-                            ).decoration(context),
-                            alignment: Alignment.center,
-                            child: TapIconView(
-                              TapIcon.search,
-                              size: 16 * px,
-                              color: part.textColor(inherited: c.mutedFg) ?? c.mutedFg,
-                            ),
-                          ),
-                        ),
-                      ),
+                    final motion = scrolling;
+                    if (motion == null) return buildButton(context, part, false);
+                    return ValueListenableBuilder<bool>(
+                      valueListenable: motion,
+                      builder: (context, moving, _) => buildButton(context, part, moving),
                     );
                   },
                 ),

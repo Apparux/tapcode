@@ -55,10 +55,21 @@ Widget mermaidBlock(String source, {required bool dark, required double size}) =
 final _scenes = <(String, bool, int, int), Object>{};
 const _keep = 64;
 
+/// 供測試核對真正觸發同步解析與排版的次數（命中快取或輸出中略過時不遞增）。
+@visibleForTesting
+int debugMermaidRenderCount = 0;
+
+@visibleForTesting
+void debugResetMermaidSceneCache() {
+  _scenes.clear();
+  debugMermaidRenderCount = 0;
+}
+
 Object _sceneOf(String source, bool dark, TapColors colors) {
   final key = (source, dark, colors.surface.toARGB32(), colors.borderStrong.toARGB32());
   final cached = _scenes.remove(key);
   if (cached != null) return _scenes[key] = cached;
+  debugMermaidRenderCount++;
   Object result;
   try {
     result = core.Mermaid(
@@ -104,27 +115,66 @@ class MermaidFigure extends StatefulWidget {
 }
 
 class _MermaidFigureState extends State<MermaidFigure> {
+  static const _liveSettleDelay = Duration(milliseconds: 1200);
+
   var _showSource = false;
   var _copied = false;
   var _liveGrowing = false;
+  var _fenceInitialized = false;
+  var _fenceUnclosed = false;
   core.RenderScene? _lastScene;
   Timer? _copyReset;
   Timer? _liveSettle;
+
+  void _armLiveSettle() {
+    _liveGrowing = true;
+    _liveSettle?.cancel();
+    _liveSettle = Timer(_liveSettleDelay, () {
+      if (mounted) setState(() => _liveGrowing = false);
+    });
+  }
+
+  void _cancelLiveSettle() {
+    _liveSettle?.cancel();
+    _liveSettle = null;
+    _liveGrowing = false;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final nextUnclosed = BlockFenceScope.unclosedOf(context);
+    if (!_fenceInitialized) {
+      _fenceInitialized = true;
+      _fenceUnclosed = nextUnclosed;
+      // 首次掛載且缺結尾圍欄時先等待一小段靜止視窗：正在串流時可避免半截語法同步重算或閃出錯誤，
+      // 回覆已結束只是缺結尾圍欄時則在靜止後自動嘗試繪製。
+      if (nextUnclosed) _armLiveSettle();
+      return;
+    }
+    if (nextUnclosed != _fenceUnclosed) {
+      _fenceUnclosed = nextUnclosed;
+      if (nextUnclosed) {
+        _armLiveSettle();
+      } else if (!widget.streaming) {
+        // 結尾圍欄抵達時立即結束等待，當幀直接算圖。
+        _cancelLiveSettle();
+      }
+    }
+  }
 
   @override
   void didUpdateWidget(MermaidFigure old) {
     super.didUpdateWidget(old);
     if (widget.source != old.source) {
-      if (widget.source.length > old.source.length && widget.source.startsWith(old.source)) {
-        _liveGrowing = true;
-        _liveSettle?.cancel();
-        _liveSettle = Timer(const Duration(milliseconds: 1200), () {
-          if (mounted) setState(() => _liveGrowing = false);
-        });
+      final growingPrefix = widget.source.length > old.source.length && widget.source.startsWith(old.source);
+      if (_fenceUnclosed || widget.streaming || growingPrefix) {
+        _armLiveSettle();
       } else {
-        _liveGrowing = false;
-        _liveSettle?.cancel();
+        _cancelLiveSettle();
       }
+    } else if (old.streaming && !widget.streaming && !_fenceUnclosed) {
+      _cancelLiveSettle();
     }
   }
 
@@ -173,35 +223,30 @@ class _MermaidFigureState extends State<MermaidFigure> {
     final touch = UiScale.touchOf(context);
     final px = touch ? 1.0 : desktopPx;
     final tools = BlockFenceScope.toolsOf(context);
-    final unclosed = widget.streaming || BlockFenceScope.unclosedOf(context) || _liveGrowing;
-    final result = _sceneOf(widget.source, widget.dark, c);
-
-    if (result is core.RenderScene) {
-      _lastScene = result;
-    }
-
-    // 串流未閉合或更新中且尚未出現合法圖表：溫和提示正在生成。
-    if (result is! core.RenderScene) {
-      if (!unclosed) {
-        return _Broken(
-          source: widget.source,
-          size: widget.size,
-          error: result,
-          px: px,
-          touch: touch,
-          tools: tools,
-          copied: _copied,
-          onCopy: _copy,
-        );
-      }
+    final outputting = widget.streaming || _liveGrowing;
+    // 仍在串流輸出（未閉合圍欄尚在增長或明示 streaming）時不對半截語法執行同步解析與排版；內容靜止後照常嘗試算圖。
+    if (outputting) {
       final retained = _lastScene;
       if (retained == null) {
         return _GeneratingCard(source: widget.source, px: px, touch: touch, copied: _copied, onCopy: _copy);
       }
       return _buildCard(context, c: c, px: px, touch: touch, tools: tools, scene: retained, updating: true);
     }
-
-    return _buildCard(context, c: c, px: px, touch: touch, tools: tools, scene: result, updating: unclosed);
+    final result = _sceneOf(widget.source, widget.dark, c);
+    if (result is core.RenderScene) {
+      _lastScene = result;
+      return _buildCard(context, c: c, px: px, touch: touch, tools: tools, scene: result, updating: false);
+    }
+    return _Broken(
+      source: widget.source,
+      size: widget.size,
+      error: result,
+      px: px,
+      touch: touch,
+      tools: tools,
+      copied: _copied,
+      onCopy: _copy,
+    );
   }
 
   Widget _buildCard(

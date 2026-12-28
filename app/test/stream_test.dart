@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart' show TargetPlatform;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tap_code/api/pairing.dart' show clientLabelFor, deviceName;
 import 'package:tap_code/api/stream.dart';
+import 'package:tap_code/platform/platform.dart' show TapSocket;
 
 /// 後端的輸出訊框（0x11、8 位元組的序號、資料）。
 Uint8List output(int sequence, String text) {
@@ -32,6 +33,41 @@ Future<void> until(bool Function() test) async {
 
 void main() {
   setUpAll(() => HttpOverrides.global = null);
+  test('補齊超前而舊核心送出跨界合併框時，從補齊游標只接未顯示的尾段', () async {
+    final server = await HttpServer.bind('127.0.0.1', 0);
+    final afters = <int>[];
+    final received = <String>[];
+    late WebSocket peer;
+    server.listen((request) async {
+      final socket = peer = await WebSocketTransformer.upgrade(request);
+      socket.listen((data) {
+        if (data is! String || jsonDecode(data)['type'] != 'auth') return;
+        final after = jsonDecode(data)['after'] as int;
+        afters.add(after);
+        socket.add(jsonEncode({'type': 'attached', 'latest': after == 0 ? 1 : 4}));
+        socket.add(after == 0 ? output(1, 'a') : output(4, 'd'));
+        socket.add(jsonEncode({'type': 'size', 'cols': 80, 'rows': 24}));
+      });
+    });
+    final stream = SessionStream(
+      address: 'http://127.0.0.1:${server.port}',
+      token: 't',
+      session: 's1',
+      onChanged: () {},
+      onOutput: (data, live) => received.add(utf8.decode(data)),
+    );
+    addTearDown(() async {
+      stream.close();
+      await server.close(force: true);
+    });
+    await until(() => received.isNotEmpty);
+    stream.adoptFull(3);
+    peer.add(output(4, 'bcd'));
+    await until(() => received.length > 1);
+    expect(received, ['a', 'd']);
+    expect(afters, [0, 3]);
+  });
+
   test('頁面自己說是什麼：原生版「Tap-Code 应用」，Flutter 網頁版「Tap-Code 网页应用」（跟「设备与登录」的名稱同一個說法）', () {
     expect(clientLabelFor(web: false), 'Tap-Code 应用');
     expect(clientLabelFor(web: true), 'Tap-Code 网页应用');
@@ -626,4 +662,136 @@ void main() {
     expect(outputs, ['kept\r\n']);
     expect(stream.gap, greaterThan(0));
   });
+
+  testWidgets('新連線回放較久時，不會套用上一條連線留下的輸入權舊狀態', (tester) async {
+    final sockets = <_ManualSocket>[];
+    addTearDown(() => SessionStream.debugConnect = null);
+    SessionStream.debugConnect = (url, timeout) async {
+      final s = _ManualSocket();
+      sockets.add(s);
+      return s;
+    };
+
+    final stream = SessionStream(address: 'http://127.0.0.1:9', token: 'secret', session: 's1', onChanged: () {});
+    addTearDown(stream.close);
+
+    await tester.pump();
+    expect(sockets, hasLength(1));
+    sockets[0]
+      ..emit({
+        'type': 'attached',
+        'attachmentId': 'a1',
+        'latest': 0,
+        'session': {'status': 'running'},
+      })
+      ..emit({'type': 'size', 'cols': 80, 'rows': 24})
+      ..emit({'type': 'control', 'mine': true, 'occupied': true})
+      ..emit({'type': 'status', 'status': 'running'});
+    await tester.pump();
+    expect(stream.mine, isTrue);
+
+    // 斷線重連：第二條連線回放很大，超過 3 秒仍未收到新的 control 訊息。
+    await sockets[0].closeFromServer();
+    await tester.pump(const Duration(seconds: 2));
+    expect(sockets, hasLength(2));
+    sockets[1]
+      ..emit({
+        'type': 'attached',
+        'attachmentId': 'a2',
+        'latest': 500,
+        'session': {'status': 'running'},
+      })
+      ..emit({'type': 'size', 'cols': 80, 'rows': 24});
+    await tester.pump(const Duration(milliseconds: 3500));
+
+    expect(stream.mine, isFalse, reason: '尚未收到新連線的 control 前，不得沿用上一條連線的 mine=true');
+  });
+
+  testWidgets('前景可見會話無聲中斷後在時限內自動重連並取回輸入權；不可見會話不增加往返', (tester) async {
+    final sockets = <_ManualSocket>[];
+    addTearDown(() => SessionStream.debugConnect = null);
+    SessionStream.debugConnect = (url, timeout) async {
+      final s = _ManualSocket();
+      sockets.add(s);
+      s.onClientJson = (msg) {
+        final idx = sockets.indexOf(s);
+        if (msg['type'] == 'auth') {
+          scheduleMicrotask(() {
+            s
+              ..emit({
+                'type': 'attached',
+                'attachmentId': 'att-$idx',
+                'latest': 0,
+                'session': {'status': 'running'},
+              })
+              ..emit({'type': 'size', 'cols': 80, 'rows': 24})
+              ..emit({'type': 'control', 'mine': msg['acquire'] == true, 'occupied': msg['acquire'] == true})
+              ..emit({'type': 'status', 'status': 'running'});
+          });
+        } else if (msg['type'] == 'ping' && !s.silentDrop) {
+          scheduleMicrotask(() => s.emit({'type': 'pong'}));
+        }
+      };
+      return s;
+    };
+
+    final stream = SessionStream(address: 'http://127.0.0.1:9', token: 'secret', session: 's1', onChanged: () {});
+    addTearDown(stream.close);
+
+    await tester.pump();
+    await tester.pump();
+    expect(sockets, hasLength(1));
+    expect(stream.mine, isTrue);
+
+    // 1. 看不到的會話（presence=false）：過 60 秒也不送 ping。
+    stream.presence(false);
+    await tester.pump(const Duration(seconds: 60));
+    expect(sockets[0].pings, 0, reason: '看不到的會話不應定時送 ping 增加往返');
+
+    // 2. 前景可見會話（presence=true）：第一條連線無聲中斷（不回 pong、也不觸發 onDone），應在心跳加逾時內自動重連並取回輸入權。
+    stream.presence(true);
+    sockets[0].silentDrop = true;
+    await tester.pump(const Duration(seconds: 30));
+    await tester.pump(const Duration(seconds: 5));
+
+    expect(sockets.length, greaterThanOrEqualTo(2), reason: '無聲中斷後前景心跳逾時應主動重連');
+    expect(stream.link, StreamLink.online);
+    expect(stream.mine, isTrue, reason: '重連後應以同一頁識別與 acquire 自動取回輸入權');
+  });
+}
+
+class _ManualSocket implements TapSocket {
+  final _incoming = StreamController<Object>.broadcast();
+  var _closed = false;
+  var silentDrop = false;
+  var pings = 0;
+  void Function(Map<String, dynamic> msg)? onClientJson;
+
+  @override
+  Stream<Object> get messages => _incoming.stream;
+
+  void emit(Map<String, Object?> json) {
+    if (!_closed && !_incoming.isClosed) _incoming.add(jsonEncode(json));
+  }
+
+  @override
+  void add(Object data) {
+    if (_closed) return;
+    if (data is String) {
+      final map = jsonDecode(data) as Map<String, dynamic>;
+      if (map['type'] == 'ping') pings++;
+      onClientJson?.call(map);
+    }
+  }
+
+  Future<void> closeFromServer() async {
+    _closed = true;
+    await _incoming.close();
+  }
+
+  @override
+  Future<void> close() async {
+    _closed = true;
+    await _incoming.close();
+  }
 }

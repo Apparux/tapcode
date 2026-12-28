@@ -17,6 +17,17 @@
       "category": "developer",
       "versions": [
         {
+          "version": "0.0.6",
+          "buildVersion": "921",
+          "marketingVersion": "pre-0.0.6 (921)",
+          "date": "2026-12-28T02:46:32Z",
+          "localizedDescription": "- Android 安装包的下载大小减少约 26 MB；安装后占用的空间增加约 20 MB。\n- 网页客户端的更新包缩小约三分之二，macOS 与 Windows 客户端的安装包各减少约 38 MB；更新网页客户端前需先更新执行内核。\n- 执行内核安装包改为仅含执行内核的精简格式，体积缩减约 76%；Linux 新安装会自动另行下载网页客户端。预览版 0.0.2 及之后的版本可直接更新，仅 0.0.1 需要连续更新两次。\n- 提升高刷新率屏幕下的对话与终端滚动流畅度，加快长回复的流式渲染。\n- 修复断线重连、执行内核重新启动或客户端更新后，发送消息提示当前设备没有输入权的问题：原设备会自动取回输入权并重新发送。\n- 修复执行内核重新启动期间终端输出较多时，恢复连接后这一段终端记录缺失的问题。\n- 优化手机端对话收尾行排版，使长耗时与跨日时间戳下的操作按钮保持同行对齐。\n- 支持 Android 高刷新率显示，提升长代码与改动视图的渲染流畅度，并加速网页端终端流加载。",
+          "downloadURL": "https://github.com/tapaixx/tapcode/releases/download/app-pre-0.0.6/Tap-Code-pre-0.0.6-ios-unsigned.ipa",
+          "size": 41935102,
+          "minOSVersion": "15.0",
+          "sha256": "81ecc965fc0d20e142be8ef45b21cf59b85edd4a35f8f3be642195b357230479"
+        },
+        {
           "version": "0.0.5",
           "buildVersion": "908",
           "marketingVersion": "pre-0.0.5 (908)",

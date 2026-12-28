@@ -55,7 +55,7 @@ SERVER_PATHS=(server app/web/icons/icon-192.png app/assets/zhtw/zhtw.json script
 CORE_EXTRA_PATHS=(scripts/tap-code.sh scripts/tap-code.ps1 scripts/tap-code.cmd scripts/uninstall.ps1 scripts/package-release.sh scripts/macos-release.sh scripts/windows-release.sh)
 CORE_PATHS=("${SERVER_PATHS[@]}" "${CORE_EXTRA_PATHS[@]}")
 # 網頁版另含的共享資源與建置腳本（app/ 以外）。
-WEB_EXTRA_PATHS=(bridge plugins/default themes/default plugins/tap-plugin.d.ts package.json package-lock.json scripts/build-plugins.mjs scripts/release-extensions.sh scripts/theme-check)
+WEB_EXTRA_PATHS=(bridge plugins/default themes/default plugins/tap-plugin.d.ts package.json package-lock.json scripts/build-plugins.mjs scripts/release-extensions.sh scripts/web-bundle.mjs scripts/theme-check)
 # 各原生 App 建置時讀取的 app/ 以外檔案（與 app/build-*.sh 對應）。
 IOS_EXTRA_PATHS=(scripts/release-neutral-build.sh)
 MACOS_EXTRA_PATHS=(scripts/release-neutral-build.sh scripts/install.sh scripts/tap-code.sh)

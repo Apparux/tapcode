@@ -1784,10 +1784,14 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 經團隊的發送接口送出（喚醒收件人、接上團隊說明、忙時排進佇列，時間線記一則 `user_msg`）。上傳引用照最後的收件人改寫。
   /// 收件人是統籌且後端支援 `teamLeaderControl` 時，附上不對其他頁面公開的 [page] 與 [ownerKey] 供後端核對輸入權。
+  /// 若送出前本機認為握有輸入權（[wasMine]），遇 409 輸入權拒絕時先經 [onReclaimControl] 重連取回輸入權並自動重送一次。
   Future<bool> send(
     String text, {
     String? page,
     String? ownerKey,
+    bool wasMine = false,
+    Future<bool> Function()? onReclaimControl,
+    String Function(String message)? formatControlDeniedMessage,
     void Function(ApiError error)? onControlDenied,
   }) async {
     final r = _locked ?? recipient(text);
@@ -1809,13 +1813,33 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
     final team = summary;
     final forcedLeader = team != null && targetIsCurrentLeader && _isForcedToLeader(text, team);
     final sentFromTab = _tab;
+    final targetSid = r.mentioned ? target?.sessionId : (forcedLeader ? leader?.sessionId : null);
+
+    Future<({String targetName, bool queued})> postOnce() => controller.sendMessage(
+      body,
+      targetSessionId: targetSid,
+      page: attachControl ? page : null,
+      ownerKey: attachControl ? ownerKey : null,
+    );
+
     try {
-      final result = await controller.sendMessage(
-        body,
-        targetSessionId: r.mentioned ? target?.sessionId : (forcedLeader ? leader?.sessionId : null),
-        page: attachControl ? page : null,
-        ownerKey: attachControl ? ownerKey : null,
-      );
+      ({String targetName, bool queued}) result;
+      try {
+        result = await postOnce();
+      } catch (firstFailure) {
+        if (attachControl &&
+            wasMine &&
+            onReclaimControl != null &&
+            firstFailure is ApiError &&
+            isLeaderControlDeniedError(firstFailure)) {
+          // 409 表示後端尚未排入訊息，重送一次不會重複；若已被另一台裝置接管，onReclaimControl 會回 false 而不搶回也不重送。
+          final reclaimed = await onReclaimControl();
+          if (!reclaimed) rethrow;
+          result = await postOnce();
+        } else {
+          rethrow;
+        }
+      }
       _forceLeaderForMentionSid = null;
       final now = _contextOf();
       // 尊重使用者當前停留視圖：跨分頁送出成功時彈輕量提示並提供直達動作，消除靜默黑洞。
@@ -1842,10 +1866,17 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
       }
       return true;
     } catch (failure) {
+      var denied = false;
       if (attachControl && failure is ApiError && isLeaderControlDeniedError(failure)) {
+        denied = true;
         onControlDenied?.call(failure);
       }
-      if (context.mounted) showToast(context, teamFailure(failure, '发送'));
+      final now = _contextOf();
+      if (now.mounted) {
+        final raw = teamFailure(failure, '发送');
+        final shown = denied && formatControlDeniedMessage != null ? formatControlDeniedMessage(raw) : raw;
+        showToast(now, shown);
+      }
       return false;
     }
   }

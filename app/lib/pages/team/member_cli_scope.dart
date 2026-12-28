@@ -23,7 +23,39 @@ class TeamMemberCliScope extends InheritedWidget {
   }
 
   @override
-  bool updateShouldNotify(TeamMemberCliScope oldWidget) => !identical(oldWidget.sessions, sessions);
+  bool updateShouldNotify(TeamMemberCliScope oldWidget) {
+    final prev = oldWidget.sessions;
+    final next = sessions;
+    if (identical(prev, next)) return false;
+    if (prev.length != next.length) return true;
+    for (var i = 0; i < next.length; i++) {
+      final a = prev[i];
+      final b = next[i];
+      if (identical(a, b)) continue;
+      if (a.id != b.id || a.status != b.status || !_sameCli(a.cli, b.cli)) return true;
+    }
+    return false;
+  }
+
+  static bool _sameCli(CliState? a, CliState? b) {
+    if (identical(a, b)) return true;
+    if (a == null || b == null) return false;
+    return a.state == b.state &&
+        a.since == b.since &&
+        a.workingSince == b.workingSince &&
+        a.workedMs == b.workedMs &&
+        a.agents == b.agents &&
+        a.workflows == b.workflows &&
+        a.shells == b.shells &&
+        a.prompt == b.prompt &&
+        a.waitGraceSince == b.waitGraceSince &&
+        a.screenApprovals == b.screenApprovals &&
+        a.reconnecting?.attempt == b.reconnecting?.attempt &&
+        a.reconnecting?.max == b.reconnecting?.max &&
+        a.step?.tool == b.step?.tool &&
+        a.step?.text == b.step?.text &&
+        a.step?.open == b.step?.open;
+  }
 }
 
 /// 成員狀態文字（[memberStateLabel]），照成員會話這一刻的 CLI 狀態。
