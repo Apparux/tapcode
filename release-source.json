@@ -1,88 +1,117 @@
 {
   "version": 1,
-  "syncId": "2026-12-28.1",
-  "appBuild": 921,
-  "serverVersion": 676,
+  "syncId": "2026-12-29.1",
+  "appBuild": 935,
+  "serverVersion": 684,
   "notes": [
     {
-      "zh": "Android 安装包的下载大小减少约 26 MB；安装后占用的空间增加约 20 MB。",
-      "en": "The Android download is about 26 MB smaller; it takes about 20 MB more space once installed.",
-      "lines": [
-        "app"
-      ]
-    },
-    {
-      "zh": "网页客户端的更新包缩小约三分之二，macOS 与 Windows 客户端的安装包各减少约 38 MB；更新网页客户端前需先更新执行内核。",
-      "en": "Web client updates are about two-thirds smaller, and the macOS and Windows installers are each about 38 MB smaller. Update the core before updating the web client.",
+      "zh": "公开仓库已改名为 tapaixx/Tap-Code，更新与下载改用新地址，旧地址仍可使用。",
+      "en": "The public repository is now tapaixx/Tap-Code; updates and downloads use the new address, and the old address keeps working.",
       "lines": [
         "core",
         "app"
       ]
     },
     {
-      "zh": "执行内核安装包改为仅含执行内核的精简格式，体积缩减约 76%；Linux 新安装会自动另行下载网页客户端。预览版 0.0.2 及之后的版本可直接更新，仅 0.0.1 需要连续更新两次。",
-      "en": "Core packages now contain only the core and are about 76% smaller; fresh installs on Linux download the web client separately. Preview 0.0.2 and later can update directly; only 0.0.1 needs to update twice.",
-      "lines": [
-        "core",
-        "app"
-      ]
-    },
-    {
-      "zh": "提升高刷新率屏幕下的对话与终端滚动流畅度，加快长回复的流式渲染。",
-      "en": "Improve conversation and terminal scrolling smoothness on high-refresh-rate displays, and speed up long streaming replies.",
-      "lines": [
-        "app"
-      ]
-    },
-    {
-      "zh": "加快会话切换与历史记录翻页时执行内核读取对话记录的响应速度。",
-      "en": "Speed up transcript loading in the server core when switching sessions or paging through conversation history.",
+      "zh": "Antigravity 提问的选项较长或较多时也会显示完整的提问卡片；未能识别选项时显示等待回应，发送的消息不会再误选选项。",
+      "en": "Antigravity questions with long or many options now show a complete question card; when options can't be read, the session shows as waiting for you, and messages you send no longer pick an option by accident.",
       "lines": [
         "core"
       ]
     },
     {
-      "zh": "修正终端输出大量内容时会话可能停止响应的问题。",
-      "en": "Fix sessions that could stop responding when a terminal prints a large amount of output.",
+      "zh": "停留在团队的需求页时不再每分钟重新读取，有变动时才更新，经过时间照常推进。",
+      "en": "The team requirements view no longer reloads every minute; it updates only when something changes, while elapsed times keep advancing.",
       "lines": [
-        "core"
+        "app"
       ]
     },
     {
-      "zh": "修复断线重连、执行内核重新启动或客户端更新后，发送消息提示当前设备没有输入权的问题：原设备会自动取回输入权并重新发送。",
-      "en": "Fixed messages being rejected for lacking input control after reconnecting, restarting the server core, or updating the client; the original device now regains control automatically and resends the message.",
+      "zh": "团队页打开与更新更快：已结束的任务、角色说明与评价改为需要时才读取，更新时只传有变动的内容。",
+      "en": "The team page opens and updates faster: finished tasks, role instructions and reviews load only when needed, and updates carry only what changed.",
       "lines": [
         "core",
         "app"
       ]
     },
     {
-      "zh": "修复执行内核重新启动期间终端输出较多时，恢复连接后这一段终端记录缺失的问题。",
-      "en": "Fixed missing terminal output after reconnecting when a large amount was produced while the server core was restarting.",
+      "zh": "团队成员的中途进度不再自动唤醒统筹，可用 team progress 随时查看进度；成员汇报完成时会核对工作树是否留有未提交的文件。",
+      "en": "Mid-task progress from team members no longer wakes the lead; use `team progress` to check on demand. Reporting a task as done now checks the worktree for uncommitted files.",
+      "lines": [
+        "core"
+      ]
+    },
+    {
+      "zh": "需求步骤详情中的派工说明、审查说明与交付结果支持 Markdown 显示，内容较长时默认收合，可展开查看全文。",
+      "en": "Step instructions, review notes, and delivery results in requirement details now render as Markdown, and long ones are collapsed by default.",
+      "lines": [
+        "app"
+      ]
+    },
+    {
+      "zh": "团队页改为「对话／需求／统计」三页，需求以流程图显示进度、并行分支与退回，可直接在图上确认方案与处理退回；手机同样显示完整流程图。",
+      "en": "The team page now has Chat, Requirements and Stats tabs, with a flow diagram for each requirement showing progress, parallel work and rework, and letting you approve plans or settle rework in place, on phones too.",
+      "lines": [
+        "app"
+      ]
+    },
+    {
+      "zh": "团队协作支持按需求查看流程，可开启方案确认，并在连续退回达到上限时先询问你。",
+      "en": "Teams can now track work by requirement, with optional plan approval and a prompt when work is sent back too many times in a row.",
+      "lines": [
+        "core"
+      ]
+    },
+    {
+      "zh": "手机上查看图片时，打开后即可用双指缩放，不再需要先双击放大。",
+      "en": "On phones, you can now pinch to zoom as soon as an image opens, without double-tapping first.",
+      "lines": [
+        "app"
+      ]
+    },
+    {
+      "zh": "新增「互动式卡片」插件并默认启用：Claude Code、Codex、Antigravity 在方案对比、测试结果、指标与步骤清单中会以卡片、表格与图表呈现，对新开的会话生效，可在「设置 → 插件 → 互动式卡片」按 Agent 关闭。",
+      "en": "New \"Interactive Cards\" plugin, on by default: Claude Code, Codex and Antigravity present option comparisons, test results, metrics and steps as cards, tables and charts. It applies to new sessions and can be turned off per agent in Settings → Plugins.",
       "lines": [
         "core",
         "app"
       ]
     },
     {
-      "zh": "优化手机端对话收尾行排版，使长耗时与跨日时间戳下的操作按钮保持同行对齐。",
-      "en": "Keep mobile turn footer metadata and trailing action buttons aligned on a single row when timestamps and durations are long.",
+      "zh": "会话输入框的「+」菜单新增「私密写入 .env」，密钥直接写入项目的环境文件，不进入对话记录。",
+      "en": "Added \"Private write to .env\" to the composer \"+\" menu, which saves a secret straight to the project's environment file without it entering the conversation.",
+      "lines": [
+        "core",
+        "app"
+      ]
+    },
+    {
+      "zh": "电脑版顶栏的「对话／终端」改为带文字的切换条，当前所在的一侧更清楚。",
+      "en": "The Chat/Terminal control in the desktop top bar is now a labelled switch, making the current view easier to see.",
       "lines": [
         "app"
       ]
     },
     {
-      "zh": "支持 Android 高刷新率显示，提升长代码与改动视图的渲染流畅度，并加速网页端终端流加载。",
-      "en": "Enable high-refresh-rate display on Android, make long code blocks and diffs render more smoothly, and speed up terminal streaming in the web client.",
+      "zh": "对话与文件预览中的表格（5 行以上）可点击表头排序、切换为长条图或折线图、复制为 Markdown 或 CSV，并可整页查看；手机上轻点表格即可打开整页。",
+      "en": "Tables with five or more rows in conversations and file previews can now be sorted by column, shown as bar or line charts, copied as Markdown or CSV, and opened full page; on phones, tap a table to open it full page.",
       "lines": [
         "app"
       ]
     },
     {
-      "zh": "优化执行内核终端流传输、中转压缩与大型对话记录扫描速度，降低跨网延迟与资源占用。",
-      "en": "Improve core terminal streaming, relay compression, and large transcript scanning performance to reduce network latency and resource usage.",
+      "zh": "Antigravity 的模型在回复中自行写入的「系统消息」或「用户消息」不再显示为正文，改为一行收合的说明并标示未经证实，点击可查看原文；团队结论、通知、搜索与导出不再包含这些内容。",
+      "en": "System or user messages that Antigravity models write into their own replies no longer appear as reply text; they are collapsed into a single line marked as unverified, with the original text one click away, and are left out of team conclusions, notifications, search and exports.",
       "lines": [
-        "core"
+        "core",
+        "app"
+      ]
+    },
+    {
+      "zh": "手机上的 Markdown 表格不再挤成每行两三个字：短标签与文件路径保持完整，内容较多时可左右滑动查看。",
+      "en": "Markdown tables on phones no longer squeeze into two or three characters per line: short labels and file paths stay intact, and wider tables scroll sideways.",
+      "lines": [
+        "app"
       ]
     }
   ]
