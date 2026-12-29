@@ -553,6 +553,19 @@ class FlowDiagramSnapshot {
   final FlowDiagramEndedPage ended;
   final FlowDiagramSelected? selected;
 
+  /// 同一份內容、時間推進到 [asOf]：畫面上的經過時間都照 `asOf` 算，內容沒變時不必為了時間重讀。
+  FlowDiagramSnapshot withAsOf(int asOf) => FlowDiagramSnapshot(
+    schema: schema,
+    teamId: teamId,
+    revision: revision,
+    asOf: asOf,
+    pendingCount: pendingCount,
+    members: members,
+    requirements: requirements,
+    ended: ended,
+    selected: selected,
+  );
+
   Map<String, FlowDiagramMember> get memberById => {for (final m in members) m.id: m};
 
   /// 成員固定色索引映射（統籌為 null、已離開成員為 null，其餘依 `colorIndex` 或名冊順序補號）。

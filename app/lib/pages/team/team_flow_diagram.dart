@@ -761,7 +761,7 @@ class _StaleOrErrorStrip extends StatelessWidget {
         ? '连接已断开，重连后自动同步最新进度'
         : controller.error != null
         ? '${controller.error!}（当前显示上次同步记录）'
-        : '超过 60 秒未同步最新进度';
+        : '有新的进度尚未同步';
     return Container(
       padding: EdgeInsets.symmetric(horizontal: 12 * k, vertical: 6 * k),
       decoration: BoxDecoration(

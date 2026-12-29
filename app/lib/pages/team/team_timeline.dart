@@ -201,9 +201,7 @@ class _TeamTimelineViewState extends State<TeamTimelineView> with SingleTickerPr
     final snapshot = ctrl.snapshot;
     final k = cssPx(context);
     final nowDt = clock.now();
-    final nowMs = snapshot != null
-        ? math.max(snapshot.asOf, nowDt.millisecondsSinceEpoch)
-        : nowDt.millisecondsSinceEpoch;
+    final nowMs = ctrl.nowMs;
     final tzOffsetMinutes = nowDt.timeZoneOffset.inMinutes;
 
     TimelineViewModel? model;
@@ -1610,7 +1608,7 @@ class _TimelineStatusBanner extends StatelessWidget {
         ? '连接已断开${syncedText.isEmpty ? '' : ' · $syncedText'}'
         : isError
         ? (syncedText.isEmpty ? '读取失败' : '读取失败 · $syncedText')
-        : '超过 60 秒未同步${syncedText.isEmpty ? '' : ' · $syncedText'}';
+        : '有新的动态尚未同步${syncedText.isEmpty ? '' : ' · $syncedText'}';
     return Container(
       key: const ValueKey('team-timeline-status-banner'),
       padding: EdgeInsets.symmetric(horizontal: 10 * k, vertical: 7 * k),
