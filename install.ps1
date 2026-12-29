@@ -28,7 +28,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 # 默认发布仓库（scripts/sync-install-script.sh 同步至公开仓时替换此行默认值）。
-$Repo = if ($env:TAP_CODE_REPO) { $env:TAP_CODE_REPO } else { 'tapaixx/tapcode' }
+$Repo = if ($env:TAP_CODE_REPO) { $env:TAP_CODE_REPO } else { 'tapaixx/Tap-Code' }
 $script:TapUtf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 function Write-InstallError {
@@ -1218,7 +1218,7 @@ function Invoke-TapInstall {
         Write-InstallError '安装开发版须通过 TAP_CODE_REPO 指定私有仓库（所有者/仓库）。'
         return 2
     }
-    # 凭据隔离：公开仓（tapaixx/tapcode、tapaixx/Tap-Code 及旧名 tapaixx/tap-code-releases）的正式版与预览版绝不发送 TAP_CODE_GITHUB_TOKEN。
+    # 凭据隔离：公开仓（tapaixx/Tap-Code 及旧名 tapaixx/tapcode、tapaixx/tap-code-releases）的正式版与预览版绝不发送 TAP_CODE_GITHUB_TOKEN。
     $authToken = ''
     if ($channel -eq 'dev' -or -not $isPublicRepo) {
         if (-not [string]::IsNullOrWhiteSpace($env:TAP_CODE_GITHUB_TOKEN)) {
