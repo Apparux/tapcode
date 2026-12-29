@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 預覽：「软件更新」頁的「开发环境」獨立開關、三頻道切換（正式版／预览版／开发版）與中英文獨立更新日誌切換：
-// - 公開倉庫 tapaixx/tapcode 拒絕任何 Authorization 標頭（驗證正式版與預覽版絕不帶憑據）；
+// - 公開倉庫 tapaixx/Tap-Code 拒絕任何 Authorization 標頭（驗證正式版與預覽版絕不帶憑據）；
 // - 私有倉庫 myorg/private-tap 要求 Authorization: Bearer dev-secret-token，提供 core-dev-0.0.5；
 // - 桌面／手機、淺色／深色四視圖驗證：未啟用開發環境時不彈出「开发版」、開啟並保存後解鎖「开发版 dev-0.0.5」、中英日誌獨立切換。
 // 用法：node scripts/preview/dev-channel.mjs --server <tap-code-server> --app <app/build/web> --out <目錄>
@@ -45,7 +45,7 @@ const asset = (id, name) => ({ id, name, size: files.get(id).length, url: `${api
 const github = createServer((req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1');
   const auth = req.headers.authorization ?? '';
-  if (url.pathname === '/repos/tapaixx/tapcode/releases') {
+  if (url.pathname === '/repos/tapaixx/Tap-Code/releases') {
     if (auth) publicAuthHeaders++;
     const list =
       url.searchParams.get('page') === '1'

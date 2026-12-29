@@ -164,7 +164,8 @@ class Events {
     _pendingAsyncMessages = 0;
     _decodeChain = Future<void>.value();
     _socket = socket;
-    socket.add(jsonEncode({'type': 'auth', 'token': token, if (inflater != null) 'deflate': true}));
+    // `teamSlim`：推送的團隊摘要不帶成員的角色說明與評語，打開成員詳情時才讀；舊的執行內核略過這個欄位。
+    socket.add(jsonEncode({'type': 'auth', 'token': token, 'teamSlim': true, if (inflater != null) 'deflate': true}));
     report();
     socket.messages.listen(
       (data) {

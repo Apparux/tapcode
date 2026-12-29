@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 # 未由參數驗證處理的工具錯誤，一律是執行失敗。
 trap 'exit 1' ERR
-REPO=${TAP_CODE_REPO:-tapaixx/tapcode}
+REPO=${TAP_CODE_REPO:-tapaixx/Tap-Code}
 die() { printf 'tap-code: %s\n' "$*" >&2; exit 1; }
 invalid() { printf 'tap-code: %s\n' "$*" >&2; exit 2; }
 usage() {
@@ -165,7 +165,7 @@ not_found='未能找到可安装的版本。'
 private_auth_required="无法访问 ${REPO}：私有仓库需要登录。请在终端执行 gh auth login 后重试。"
 private_token_denied="无法访问 ${REPO}：私有仓库访问被拒绝，请检查私有仓库名称与 GitHub 访问令牌权限。"
 
-# 凭据隔离：公开仓（tapaixx/tapcode、tapaixx/Tap-Code 及旧名 tapaixx/tap-code-releases，不区分大小写）的正式版与预览版绝不发送 TAP_CODE_GITHUB_TOKEN。
+# 凭据隔离：公开仓（tapaixx/Tap-Code 及旧名 tapaixx/tapcode、tapaixx/tap-code-releases，不区分大小写）的正式版与预览版绝不发送 TAP_CODE_GITHUB_TOKEN。
 auth_cfg=''
 has_token=0
 if [[ $channel == dev ]] || ! is_public_repo "$REPO"; then

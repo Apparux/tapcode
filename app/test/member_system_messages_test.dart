@@ -567,12 +567,15 @@ void main() {
       TeamSummary.fromJson({'id': 'team_1', 'name': '开发组', 'projectId': 'p1', 'lastSeq': 10}),
     ];
     await _mountSession(tester, space: lagSpace, session: _session());
-    expect(lagApi.teamCalls, ['/teams/team_1']);
+    expect(lagApi.teamCalls, ['/teams/team_1?eventsOnly=1&kind=user_msg']);
     for (var i = 0; i < 10; i++) {
       lagSpace.putTeam(TeamSummary.fromJson({'id': 'team_1', 'name': '开发组', 'projectId': 'p1', 'lastSeq': 11}));
       await tester.pump(const Duration(milliseconds: 20));
     }
-    expect(lagApi.teamCalls, ['/teams/team_1', '/teams/team_1?afterSeq=10']);
+    expect(lagApi.teamCalls, [
+      '/teams/team_1?eventsOnly=1&kind=user_msg',
+      '/teams/team_1?eventsOnly=1&kind=user_msg&afterSeq=10',
+    ]);
     await _unmount(tester, lagSpace);
   });
 

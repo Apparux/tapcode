@@ -24,7 +24,7 @@ else
   build_name=$pubspec_ver
 fi
 number=${TAP_CODE_IOS_BUILD:-1}
-repo=${TAP_CODE_REPO:-tapaixx/tapcode}
+repo=${TAP_CODE_REPO:-tapaixx/Tap-Code}
 client_channel=${TAP_CODE_CLIENT_CHANNEL:-}
 "$TAP_FLUTTER_BIN" pub get >/dev/null
 "$TAP_FLUTTER_BIN" build ipa --release --no-codesign --build-name "$build_name" --build-number "$number" \

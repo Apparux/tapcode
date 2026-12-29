@@ -429,12 +429,12 @@ fn plan_windows_job(
     })
 }
 /// 對外公開發佈倉庫（正式版與預覽版預設使用，匿名讀取、不帶憑據）。
-pub(crate) const PUBLIC_REPO: &str = "tapaixx/tapcode";
-/// 公開發佈倉庫改名前的舊名稱（僅用於讀入既有磁碟紀錄或外部輸入時正規化為 [`PUBLIC_REPO`]）。
+pub(crate) const PUBLIC_REPO: &str = "tapaixx/Tap-Code";
+/// 公開發佈倉庫最早的舊名稱（僅用於讀入既有磁碟紀錄或外部輸入時正規化為 [`PUBLIC_REPO`]）。
 pub(crate) const LEGACY_PUBLIC_REPO: &str = "tapaixx/tap-code-releases";
-/// 公開發佈倉庫的所有已知名稱（現行預設名稱、舊名稱與改名後的新名稱）；僅供不分大小寫且完整相符時正規化為 [`PUBLIC_REPO`]。
+/// 公開發佈倉庫的所有已知名稱（現行名稱與兩個舊名稱）；僅供不分大小寫且完整相符時正規化為 [`PUBLIC_REPO`]。
 pub(crate) const PUBLIC_REPO_ALIASES: &[&str] =
-    &[PUBLIC_REPO, LEGACY_PUBLIC_REPO, "tapaixx/Tap-Code"];
+    &[PUBLIC_REPO, LEGACY_PUBLIC_REPO, "tapaixx/tapcode"];
 /// 建置時綁定的來源倉庫（私有倉 CI 帶 `example/tap-code`，公開倉 CI 與本機建置為公開倉名稱）；
 /// 用於辨識目前正在執行的版本是否來自開發版私有倉庫，決定跨頻道切換時是否允許換版。
 const DEFAULT_REPO: &str = match option_env!("TAP_CODE_REPO") {
@@ -1348,7 +1348,7 @@ fn plain_client() -> &'static reqwest::Client {
 
 impl Source {
     /// 依頻道取得更新來源：
-    /// - `Stable` / `Preview`：預設匿名讀取公開倉庫 `tapaixx/tapcode`，絕不讀取本機 `gh` 登入態；
+    /// - `Stable` / `Preview`：預設匿名讀取公開倉庫 `tapaixx/Tap-Code`，絕不讀取本機 `gh` 登入態；
     ///   僅在測試或自架鏡像同時明確設定 `TAP_CODE_UPDATE_REPO` 時允許覆寫倉庫與 `TAP_CODE_GITHUB_TOKEN`。
     /// - `Dev`：使用 `<data>/update-dev.json` 內維護的私有倉庫與權杖（命令列或測試可由 `TAP_CODE_UPDATE_REPO` /
     ///   `TAP_CODE_GITHUB_TOKEN` 兜底），同樣不自動借用本機 `gh` 憑據。
@@ -7156,7 +7156,7 @@ mod tests {
         let mut preview_inst = info(Some("pre-0.2.1"), Some("s-pre"));
         preview_inst.channel = Some("preview".into());
 
-        // 建置時帶入公開倉新名稱（含不同大小寫）仍屬公開版，不會被誤判成開發版。
+        // 建置時帶入公開倉的現名或舊名（含不同大小寫）仍屬公開版，不會被誤判成開發版。
         for alias in [
             "tapaixx/Tap-Code",
             "TAPAIXX/tap-code",

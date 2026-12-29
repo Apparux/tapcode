@@ -453,6 +453,17 @@ void main() {
       expect(digest, startsWith('前缀说明段落。'));
     });
 
+    test('plainMarkdownDigest 略去互動式卡片的原始碼，其他程式碼保留', () {
+      const card = 'root = Card([head])\nhead = CardHeader("方案对比")';
+      expect(plainMarkdownDigest('建议选方案一。\n\n```openui\n$card\n```\n\n原因如下。'), '建议选方案一。 原因如下。');
+      expect(plainMarkdownDigest('建议选方案一。\n\n~~~openui-lang\n$card\n~~~'), '建议选方案一。');
+      // 還沒收尾，或只截到卡片中間。
+      expect(plainMarkdownDigest('建议选方案一。\n\n```openui\n$card'), '建议选方案一。');
+      expect(plainMarkdownDigest('建议选方案一。\n\n```openui\n${'$card\n' * 200}```\n\n原因如下。'), '建议选方案一。');
+      expect(plainMarkdownDigest('运行：\n\n```sh\nnpm test\n```'), '运行： npm test');
+      expect(plainMarkdownDigest('```openui-notes\n保留\n```'), '保留');
+    });
+
     test('未載入紀錄時不編造最後回覆；已載入紀錄時提取最後一句使用者訊息與正式回覆開頭', () {
       final cold = _session(id: 'cold', title: '重构数据库索引', activity: const Activity(lastOutputAt: 60000));
       final coldDigest = buildTabCardDigest(

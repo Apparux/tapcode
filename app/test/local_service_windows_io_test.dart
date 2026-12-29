@@ -115,7 +115,7 @@ class _Machine {
     },
     powershell: _ps,
     installer: installer.path,
-    releaseRepo: 'tapaixx/tapcode',
+    releaseRepo: 'tapaixx/Tap-Code',
     testListen: testListen,
     loginRecord: () async => '${root.path}/support/local-service-login.json',
     workingDirectory: paths.localAppData,
@@ -169,7 +169,7 @@ void main() {
       expect(call.environment.keys, isNot(contains('TAP_CODE_SESSION')));
       expect(call.environment.keys, isNot(contains('TAP_CODE_LISTEN')));
       expect(call.environment.keys, isNot(contains('PSModulePath')));
-      expect(call.environment['TAP_CODE_REPO'], 'tapaixx/tapcode');
+      expect(call.environment['TAP_CODE_REPO'], 'tapaixx/Tap-Code');
       expect(call.environment['GH_PROMPT_DISABLED'], '1');
     }
     expect(status['installed'], isTrue);

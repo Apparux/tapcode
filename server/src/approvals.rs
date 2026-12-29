@@ -101,6 +101,8 @@ pub struct Pending {
     screen_fingerprint: Option<String>,
     /// 終端畫面面板出現世代號：畫面確認離開後再出現相同指紋時世代遞增、強制換新 id，避免跨請求誤按。
     screen_generation: u64,
+    /// 此終端提問卡片是否已由原生對話紀錄補齊（供未補齊畫面卡於紀錄寫入後同卡原地升級）。
+    record_backed: bool,
     /// 是否正由某個請求持有輸入鎖執行終端代按；同一張卡絕不允許重複或並行代按。
     answering: bool,
     /// 終端畫面暫時讀不到該提示的起始時間（毫秒），用於重畫去抖。
@@ -219,6 +221,8 @@ pub struct ScreenOption {
     pub persist: bool,
     /// 命令持久允許選項的前綴本身被折行、含省略號或空白／字元無法確認時為 true。
     pub prefix_unclear: bool,
+    /// 該選項目前是否直接顯示於終端可視範圍內（收合選單由紀錄補齊的畫面外選項為 false）。
+    pub visible: bool,
 }
 
 /// 外掛提供的終端畫面操作按鍵語意（核心不硬編碼特定 CLI 的 TUI 鍵位）。
@@ -595,6 +599,12 @@ pub struct ScreenPrompt {
     pub command_warning: Option<&'static str>,
     /// 要求在沙箱外執行的命令（agy 開啟終端沙箱時的「Allow sandbox bypass」面板）：持久允許也會放行之後同前綴的沙箱外執行。
     pub sandbox_bypass: bool,
+    /// 提問選單在目前終端畫面向上與向下收合的選項數 `(上方隱藏數, 下方隱藏數)`。
+    pub collapsed_counts: (usize, usize),
+    /// 此提問卡是否已與原生對話紀錄核對並補齊全文。
+    pub record_backed: bool,
+    /// 終端畫面本身是否未能完整呈現題目或全部選項（例如選項被 `↑/↓ N more` 收合或題目頂端捲出畫面），必須依賴紀錄補齊才能出卡。
+    pub incomplete_screen: bool,
 }
 
 /// 檢查選項文字中的規則前綴是否以省略號截斷（去除空白避免受折行影響）。
@@ -1705,6 +1715,7 @@ async fn serve(
                     drive: true,
                     screen_fingerprint: None,
                     screen_generation: 0,
+                    record_backed: false,
                     answering: false,
                     screen_missing_since: None,
                     outcome: None,
@@ -1771,6 +1782,7 @@ async fn serve(
         drive: false,
         screen_fingerprint: None,
         screen_generation: 0,
+        record_backed: false,
         answering: false,
         screen_missing_since: None,
         outcome: None,
@@ -1930,32 +1942,47 @@ pub fn sync_screen_approval(
                         screen_state.dismissed_missing_since = None;
                     }
 
-                    let same_appearance = !left_before
-                        && screen_state.last_seen_fingerprint.as_deref()
-                            == Some(&found.fingerprint);
-
-                    if same_appearance {
+                    let mut matched_in_place = false;
+                    if !left_before {
                         if let Some(existing) = approvals.iter_mut().find(|pending| {
-                            pending.is_screen()
-                                && pending.screen_fingerprint.as_deref() == Some(&found.fingerprint)
-                                && pending.screen_generation == screen_state.appearance_gen
+                            if !pending.is_screen()
+                                || pending.screen_generation != screen_state.appearance_gen
+                            {
+                                return false;
+                            }
+                            if pending.screen_fingerprint.as_deref() == Some(&found.fingerprint) {
+                                return true;
+                            }
+                            // 完整畫面先建卡、隨後對話紀錄寫完補齊：同世代同題號原地升級，保留原卡 ID 與前端表單指紋。
+                            !pending.record_backed
+                                && found.record_backed
+                                && pending.view.tool == found.tool
+                                && pending
+                                    .view
+                                    .questions
+                                    .first()
+                                    .zip(found.questions.first())
+                                    .is_some_and(|(a, b)| a.header == b.header)
                         }) {
                             existing.screen_missing_since = None;
-                            // 同世代內視圖若有細節更新（如 Amend 切換或折行刷新），原 id 更新不重建。
-                            let updated = found.to_approval(&existing.id, existing.at);
+                            let ui_fp = existing.view.screen_fingerprint.clone();
+                            existing.screen_fingerprint = Some(found.fingerprint.clone());
+                            existing.record_backed = found.record_backed;
+                            screen_state.last_seen_fingerprint = Some(found.fingerprint.clone());
+                            // 同世代內視圖若有細節更新（如紀錄補齊、Amend 切換或折行刷新），原 id 與前端指紋保持不變。
+                            let mut updated = found.to_approval(&existing.id, existing.at);
+                            if ui_fp.is_some() {
+                                updated.screen_fingerprint = ui_fp;
+                            }
                             if existing.view != updated {
                                 existing.view = updated;
                                 changed = true;
                             }
+                            matched_in_place = true;
                         }
                     }
 
-                    let has_same_gen = approvals.iter().any(|pending| {
-                        pending.is_screen()
-                            && pending.screen_fingerprint.as_deref() == Some(&found.fingerprint)
-                            && pending.screen_generation == screen_state.appearance_gen
-                    });
-                    if !same_appearance || !has_same_gen {
+                    if !matched_in_place {
                         // 若原終端審批卡片正處於多步驟代按過渡期間（例如 EnterWriteIn 已按 Enter
                         // 進入 Write-in 新指紋畫面，尚未進最終送鍵寫入 outcome），絕不把原卡誤記成
                         // Outcome::Terminal 收場，也絕不為中間過渡畫面另建暫時卡投影到團隊時間線。
@@ -1993,6 +2020,7 @@ pub fn sync_screen_approval(
                                 drive: false,
                                 screen_fingerprint: Some(found.fingerprint.clone()),
                                 screen_generation: gen,
+                                record_backed: found.record_backed,
                                 answering: false,
                                 screen_missing_since: None,
                                 outcome: None,
@@ -2584,6 +2612,7 @@ pub fn pending_for_test(id: &str, input: Value) -> (Pending, oneshot::Receiver<O
         drive: false,
         screen_fingerprint: None,
         screen_generation: 0,
+        record_backed: false,
         answering: false,
         screen_missing_since: None,
         outcome: None,
@@ -3210,6 +3239,7 @@ mod tests {
             role: Some(role),
             persist,
             prefix_unclear,
+            visible: true,
         };
         let make = |truncated: bool,
                     command_warning: Option<&'static str>,
@@ -3247,6 +3277,9 @@ mod tests {
                 truncated,
                 command_warning,
                 sandbox_bypass: false,
+                collapsed_counts: (0, 0),
+                record_backed: false,
+                incomplete_screen: false,
             }
         };
 

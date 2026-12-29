@@ -405,7 +405,7 @@ await run(async ({ backend, eachView }) => {
         '- 确认交接详情 Markdown 渲染\n\n' +
         '```bash\nflutter test test/team_vacation_handoff_ui_test.dart\n```';
 
-      await page.route('**/api/v1/teams', async (route) => {
+      await page.route(/\/api\/v1\/teams(?:\?.*)?$/, async (route) => {
         if (route.request().method() !== 'GET') return route.continue();
         const resp = await route.fetch();
         const json = await resp.json().catch(() => null);

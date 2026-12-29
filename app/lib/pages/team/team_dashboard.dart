@@ -43,6 +43,7 @@ import '../../ui/menu_focus.dart' show FocusRing;
 import '../../ui/metric_cards.dart';
 import '../../ui/no_select_tap.dart';
 import '../../ui/option_menu.dart' show ChipLook, OptionItem, OptionMenu;
+import '../../ui/segmented_switch.dart';
 import '../../ui/toast.dart' show showToast;
 import '../../ui/ui_scale.dart';
 import '../session/inspector_parts.dart' show InspIconButton;
@@ -103,6 +104,7 @@ class TeamDashboardView extends StatefulWidget {
     this.scroll,
     this.memberName,
     this.visible = true,
+    this.statsOnly = false,
   });
 
   final TeamDashboardController controller;
@@ -146,6 +148,9 @@ class TeamDashboardView extends StatefulWidget {
 
   /// 成員的名稱（`assignee` 是會話 ID）：頁面照團隊的成員找；找不到時再照已解析的面板成員表，都沒有時寫「—」。
   final String? Function(String sessionId)? memberName;
+
+  /// 三頁制「统计」分頁模式：收起與「需求」分頁重複的「概览」，只保留「质量」「效率与资源」「成员」，並統一採用切換條樣式。
+  final bool statsOnly;
 
   @override
   State<TeamDashboardView> createState() => _TeamDashboardViewState();
@@ -913,6 +918,7 @@ class _TeamDashboardViewState extends State<TeamDashboardView> {
               widget.onOpenPending != null,
               widget.onOpenMember != null,
               widget.memberName != null,
+              widget.statsOnly,
             );
 
             Widget column(Widget child) => Center(
@@ -921,6 +927,10 @@ class _TeamDashboardViewState extends State<TeamDashboardView> {
                 child: child,
               ),
             );
+
+            final activeTab = (widget.statsOnly && controller.tab == DashboardTab.overview)
+                ? DashboardTab.quality
+                : controller.tab;
 
             if (_renderKey != renderKey || _cachedHeader == null || _cachedBody == null) {
               _renderKey = renderKey;
@@ -941,16 +951,16 @@ class _TeamDashboardViewState extends State<TeamDashboardView> {
                   pendingParts: widget.pendingParts,
                   memberCli: widget.memberCli,
                 );
-                final blocks = _blocks(controller.tab, data, pendingState: pendingState);
+                final blocks = _blocks(activeTab, data, pendingState: pendingState);
                 final contentColumn = Column(
-                  key: ValueKey('dashboard-tab-body:${controller.tab.name}'),
+                  key: ValueKey('dashboard-tab-body:${activeTab.name}'),
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   spacing: (phone ? 8 : 12) * k,
                   children: blocks.isEmpty
-                      ? [_TabEmpty(tab: controller.tab, range: controller.range, onRange: controller.setRange)]
+                      ? [_TabEmpty(tab: activeTab, range: controller.range, onRange: controller.setRange)]
                       : blocks,
                 );
-                body = controller.tab == DashboardTab.overview
+                body = activeTab == DashboardTab.overview
                     ? contentColumn
                     : AnimatedOpacity(
                         opacity: controller.loading ? 0.6 : 1,
@@ -960,7 +970,7 @@ class _TeamDashboardViewState extends State<TeamDashboardView> {
               }
               _cachedHeader = column(
                 _Header(
-                  tab: controller.tab,
+                  tab: activeTab,
                   onTab: _selectTab,
                   range: controller.range,
                   onRange: controller.setRange,
@@ -970,6 +980,7 @@ class _TeamDashboardViewState extends State<TeamDashboardView> {
                   onReload: () => unawaited(controller.load()),
                   memberCountText: headerStrip.tabCountText,
                   pendingCount: headerPending,
+                  statsOnly: widget.statsOnly,
                 ),
               );
               _cachedBody = column(body);
@@ -1305,6 +1316,7 @@ class _Header extends StatelessWidget {
     required this.onReload,
     this.memberCountText,
     this.pendingCount = 0,
+    this.statsOnly = false,
   });
 
   final DashboardTab tab;
@@ -1317,6 +1329,7 @@ class _Header extends StatelessWidget {
   final VoidCallback onReload;
   final String? memberCountText;
   final int pendingCount;
+  final bool statsOnly;
 
   @override
   Widget build(BuildContext context) {
@@ -1331,7 +1344,8 @@ class _Header extends StatelessWidget {
       minHeight: touch ? 36 : null,
       phone: phone,
       memberCountText: memberCountText,
-      overviewPendingCount: tab != DashboardTab.overview ? pendingCount : 0,
+      overviewPendingCount: !statsOnly && tab != DashboardTab.overview ? pendingCount : 0,
+      statsOnly: statsOnly,
     );
     final tz = data?.window.tz ?? clock.now().timeZoneOffset.inMinutes;
     final updated = data == null
@@ -1379,7 +1393,7 @@ class _Header extends StatelessWidget {
             border: Border(bottom: BorderSide(color: c.border)),
           ),
           child: Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
+            crossAxisAlignment: statsOnly ? CrossAxisAlignment.center : CrossAxisAlignment.end,
             spacing: 6 * k,
             children: [
               // 分頁那一部分自己橫向捲動（字大或分頁多時），右緣加輕柔漸隱，時間範圍固定在右邊。
@@ -1414,7 +1428,7 @@ class _Header extends StatelessWidget {
                 ),
               ),
               Padding(
-                padding: EdgeInsets.only(bottom: 2 * k),
+                padding: EdgeInsets.only(bottom: (statsOnly ? 4 : 2) * k, top: (statsOnly ? 4 : 0) * k),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   spacing: 4 * k,
@@ -1444,6 +1458,7 @@ class _DashboardTabs extends StatelessWidget {
     this.phone = false,
     this.memberCountText,
     this.overviewPendingCount = 0,
+    this.statsOnly = false,
   });
 
   final DashboardTab value;
@@ -1452,6 +1467,7 @@ class _DashboardTabs extends StatelessWidget {
   final bool phone;
   final String? memberCountText;
   final int overviewPendingCount;
+  final bool statsOnly;
 
   @override
   Widget build(BuildContext context) {
@@ -1461,6 +1477,25 @@ class _DashboardTabs extends StatelessWidget {
     String baseLabel(DashboardTab id) => (phone && id == DashboardTab.efficiency) ? '效率' : id.label;
     String shown(DashboardTab id) =>
         id == DashboardTab.members && memberCountText != null ? '${baseLabel(id)} $memberCountText' : baseLabel(id);
+    if (statsOnly) {
+      const visibleTabs = [DashboardTab.quality, DashboardTab.efficiency, DashboardTab.members];
+      return Padding(
+        padding: EdgeInsets.symmetric(vertical: 4 * k),
+        child: SegmentedSwitch<DashboardTab>(
+          semanticsLabel: '统计的分页',
+          value: visibleTabs.contains(value) ? value : DashboardTab.quality,
+          onChanged: onSelect,
+          items: [
+            for (final id in visibleTabs)
+              SegmentedSwitchItem<DashboardTab>(
+                value: id,
+                label: shown(id),
+                itemKey: ValueKey('dashboard-tab:${id.name}'),
+              ),
+          ],
+        ),
+      );
+    }
     return UnderlineTabs<DashboardTab>(
       label: '面板的分页',
       tabs: [for (final id in DashboardTab.values) (id, shown(id))],

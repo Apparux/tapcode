@@ -60,7 +60,22 @@ class _TeamApi extends Api {
 
   final requests = <(String method, String path, Object? body)>[];
 
-  late Map<String, Object?> detailJson = _initialDetail();
+  Map<String, Object?> get detailJson => _detail;
+  set detailJson(Map<String, Object?> value) => _detail = _counted(value);
+  late Map<String, Object?> _detail = _counted(_initialDetail());
+
+  /// 任務數跟後端一樣照任務算（不含已取消）：頁面一律取 `stats`，不數手上的任務。
+  static Map<String, Object?> _counted(Map<String, Object?> detail) {
+    final tasks = (detail['tasks'] as List? ?? const []).cast<Map>().where((task) => task['status'] != 'cancelled');
+    return {
+      ...detail,
+      'stats': {
+        ...?(detail['stats'] as Map?)?.cast<String, Object?>(),
+        'totalTasks': tasks.length,
+        'doneTasks': tasks.where((task) => task['status'] == 'done').length,
+      },
+    };
+  }
 
   /// 照後端的規則回時間線（server/src/teams.rs 的 `load_event_page`）：一頁最多 200 筆；沒帶參數是最新的一頁，
   /// `beforeSeq` 往前翻、`afterSeq` 往後讀，`hasOlder`、`hasMore` 說這一頁之外還有沒有。
@@ -1311,12 +1326,12 @@ void main() {
     await tester.pumpAndSettle();
 
     // 打開時讀最新的一頁（第 31–230 條），頂端可載入更早的動態。
-    expect(api.requests.where((r) => r.$1 == 'GET' && r.$2 == '/teams/team_1'), hasLength(1));
+    expect(api.requests.where((r) => r.$1 == 'GET' && r.$2 == '/teams/team_1?slim=1'), hasLength(1));
     expect(find.text('第 31 条'), findsOneWidget);
     expect(find.text('第 30 条'), findsNothing);
     await tester.tap(find.text('加载更早的动态'));
     await tester.pumpAndSettle();
-    expect(api.requests.any((r) => r.$1 == 'GET' && r.$2 == '/teams/team_1?beforeSeq=31'), isTrue);
+    expect(api.requests.any((r) => r.$1 == 'GET' && r.$2 == '/teams/team_1?beforeSeq=31&eventsOnly=1'), isTrue);
     expect(find.text('第 1 条'), findsOneWidget);
     expect(find.text('加载更早的动态'), findsNothing);
 
@@ -1333,7 +1348,9 @@ void main() {
       for (final r in api.requests)
         if (r.$1 == 'GET' && r.$2.contains('afterSeq=')) r.$2,
     ];
-    expect(incremental, ['/teams/team_1?afterSeq=230', '/teams/team_1?afterSeq=430', '/teams/team_1?afterSeq=630']);
+    expect(incremental, [
+      for (final seq in [230, 430, 630]) '/teams/team_1?afterSeq=$seq&slim=1',
+    ]);
     await tester.scrollUntilVisible(
       find.text('第 680 条'),
       4000,
@@ -1369,7 +1386,7 @@ void main() {
     });
     space.putTeam(TeamSummary.fromJson(api.detailJson));
     await tester.pumpAndSettle();
-    expect(api.requests.any((r) => r.$1 == 'GET' && r.$2 == '/teams/team_1?afterSeq=6'), isTrue);
+    expect(api.requests.any((r) => r.$1 == 'GET' && r.$2 == '/teams/team_1?afterSeq=6&slim=1'), isTrue);
     expect(find.text('允许'), findsNothing);
     expect(find.text('已允许此操作'), findsOneWidget);
 
@@ -1561,7 +1578,7 @@ void main() {
     gate.complete();
     await tester.pumpAndSettle();
 
-    expect(api.requests.any((r) => r.$1 == 'GET' && r.$2 == '/teams/team_1?afterSeq=6'), isTrue);
+    expect(api.requests.any((r) => r.$1 == 'GET' && r.$2 == '/teams/team_1?afterSeq=6&slim=1'), isTrue);
     expect(find.text('读取中送来的消息', findRichText: true), findsOneWidget);
     // 打開時那次讀到的摘要（第 6 筆）比推送的舊：不寫回清單。
     expect(space.teams.single.lastSeq, 7);
@@ -2584,7 +2601,7 @@ void main() {
   }
 
   for (final size in [const Size(1280, 1800), const Size(390, 1400)]) {
-    testWidgets('任务分页依状态分组：需要处理、进行中，本批已完成与历史批次收起，可搜索（${size.width.toInt()}）', (tester) async {
+    testWidgets('任务分页依状态分组：需要处理、进行中，本批已完成与历史任务收起，可搜索（${size.width.toInt()}）', (tester) async {
       final api = _TeamApi();
       final now = testNow;
       Map<String, Object?> task(
@@ -2645,7 +2662,7 @@ void main() {
       expect(find.text('审查验证 · 已暂停'), findsOneWidget);
       // 收起的組：已完成的任務不攤開。
       expect(find.text('本批 B2 已完成 2/5'), findsOneWidget);
-      expect(find.text('历史批次 (2)'), findsOneWidget);
+      expect(find.text('历史任务 (31)'), findsOneWidget);
       expect(find.text('已取消 (1)'), findsOneWidget);
       expect(find.text('任务 41 的标题'), findsNothing);
       expect(find.text('任务 10 的标题'), findsNothing);
@@ -2655,16 +2672,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('任务 41 的标题'), findsOneWidget);
 
-      await tester.ensureVisible(find.text('历史批次 (2)'));
-      await tester.tap(find.text('历史批次 (2)'));
+      await tester.ensureVisible(find.text('历史任务 (31)'));
+      await tester.tap(find.text('历史任务 (31)'));
       await tester.pumpAndSettle();
-      expect(find.text('B1 · 登录改版 · 已合入 abcdef1 · 30 项'), findsOneWidget);
-      expect(find.text('未归批 · 1 项'), findsOneWidget);
-      expect(find.text('任务 10 的标题'), findsNothing, reason: '点开某一批才列出它的任务');
-      await tester.ensureVisible(find.text('未归批 · 1 项'));
-      await tester.tap(find.text('未归批 · 1 项'));
-      await tester.pumpAndSettle();
+      // 由新到舊平鋪；已結束的批次寫出標題與合入的提交，沒有批次的不寫。
       expect(find.text('任务 45 的标题'), findsOneWidget);
+      expect(find.text('后端开发 · 已完成'), findsWidgets);
+      expect(find.text('后端开发 · 已完成 · 登录改版 · 已合入 abcdef1'), findsWidgets);
+      expect(tester.getTopLeft(find.text('任务 45 的标题')).dy, lessThan(tester.getTopLeft(find.text('任务 39 的标题')).dy));
 
       // 搜尋：跨分組平鋪；清空後回到分組。
       final search = find.descendant(of: find.byType(TeamInspector), matching: find.byType(EditableText));
@@ -2687,7 +2702,7 @@ void main() {
     });
   }
 
-  testWidgets('收到仅带未结束批次的团队推送与增量更新后，历史批次仍保留标题与合入提交', (tester) async {
+  testWidgets('收到仅带未结束批次的团队推送与增量更新后，历史任务仍写出批次标题与合入提交', (tester) async {
     final api = _TeamApi();
     final now = testNow;
     const openB2 = {'id': 'B2', 'title': '设置页', 'status': 'running', 'startedAt': 30, 'updatedAt': 40};
@@ -2773,12 +2788,17 @@ void main() {
     await tester.tap(find.bySemanticsLabel('切换检查器'));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('历史批次 (2)'));
+    await tester.tap(find.text('历史任务 (3)'));
     await tester.pumpAndSettle();
-    expect(find.text('B1 · 登录改版 · 已合入 abcdef1 · 2 项'), findsOneWidget);
-    expect(find.text('B0 · 初版骨架 · 已合入 1122334 · 1 项'), findsOneWidget);
+    void expectNotes() {
+      expect(find.text('后端开发 · 已完成 · 登录改版 · 已合入 abcdef1'), findsOneWidget);
+      expect(find.text('审查验证 · 已完成 · 登录改版 · 已合入 abcdef1'), findsOneWidget);
+      expect(find.text('后端开发 · 已完成 · 初版骨架 · 已合入 1122334'), findsOneWidget);
+    }
 
-    // 1. 收到修訂號較新、僅帶未結束批次 B2 的推送摘要（無新時間線事件）：歷史批次仍保留標題、合入提交與按 endedAt 的順序。
+    expectNotes();
+
+    // 1. 收到修訂號較新、僅帶未結束批次 B2 的推送摘要（無新時間線事件）：歷史任務仍寫出批次標題與合入提交。
     space.putTeam(
       TeamSummary.fromJson({
         ...api.detailJson,
@@ -2787,14 +2807,9 @@ void main() {
       }),
     );
     await tester.pumpAndSettle();
-    expect(find.text('B1 · 登录改版 · 已合入 abcdef1 · 2 项'), findsOneWidget);
-    expect(find.text('B0 · 初版骨架 · 已合入 1122334 · 1 项'), findsOneWidget);
-    expect(
-      tester.getTopLeft(find.text('B1 · 登录改版 · 已合入 abcdef1 · 2 项')).dy,
-      lessThan(tester.getTopLeft(find.text('B0 · 初版骨架 · 已合入 1122334 · 1 项')).dy),
-    );
+    expectNotes();
 
-    // 2. 新增時間線事件且推送修訂號（99）先更新至與詳情一致（_adopt 不替換 summary）：增量刷新後歷史批次仍不遺失。
+    // 2. 新增時間線事件且推送修訂號（99）先更新至與詳情一致（_adopt 不替換 summary）：增量刷新後仍不遺失。
     api.append({
       'kind': 'system',
       'payload': {'text': '成员状态已同步'},
@@ -2808,12 +2823,11 @@ void main() {
       }),
     );
     await tester.pumpAndSettle();
-    expect(find.text('B1 · 登录改版 · 已合入 abcdef1 · 2 项'), findsOneWidget);
-    expect(find.text('B0 · 初版骨架 · 已合入 1122334 · 1 项'), findsOneWidget);
+    expectNotes();
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('批次改成已合入（后端只升修订号、不写事件）：不刷新页面也移出「本批」，历史批次写出合入提交', (tester) async {
+  testWidgets('批次改成已合入（后端只升修订号、不写事件）：不刷新页面也移出「本批」，历史任务写出合入提交', (tester) async {
     final api = _TeamApi();
     final now = testNow;
     const openB2 = {'id': 'B2', 'title': '设置页', 'status': 'running', 'startedAt': 30, 'updatedAt': 40};
@@ -2865,15 +2879,15 @@ void main() {
     };
     space.putTeam(TeamSummary.fromJson({...api.detailJson, 'batches': const []}));
     await tester.pumpAndSettle();
-    // 開著的批次變了：增量重讀詳情一次，B2 移到「历史批次」。
+    // 開著的批次變了：增量重讀詳情一次，B2 的任務移到「历史任务」。
     expect(
       api.requests.where((request) => request.$1 == 'GET' && request.$2.startsWith('/teams/team_1')).length,
       reads + 1,
     );
     expect(find.text('本批 B2 已完成 2/2'), findsNothing);
-    await tester.tap(find.text('历史批次 (1)'));
+    await tester.tap(find.text('历史任务 (2)'));
     await tester.pumpAndSettle();
-    expect(find.text('B2 · 设置页 · 已合入 feedbee · 2 项'), findsOneWidget);
+    expect(find.text('后端开发 · 已完成 · 设置页 · 已合入 feedbee'), findsNWidgets(2));
 
     // 只改標題、更新時間（開著的批次編號與狀態不變）：不另外重讀。
     space.putTeam(TeamSummary.fromJson({...api.detailJson, 'revision': 12, 'batches': const []}));
@@ -4012,7 +4026,7 @@ void main() {
 
   testWidgets('读取中、读取失败与「分支改动」读取失败各自显示', (tester) async {
     final api = _TeamApi();
-    final hold = api.holds['GET /teams/team_1'] = Completer<void>();
+    final hold = api.holds['GET /teams/team_1?slim=1'] = Completer<void>();
     tester.view.physicalSize = const Size(1280, 860);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -4033,7 +4047,7 @@ void main() {
     expect(find.text('正在加载动态…'), findsOneWidget);
     expect(find.textContaining('发送第一条需求'), findsNothing);
 
-    api.failures['GET /teams/team_1'] = const ApiError('无法连接执行内核', 0);
+    api.failures['GET /teams/team_1?slim=1'] = const ApiError('无法连接执行内核', 0);
     api.holds.clear();
     hold.complete();
     await tester.pumpAndSettle();

@@ -729,7 +729,7 @@ void main() {
     var offset = Duration.zero;
     final fake = FakeApi()
       ..answer = (method, path) {
-        if (path == '/teams/team_1') {
+        if (Uri.parse(path).path == '/teams/team_1') {
           return {
             'team': {'id': 'team_1', 'name': '开发组', 'projectId': 'p1', 'leaderSessionId': 's1', 'createdAt': 1},
             'members': [
@@ -1014,7 +1014,7 @@ void main() {
 
     final fake = FakeApi()
       ..answer = (method, path) {
-        if (path == '/teams/team_1') {
+        if (Uri.parse(path).path == '/teams/team_1') {
           return {
             'team': {'id': 'team_1', 'name': '开发组', 'projectId': 'p1', 'leaderSessionId': 's1', 'createdAt': 1},
             'members': [

@@ -613,6 +613,31 @@ void main() {
       );
     });
 
+    test('模型自行寫入的訊息留在外面；隔開的前後兩段都是回答，跟在回答後面時不影響收起', () {
+      Item fake(String key, [int? at]) => FabricatedItem(key: key, text: key, source: 'system', at: at);
+      Item commentary(String key, [int? at]) => AssistantItem(key: key, text: key, at: at, phase: 'commentary');
+      expect(ranges([user('q'), steps('s1'), say('a1'), fake('f1'), fake('f2'), say('a2'), fake('f3'), turn('end')]), [
+        's1 83000',
+      ]);
+      // 過程中間的：之後的步驟可能是照它做的，前後各自收起。
+      expect(
+        ranges([
+          user('q', 0),
+          steps('s1', 1000),
+          commentary('c', 2000),
+          fake('f', 2000),
+          steps('s2', 3000),
+          say('a', 9000),
+          turn('end'),
+        ]),
+        ['s1,c 2000', 's2 7000'],
+      );
+      // 只剩假內容的收尾沒有回答：不收，之後的提問仍是新的一輪。
+      final unanswered = [user('q', 0), steps('s1', 1000), fake('f', 2000)];
+      expect(ranges(unanswered), <String>[]);
+      expect(insertedKeys([...unanswered, user('q2', 5000)]), <String>{});
+    });
+
     test('phase=commentary 永遠歸入過程，即使緊貼最終結果或位於輪末也不當成結果', () {
       Item commentary(String key, [int? at]) => AssistantItem(key: key, text: key, at: at, phase: 'commentary');
       Item finalReply(String key, [int? at]) => AssistantItem(key: key, text: key, at: at, phase: 'final');
@@ -1148,6 +1173,28 @@ void main() {
     });
   });
 
+  test('模型自行寫入的訊息：在原位置自成一項，不進這一輪的回答，同一則拆成兩段時 key 不重複', () {
+    final timeline = buildTimeline([
+      UserEvent(uuid: 'u', at: 1000, text: '跑测试'),
+      AssistantEvent(uuid: 'step-4', at: 2000, text: '等待测试完成。', phase: 'final'),
+      FabricatedEvent(uuid: 'step-4', at: 2000, source: 'system', text: '编的结果', running: true),
+      AssistantEvent(uuid: 'step-4', at: 2000, text: '稍后汇报。', phase: 'final'),
+      FabricatedEvent(uuid: 'step-4', at: 2000, source: 'user', text: '编的同意'),
+      TurnEvent(at: 2100, ms: 1100),
+    ]);
+    expect(
+      [for (final item in timeline.items) item.key],
+      ['u-u', 'a-step-4', 'm-step-4', 'a-step-4-1', 'm-step-4-1', 'd-2100'],
+    );
+    final [_, _, system as FabricatedItem, _, request as FabricatedItem, turn as TurnItem] = timeline.items;
+    expect(turn.text, '等待测试完成。\n\n稍后汇报。');
+    expect(fabricatedText(system), '模型自行写入的系统消息，内容未经证实；该任务当时仍在运行');
+    expect(fabricatedText(request), '模型自行写入的用户消息，并非你发送');
+    // 不是使用者的提問，也不是還沒完成的步驟。
+    expect(timeline.lastPromptAt, 1000);
+    expect(timeline.open, isNull);
+  });
+
   group('從 JSON 讀', () {
     test('欄位照後端送的名稱，認不得的種類略過', () {
       final page = TranscriptPage.fromJson(jsonDecode(pageJson) as Json);
@@ -1177,6 +1224,7 @@ void main() {
           'compact',
           'error',
           'notice',
+          'fabricated',
           'fallback',
           'recap',
           'cost',
@@ -1202,6 +1250,7 @@ void main() {
         compact as CompactEvent,
         error as ErrorEvent,
         notice as NoticeEvent,
+        fabricated as FabricatedEvent,
         fallback as FallbackEvent,
         recap as RecapEvent,
         cost as CostEvent,
@@ -1209,6 +1258,10 @@ void main() {
         status as StatusEvent,
       ] = page.events;
       expect((user.uuid, user.at, user.text, user.images), ('u1', 1000, '修一下', 1));
+      expect(
+        (fabricated.uuid, fabricated.at, fabricated.source, fabricated.text, fabricated.running),
+        ('f1', 2004, 'system', '原文', true),
+      );
       expect((queued.uuid, queued.at, queued.text, queued.images), (null, 1001, '顺便', null));
       expect((command.uuid, command.name, command.args), ('c1', '/review', 'main'));
       expect((output.text, output.ansi), ('done', '\u001b[1mdone'));
@@ -1555,6 +1608,7 @@ Map<String, Object?> _itemFields(Item item) => switch (item) {
   CompactItem() => {},
   ErrorItem() => {'text': item.text, 'attempt': item.attempt, 'max': item.max},
   NoticeItem() => {'text': item.text},
+  FabricatedItem() => {'source': item.source, 'text': item.text, 'running': item.running},
   FallbackItem() => {'from': item.from, 'to': item.to},
 };
 
@@ -1602,6 +1656,13 @@ Item copyItem(Item item) => switch (item) {
   CompactItem() => CompactItem(key: item.key, at: item.at),
   ErrorItem() => ErrorItem(key: item.key, at: item.at, text: item.text, attempt: item.attempt, max: item.max),
   NoticeItem() => NoticeItem(key: item.key, at: item.at, text: item.text),
+  FabricatedItem() => FabricatedItem(
+    key: item.key,
+    at: item.at,
+    source: item.source,
+    text: item.text,
+    running: item.running,
+  ),
   FallbackItem() => FallbackItem(key: item.key, at: item.at, from: item.from, to: item.to),
 };
 
@@ -1636,6 +1697,7 @@ const pageJson = r'''
     {"kind": "compact", "at": 2002},
     {"kind": "error", "at": 2003, "text": "overloaded", "retryInMs": 500, "attempt": 1, "max": 10},
     {"kind": "notice", "at": 2004, "text": "通知"},
+    {"kind": "fabricated", "uuid": "f1", "at": 2004, "source": "system", "text": "原文", "running": true},
     {"kind": "fallback", "at": 2005, "from": "claude-opus-5-5", "to": "claude-opus-4-8"},
     {"kind": "recap", "at": 2006, "text": "回顾"},
     {"kind": "cost", "usd": 1, "added": 3, "removed": 4, "ms": 5},

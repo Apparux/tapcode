@@ -491,14 +491,15 @@ async fn leader_records_stages_steps_and_dependencies_for_the_flow() {
     let leader = backend.wake(&team, &members[0]).await;
     let flow_path = format!("/teams/{team}/flow");
     leader_ok(&backend, &leader, "requirement add --title 流程第二步").await;
+    leader_ok(&backend, &leader, "assign --to 成员 --title 旧式任务").await;
+    let tasks = backend.tasks(&team).await;
+    let old = code_of(&tasks, "旧式任务").to_string();
     leader_ok(
         &backend,
         &leader,
-        "assign --to 成员 --title 旧式任务 --requirement R1",
+        &format!("task set --task {old} --requirement R1"),
     )
     .await;
-    let tasks = backend.tasks(&team).await;
-    let old = code_of(&tasks, "旧式任务").to_string();
     let member = tasks[0]["assigneeSessionId"].as_str().unwrap().to_string();
 
     // 1. 沒有記錄：與第一步的快照相同。
@@ -1462,7 +1463,7 @@ async fn leader_records_deliveries_and_status_changes_for_the_flow() {
     leader_ok(
         &backend,
         &leader,
-        "assign --to 成员 --title 内核任务 --requirement R1 --batch B1",
+        "assign --to 成员 --title 内核任务 --requirement R1 --batch B1 --stage develop",
     )
     .await;
     let member = backend.tasks(&team).await[0]["assigneeSessionId"]
@@ -1612,4 +1613,896 @@ async fn leader_records_deliveries_and_status_changes_for_the_flow() {
             && e["payload"]["text"] == "需求 R2「安装包」：开放 → 已完成"
             && e["sessionId"] == leader.as_str()
     }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn diagram_view_optional_recordings_pending_count_and_legacy_flow_unchanged() {
+    let backend = crate::teams::Backend::with_fake_shell();
+    let project = backend.project_id().await;
+    let (team, members) = backend
+        .team_of(
+            &project,
+            "流程图视图",
+            false,
+            &[("统筹", false), ("开发", false), ("审查", false)],
+        )
+        .await;
+    let leader = backend.wake(&team, &members[0]).await;
+    let flow_path = format!("/teams/{team}/flow");
+
+    // 1. /info 宣告 teamFlowDiagram=1 與 teamFlowGates=1。
+    let info = backend.ok("GET", "/info", None).await;
+    assert_eq!(info["capabilities"]["teamFlow"], json!(1));
+    assert_eq!(info["capabilities"]["teamFlowDiagram"], json!(1));
+    assert_eq!(info["capabilities"]["teamFlowGates"], json!(1));
+
+    // 2. 未授權拒絕、未知 view 回 400。
+    let unauth = reqwest::Client::new()
+        .get(format!(
+            "http://{}/api/v1{flow_path}?view=diagram",
+            backend.address
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), 401);
+    let (bad_status, _) = backend
+        .call("GET", &format!("{flow_path}?view=unknown"), None)
+        .await;
+    assert_eq!(bad_status, 400);
+
+    // 3. 建立 R1、R2（已結束）與批次 B1；記錄不帶 view 時的舊 /flow 快照。
+    leader_ok(
+        &backend,
+        &leader,
+        "requirement add --title 夜间阅读模式 --quote '切换时保留当前位置'",
+    )
+    .await;
+    leader_ok(&backend, &leader, "requirement add --title 旧已完成需求").await;
+    leader_ok(&backend, &leader, "requirement set --id R2 --status done").await;
+    leader_ok(
+        &backend,
+        &leader,
+        "batch open --title 第一批 --requirement R1",
+    )
+    .await;
+
+    // 4. 派發 T01（帶 --stage、--next），完成後記錄 review-result --reason，再以 CLI 與 HTTP 分別派帶 --after 的後續任務與重送。
+    leader_ok(
+        &backend,
+        &leader,
+        "assign --to 开发 --title 方案与初版 --requirement R1 --batch B1 --stage develop --next '审查：核对定位'",
+    )
+    .await;
+    // 相同命令重送不重複建立任務。
+    let resend = leader_ok(
+        &backend,
+        &leader,
+        "assign --to 开发 --title 方案与初版 --requirement R1 --batch B1 --stage develop --next '审查：核对定位'",
+    )
+    .await;
+    assert!(resend.contains("未重复分派"), "{resend}");
+    let tasks = backend.tasks(&team).await;
+    assert_eq!(tasks.len(), 1);
+    let t1_code = tasks[0]["code"].as_str().unwrap().to_string();
+
+    // T01 尚未完成時 --after T01 必須拒絕（CLI 與 HTTP 一致）。
+    let (ok, err_out) = team_cmd(
+        &backend,
+        &leader,
+        &format!(
+            "assign --to 审查 --title 过早后继 --requirement R1 --stage review --after {t1_code}"
+        ),
+    )
+    .await;
+    assert!(!ok && err_out.contains("尚未完成"), "{err_out}");
+    let (http_after_status, http_after_body) = backend
+        .call(
+            "POST",
+            &format!("/teams/{team}/tasks"),
+            Some(json!({
+                "assigneeSessionId": members[2],
+                "title": "页面过早后继",
+                "requirementId": "R1",
+                "stage": "审查",
+                "after": [t1_code],
+            })),
+        )
+        .await;
+    assert_eq!(http_after_status, 400, "{http_after_body}");
+
+    // 將 T01 標記完成並登記帶 --reason 的退回審查，接著派帶 --after T01 的 CLI 任務 T02 與 HTTP 任務 T03。
+    leader_ok(
+        &backend,
+        &leader,
+        &format!("report --task {t1_code} --status done --summary '已完成初版实现'"),
+    )
+    .await;
+    let rev_out = leader_ok(
+        &backend,
+        &leader,
+        &format!("review-result --task {t1_code} --must 1 --should 0 --optional 0 --verdict rework --reason '锚点跨章偏移'"),
+    )
+    .await;
+    assert!(rev_out.contains("锚点跨章偏移"), "{rev_out}");
+
+    // 返工任務本身屬於原任務的工作，同時傳 --rework-of T01 --after T01 由 check_new_dependency 拒絕。
+    let (ok_cycle, cycle_out) = team_cmd(
+        &backend,
+        &leader,
+        &format!(
+            "assign --to 开发 --title 返工自等 --rework-of {t1_code} --batch B1 --after {t1_code}"
+        ),
+    )
+    .await;
+    assert!(!ok_cycle && cycle_out.contains("返工"), "{cycle_out}");
+
+    // 正常派發返工 T02（繼承階段）與帶 --after T01 的 CLI 後繼任務 T03、HTTP 後繼任務 T04。
+    leader_ok(
+        &backend,
+        &leader,
+        &format!("assign --to 开发 --title 返工修正 --rework-of {t1_code} --batch B1 --next '复审：验证锚点'"),
+    )
+    .await;
+    leader_ok(
+        &backend,
+        &leader,
+        &format!("assign --to 开发 --title 章节定位联动 --batch B1 --stage develop --after {t1_code} --next '审查：核对联动'"),
+    )
+    .await;
+    let (created_status, created_t4) = backend
+        .call(
+            "POST",
+            &format!("/teams/{team}/tasks"),
+            Some(json!({
+                "assigneeSessionId": members[2],
+                "title": "并行视觉校对",
+                "requirementId": "R1",
+                "batchId": "B1",
+                "stage": "审查",
+                "reviewOf": t1_code,
+                "after": t1_code,
+                "next": "整合验证：跑全套预览",
+            })),
+        )
+        .await;
+    assert_eq!(created_status, 201, "{created_t4}");
+
+    // 開啟一個指向 R1 的共同等待 D1，驗證團隊摘要的 flowPendingCount 與 diagram.pendingCount 一致。
+    leader_ok(
+        &backend,
+        &leader,
+        "wait open --question '是否保留旧版配色开关' --option 保留 --option 移除 --target R1",
+    )
+    .await;
+
+    // 5. 舊 /flow（不帶 view）結構與欄位語義完全維持原 schema 1，不受 view=diagram 影響。
+    let legacy_before = backend.ok("GET", &flow_path, None).await;
+    assert!(legacy_before.get("digest").is_some());
+    assert!(legacy_before.get("selected").is_none());
+
+    // 6. view=diagram 讀取、ended=0 vs ended=10、明選已結束需求 R2、不存在需求 404。
+    let diagram = backend
+        .ok("GET", &format!("{flow_path}?view=diagram"), None)
+        .await;
+    assert_eq!(diagram["schema"], 1);
+    assert_eq!(diagram["teamId"], team);
+    assert_eq!(diagram["pendingCount"], 1);
+    assert_eq!(diagram["ended"]["total"], 1);
+    assert_eq!(diagram["ended"]["items"], json!([]));
+    assert_eq!(diagram["requirements"][0]["id"], "R1");
+    assert_eq!(diagram["requirements"][0]["pendingWaitIds"], json!(["D1"]));
+    assert_eq!(diagram["selected"]["original"], json!("切换时保留当前位置"));
+    assert_eq!(diagram["selected"]["next"], json!("整合验证：跑全套预览"));
+    let edges = diagram["selected"]["edges"].as_array().unwrap();
+    assert!(edges
+        .iter()
+        .any(|e| e["kind"] == "return" && e["target"] == format!("task:{t1_code}")));
+    assert!(edges
+        .iter()
+        .any(|e| e["kind"] == "after" && e["source"] == format!("task:{t1_code}")));
+    let rev_node = diagram["selected"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["kind"] == "review")
+        .unwrap();
+    assert_eq!(rev_node["reason"], json!("锚点跨章偏移"));
+
+    let teams_list = backend.ok("GET", "/teams", None).await;
+    let summary_row = teams_list["teams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == team)
+        .unwrap();
+    assert_eq!(summary_row["stats"]["flowPendingCount"], 1);
+    let team_detail = backend.ok("GET", &format!("/teams/{team}"), None).await;
+    assert_eq!(team_detail["stats"]["flowPendingCount"], 1);
+
+    let with_ended = backend
+        .ok(
+            "GET",
+            &format!("{flow_path}?view=diagram&ended=10&requirement=R2"),
+            None,
+        )
+        .await;
+    assert_eq!(with_ended["ended"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(with_ended["selected"]["id"], "R2");
+
+    let (not_found_status, _) = backend
+        .call(
+            "GET",
+            &format!("{flow_path}?view=diagram&requirement=R999"),
+            None,
+        )
+        .await;
+    assert_eq!(not_found_status, 404);
+
+    // 再次讀取不帶 view 的舊 /flow，digest 完全不變。
+    let legacy_after = backend.ok("GET", &flow_path, None).await;
+    assert_eq!(legacy_before["digest"], legacy_after["digest"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gates_mandatory_stage_concurrent_resolve_and_rework_authorization_end_to_end() {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::Message;
+
+    const STEP_TIMEOUT: Duration = Duration::from_secs(30);
+
+    let dump_diag = |backend: &crate::teams::Backend, team: &str| -> String {
+        let db_path = backend.data.path().join("tap-code.sqlite3");
+        let Ok(conn) = Connection::open(&db_path) else {
+            return format!("无法打开诊断数据库 {}", db_path.display());
+        };
+        let tasks: Vec<String> = conn
+            .prepare("SELECT code, status, IFNULL(stage, '-'), IFNULL(requirement_id, '-'), IFNULL(rework_of, '-') FROM team_tasks WHERE team_id = ?1 ORDER BY created_at")
+            .and_then(|mut s| {
+                s.query_map([team], |r| {
+                    Ok(format!(
+                        "{}:{}:{}:{}:{}",
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?
+                    ))
+                })
+                .and_then(|it| it.collect::<rusqlite::Result<Vec<_>>>())
+            })
+            .unwrap_or_default();
+        let waits: Vec<String> = conn
+            .prepare("SELECT id, state, revision, IFNULL(resolution_json, '-') FROM team_waits WHERE team_id = ?1 ORDER BY rowid")
+            .and_then(|mut s| {
+                s.query_map([team], |r| {
+                    Ok(format!(
+                        "{}:{}:r{}:{}",
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, String>(3)?
+                    ))
+                })
+                .and_then(|it| it.collect::<rusqlite::Result<Vec<_>>>())
+            })
+            .unwrap_or_default();
+        format!("team={team} tasks={tasks:?} waits={waits:?}")
+    };
+
+    let backend = crate::teams::Backend::with_fake_shell();
+    let project = tokio::time::timeout(STEP_TIMEOUT, backend.project_id())
+        .await
+        .expect("建立專案逾時");
+    let (team, members) = tokio::time::timeout(
+        STEP_TIMEOUT,
+        backend.team_of(
+            &project,
+            "流程关卡端到端",
+            false,
+            &[
+                ("统筹", false),
+                ("开发甲", false),
+                ("开发乙", false),
+                ("待命丙", false),
+            ],
+        ),
+    )
+    .await
+    .expect("建立團隊逾時");
+
+    macro_rules! step_wait {
+        ($label:expr, $fut:expr) => {
+            tokio::time::timeout(STEP_TIMEOUT, $fut)
+                .await
+                .unwrap_or_else(|_| {
+                    panic!(
+                        "步驟「{}」逾時（>{:?}），當時狀態：{}",
+                        $label,
+                        STEP_TIMEOUT,
+                        dump_diag(&backend, &team)
+                    )
+                })
+        };
+    }
+
+    let leader = step_wait!("喚醒統籌", backend.wake(&team, &members[0]));
+    let dev_a = step_wait!("喚醒開發甲", backend.wake(&team, &members[1]));
+    // members[2]（开发乙）與 members[3]（待命丙）保持 pending:... 待命，一併驗證失敗不喚醒、換人喚醒自動更新授權。
+    let dev_b_pending = members[2].clone();
+    let dev_c_pending = members[3].clone();
+    assert!(dev_b_pending.starts_with("pending:"));
+    assert!(dev_c_pending.starts_with("pending:"));
+
+    // 1. 團隊設定校驗：reworkLimit 限 1..=10，requirePlanApproval 可讀寫。
+    for bad_limit in [0, 11] {
+        let (st, _) = step_wait!(
+            "PATCH 非法 reworkLimit",
+            backend.call(
+                "PATCH",
+                &format!("/teams/{team}"),
+                Some(json!({"reworkLimit": bad_limit})),
+            )
+        );
+        assert_eq!(st, 400, "reworkLimit={bad_limit} 應回 400");
+    }
+    let updated_team = step_wait!(
+        "PATCH 團隊設定",
+        backend.ok(
+            "PATCH",
+            &format!("/teams/{team}"),
+            Some(json!({"reworkLimit": 3, "requirePlanApproval": false})),
+        )
+    );
+    assert_eq!(updated_team["reworkLimit"], 3);
+    assert_eq!(updated_team["requirePlanApproval"], false);
+
+    step_wait!(
+        "建立需求 R1",
+        leader_ok(
+            &backend,
+            &leader,
+            "requirement add --title '需求一：方案与返工关卡' --quote '先定方案再开发'",
+        )
+    );
+
+    // 2. 階段必填檢查：CLI 與 HTTP 漏填階段均拒絕，且不建任務、不耗 T 編號、不喚醒待命成員。
+    let (ok_no_stage, err_no_stage) = step_wait!(
+        "CLI 漏填階段",
+        team_cmd(
+            &backend,
+            &leader,
+            "assign --to 待命丙 --title '漏填阶段任务' --requirement R1",
+        )
+    );
+    assert!(!ok_no_stage, "{err_no_stage}");
+    assert!(
+        err_no_stage.contains("需求 R1 的新任务缺少阶段") && err_no_stage.contains("--stage 开发"),
+        "{err_no_stage}"
+    );
+    let (http_st, http_err) = step_wait!(
+        "HTTP 漏填階段",
+        backend.call(
+            "POST",
+            &format!("/teams/{team}/tasks"),
+            Some(json!({
+                "assigneeSessionId": dev_c_pending,
+                "title": "页面漏填阶段",
+                "requirementId": "R1"
+            })),
+        )
+    );
+    assert_eq!(http_st, 400, "{http_err}");
+    assert_eq!(http_err["code"], "stage_required");
+    assert!(
+        !http_err["error"].as_str().unwrap().contains("--stage"),
+        "{http_err}"
+    );
+    assert!(step_wait!("查詢空任務清單", backend.tasks(&team)).is_empty());
+    let detail_before = step_wait!(
+        "查詢團隊詳情",
+        backend.ok("GET", &format!("/teams/{team}"), None)
+    );
+    assert!(detail_before["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["sessionId"] == dev_c_pending));
+
+    // 3. 方案關卡：team gate open → 擋 develop（不耗 T01）、放行 plan（拿到 T01）→ HTTP 失權/缺意見/並發/冪等收據 → 退回仍擋 → 修訂補記放行。
+    let plan_dir = tempfile::tempdir().unwrap();
+    let plan_file = plan_dir.path().join("r1-plan.md");
+    std::fs::write(
+        &plan_file,
+        "# R1 方案初稿\n\n1. 复用共同等待表\n2. 增加关卡校验\n",
+    )
+    .unwrap();
+    let gate_out = step_wait!(
+        "開啟方案關卡 D1",
+        leader_ok(
+            &backend,
+            &leader,
+            &format!(
+                "gate open --requirement R1 --title 'R1 方案初稿' --file '{}'",
+                plan_file.display()
+            ),
+        )
+    );
+    assert!(gate_out.contains("D1"), "{gate_out}");
+
+    // 普通 wait cancel 不得繞過方案關卡。
+    let (ok_bypass, bypass_err) = step_wait!(
+        "普通 wait cancel 攔截",
+        team_cmd(&backend, &leader, "wait cancel --id D1")
+    );
+    assert!(
+        !ok_bypass && bypass_err.contains("team gate cancel"),
+        "{bypass_err}"
+    );
+
+    // D1 開放時派 develop 被拒（HTTP 409 plan_approval_required 與 CLI 錯誤），接著派 plan 拿到 T01（證明前兩次未耗號）。
+    let (st_plan_blk, body_plan_blk) = step_wait!(
+        "HTTP 方案未批攔截 develop",
+        backend.call(
+            "POST",
+            &format!("/teams/{team}/tasks"),
+            Some(json!({
+                "assigneeSessionId": dev_a,
+                "title": "过早开发",
+                "requirementId": "R1",
+                "stage": "开发"
+            })),
+        )
+    );
+    assert_eq!(st_plan_blk, 409, "{body_plan_blk}");
+    assert_eq!(body_plan_blk["code"], "plan_approval_required");
+    let (ok_cli_blk, cli_blk_err) = step_wait!(
+        "CLI 方案未批攔截 develop",
+        team_cmd(
+            &backend,
+            &leader,
+            "assign --to 开发甲 --title 'CLI 过早开发' --requirement R1 --stage 开发",
+        )
+    );
+    assert!(!ok_cli_blk && cli_blk_err.contains("D1"), "{cli_blk_err}");
+
+    step_wait!(
+        "派發 plan 階段任務 T01",
+        leader_ok(
+            &backend,
+            &leader,
+            "assign --to 开发甲 --title '撰写详细方案' --requirement R1 --stage 方案",
+        )
+    );
+    let tasks_after_plan = step_wait!("查詢 T01", backend.tasks(&team));
+    assert_eq!(tasks_after_plan.len(), 1);
+    assert_eq!(tasks_after_plan[0]["code"], "T01");
+
+    // HTTP POST /teams/{id}/waits/D1/resolve：統籌輸入權檢查、o2 缺意見 400、成功退回 200、冪等收據 200、篡改同 requestId 409、舊 revision 並發 409。
+    let resolve_d1_path = format!("/teams/{team}/waits/D1/resolve");
+    let owner_key = "owner-leader-device";
+    let mut control = step_wait!(
+        "連接統籌串流",
+        crate::teams::attach_leader_stream(
+            &backend.address,
+            &leader,
+            &backend.token,
+            "page-leader",
+            owner_key,
+        )
+    )
+    .0;
+    step_wait!(
+        "發送統籌輸入權 acquire",
+        control.send(Message::Text(json!({"type": "acquire"}).to_string().into()))
+    )
+    .unwrap();
+    step_wait!(
+        "等待取得統籌輸入權",
+        crate::teams::wait_leader_control(&mut control, true)
+    );
+
+    let (st_no_ctrl, err_no_ctrl) = step_wait!(
+        "無輸入權決定 D1",
+        backend.call(
+            "POST",
+            &resolve_d1_path,
+            Some(json!({
+                "optionId": "o1",
+                "revision": 1,
+                "requestId": "req-no-ctrl",
+                "page": "page-mine",
+                "ownerKey": "wrong-key"
+            })),
+        )
+    );
+    assert_eq!(st_no_ctrl, 409, "{err_no_ctrl}");
+    assert_eq!(err_no_ctrl["code"], "control_required");
+
+    let (st_no_comment, err_no_comment) = step_wait!(
+        "退回方案缺意見 400",
+        backend.call(
+            "POST",
+            &resolve_d1_path,
+            Some(json!({
+                "optionId": "o2",
+                "revision": 1,
+                "requestId": "req-missing-comment",
+                "page": "page-leader",
+                "ownerKey": owner_key
+            })),
+        )
+    );
+    assert_eq!(st_no_comment, 400, "{err_no_comment}");
+    assert_eq!(err_no_comment["code"], "comment_required");
+
+    let (st_ret, body_ret) = step_wait!(
+        "附意見退回方案 D1",
+        backend.call(
+            "POST",
+            &resolve_d1_path,
+            Some(json!({
+                "optionId": "o2",
+                "revision": 1,
+                "requestId": "req-d1-return",
+                "page": "page-leader",
+                "ownerKey": owner_key,
+                "comment": "请补充跨页状态同步示例"
+            })),
+        )
+    );
+    assert_eq!(st_ret, 200, "{body_ret}");
+    assert_eq!(body_ret["wait"]["state"], "resolved");
+    assert_eq!(body_ret["wait"]["revision"], 2);
+    assert_eq!(
+        body_ret["wait"]["resolution"]["comment"],
+        "请补充跨页状态同步示例"
+    );
+
+    // 同一 requestId 重送回完全相同收據；同一 requestId 改 comment 回 409 request_conflict；另一裝置持舊 revision=1 送 o1 回 409 wait_conflict。
+    let (st_idem, body_idem) = step_wait!(
+        "重送相同 requestId 收據",
+        backend.call(
+            "POST",
+            &resolve_d1_path,
+            Some(json!({
+                "optionId": "o2",
+                "revision": 1,
+                "requestId": "req-d1-return",
+                "page": "page-leader",
+                "ownerKey": owner_key,
+                "comment": "请补充跨页状态同步示例"
+            })),
+        )
+    );
+    assert_eq!(st_idem, 200);
+    assert_eq!(body_idem["wait"], body_ret["wait"]);
+
+    let (st_tamper, body_tamper) = step_wait!(
+        "同 requestId 篡改內容 409",
+        backend.call(
+            "POST",
+            &resolve_d1_path,
+            Some(json!({
+                "optionId": "o2",
+                "revision": 1,
+                "requestId": "req-d1-return",
+                "page": "page-leader",
+                "ownerKey": owner_key,
+                "comment": "另一段不同意见"
+            })),
+        )
+    );
+    assert_eq!(st_tamper, 409);
+    assert_eq!(body_tamper["code"], "request_conflict");
+
+    let (st_race, body_race) = step_wait!(
+        "第二裝置舊 revision 並發 409",
+        backend.call(
+            "POST",
+            &resolve_d1_path,
+            Some(json!({
+                "optionId": "o1",
+                "revision": 1,
+                "requestId": "req-second-device",
+                "page": "page-leader",
+                "ownerKey": owner_key
+            })),
+        )
+    );
+    assert_eq!(st_race, 409);
+    assert_eq!(body_race["code"], "wait_conflict");
+    assert_eq!(body_race["wait"]["revision"], 2);
+
+    // 方案被退回後 develop 依然被擋！修訂重開 D2 並由統籌從對話補記批准（team gate resolve --option o1）後放行。
+    let (ok_still_blk, _) = step_wait!(
+        "退回後仍擋 develop",
+        team_cmd(
+            &backend,
+            &leader,
+            "assign --to 开发甲 --title '退回后仍挡开发' --requirement R1 --stage 开发",
+        )
+    );
+    assert!(!ok_still_blk);
+
+    let plan_file_v2 = plan_dir.path().join("r1-plan-v2.md");
+    std::fs::write(
+        &plan_file_v2,
+        "# R1 方案修订稿\n\n已补充跨页同步与重放收据。\n",
+    )
+    .unwrap();
+    let d2_out = step_wait!(
+        "開啟修訂方案 D2",
+        leader_ok(
+            &backend,
+            &leader,
+            &format!(
+                "gate open --requirement R1 --title 'R1 方案修订稿' --file '{}'",
+                plan_file_v2.display()
+            ),
+        )
+    );
+    assert!(d2_out.contains("D2"), "{d2_out}");
+    step_wait!(
+        "對話補記批准 D2",
+        leader_ok(
+            &backend,
+            &leader,
+            "gate resolve --id D2 --revision 1 --option o1",
+        )
+    );
+    let list_out = step_wait!(
+        "查詢 gate list",
+        leader_ok(&backend, &leader, "gate list --requirement R1")
+    );
+    assert!(
+        list_out.contains("D1") && list_out.contains("D2"),
+        "{list_out}"
+    );
+
+    // 方案獲批後派發開發鏈 T02 -> T03 -> T04，連續三次退回自動開返工關卡 D3。
+    step_wait!(
+        "派發 T02",
+        leader_ok(
+            &backend,
+            &leader,
+            "assign --to 开发甲 --title '实现第一版' --requirement R1 --stage 开发",
+        )
+    );
+    step_wait!(
+        "第一次退回 T02",
+        leader_ok(
+            &backend,
+            &leader,
+            "review-result --task T02 --must 1 --should 0 --optional 0 --verdict rework --reason '缺少幂等指纹'",
+        )
+    );
+    step_wait!(
+        "派發返工 T03",
+        leader_ok(
+            &backend,
+            &leader,
+            "assign --to 开发甲 --title '返工第二版' --rework-of T02",
+        )
+    );
+    step_wait!(
+        "第二次退回 T03",
+        leader_ok(
+            &backend,
+            &leader,
+            "review-result --task T03 --must 1 --should 0 --optional 0 --verdict rework --reason '旧端兼容缺失'",
+        )
+    );
+    step_wait!(
+        "派發返工 T04",
+        leader_ok(
+            &backend,
+            &leader,
+            "assign --to 开发甲 --title '返工第三版' --rework-of T03",
+        )
+    );
+    step_wait!(
+        "第三次退回 T04 自動開啟 D3",
+        leader_ok(
+            &backend,
+            &leader,
+            "review-result --task T04 --must 1 --should 0 --optional 0 --verdict rework --reason '候选人休假未拦截'",
+        )
+    );
+
+    let diagram_rework = step_wait!(
+        "讀取 view=diagram 驗證 D3",
+        backend.ok(
+            "GET",
+            &format!("/teams/{team}/flow?view=diagram&requirement=R1"),
+            None,
+        )
+    );
+    let d3_node = diagram_rework["selected"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == "wait:D3")
+        .expect("第 3 次退回應自動開啟 wait:D3");
+    assert_eq!(d3_node["gateType"], "rework");
+    assert_eq!(d3_node["state"], "open");
+    assert_eq!(d3_node["target"], "task:T04");
+    assert_eq!(d3_node["returns"].as_array().unwrap().len(), 3);
+    let cands = d3_node["candidateIds"].as_array().unwrap();
+    assert!(cands.contains(&json!(dev_b_pending)), "{cands:?}");
+    assert!(!cands.contains(&json!(dev_a)), "{cands:?}");
+    assert!(!cands.contains(&json!(leader)), "{cands:?}");
+
+    // D3 未決定前派返工回 409 rework_gate_open；把开发乙設為休假時選 o2 回 409 candidate_invalid；結束休假後選 o2 成功（且 T04 無獨立分支時不重入資料庫鎖！）並授權开发乙一次。
+    let (st_rw_open, err_rw_open) = step_wait!(
+        "D3 未決前強派返工 409",
+        backend.call(
+            "POST",
+            &format!("/teams/{team}/tasks"),
+            Some(json!({
+                "assigneeSessionId": dev_a,
+                "title": "未决定强派返工",
+                "reworkOf": "T04"
+            })),
+        )
+    );
+    assert_eq!(st_rw_open, 409);
+    assert_eq!(err_rw_open["code"], "rework_gate_open");
+
+    step_wait!(
+        "設定开发乙休假",
+        backend.ok(
+            "POST",
+            &format!("/teams/{team}/members/{dev_b_pending}/vacation"),
+            Some(json!({})),
+        )
+    );
+    let (st_vac_cand, err_vac_cand) = step_wait!(
+        "候選人休假時選 o2 回 409",
+        backend.call(
+            "POST",
+            &format!("/teams/{team}/waits/D3/resolve"),
+            Some(json!({
+                "optionId": "o2",
+                "revision": 1,
+                "requestId": "req-d3-vac",
+                "page": "page-leader",
+                "ownerKey": owner_key,
+                "memberId": dev_b_pending
+            })),
+        )
+    );
+    assert_eq!(st_vac_cand, 409, "{err_vac_cand}");
+    assert_eq!(err_vac_cand["code"], "candidate_invalid");
+
+    step_wait!(
+        "結束开发乙休假",
+        backend.ok(
+            "DELETE",
+            &format!("/teams/{team}/members/{dev_b_pending}/vacation"),
+            None,
+        )
+    );
+    let (st_d3_ok, body_d3_ok) = step_wait!(
+        "選 o2 換人做指定开发乙",
+        backend.call(
+            "POST",
+            &format!("/teams/{team}/waits/D3/resolve"),
+            Some(json!({
+                "optionId": "o2",
+                "revision": 1,
+                "requestId": "req-d3-switch",
+                "page": "page-leader",
+                "ownerKey": owner_key,
+                "memberId": dev_b_pending
+            })),
+        )
+    );
+    assert_eq!(st_d3_ok, 200, "{body_d3_ok}");
+    assert_eq!(body_d3_ok["wait"]["resolution"]["memberId"], dev_b_pending);
+
+    // 派給原成員开发甲被拒，派給待命中的开发乙成功喚醒並建立 T05；再用一次同授權被拒（rework_authorization_used）。
+    let (ok_wrong_owner, err_wrong_owner) = step_wait!(
+        "錯派原負責人被拒",
+        team_cmd(
+            &backend,
+            &leader,
+            "assign --to 开发甲 --title '错派原人' --rework-of T04",
+        )
+    );
+    assert!(
+        !ok_wrong_owner && err_wrong_owner.contains("开发乙"),
+        "{err_wrong_owner}"
+    );
+
+    step_wait!(
+        "派給換人授權的开发乙建立 T05",
+        leader_ok(
+            &backend,
+            &leader,
+            "assign --to 开发乙 --title '换人接手第四版' --rework-of T04",
+        )
+    );
+    let (ok_used, err_used) = step_wait!(
+        "重複使用一次授權被拒",
+        team_cmd(
+            &backend,
+            &leader,
+            "assign --to 开发乙 --title '重复使用一次授权' --rework-of T04",
+        )
+    );
+    assert!(
+        !ok_used && err_used.contains("一次授权已使用"),
+        "{err_used}"
+    );
+
+    // 第 4 次退回 T05 立即開啟 D4；選 o3「先停下」封鎖該鏈，再用 team gate open --task T05 重開 D5。
+    step_wait!(
+        "第四次退回 T05 開啟 D4",
+        leader_ok(
+            &backend,
+            &leader,
+            "review-result --task T05 --must 1 --should 0 --optional 0 --verdict rework --reason '第四次退回再问'",
+        )
+    );
+    step_wait!(
+        "選 o3 先停下",
+        leader_ok(
+            &backend,
+            &leader,
+            "gate resolve --id D4 --revision 1 --option o3",
+        )
+    );
+    let (ok_paused, err_paused) = step_wait!(
+        "暫停後派工被拒",
+        team_cmd(
+            &backend,
+            &leader,
+            "assign --to 开发乙 --title '暂停后派工' --rework-of T05",
+        )
+    );
+    assert!(!ok_paused && err_paused.contains("先停下"), "{err_paused}");
+    let reopen_d5 = step_wait!(
+        "重開返工決定 D5",
+        leader_ok(&backend, &leader, "gate open --task T05")
+    );
+    assert!(reopen_d5.contains("D5"), "{reopen_d5}");
+
+    // 4. 開啟 requirePlanApproval=true：舊需求 R1 不受追溯封鎖，新需求 R2 自動要求方案必審且禁止 --release。
+    step_wait!(
+        "開啟 requirePlanApproval",
+        backend.ok(
+            "PATCH",
+            &format!("/teams/{team}"),
+            Some(json!({"requirePlanApproval": true})),
+        )
+    );
+    step_wait!(
+        "建立新需求 R2",
+        leader_ok(
+            &backend,
+            &leader,
+            "requirement add --title '需求二：启用方案必审后新建'",
+        )
+    );
+    step_wait!(
+        "舊需求 R1 不受追溯封鎖",
+        leader_ok(
+            &backend,
+            &leader,
+            "assign --to 开发甲 --title '旧需求不受必审追溯' --requirement R1 --stage 开发",
+        )
+    );
+    let (ok_r2_blk, err_r2_blk) = step_wait!(
+        "新需求 R2 必審攔截",
+        team_cmd(
+            &backend,
+            &leader,
+            "assign --to 开发甲 --title '新需求必审拦截' --requirement R2 --stage 开发",
+        )
+    );
+    assert!(
+        !ok_r2_blk && err_r2_blk.contains("方案确认"),
+        "{err_r2_blk}"
+    );
 }

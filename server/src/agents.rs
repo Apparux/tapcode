@@ -110,6 +110,11 @@ pub fn task_tools_key(agent: &str) -> String {
     format!("agent.{agent}.task_tools")
 }
 
+/// 該 CLI 是否主動輸出互動式卡片的設定鍵（设置 → 插件 → 互动式卡片）；未設定時預設為開啟。
+pub fn ui_cards_key(agent: &str) -> String {
+    format!("agent.{agent}.ui_cards")
+}
+
 /// 一組配置（設定 → Agent）：同一個 CLI 可以存好幾組（訂閱帳號、中轉站、其他模型供應商…），一組是
 /// 預設；開會話時挑一組。環境變數與啟動參數只在 CLI 啟動時讀（改了要重新連接），模型、思考強度、
 /// 審批模式是新會話的預設（新会话頁與恢復時選的、這段對話最後用的蓋過它們）。

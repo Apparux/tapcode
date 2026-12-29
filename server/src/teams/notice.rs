@@ -164,6 +164,9 @@ pub(super) struct Notice {
     /// 此通知是對已送達完成回報的補充說明：不計輪數、不帶「验收通过」命令。
     #[serde(default)]
     supplement: bool,
+    /// 所屬任務是否由統籌以 `--notify-progress` 指定恢復中途進度自動通知。
+    #[serde(default)]
+    task_notify_progress: bool,
     conclusion: Option<Conclusion>,
     pub(super) session_id: String,
     pub(super) member: String,
@@ -310,6 +313,7 @@ impl Notice {
             hold_until: None,
             done_followup: false,
             supplement: false,
+            task_notify_progress: task.is_some_and(|t| t.notify_progress),
             conclusion: None,
             session_id: member.session_id.clone(),
             member: member.display_name.clone(),
@@ -955,7 +959,7 @@ pub(super) fn queue_notice(
         return false;
     }
     let now_ms = now();
-    if notice.kind == NoticeKind::Turn {
+    if notice.kind == NoticeKind::Turn && !notice.reported_done && !notice.supplement {
         match verify::active_requesters(store, &team.id) {
             Ok(active) => {
                 if active.contains_key(&notice.session_id) {
@@ -971,6 +975,17 @@ pub(super) fn queue_notice(
             }
             Err(error) => crate::log_warn!("未能读取成员的验证状态：{error:#}"),
         }
+    }
+    // 系統判定的中途進度（Background 或成員自己要求的驗證仍在排隊／執行）預設只記時間線，
+    // 不排入統籌佇列、不暫存於交接緩衝、也不附帶在其他通知裡；僅在任務開啟 notify_progress 時恢復。
+    if notice.kind == NoticeKind::Turn
+        && notice.progress
+        && !notice.reported_done
+        && !notice.supplement
+        && !notice.done_followup
+        && !notice.task_notify_progress
+    {
+        return false;
     }
     if let (Some(c), Some(id)) = (&notice.conclusion, &notice.task_id) {
         let db = store.0.lock().unwrap();
@@ -2678,7 +2693,7 @@ mod tests {
         let task = task(&team.id, "current", "dev", "running");
         for status in ["queued", "running", "running"] {
             verification_status(&store, &team.id, "dev", status, now());
-            assert!(queue_notice(
+            assert!(!queue_notice(
                 &store,
                 &team,
                 &member,
@@ -2687,10 +2702,12 @@ mod tests {
         }
         age(&team.id, NOTICE_MAX_WAIT_MS);
         assert!(!ready(&team.id));
-        assert_eq!(pending_notices(&team.id).len(), 1);
-        assert!(boxes()[&team.id].per_task.is_empty());
+        assert!(pending_notices(&team.id).is_empty());
+        assert!(boxes()
+            .get(&team.id)
+            .is_none_or(|entry| entry.per_task.is_empty()));
 
-        // 使用者回合後的補送與另一位成員的通知，都不會提前釋出仍在等驗證的結論。
+        // 使用者回合後的補送與另一位成員的通知，都不會附帶未開啟 notify_progress 的中途回合。
         leader_user_message_queued(&team.id);
         assert!(!ready(&team.id));
         assert!(preview_pending(&store, &team, "tap").is_none());
@@ -3099,14 +3116,15 @@ mod tests {
         let store = temp_store();
         let team = team("verify-hold-deadlines");
         let member = sample_member(&team.id, "dev", "前端", "member", false, 1);
-        let task = task(&team.id, "current", "dev", "running");
+        let mut task = task(&team.id, "current", "dev", "running");
+        task.notify_progress = true;
         let at = now();
         let active = HashMap::from([("dev".into(), at)]);
         let unavailable = HashMap::new();
         let idle = HashMap::from([("dev".into(), MemberProgress::Idle)]);
         let busy = HashMap::from([("dev".into(), MemberProgress::Working)]);
         verification_status(&store, &team.id, "dev", "running", at);
-        queue_notice(&store, &team, &member, turn(&member, &task));
+        assert!(queue_notice(&store, &team, &member, turn(&member, &task)));
         let advance = |active: &_, progress: &_, time| {
             let mut all = boxes();
             let entry = all.get_mut(&team.id).unwrap();
@@ -3164,12 +3182,12 @@ mod tests {
         let task = task(&team.id, "current", "dev", "running");
         insert_task(&store, &task).unwrap();
         verification_status(&store, &team.id, "dev", "running", now());
-        queue_notice(
+        assert!(!queue_notice(
             &store,
             &team,
             &member,
             turn(&member, &task).summary("等待验证"),
-        );
+        ));
         queue_notice(
             &store,
             &team,
@@ -3193,9 +3211,11 @@ mod tests {
         assert!(ready(&team.id));
         let batch = notification_batch(relevant_notices(&store, &team.id), "tap", Shell::Posix);
         let text = &batch.text;
-        assert_eq!(batch.shown.len(), 3);
+        assert_eq!(batch.shown.len(), 2);
         assert!(
-            text.contains("等待验证") && text.contains("上次验证通过") && text.contains("缺少权限"),
+            !text.contains("等待验证")
+                && text.contains("上次验证通过")
+                && text.contains("缺少权限"),
             "{text}"
         );
         assert!(!text.contains("--status done"), "{text}");
@@ -3625,7 +3645,9 @@ printf 'ok\n'
         insert_team(&store, &record).unwrap();
         let dev = sample_member("team-progress-turns", "s-dev", "后端", "member", true, 1);
         insert_member(&store, &dev).unwrap();
-        let t1 = task("team-progress-turns", "t1", "s-dev", "running");
+        let mut t1 = task("team-progress-turns", "t1", "s-dev", "running");
+        // 開啟 notify_progress 的任務恢復中途進度通知，且仍不消耗 3 輪可驗收結論上限。
+        t1.notify_progress = true;
         insert_task(&store, &t1).unwrap();
 
         // 1. 連續 3 則背景命令期間的中間回報：均作為進度通知統籌（不含驗收命令），且不扣輪數。
@@ -4224,6 +4246,76 @@ printf 'ok\n'
             Notice::member_report(&dev, &long_b),
         ));
         assert_eq!(pending_notices(&record.id).len(), 2);
+
+        clear_notice_memory(&record.id);
+    }
+
+    #[test]
+    fn system_midway_progress_stays_on_timeline_without_queuing_or_piggybacking() {
+        let store = temp_store();
+        let record = team("team-quiet-midway");
+        insert_team(&store, &record).unwrap();
+        let lead = sample_member(&record.id, "lead", "统筹", "leader", false, 0);
+        let dev = sample_member(&record.id, "s-dev", "后端", "member", true, 1);
+        let qa = sample_member(&record.id, "s-qa", "测试", "member", true, 2);
+        for m in [&lead, &dev, &qa] {
+            insert_member(&store, m).unwrap();
+        }
+        let t_dev = task(&record.id, "t-dev", "s-dev", "running");
+        let mut t_qa = task(&record.id, "t-qa", "s-qa", "running");
+        t_qa.code = "T02".into();
+        insert_task(&store, &t_dev).unwrap();
+        insert_task(&store, &t_qa).unwrap();
+
+        // 1. 成員處於 Background（unfinished = true）結束一輪：寫入時間線，但不進統籌通知佇列。
+        assert!(super::super::record_turn_with_work(
+            &store,
+            &record,
+            &dev,
+            "已在后台运行编译检查",
+            Some((1, "turn")),
+            "reply-bg",
+            true,
+        ));
+        let events = load_events(&store, &record.id, 0).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, "member_update");
+        assert_eq!(events[0].payload["autoProjected"], true);
+        assert_eq!(events[0].payload["workKind"], "progress");
+        assert!(
+            pending_notices(&record.id).is_empty(),
+            "默认不应将 Background 中途进度排入统筹通知队列"
+        );
+
+        // 2. 成員自己要求的驗證仍在排隊或執行：同樣只記時間線，不進統籌通知佇列，也不附在別的通知裡。
+        verification_status(&store, &record.id, "s-dev", "running", now());
+        assert!(super::super::record_turn_with_work(
+            &store,
+            &record,
+            &dev,
+            "已发起验证，等待结果",
+            None,
+            "reply-verify",
+            false,
+        ));
+        assert!(
+            pending_notices(&record.id).is_empty(),
+            "成员自身验证运行期间的中途回合不应排入统筹通知队列"
+        );
+
+        // 3. 另一位成員回報受阻時，先前的系統中途進度不得附帶送出。
+        report_task_status(&store, &t_qa.id, "blocked").unwrap();
+        assert!(queue_notice(
+            &store,
+            &record,
+            &qa,
+            Notice::new(NoticeKind::Blocked, &qa, Some(&t_qa)).summary("缺少环境配置"),
+        ));
+        let batch = notification_batch(relevant_notices(&store, &record.id), "tap", Shell::Posix);
+        assert_eq!(batch.shown.len(), 1);
+        assert!(batch.text.contains("缺少环境配置"));
+        assert!(!batch.text.contains("已在后台运行编译检查"));
+        assert!(!batch.text.contains("已发起验证"));
 
         clear_notice_memory(&record.id);
     }

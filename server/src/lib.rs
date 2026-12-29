@@ -51,6 +51,7 @@ pub mod resources;
 pub mod review;
 pub mod rewinds;
 pub mod search;
+pub mod secret_env;
 pub mod servers;
 pub mod sessions;
 pub mod shells;
@@ -137,6 +138,19 @@ pub struct AppState {
     pub pr_feed: git::pr::PrFeed,
     pub guidance: discovery::admin::Admin,
     pub memory_guard: memory_guard::api::MemoryGuard,
+}
+
+impl AppState {
+    /// 建好之後接上要回頭查這一份狀態的部分。
+    pub fn bind(self: &Arc<Self>) {
+        self.hosted_web.bind_state(self);
+        let state = Arc::downgrade(self);
+        self.sessions.bind_ui_cards(move || {
+            state
+                .upgrade()
+                .is_some_and(|state| state.plugins.active(sessions::CARDS_PLUGIN))
+        });
+    }
 }
 
 #[cfg(test)]

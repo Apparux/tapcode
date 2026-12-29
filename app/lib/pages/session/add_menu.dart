@@ -33,6 +33,7 @@ class AddMenu extends StatelessWidget {
     this.onHistory,
     this.onFullscreenEdit,
     this.onCommandSheet,
+    this.onSecretEnv,
   });
 
   final String agent;
@@ -64,6 +65,9 @@ class AddMenu extends StatelessWidget {
 
   /// 直接打開全屏斜杠命令面板（未提供時於選單內推進命令清單層）。
   final VoidCallback? onCommandSheet;
+
+  /// 打開「私密写入 .env」卡片（僅在新版執行內核宣告 `capabilities.secretEnv` 時提供）。
+  final VoidCallback? onSecretEnv;
 
   @override
   Widget build(BuildContext context) {
@@ -145,6 +149,8 @@ class AddMenu extends StatelessWidget {
                 hint: '交给一个新的会话去做，你留在这里',
                 onTap: () => levels.choose(onDispatch!),
               ),
+            if (onSecretEnv != null)
+              DropItem(icon: TapIcon.keyRound, label: '私密写入 .env', onTap: () => levels.choose(onSecretEnv!)),
             DropItem(icon: TapIcon.keyboard, label: '直接键入', onTap: () => levels.choose(onDirect)),
             if (quick.isNotEmpty) ...[
               const DropLabel('常用命令'),

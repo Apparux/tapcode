@@ -76,7 +76,15 @@ import '../../ui/find.dart';
 import '../../ui/jump_button.dart';
 import '../../ui/key_focus.dart';
 import '../../ui/markdown.dart'
-    show FindText, MarkdownImageBuilder, MarkdownView, markdownFindCount, parseMarkdown, previewPath;
+    show
+        FindText,
+        MarkdownImageBuilder,
+        MarkdownTableMemory,
+        MarkdownTableScope,
+        MarkdownView,
+        markdownFindCount,
+        parseMarkdown,
+        previewPath;
 import '../../ui/markdown_plugins.dart' show markdownPlugins;
 import '../../ui/menu_focus.dart' show MenuFocus;
 import '../../ui/weave/yarn_strip.dart';
@@ -611,6 +619,9 @@ class _ConversationState extends State<Conversation> {
   // ── 選字工具列（web/src/QuoteBar.tsx）：清單外包一層選取容器，照它的選取範圍算工具列的位置；選好了（放開滑鼠、
   // 放開選取把手）才出現，選的時候先藏起來，捲動時跟著走、捲出對話區就先藏起來。 ──
   final _quoteDelegate = ScrollSelectionDelegate();
+
+  /// 回覆裡的表格現在怎麼排、在看表格還是圖表（捲出畫面再回來不重設）。
+  final _tables = MarkdownTableMemory();
   final _quoteKey = GlobalKey(debugLabel: 'chat-quote');
   final _paneKey = GlobalKey(debugLabel: 'chat-pane');
   final _selectionArea = GlobalKey<SelectionAreaState>();
@@ -1688,8 +1699,8 @@ class _ConversationState extends State<Conversation> {
     return bottom;
   }
 
-  /// 目前這一處在畫面上的位置：那一段字裡照範圍量（長的一段字只捲到那一處）；量不到時是整段字。
-  Rect? _targetRect() {
+  /// 目前這一處的字框（折行時一行一個），座標是 [object] 自己的：照範圍量（長的一段字只捲到那一處）；量不到時是整段字。
+  ({RenderBox object, List<Rect> boxes})? _targetBoxes() {
     final object = _target.key.currentContext?.findRenderObject();
     if (object is! RenderBox || !object.hasSize) return null;
     RenderParagraph? paragraph;
@@ -1707,9 +1718,39 @@ class _ConversationState extends State<Conversation> {
     final text = paragraph;
     if (text != null && range != null) {
       final boxes = text.getBoxesForSelection(TextSelection(baseOffset: range.$1, extentOffset: range.$2));
-      if (boxes.isNotEmpty) return _inList(text, boxes.first.toRect());
+      if (boxes.isNotEmpty) return (object: text, boxes: [for (final box in boxes) box.toRect()]);
     }
-    return _inList(object);
+    return (object: object, boxes: [Offset.zero & object.size]);
+  }
+
+  /// 目前這一處在畫面上的位置。
+  Rect? _targetRect() {
+    final target = _targetBoxes();
+    return target == null ? null : _inList(target.object, target.boxes.first);
+  }
+
+  /// 目前這一處在左右捲動的表格、程式碼裡時，把它整段捲進來，左右各留 [margin]（右緣的漸隱蓋住 24）。
+  void _revealAcross(double margin) {
+    final target = _targetBoxes();
+    final within = _target.key.currentContext;
+    if (target == null || within == null) return;
+    final scroll = Scrollable.maybeOf(within, axis: Axis.horizontal);
+    // 對話外層的左右捲動（分頁）不歸這裡管。
+    if (scroll == null || scroll == Scrollable.maybeOf(context, axis: Axis.horizontal)) return;
+    final frame = scroll.context.findRenderObject();
+    if (frame is! RenderBox || !frame.hasSize) return;
+    final rect = MatrixUtils.transformRect(
+      target.object.getTransformTo(frame),
+      target.boxes.reduce((all, box) => all.expandToInclude(box)),
+    );
+    final position = scroll.position;
+    final before = rect.left - margin;
+    final after = rect.right + margin - frame.size.width;
+    // 比畫面還寬時從頭開始顯示。
+    final by = before < 0 ? before : math.min(before, math.max(0.0, after));
+    final to = (position.pixels + by).clamp(position.minScrollExtent, position.maxScrollExtent);
+    if ((to - position.pixels).abs() < 0.5) return;
+    position.animateTo(to, duration: const Duration(milliseconds: 220), curve: tapEase);
   }
 
   /// 這個單位在畫面上的位置（還沒畫出來是 null）。
@@ -1776,6 +1817,7 @@ class _ConversationState extends State<Conversation> {
       return;
     }
     if (rect != null) {
+      if (!whole) _revealAcross(28 * px);
       final edge = math.max(24 * px, _topInsetOf(context, view.width, unit));
       if (rect.top >= view.top + edge && rect.bottom <= view.bottom - 24 * px) return;
       // 清單是反過來的：捲動位置變大，內容往下移。
@@ -3519,7 +3561,7 @@ class _ConversationState extends State<Conversation> {
       ? (first ? 0 : unit.insert!.gap)
       : switch (unit.type) {
           ItemType.user || ItemType.command => first ? 0 : (UiScale.mobileOf(context) ? 26 : 32),
-          ItemType.steps || ItemType.thought => -5,
+          ItemType.steps || ItemType.thought || ItemType.fabricated => -5,
           ItemType.turn => _turnTop(unit),
           null => -5,
           _ => 0,
@@ -3530,7 +3572,7 @@ class _ConversationState extends State<Conversation> {
       ? 0
       : switch (unit.type) {
           ItemType.user => 6,
-          ItemType.steps || ItemType.thought => -5,
+          ItemType.steps || ItemType.thought || ItemType.fabricated => -5,
           // 收起的過程（`.chat-work`）下面靠近 5；下面接著縮圖列（`.chat-fold-images`，另一項、沒有外距）時，單位的底是縮圖列，
           // 跟下一項照清單的間距隔開。
           null => _foldImages(unit) ? 0 : -5,
@@ -4046,6 +4088,9 @@ class _ConversationState extends State<Conversation> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   _Reply(
+                    tables: _tables,
+                    block: item.key,
+                    streaming: true,
                     text: item.text,
                     image: _markdownImage(item.uuid, itemKey: item.key),
                     reply: widget.reply,
@@ -4057,6 +4102,9 @@ class _ConversationState extends State<Conversation> {
                 ],
               )
             : _Reply(
+                tables: _tables,
+                block: item.key,
+                streaming: live && last,
                 text: item.text,
                 image: _markdownImage(item.uuid, itemKey: item.key),
                 reply: widget.reply,
@@ -4109,6 +4157,7 @@ class _ConversationState extends State<Conversation> {
         block: item.key,
         child: _Plan(
           item: item,
+          tables: _tables,
           image: _markdownImage(null, itemKey: item.key),
           reply: widget.reply,
           onFileAt: widget.onOpenFileAt,
@@ -4152,6 +4201,7 @@ class _ConversationState extends State<Conversation> {
       ),
       ErrorItem() => _Notice(icon: TapIcon.triangleAlert, error: true, block: item.key, text: errorText(item)),
       NoticeItem() => _Notice(icon: TapIcon.info, block: item.key, text: item.text),
+      FabricatedItem() => _Fabricated(item, open: _clamps.contains(item.key), onToggle: () => toggleClamp(item.key)),
       FallbackItem() => _Notice(icon: TapIcon.arrowLeftRight, block: item.key, text: fallbackText(item.from, item.to)),
     };
   }
@@ -5518,8 +5568,22 @@ class _OutputBlock extends StatelessWidget {
 
 /// CLI 的回覆（`.chat-assistant`）。畫回覆的 [reply] 在 [ReplyOrigin] 底下：回覆裡點了檔案時照它找相對路徑。
 class _Reply extends StatelessWidget {
-  const _Reply({required this.text, this.image, this.reply, this.uuid, this.cwd, this.onFileAt});
+  const _Reply({
+    required this.tables,
+    required this.block,
+    required this.streaming,
+    required this.text,
+    this.image,
+    this.reply,
+    this.uuid,
+    this.cwd,
+    this.onFileAt,
+  });
 
+  /// 表格的排序與圖表記在這裡，照這一則的 [block]；[streaming] 是這一則還可能再長，最後那張表格先不提供操作。
+  final MarkdownTableMemory tables;
+  final String block;
+  final bool streaming;
   final String text;
   final MarkdownImageBuilder? image;
   final Widget Function(String text, MarkdownImageBuilder? image)? reply;
@@ -5534,7 +5598,12 @@ class _Reply extends StatelessWidget {
       uuid: uuid,
       cwd: cwd,
       onFileAt: onFileAt,
-      child: reply?.call(text, image) ?? Text(text, style: ChatText.style(context, height: 1.6, color: c.fg)),
+      child: MarkdownTableScope(
+        memory: tables,
+        block: block,
+        streaming: streaming,
+        child: reply?.call(text, image) ?? Text(text, style: ChatText.style(context, height: 1.6, color: c.fg)),
+      ),
     );
   }
 }
@@ -7435,9 +7504,10 @@ class _ThinkingRow extends StatelessWidget {
 
 /// 計劃（`.chat-plan`）：「计划」與確認的狀態，下面是計劃的內容。
 class _Plan extends StatelessWidget {
-  const _Plan({required this.item, this.image, this.reply, this.onFileAt});
+  const _Plan({required this.item, required this.tables, this.image, this.reply, this.onFileAt});
 
   final PlanItem item;
+  final MarkdownTableMemory tables;
   final MarkdownImageBuilder? image;
   final Widget Function(String text, MarkdownImageBuilder? image)? reply;
   final void Function(String path, int? line, int? endLine)? onFileAt;
@@ -7480,7 +7550,15 @@ class _Plan extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 6),
-          _Reply(text: item.text, image: image, reply: reply, onFileAt: onFileAt),
+          _Reply(
+            tables: tables,
+            block: item.key,
+            streaming: false,
+            text: item.text,
+            image: image,
+            reply: reply,
+            onFileAt: onFileAt,
+          ),
         ],
       ),
     );
@@ -8218,6 +8296,54 @@ class _Divider extends StatelessWidget {
         Text(text, style: TapText.sans(10.6786, color: c.mutedFg)),
         const SizedBox(width: 10),
         Expanded(child: Container(height: 1, color: c.border)),
+      ],
+    );
+  }
+}
+
+/// 模型自行寫入的系統訊息、使用者訊息：跟步驟那一行同樣的字級與列高，前面是警告色的圖示；點擊展開原文。原文不是回覆，照純文字
+/// 顯示，不當 Markdown 排版。
+class _Fabricated extends StatelessWidget {
+  const _Fabricated(this.item, {required this.open, required this.onToggle});
+
+  final FabricatedItem item;
+  final bool open;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = TapTheme.colorsOf(context);
+    final k = cssPx(context);
+    final label = fabricatedText(item);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TraceHead(
+          open: open,
+          onToggle: onToggle,
+          label: label,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TapIconView(TapIcon.triangleAlert, size: 12 * k, color: c.warning),
+                SizedBox(width: 5 * k),
+                Flexible(child: Text(label, style: traceText(context))),
+              ],
+            ),
+          ],
+        ),
+        if (open)
+          Container(
+            margin: EdgeInsets.only(top: 4 * k, bottom: 2 * k),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              color: c.bg,
+              borderRadius: BorderRadius.circular(TapSizes.radiusSm),
+              border: Border.all(color: c.border),
+            ),
+            child: Text(item.text, style: TapText.mono(11.1429, height: 17.2714, color: c.fg2)),
+          ),
       ],
     );
   }

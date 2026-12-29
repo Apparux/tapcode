@@ -15,12 +15,14 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:markdown/markdown.dart' as md;
+import 'package:material_ui/material_ui.dart' show SelectionArea;
 
 import '../logic/chat_find.dart';
 import '../logic/md_preview.dart'
@@ -31,11 +33,21 @@ import '../logic/md_preview.dart'
         parsePreviewHtmlImageBlock,
         parsePreviewInlineHtmlImage;
 import '../logic/paths.dart' show fileNameOf, hasPathSeparator, isWindowsPath;
+import '../logic/chart_scale.dart' show niceCeiling;
+import '../logic/table_data.dart';
 import '../platform/open_url.dart';
 import '../theme/theme.dart';
 import '../theme/theme_css.dart';
+import 'charts/bar_list.dart';
+import 'charts/chart_legend.dart';
+import 'charts/chart_palette.dart';
+import 'charts/line_chart.dart';
 import 'code_tones.dart';
+import 'context_menu.dart';
+import 'controls.dart' show TouchHitPad;
 import 'find.dart';
+import 'float_portal.dart';
+import 'form.dart' show cssPx;
 import 'hover_reveal.dart';
 import 'key_focus.dart';
 import 'markdown_plugins.dart';
@@ -43,12 +55,17 @@ import 'icon.dart';
 import 'menu_focus.dart' show FocusRingPainter;
 import 'no_select_tap.dart';
 import 'outset.dart';
+import 'page_sheet.dart';
 import 'quote.dart';
+import 'sheet.dart';
 import 'theme_part.dart';
+import 'title_tip.dart';
 import 'ui_scale.dart';
 import 'view_prefs.dart';
 
 export 'markdown_plugins.dart' show CodeHighlighter, MathBuilder, BlockBuilder;
+
+part 'markdown_table.dart';
 
 /// 回覆裡的 Markdown 圖片（`![說明](路徑)`）畫成什麼：[src] 是寫的路徑或網址，[alt] 是說明文字，[missing] 是讀不到時
 /// 的樣子（網頁端的 .md-image-missing），讀不到時改畫它。對應網頁端 Conversation.tsx 的 MarkdownImage。
@@ -104,21 +121,37 @@ class MarkdownAnchorController {
 /// [fade] 為收起狀態下末行右側漸層淡出並疊放「展开」按鈕的背景色；未指定時按鈕排在下方。
 typedef MarkdownExcerpt = ({int characters, int lines, bool open, bool wrap, Widget toggle, Color? fade});
 
-/// 標記目前圍欄／數學區塊是否位於尚未閉合的串流區塊內，以及是否啟用互動工具列（對話模式啟用，靜態分享圖關閉）。
+/// 標記目前圍欄／數學區塊是否位於尚未閉合的圍欄內、該則回覆是否仍在串流輸出（沿用 [MarkdownTableScope.streaming]）、
+/// 是否啟用互動工具列（對話模式啟用，靜態分享圖關閉），以及在該段 Markdown 中的圍欄序號。
 class BlockFenceScope extends InheritedWidget {
-  const BlockFenceScope({super.key, this.unclosed = false, this.tools = false, required super.child});
+  const BlockFenceScope({
+    super.key,
+    this.unclosed = false,
+    this.streaming = false,
+    this.tools = false,
+    this.index = 0,
+    required super.child,
+  });
 
   final bool unclosed;
+  final bool streaming;
   final bool tools;
+  final int index;
 
   static bool unclosedOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<BlockFenceScope>()?.unclosed ?? false;
 
+  static bool streamingOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<BlockFenceScope>()?.streaming ?? false;
+
   static bool toolsOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<BlockFenceScope>()?.tools ?? false;
 
+  static int indexOf(BuildContext context) => context.dependOnInheritedWidgetOfExactType<BlockFenceScope>()?.index ?? 0;
+
   @override
-  bool updateShouldNotify(BlockFenceScope old) => old.unclosed != unclosed || old.tools != tools;
+  bool updateShouldNotify(BlockFenceScope old) =>
+      old.unclosed != unclosed || old.streaming != streaming || old.tools != tools || old.index != index;
 }
 
 /// 一則回覆的 Markdown（網頁端的 `.chat-assistant .md`）。外層包 SelectionArea 時可以長按選字、拷貝：段落與清單項
@@ -134,6 +167,7 @@ class MarkdownView extends StatefulWidget {
     this.face,
     this.lineHeight = 1.6,
     this.compact = false,
+    this.compactHeadings = false,
     this.color,
     this.highlight,
     this.image,
@@ -143,6 +177,7 @@ class MarkdownView extends StatefulWidget {
     this.excerpt,
     this.live = true,
     this.codeBlockTools = false,
+    this.horizontalScrollCodeBlocks = false,
     this.codeOutset = 0,
     this.shrinkWrap = false,
   });
@@ -172,6 +207,9 @@ class MarkdownView extends StatefulWidget {
   /// 思考等次要內容使用較緊湊的段落與清單間距，保留原有字級與 Markdown 結構。
   final bool compact;
 
+  /// 在右側詳情欄等窄欄中使用較克制的標題字級比例，避免一、二級標題過大喧賓奪主。
+  final bool compactHeadings;
+
   /// 正文的字色；不給是 fg（「复制为图片」的過程是 fg-2）。
   final Color? color;
 
@@ -199,6 +237,9 @@ class MarkdownView extends StatefulWidget {
 
   /// 在圍欄程式碼區塊頂部顯示語言標籤與快捷複製按鈕，並在左側繪製精準對齊折行的行號（對話模式頁面啟用）。
   final bool codeBlockTools;
+
+  /// 未啟用 [codeBlockTools] 時，讓圍欄程式碼區塊在自身框內左右捲動而不折行或撐寬外層欄位。
+  final bool horizontalScrollCodeBlocks;
 
   /// 程式碼區塊往左右各多伸出多少，左右內距也換成它：裡面的字跟正文同一條左緣。只有對話正文給（電腦 16），氣泡、卡片與
   /// 清單裡的 Markdown 外面有框，伸出去會壓到框線。
@@ -235,7 +276,8 @@ class _MarkdownViewState extends State<MarkdownView> {
   bool? _prefixMath;
   final _prefixNodes = <md.Node>[];
   Object? _prefixStyleKey;
-  final _prefixBlocks = <({md.Node node, _Block? block, List<GestureRecognizer> recognizers})>[];
+  // tables 是畫完這一塊時總共數過幾張表格（後面的表格接著編號，見 [_Builder.tableIndex]）。
+  final _prefixBlocks = <({md.Node node, _Block? block, List<GestureRecognizer> recognizers, int tables})>[];
 
   @override
   void initState() {
@@ -349,9 +391,12 @@ class _MarkdownViewState extends State<MarkdownView> {
     final math = widget.live ? plugins.math : null;
     final useMath = math != null;
     final blocks = widget.live ? plugins.blocks : const <String, BlockBuilder>{};
+    final blockSearchText = widget.live ? plugins.blockSearchText : const <String, String Function(String)>{};
     final theme = TapTheme.of(context);
     final dark = theme.dark;
     final excerpt = widget.excerpt;
+    // 表格的排序、圖表、複製與整頁：只有外面給了 [MarkdownTableScope] 的地方（對話的回覆、檔案預覽）才有。
+    final tables = excerpt == null ? MarkdownTableScope.of(context) : null;
     final canIncremental =
         excerpt == null &&
         find == null &&
@@ -365,6 +410,7 @@ class _MarkdownViewState extends State<MarkdownView> {
       face,
       widget.lineHeight,
       widget.compact,
+      widget.compactHeadings,
       widget.color,
       highlight,
       math,
@@ -375,6 +421,7 @@ class _MarkdownViewState extends State<MarkdownView> {
       widget.richImage != null,
       widget.richPreview,
       widget.codeBlockTools,
+      widget.horizontalScrollCodeBlocks,
       widget.codeOutset,
       widget.shrinkWrap,
       TapText.code,
@@ -385,12 +432,16 @@ class _MarkdownViewState extends State<MarkdownView> {
       Object.hashAll(PartScope.chainOf(context)),
       PartScope.protectedOf(context),
       part,
+      (tables?.memory, tables?.block),
     );
 
     _Builder makeBuilder({
       required bool unclosedFence,
       required List<GestureRecognizer> recognizers,
       required ({String query, int? current, FindTarget? target})? activeFind,
+      int tableIndex = 0,
+      int fenceIndex = 0,
+      bool tail = true,
     }) => _Builder(
       colors: colors,
       size: size,
@@ -399,15 +450,19 @@ class _MarkdownViewState extends State<MarkdownView> {
       face: face,
       height: widget.lineHeight,
       compact: widget.compact,
+      compactHeadings: widget.compactHeadings,
       color: widget.color,
       highlight: highlight,
       formula: math,
       blocks: blocks,
+      blockSearchText: blockSearchText,
       dark: dark,
       codeBlockTools: widget.codeBlockTools,
+      horizontalScrollCodeBlocks: widget.horizontalScrollCodeBlocks,
       codeOutset: widget.codeOutset,
       shrinkWrap: widget.shrinkWrap,
       unclosedFence: unclosedFence,
+      initialFenceIndex: fenceIndex,
       files: _hasFileHandler,
       onFile: _openFile,
       onLink: _openLink,
@@ -420,6 +475,9 @@ class _MarkdownViewState extends State<MarkdownView> {
       theme: (nodes) => PartScope.resolve(context, nodes),
       root: part,
       context: context,
+      tables: tables,
+      tableIndex: tableIndex,
+      streaming: tail && (tables?.streaming ?? false),
     );
 
     if (canIncremental) {
@@ -458,7 +516,7 @@ class _MarkdownViewState extends State<MarkdownView> {
         _previewLimits = null;
       }
       final unclosedFence = _lastUnclosedFence;
-      final key = (null, null, widget.text, null, unclosedFence, null, prefixStyleKey);
+      final key = (null, null, widget.text, null, unclosedFence, null, prefixStyleKey, tables?.streaming);
       if (_built == null || key != _builtFor) {
         if (_prefixStyleKey != prefixStyleKey ||
             _prefixBlocks.length > _prefixNodes.length ||
@@ -469,14 +527,27 @@ class _MarkdownViewState extends State<MarkdownView> {
         for (var i = _prefixBlocks.length; i < _prefixNodes.length; i++) {
           final node = _prefixNodes[i];
           final blockRecognizers = <GestureRecognizer>[];
-          final builder = makeBuilder(unclosedFence: false, recognizers: blockRecognizers, activeFind: null);
+          final builder = makeBuilder(
+            unclosedFence: false,
+            recognizers: blockRecognizers,
+            activeFind: null,
+            tableIndex: _prefixBlocks.lastOrNull?.tables ?? 0,
+            fenceIndex: _countPreElements(_prefixNodes.take(i)),
+            tail: false,
+          );
           final builtBlock = builder.buildTopNode(node, builder.rootStyle);
-          _prefixBlocks.add((node: node, block: builtBlock, recognizers: blockRecognizers));
+          _prefixBlocks.add((node: node, block: builtBlock, recognizers: blockRecognizers, tables: builder.tableIndex));
         }
         final oldTail = _recognizers;
         _recognizers = [];
         final tailSlice = _prefixNodes.isEmpty ? _nodes : _nodes.sublist(_prefixNodes.length);
-        final tailBuilder = makeBuilder(unclosedFence: unclosedFence, recognizers: _recognizers, activeFind: null);
+        final tailBuilder = makeBuilder(
+          unclosedFence: unclosedFence,
+          recognizers: _recognizers,
+          activeFind: null,
+          tableIndex: _prefixBlocks.lastOrNull?.tables ?? 0,
+          fenceIndex: _countPreElements(_prefixNodes),
+        );
         final tailBlocks = tailBuilder.buildTopNodes(tailSlice);
         final allBlocks = <_Block>[for (final entry in _prefixBlocks) ?entry.block, ...tailBlocks];
         _built = _Builder.assembleTopBlocks(allBlocks, shrinkWrap: widget.shrinkWrap);
@@ -522,6 +593,7 @@ class _MarkdownViewState extends State<MarkdownView> {
       unclosedFence,
       widget.anchors,
       prefixStyleKey,
+      tables?.streaming,
     );
     if (_built == null || key != _builtFor) {
       final old = _recognizers;
@@ -656,6 +728,73 @@ class _WrappedExcerptState extends State<_WrappedExcerpt> {
   }
 }
 
+/// 依實際排版行框高度自動收合的 Markdown 容器：
+/// - 內容超過 [collapseThresholdLines] 行時預設收合至第 [visibleLines] 行底緣（不把文字切半），並透過 [onOverflowChanged]
+///   通知外層顯示樸素的展開／收起操作列；未超過門檻時完整顯示且回報 `false`；
+/// - 收合時以 [_ExcerptSelection] 將文字選取邊界限制在可見末行，展開後立即支援全文選取與複製。
+class MarkdownCollapsibleRegion extends StatefulWidget {
+  const MarkdownCollapsibleRegion({
+    super.key,
+    required this.open,
+    required this.visibleLines,
+    required this.collapseThresholdLines,
+    required this.lineHeight,
+    required this.onOverflowChanged,
+    required this.child,
+  });
+
+  final bool open;
+  final int visibleLines;
+  final int collapseThresholdLines;
+  final double lineHeight;
+  final ValueChanged<bool> onOverflowChanged;
+  final Widget child;
+
+  @override
+  State<MarkdownCollapsibleRegion> createState() => _MarkdownCollapsibleRegionState();
+}
+
+class _MarkdownCollapsibleRegionState extends State<MarkdownCollapsibleRegion> {
+  final _bounds = GlobalKey();
+  late final _selection = _ExcerptSelection(() => _bounds.currentContext?.findRenderObject() as _RenderExcerptBounds?);
+
+  @override
+  void didUpdateWidget(MarkdownCollapsibleRegion oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.open && !widget.open && _selection.value.hasSelection) {
+      _selection.dispatchSelectionEvent(const ClearSelectionEvent());
+    }
+  }
+
+  @override
+  void dispose() {
+    _selection.dispose();
+    super.dispose();
+  }
+
+  void _measured(bool overflow) {
+    if (mounted) widget.onOverflowChanged(overflow);
+  }
+
+  @override
+  Widget build(BuildContext context) => ClipRect(
+    child: SelectionContainer(
+      delegate: _selection,
+      child: _ExcerptBounds(
+        key: _bounds,
+        height: widget.lineHeight * widget.visibleLines,
+        lineHeight: widget.lineHeight,
+        lines: widget.visibleLines,
+        maxLinesBeforeCollapse: widget.collapseThresholdLines,
+        open: widget.open,
+        truncated: false,
+        measured: _measured,
+        child: widget.child,
+      ),
+    ),
+  );
+}
+
 /// 收起狀態下疊於末行尾端的「展开」按鈕外層：左側漸層淡出文字，右側以背景色承托按鈕，不另起一行。
 class _InlineExpandOverlay extends StatelessWidget {
   const _InlineExpandOverlay({required this.fade, required this.child});
@@ -730,6 +869,7 @@ class _ExcerptBounds extends SingleChildRenderObjectWidget {
     required this.height,
     required this.lineHeight,
     required this.lines,
+    this.maxLinesBeforeCollapse,
     required this.open,
     required this.truncated,
     required this.measured,
@@ -739,13 +879,14 @@ class _ExcerptBounds extends SingleChildRenderObjectWidget {
   final double height;
   final double lineHeight;
   final int lines;
+  final int? maxLinesBeforeCollapse;
   final bool open;
   final bool truncated;
   final ValueChanged<bool> measured;
 
   @override
   _RenderExcerptBounds createRenderObject(BuildContext context) =>
-      _RenderExcerptBounds(height, lineHeight, lines, open, truncated, measured);
+      _RenderExcerptBounds(height, lineHeight, lines, maxLinesBeforeCollapse, open, truncated, measured);
 
   @override
   void updateRenderObject(BuildContext context, _RenderExcerptBounds renderObject) {
@@ -754,12 +895,14 @@ class _ExcerptBounds extends SingleChildRenderObjectWidget {
         renderObject.lineHeight == lineHeight &&
         renderObject.open == open &&
         renderObject.lines == lines &&
+        renderObject.maxLinesBeforeCollapse == maxLinesBeforeCollapse &&
         renderObject.truncated == truncated) {
       return;
     }
     renderObject.height = height;
     renderObject.lineHeight = lineHeight;
     renderObject.lines = lines;
+    renderObject.maxLinesBeforeCollapse = maxLinesBeforeCollapse;
     renderObject.open = open;
     renderObject.truncated = truncated;
     renderObject.markNeedsLayout();
@@ -767,11 +910,20 @@ class _ExcerptBounds extends SingleChildRenderObjectWidget {
 }
 
 class _RenderExcerptBounds extends RenderProxyBox {
-  _RenderExcerptBounds(this.height, this.lineHeight, this.lines, this.open, this.truncated, this.measured);
+  _RenderExcerptBounds(
+    this.height,
+    this.lineHeight,
+    this.lines,
+    this.maxLinesBeforeCollapse,
+    this.open,
+    this.truncated,
+    this.measured,
+  );
 
   double height;
   double lineHeight;
   int lines;
+  int? maxLinesBeforeCollapse;
   bool open;
   bool truncated;
   ValueChanged<bool> measured;
@@ -779,24 +931,99 @@ class _RenderExcerptBounds extends RenderProxyBox {
 
   Offset? _visibleEnd;
 
+  static Offset _offsetToContent(RenderObject node, RenderBox content) {
+    var dx = 0.0;
+    var dy = 0.0;
+    RenderObject? cur = node;
+    while (cur != null && !identical(cur, content)) {
+      final pd = cur.parentData;
+      if (pd is BoxParentData) {
+        dx += pd.offset.dx;
+        dy += pd.offset.dy;
+      }
+      cur = cur.parent;
+    }
+    return Offset(dx, dy);
+  }
+
   double _visibleHeight(RenderBox content) {
     _visibleEnd = null;
     if (content.size.height <= height + 1 || (open && truncated)) return content.size.height;
+    final customThreshold = maxLinesBeforeCollapse;
+    if (customThreshold == null) {
+      // 既有對話頁 excerpt（工具結果與過程回顧）完全沿用原本的座標轉換、判斷條件與截斷位置。
+      final rows = <({Rect rect, Offset end, int order})>[];
+      void collectLegacy(RenderObject node) {
+        if (node is! RenderParagraph) {
+          node.visitChildren(collectLegacy);
+          return;
+        }
+        final transform = node.getTransformTo(content);
+        for (final box in node.getBoxesForSelection(
+          TextSelection(baseOffset: 0, extentOffset: node.text.toPlainText(includeSemanticsLabels: false).length),
+          boxHeightStyle: ui.BoxHeightStyle.max,
+        )) {
+          // 以文字邏輯結尾（RTL 在左）及行框中線定位；不使用外框右下角，避免命中下一行。
+          rows.add((
+            rect: MatrixUtils.transformRect(transform, box.toRect()),
+            end: MatrixUtils.transformPoint(transform, Offset(box.end, (box.top + box.bottom) / 2)),
+            order: rows.length,
+          ));
+        }
+      }
+
+      collectLegacy(content);
+      rows.sort((a, b) => a.rect.top.compareTo(b.rect.top));
+      var count = 0, order = -1;
+      var bottom = double.negativeInfinity;
+      double? clampBottom;
+      Offset? clampEnd;
+      for (final row in rows) {
+        if (row.rect.height <= 0) continue;
+        if (row.rect.center.dy >= bottom) {
+          count++;
+          if (count == lines + 1) {
+            clampBottom = bottom.clamp(0.0, content.size.height);
+            clampEnd = _visibleEnd;
+          }
+          // 僅超出 1 行時直接完整顯示，避免為了隱藏 1 行反而降低資訊密度；實際超出 2 行以上才折疊。
+          if (count > lines + 1) {
+            _visibleEnd = clampEnd;
+            return clampBottom!;
+          }
+          order = -1;
+        }
+        if (count <= lines && row.order > order) {
+          _visibleEnd = row.end;
+          order = row.order;
+        }
+        bottom = math.max(bottom, row.rect.bottom);
+      }
+      // 若第 lines 行後接的是圖片或大型區塊（剩餘高度超過 1.5 行），仍應折疊。
+      if (clampBottom != null && content.size.height - clampBottom > lineHeight * 1.5) {
+        _visibleEnd = clampEnd;
+        return clampBottom;
+      }
+      _visibleEnd = null;
+      return content.size.height;
+    }
+
+    // 新規則僅在 MarkdownCollapsibleRegion（明確指定 maxLinesBeforeCollapse）時生效。
+    final maxLines = customThreshold;
     final rows = <({Rect rect, Offset end, int order})>[];
     void collect(RenderObject node) {
       if (node is! RenderParagraph) {
         node.visitChildren(collect);
         return;
       }
-      final transform = node.getTransformTo(content);
+      final off = _offsetToContent(node, content);
       for (final box in node.getBoxesForSelection(
         TextSelection(baseOffset: 0, extentOffset: node.text.toPlainText(includeSemanticsLabels: false).length),
         boxHeightStyle: ui.BoxHeightStyle.max,
       )) {
-        // 以文字邏輯結尾（RTL 在左）及行框中線定位；不使用外框右下角，避免命中下一行。
         rows.add((
-          rect: MatrixUtils.transformRect(transform, box.toRect()),
-          end: MatrixUtils.transformPoint(transform, Offset(box.end, (box.top + box.bottom) / 2)),
+          rect: box.toRect().shift(off),
+          end: Offset(box.end + off.dx, (box.top + box.bottom) / 2 + off.dy),
           order: rows.length,
         ));
       }
@@ -813,11 +1040,11 @@ class _RenderExcerptBounds extends RenderProxyBox {
       if (row.rect.center.dy >= bottom) {
         count++;
         if (count == lines + 1) {
-          clampBottom = bottom.clamp(0.0, content.size.height);
+          final safeCut = row.rect.top >= bottom - 3.0 ? math.min(bottom, row.rect.top) : bottom;
+          clampBottom = safeCut.clamp(0.0, content.size.height);
           clampEnd = _visibleEnd;
         }
-        // 僅超出 1 行時直接完整顯示，避免為了隱藏 1 行反而降低資訊密度；實際超出 2 行以上才折疊。
-        if (count > lines + 1) {
+        if (count > maxLines) {
           _visibleEnd = clampEnd;
           return clampBottom!;
         }
@@ -829,8 +1056,7 @@ class _RenderExcerptBounds extends RenderProxyBox {
       }
       bottom = math.max(bottom, row.rect.bottom);
     }
-    // 若第 lines 行後接的是圖片或大型區塊（剩餘高度超過 1.5 行），仍應折疊。
-    if (clampBottom != null && content.size.height - clampBottom > lineHeight * 1.5) {
+    if (clampBottom != null && bottom.isFinite && content.size.height - bottom > lineHeight * 1.5) {
       _visibleEnd = clampEnd;
       return clampBottom;
     }
@@ -1247,6 +1473,13 @@ md.Element? _lastPreElement(List<md.Node> nodes) {
   return null;
 }
 
+/// 在最尾端、後面還沒有別的內容的那一張表格（在清單、引用裡的也算）；後面已經接著別的內容就是輸出完了。
+md.Element? _tailTable(List<md.Node> nodes) {
+  final last = nodes.lastOrNull;
+  if (last is! md.Element) return null;
+  return last.tag == 'table' ? last : _tailTable(last.children ?? const []);
+}
+
 // ── 解析：設定照 web/src/markdown.ts ─────────────────────────────────────────────────────────────────────────
 
 /// 解析 Markdown，傳回 package:markdown 的節點樹（規則見 [_blockSyntaxes]、[_inlineSyntaxes]）。[math] 是「图表与公式」
@@ -1382,11 +1615,33 @@ class _MathBlock extends md.BlockSyntax {
   }
 }
 
+/// GFM 的表格，另外記下原文的每一行（`source`）：排序後複製 Markdown 時照抄原本的那幾行，不從排好的字拼回去。列數不到
+/// [tableToolsMinRows] 的不提供複製，不記。
+class _TableSyntax extends md.TableSyntax {
+  const _TableSyntax();
+
+  @override
+  md.Node? parse(md.BlockParser parser) {
+    final node = super.parse(parser);
+    if (node is! md.Element) return node;
+    final rows = (node.children ?? const []).length < 2 ? 0 : (node.children![1] as md.Element).children!.length;
+    if (rows < tableToolsMinRows) return node;
+    // 表頭、分隔列，加上每一筆資料各一行：退回去抄，再走回原來的位置。
+    final count = rows + 2;
+    parser.retreatBy(count);
+    final source = [for (var i = 0; i < count; i++) parser.peek(i)!.content];
+    for (var i = 0; i < count; i++) {
+      parser.advance();
+    }
+    return node..attributes['source'] = source.join('\n');
+  }
+}
+
 /// 區塊：markdown-it 預設的那幾種加 GFM 的表格；沒有原始 HTML 的區塊（html: false，照字顯示），也沒有 markdown-it
 /// 不認得的待辦清單、註腳、提示框。
 const _blockSyntaxes = <md.BlockSyntax>[
   md.FencedCodeBlockSyntax(),
-  md.TableSyntax(),
+  _TableSyntax(),
   md.EmptyBlockSyntax(),
   md.SetextHeaderSyntax(),
   md.HeaderSyntax(),
@@ -2112,15 +2367,19 @@ class _Builder {
     required this.face,
     this.height = 1.6,
     this.compact = false,
+    this.compactHeadings = false,
     this.color,
     required this.highlight,
     this.formula,
     this.blocks = const {},
+    this.blockSearchText = const {},
     this.dark = false,
     this.codeBlockTools = false,
+    this.horizontalScrollCodeBlocks = false,
     this.codeOutset = 0,
     this.shrinkWrap = false,
     this.unclosedFence = false,
+    int initialFenceIndex = 0,
     required this.files,
     required this.onFile,
     required this.onLink,
@@ -2133,7 +2392,23 @@ class _Builder {
     this.theme,
     this.root = PartStyle.none,
     this.context,
-  }) : codeSize = codeSize ?? size * 0.84;
+    this.tables,
+    this.tableIndex = 0,
+    this.streaming = false,
+  }) : codeSize = codeSize ?? size * 0.84,
+       _fenceIndex = initialFenceIndex;
+
+  int _fenceIndex;
+
+  /// 表格的操作（見 [_TableTools]）：沒有時表格照原樣畫，什麼都不加。
+  final MarkdownTableScope? tables;
+
+  /// 畫到第幾張表格：表格的狀態照（哪一段內容、第幾張）記著，回覆接著輸出時前面的編號不變。
+  int tableIndex;
+
+  /// 這一段還在輸出：最後那一張表格可能還會多幾列（[_openTable]），先不提供操作。
+  final bool streaming;
+  md.Element? _openTable;
 
   /// 畫主題的表面要用（漸層、inset 的畫法照這一頁的主題）；沒有時照 BoxDecoration 畫。
   final BuildContext? context;
@@ -2197,16 +2472,19 @@ class _Builder {
   /// 正文的行高倍數與字色（見 [MarkdownView.lineHeight]、[MarkdownView.color]）。
   final double height;
   final bool compact;
+  final bool compactHeadings;
   final Color? color;
   final CodeHighlighter? highlight;
 
   /// 公式的畫法（「图表与公式」插件）；是 null 時解析時就不認公式。
   final MathBuilder? formula;
 
-  /// 插件會畫的圍欄區塊（```mermaid），照語言找；深色時 [dark]。
+  /// 插件會畫的圍欄區塊（```mermaid、```openui），照語言找；深色時 [dark]。
   final Map<String, BlockBuilder> blocks;
+  final Map<String, String Function(String source)> blockSearchText;
   final bool dark;
   final bool codeBlockTools;
+  final bool horizontalScrollCodeBlocks;
   final double codeOutset;
   final bool shrinkWrap;
   final bool unclosedFence;
@@ -2257,6 +2535,7 @@ class _Builder {
 
   List<_Block> buildTopNodes(List<md.Node> nodes) {
     _unclosedPre = unclosedFence ? _lastPreElement(nodes) : null;
+    _openTable = streaming ? _tailTable(nodes) : null;
     return _blocks(nodes, rootStyle);
   }
 
@@ -2334,12 +2613,12 @@ class _Builder {
         final built = _htmlImageBlock(children, centered: centered);
         return built == null ? null : _Block(built, ownBottom: (compact ? 0.25 : 0.7) * s);
       case 'h1' || 'h2' || 'h3' || 'h4' || 'h5':
-        // 標題跟著對話字號：h1、h2 稍大，h3 以下與正文同大、靠粗細區分；外距照自己的字級（em）。
+        // 標題跟著對話字號：h1、h2 稍大，h3 以下與正文同大、靠粗細區分；窄欄（compactHeadings）收斂一、二級比例。
         final size =
             s *
             switch (node.tag) {
-              'h1' => 1.25,
-              'h2' => 1.125,
+              'h1' => compactHeadings ? 1.12 : 1.25,
+              'h2' => compactHeadings ? 1.06 : 1.125,
               _ => 1.0,
             };
         // 粗細照主題（`font-weight: var(--heading-weight)`，官方 600）。
@@ -2347,11 +2626,15 @@ class _Builder {
         final headingChild = _wrapAnchor(node.textContent, _paragraph(children, heading) ?? const SizedBox.shrink());
         return _Block(headingChild, ownTop: (compact ? 0.5 : 1.1) * size, ownBottom: (compact ? 0.2 : 0.4) * size);
       case 'h6':
-        // styles.css 沒有管 h6：照瀏覽器的預設（0.67em、粗體、上下 2.33em），行高照回覆的 1.6。
-        final size = s * 0.67;
+        // styles.css 沒有管 h6：照瀏覽器的預設（0.67em、粗體、上下 2.33em），窄欄模式收斂為緊湊小標題。
+        final size = s * (compactHeadings ? 0.95 : 0.67);
         final heading = style.copyWith(size: size, weight: FontWeight.w700);
         final headingChild = _wrapAnchor(node.textContent, _paragraph(children, heading) ?? const SizedBox.shrink());
-        return _Block(headingChild, ownTop: 2.33 * size, ownBottom: 2.33 * size);
+        return _Block(
+          headingChild,
+          ownTop: (compactHeadings ? 0.45 : 2.33) * size,
+          ownBottom: (compactHeadings ? 0.2 : 2.33) * size,
+        );
       case 'ul' || 'ol':
         return _list(node, style);
       case 'blockquote':
@@ -2587,22 +2870,41 @@ class _Builder {
   /// [codeOutset]，整塊往外伸同樣多，裡面的字對齊正文）；等寬字是 [codeSize]（對話字號或固定
   /// 14 的 0.84 倍）、行高 1.55，太長的行換行（pre-wrap）。每一行一樣高（瀏覽器的行高只照主要字型，中文字不會把行撐高）。
   _Block _code(md.Element pre) {
+    final fenceIdx = _fenceIndex++;
     final code = pre.children?.whereType<md.Element>().where((e) => e.tag == 'code').firstOrNull ?? pre;
     var rawText = code.textContent;
     if (rawText.endsWith('\n')) rawText = rawText.substring(0, rawText.length - 1);
     final text = _expandTabs(rawText);
     final language = (code.attributes['class'] ?? '').replaceFirst(RegExp('^language-'), '');
-    // 插件會畫的語言（「图表与公式」的 mermaid）：交給插件畫（網頁端的 .md-block），寫法有誤時插件照原文顯示。
-    final block = blocks[language.toLowerCase()];
+    final lowerLang = language.toLowerCase();
+    // 插件會畫的語言（「图表与公式」的 mermaid、「互动式卡片」的 openui）：交給插件畫（網頁端的 .md-block）。
+    final block = blocks[lowerLang];
     if (block != null) {
       final rendered = block(text, dark: dark, size: this.size);
       final unclosed = identical(pre, _unclosedPre);
-      return _Block(
-        unclosed || codeBlockTools
-            ? BlockFenceScope(unclosed: unclosed, tools: codeBlockTools, child: rendered)
-            : rendered,
-        ownBottom: 0.7 * this.size,
+      Widget wrapped = BlockFenceScope(
+        key: ValueKey('fence-$fenceIdx'),
+        unclosed: unclosed,
+        streaming: unclosed && streaming,
+        tools: codeBlockTools,
+        index: fenceIdx,
+        child: rendered,
       );
+      final find = this.find;
+      final extractSearchText = blockSearchText[lowerLang];
+      if (find != null && extractSearchText != null) {
+        final searchable = extractSearchText(text);
+        var hasCurrent = false;
+        for (final _ in findMatches(searchable, find.query)) {
+          if (found == find.current) hasCurrent = true;
+          found++;
+        }
+        if (hasCurrent && find.target != null) {
+          find.target!.range = null;
+          wrapped = KeyedSubtree(key: find.target!.key, child: wrapped);
+        }
+      }
+      return _Block(wrapped, ownBottom: 0.7 * this.size);
     }
     final size = codeSize;
     final colors = codeTones(this.colors, dark: dark);
@@ -2771,6 +3073,23 @@ class _Builder {
         previewCode: previewWidget,
         forceExpand: hits.isNotEmpty,
       );
+    } else if (horizontalScrollCodeBlocks && text.isNotEmpty) {
+      final clipRadius = decoration is BoxDecoration && decoration.borderRadius is BorderRadius
+          ? decoration.borderRadius! as BorderRadius
+          : radius;
+      box = DecoratedBox(
+        decoration: decoration,
+        child: ClipRRect(
+          borderRadius: clipRadius,
+          child: _HorizontalFadeScroll(
+            fadeColor: colors.codeBg,
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: pad, vertical: 10 * px),
+              child: buildCodeText(text, full: true),
+            ),
+          ),
+        ),
+      );
     } else {
       box = Container(
         padding: EdgeInsets.symmetric(horizontal: pad, vertical: 10 * px),
@@ -2792,6 +3111,31 @@ class _Builder {
 
   /// 表格：字是正文的 0.92 倍，格子內距 5 10、1px border 的框（相鄰的框合成一條），表頭 surface 底、600。
   _Block _table(md.Element table, _Style style) {
+    final before = found;
+    final rows = _tableRows(table, style);
+    final index = tableIndex++;
+    final scope = tables;
+    final source = table.attributes['source'];
+    // 沒有操作的表格（列數不夠、還在輸出、不在對話與檔案預覽裡）照原樣畫，不多包任何一層。
+    final tools = scope != null && source != null && !identical(table, _openTable);
+    return _Block(
+      tools
+          ? _TableTools(
+              key: ValueKey(index),
+              node: table,
+              style: style,
+              builder: this,
+              rows: rows,
+              source: source,
+              state: scope.memory._of('${scope.block}#$index'),
+              found: found > before,
+            )
+          : _TableView(rows: rows, colors: colors),
+      ownBottom: 0.7 * style.size,
+    );
+  }
+
+  List<List<_Cell>> _tableRows(md.Element table, _Style style) {
     final rows = <List<_Cell>>[];
     for (final section in table.children?.whereType<md.Element>() ?? const <md.Element>[]) {
       for (final row in section.children?.whereType<md.Element>() ?? const <md.Element>[]) {
@@ -2816,10 +3160,7 @@ class _Builder {
         ]);
       }
     }
-    return _Block(
-      _TableView(rows: rows, colors: colors),
-      ownBottom: 0.7 * style.size,
-    );
+    return rows;
   }
 }
 
@@ -2886,6 +3227,9 @@ class _Line {
   final _Builder builder;
   final _Style style;
   final _parts = <_Part>[];
+
+  /// 行內程式碼在哪裡（起迄含左右的內距；量表格欄寬用）。
+  final codes = <(int, int)>[];
   final decorations = <_Decoration>[];
 
   /// 能用鍵盤移到的檔案小膠囊與連結（[_Target]），照出現的順序。
@@ -3049,6 +3393,7 @@ class _Line {
     _parts.add(_SpacePart(padX + edgeWidth));
     _length += 1;
     _space = false;
+    codes.add((start, _length));
     decorations.add(
       _Decoration.box(
         start,
@@ -3339,6 +3684,15 @@ class _Line {
           baselineOffset: part.size.height * 0.8,
         ),
   ];
+
+  /// 量表格欄寬用：最寬的圖片或公式（沒有時是 0）。
+  double get solidWidth => _parts.fold(
+    0,
+    (width, part) => switch (part) {
+      _WidgetPart(:final size) || _MathPart(:final size) => math.max(width, size.width),
+      _ => width,
+    },
+  );
 
   Widget? widget({TextAlign align = TextAlign.start}) {
     final text = span();
@@ -4192,25 +4546,55 @@ class _Cell {
   final TextAlign align;
 }
 
-/// 表格：欄寬照 Chrome 的自動表格排法——每一欄有最窄（回覆的 overflow-wrap: anywhere，一個字就能換行）與最寬（不換行）
-/// 的寬度；放得下最寬的就用最寬，放不下時每一欄從最窄起、照（最寬−最窄）的比例分剩下的寬度；連最窄都放不下時
-/// 用最窄、整個表格左右捲動。框線 1px、相鄰的合成一條（border-collapse），外框一半在格子外。
+/// 裡面的表格一律縮到放得下，不左右捲動：畫成圖片時（「复制为图片」）捲不動，超出的欄會被截掉。
+class FitMarkdownTables extends InheritedWidget {
+  const FitMarkdownTables({super.key, required super.child});
+
+  static bool _of(BuildContext context) => context.dependOnInheritedWidgetOfExactType<FitMarkdownTables>() != null;
+
+  @override
+  bool updateShouldNotify(FitMarkdownTables old) => false;
+}
+
+/// 一格表頭：格子多寬（含內距）、不換行的字多寬、一行多高。
+typedef _HeaderBox = ({double width, double text, double line});
+
+/// 表格的欄寬，依序看放不放得下：
+/// 1. 每一欄都不換行：照內容的寬度。
+/// 2. 每一欄都有可讀的寬度：剛好排滿，多出來的照（不換行的寬度−可讀的寬度）的比例分，內容長的欄分得多。
+/// 3. 都不行：每一欄放寬到舒適的寬度，表格自己左右捲動。照原本的寬度擠進畫面，每一行只剩兩三個字，比捲動更難讀。
+/// 兩種寬度都不超過那一欄不換行的寬度，只有短內容的欄（標籤、數字、表頭）因此不會折行。內容變長時三種寬度都不會變小，
+/// 回覆輸出途中排法只會往後換，不會來回跳。框線 1px、相鄰的合成一條（border-collapse），外框一半在格子外。
 class _TableView extends StatelessWidget {
-  const _TableView({required this.rows, required this.colors});
+  const _TableView({required this.rows, required this.colors, this.header, this.frame, this.content});
 
   final List<List<_Cell>> rows;
   final TapColors colors;
 
+  /// 包住每一格表頭（連同內距）：點擊排序與箭頭。[_HeaderBox] 說那一格多寬、字排到哪裡。
+  final Widget Function(int column, _HeaderBox box, Widget cell)? header;
+
+  /// 包住整張表看得到的那一塊（放不下時是捲動區）；[content] 包在捲動區裡面，跟著內容走。
+  final Widget Function(Widget table)? frame;
+  final Widget Function(Widget table)? content;
+
   /// 格子的左右內距 11×2。
   static const _horizontal = 22.0;
+
+  /// 可讀與舒適的寬度各是幾個中文字（隨字級改變）。英文單字、行內程式碼比可讀的寬度長時，那一欄跟著加寬到放得下整段，
+  /// 最多到舒適的寬度；更長的才從中間斷開。
+  static const _readable = 8;
+  static const _comfortable = 14;
 
   @override
   Widget build(BuildContext context) {
     final scaler = MediaQuery.textScalerOf(context);
     final columns = rows.fold(0, (count, row) => math.max(count, row.length));
     if (columns == 0) return const SizedBox.shrink();
-    final narrowest = List.filled(columns, _horizontal);
+    final readable = List.filled(columns, _horizontal);
+    final comfortable = List.filled(columns, _horizontal);
     final widest = List.filled(columns, _horizontal);
+    final titles = List.filled(columns, 0.0);
     final spans = [
       for (final row in rows) [for (final cell in row) cell.line.span()],
     ];
@@ -4218,27 +4602,24 @@ class _TableView extends StatelessWidget {
       for (var c = 0; c < rows[r].length; c++) {
         final span = spans[r][c];
         if (span == null) continue;
-        final (low, high) = _measure(span, rows[r][c].line, scaler);
-        // 短表頭（例如 2–6 字「改动」「方案」「状态」「执行结果」）禁止被擠成豎排。
-        final keepHeaderLine = rows[r][c].header && span.toPlainText().trim().length <= 6;
-        narrowest[c] = math.max(narrowest[c], (keepHeaderLine ? high : low) + _horizontal);
-        widest[c] = math.max(widest[c], high + _horizontal);
+        final line = rows[r][c].line;
+        final em = scaler.scale(line.style.size);
+        final (:word, :solid, :full) = _measure(span, line, scaler, longest: _comfortable * em);
+        // 圖片與公式斷不開，一定要放得下。
+        final low = math.max(solid, word.clamp(_readable * em, _comfortable * em));
+        final wide = math.max(solid, _comfortable * em);
+        readable[c] = math.max(readable[c], math.min(full, low) + _horizontal);
+        comfortable[c] = math.max(comfortable[c], math.min(full, wide) + _horizontal);
+        widest[c] = math.max(widest[c], full + _horizontal);
+        if (r == 0) titles[c] = full;
       }
     }
+    final fit = FitMarkdownTables._of(context);
     return LayoutBuilder(
       builder: (context, constraints) {
         // 外框左右各 1px 邊框，欄寬加起來留出外框 2px。
         final available = constraints.maxWidth - 2;
-        final low = narrowest.fold(0.0, (sum, width) => sum + width);
-        final high = widest.fold(0.0, (sum, width) => sum + width);
-        final widths = high <= available
-            ? widest
-            : low >= available
-            ? narrowest
-            : [
-                for (var c = 0; c < columns; c++)
-                  narrowest[c] + (high == low ? 0 : (widest[c] - narrowest[c]) * (available - low) / (high - low)),
-              ];
+        final widths = _widths(available, readable, comfortable, widest, fit: fit);
         final total = widths.fold(0.0, (sum, width) => sum + width) + 2;
         final table = Container(
           decoration: BoxDecoration(
@@ -4257,26 +4638,33 @@ class _TableView extends StatelessWidget {
                     decoration: rows[r].any((cell) => cell.header) ? BoxDecoration(color: colors.surface) : null,
                     children: [
                       for (var c = 0; c < columns; c++)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
-                          child: c < rows[r].length && spans[r][c] != null
-                              ? rows[r][c].line.keyed(
-                                  _Text(
-                                    spans[r][c]!,
-                                    strut: rows[r][c].line.strut,
-                                    decorations: [
-                                      for (final decoration in rows[r][c].line.decorations)
-                                        decoration.clamp(rows[r][c].line._length),
-                                    ],
-                                    targets: [
-                                      for (final target in rows[r][c].line.targets)
-                                        target.clamp(rows[r][c].line._length),
-                                    ],
-                                    align: rows[r][c].align,
-                                    selection: colors.selectionBg,
-                                  ),
-                                )
-                              : const SizedBox.shrink(),
+                        _titled(
+                          r,
+                          c,
+                          widths[c],
+                          titles[c],
+                          scaler,
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+                            child: c < rows[r].length && spans[r][c] != null
+                                ? rows[r][c].line.keyed(
+                                    _Text(
+                                      spans[r][c]!,
+                                      strut: rows[r][c].line.strut,
+                                      decorations: [
+                                        for (final decoration in rows[r][c].line.decorations)
+                                          decoration.clamp(rows[r][c].line._length),
+                                      ],
+                                      targets: [
+                                        for (final target in rows[r][c].line.targets)
+                                          target.clamp(rows[r][c].line._length),
+                                      ],
+                                      align: rows[r][c].align,
+                                      selection: colors.selectionBg,
+                                    ),
+                                  )
+                                : const SizedBox.shrink(),
+                          ),
                         ),
                     ],
                   ),
@@ -4284,20 +4672,66 @@ class _TableView extends StatelessWidget {
             ),
           ),
         );
-        final grouped = _SelectionGroup(columns: columns, child: table);
+        final group = _SelectionGroup(columns: columns, child: table);
+        final grouped = content?.call(group) ?? group;
         // 太寬時只讓表格自己左右捲，頁面不會被撐寬，右側以漸隱遮罩提示可橫滑。
         if (total > constraints.maxWidth + 0.01) {
-          return _HorizontalFadeScroll(fadeColor: colors.bg, child: grouped);
+          final scroll = _HorizontalFadeScroll(fadeColor: colors.bg, child: grouped);
+          return frame?.call(scroll) ?? scroll;
         }
-        return Align(alignment: AlignmentDirectional.centerStart, child: grouped);
+        return Align(alignment: AlignmentDirectional.centerStart, child: frame?.call(grouped) ?? grouped);
       },
     );
   }
 
-  /// 一格內容的最窄與最寬：最寬是不換行的寬度；最窄是每個字都能換行時最寬的那個字（overflow-wrap: anywhere）。
-  static (double, double) _measure(TextSpan span, _Line line, TextScaler scaler) {
+  Widget _titled(int row, int column, double width, double text, TextScaler scaler, Widget cell) {
+    final header = this.header;
+    if (header == null || row > 0 || column >= rows.first.length) return cell;
+    final style = rows.first[column].line.style;
+    return header(column, (width: width, text: text, line: scaler.scale(style.size) * style.height), cell);
+  }
+
+  static List<double> _widths(
+    double available,
+    List<double> readable,
+    List<double> comfortable,
+    List<double> widest, {
+    required bool fit,
+  }) {
+    double sum(List<double> widths) => widths.fold(0, (sum, width) => sum + width);
+    final low = sum(readable);
+    final high = sum(widest);
+    if (high <= available) return widest;
+    if (low <= available) {
+      final share = (available - low) / (high - low);
+      return [for (final (c, width) in readable.indexed) width + (widest[c] - width) * share];
+    }
+    // 內距不縮，只縮內容。
+    final padding = _horizontal * readable.length;
+    if (fit && available > padding) {
+      final share = (available - padding) / (low - padding);
+      return [for (final width in readable) _horizontal + (width - _horizontal) * share];
+    }
+    // 一欄不比畫面寬：不然讀一格就要來回捲。
+    return [for (final (c, width) in readable.indexed) math.max(width, math.min(comfortable[c], available))];
+  }
+
+  /// 一格內容的寬度，一次排版量完：[full] 是不換行的寬度；[word] 是最長的一段不該斷開的字（英文單字、不超過 [longest]
+  /// 的行內程式碼、更長的路徑裡的一節；中文是一個字加上不能分開的標點）；[solid] 是最寬的圖片或公式。
+  static ({double word, double solid, double full}) _measure(
+    TextSpan span,
+    _Line line,
+    TextScaler scaler, {
+    required double longest,
+  }) {
     final painter = TextPainter(
-      text: span,
+      // 尾端接一個極小的空白：整格是同一種字型又沒有空白時（純中文大多是），引擎走捷徑，把整段的寬度當成 word。
+      text: TextSpan(
+        children: [
+          span,
+          const TextSpan(text: ' ', style: TextStyle(fontSize: 0.0001)),
+        ],
+      ),
       textDirection: TextDirection.ltr,
       textHeightBehavior: _heightBehavior,
       locale: _locale,
@@ -4305,11 +4739,18 @@ class _TableView extends StatelessWidget {
       strutStyle: line.strut,
     )..setPlaceholderDimensions(line.placeholders);
     painter.layout();
-    final widest = painter.maxIntrinsicWidth;
-    painter.layout(maxWidth: 0);
-    final narrowest = painter.computeLineMetrics().fold(0.0, (width, metrics) => math.max(width, metrics.width));
+    final solid = line.solidWidth;
+    final full = painter.maxIntrinsicWidth;
+    var word = painter.minIntrinsicWidth;
+    // 引擎會在行內程式碼的空白與斜線處斷開，整段的寬度另外從排好的位置讀。
+    for (final (start, end) in line.codes) {
+      final boxes = painter.getBoxesForSelection(TextSelection(baseOffset: start, extentOffset: end));
+      if (boxes.isEmpty) continue;
+      final width = boxes.last.right - boxes.first.left;
+      if (width <= longest) word = math.max(word, width);
+    }
     painter.dispose();
-    return (narrowest, widest);
+    return (word: word.ceilToDouble(), solid: solid, full: full);
   }
 }
 
@@ -4577,11 +5018,87 @@ const _cjkRanges =
     '1f7da:1,1fa8b-1fa8d:1,1facc:1,1fadd:1,1faeb:1,1faf9-1fafa:1,20000-2fffd:1,30000-3fffd:1,'
     'e0100-e01ef:0,f0000-ffffd:0,100000-10fffd:0';
 
+int _countPreElements(Iterable<md.Node> nodes) {
+  var total = 0;
+  for (final node in nodes) {
+    if (node is md.Element) {
+      if (node.tag == 'pre') total++;
+      final kids = node.children;
+      if (kids != null && kids.isNotEmpty) total += _countPreElements(kids);
+    }
+  }
+  return total;
+}
+
+/// 純文字結構化表格（供互動式卡片 `Table` 元件直接復用 Markdown 表格的欄寬、橫向捲動、分享縮窄與選字規則；文字只當純文字，不解析連結與 HTML）。
+class MarkdownPlainTable extends StatelessWidget {
+  const MarkdownPlainTable({
+    super.key,
+    required this.headers,
+    required this.rows,
+    this.alignments = const [],
+    this.fontSize,
+    this.highlightQuery = '',
+  });
+
+  final List<String> headers;
+  final List<List<String>> rows;
+  final List<TextAlign> alignments;
+  final double? fontSize;
+  final String highlightQuery;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = TapTheme.colorsOf(context);
+    final size = fontSize ?? ChatText.sizeOf(context);
+    final face = ChatText.faceOf(context);
+    final px = UiScale.touchOf(context) ? 1.0 : desktopPx;
+    final recognizers = <GestureRecognizer>[];
+    final builder = _Builder(
+      colors: colors,
+      size: size,
+      px: px,
+      face: face,
+      highlight: null,
+      formula: null,
+      files: false,
+      onFile: (_, _, _) {},
+      onLink: (_) {},
+      recognizers: recognizers,
+    );
+    final baseStyle = _Style(face: face, size: size * 0.92, height: 1.6, color: colors.fg);
+    final headStyle = baseStyle.copyWith(weight: FontWeight.w600);
+    TextAlign alignAt(int c) => c < alignments.length ? alignments[c] : TextAlign.left;
+
+    _Cell buildCell(String rawText, {required bool header, required TextAlign align}) {
+      final cellStyle = header ? headStyle : baseStyle;
+      final line = _Line(builder, cellStyle)..add([md.Text(rawText)], cellStyle);
+      if (highlightQuery.isNotEmpty) {
+        final spanText = line.span()?.toPlainText() ?? '';
+        if (spanText.isNotEmpty) {
+          for (final (start, end) in findMatches(spanText, highlightQuery)) {
+            line.decorations.add(builder.hitBox(start, end, current: false, font: cellStyle.text));
+          }
+        }
+      }
+      return _Cell(line, header: header, align: align);
+    }
+
+    final builtRows = <List<_Cell>>[
+      if (headers.isNotEmpty)
+        [for (final (c, text) in headers.indexed) buildCell(text, header: true, align: alignAt(c))],
+      for (final row in rows) [for (final (c, text) in row.indexed) buildCell(text, header: false, align: alignAt(c))],
+    ];
+    return _TableView(rows: builtRows, colors: colors);
+  }
+}
+
 /// 一段 Markdown 畫出來有幾處符合搜尋（對話視圖從資料數，跟畫出來時標示的一致）：照畫的方式走一遍（不畫）。
 /// [math] 未指定時自動跟隨 [markdownPlugins] 是否啟用公式外掛，避免搜尋計數與公式渲染脫節。
 int markdownFindCount(String text, String query, {bool? math}) {
   if (query.isEmpty) return 0;
-  final useMath = math ?? (markdownPlugins.value.math != null);
+  final plugins = markdownPlugins.value;
+  final useMath = math ?? (plugins.math != null);
   final recognizers = <GestureRecognizer>[];
   final builder = _Builder(
     colors: TapColors.light,
@@ -4589,6 +5106,9 @@ int markdownFindCount(String text, String query, {bool? math}) {
     face: TapText.ui,
     highlight: null,
     formula: useMath ? (_, {required display, required style}) => const SizedBox.shrink() : null,
+    blocks: plugins.blocks,
+    blockSearchText: plugins.blockSearchText,
+    unclosedFence: _hasUnclosedFence(text),
     files: false,
     onFile: (_, _, _) {},
     onLink: (_) {},
@@ -5054,6 +5574,7 @@ class _CodeHeaderButton extends StatefulWidget {
     required this.onTap,
     this.activeColor,
     this.stroke,
+    this.menu = false,
   });
 
   final double px;
@@ -5062,9 +5583,14 @@ class _CodeHeaderButton extends StatefulWidget {
   final Color? activeColor;
   final TapIcon icon;
   final double? stroke;
+
+  /// 空的時候只有圖示。
   final String label;
   final String semantics;
   final VoidCallback onTap;
+
+  /// 點擊會打開選單：字後面一個小箭頭。
+  final bool menu;
 
   @override
   State<_CodeHeaderButton> createState() => _CodeHeaderButtonState();
@@ -5115,16 +5641,18 @@ class _CodeHeaderButtonState extends State<_CodeHeaderButton> {
                     spacing: 4 * k,
                     children: [
                       TapIconView(widget.icon, size: 12.5 * k, stroke: widget.stroke, color: actionColor),
-                      Text(
-                        widget.label,
-                        style: TapText.sans(
-                          11.0 * k,
-                          height: 15.0 * k,
-                          weight: FontWeight.w500,
-                          color: actionColor,
-                          letterSpacing: noSpacing,
+                      if (widget.label.isNotEmpty)
+                        Text(
+                          widget.label,
+                          style: TapText.sans(
+                            11.0 * k,
+                            height: 15.0 * k,
+                            weight: FontWeight.w500,
+                            color: actionColor,
+                            letterSpacing: noSpacing,
+                          ),
                         ),
-                      ),
+                      if (widget.menu) TapIconView(TapIcon.chevronDown, size: 10 * k, color: actionColor),
                     ],
                   ),
                 ),
