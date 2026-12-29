@@ -403,6 +403,10 @@ class Worktree {
     required this.baseCommit,
     this.prefix,
     this.removedAt,
+    this.linked = const [],
+    this.copied = const [],
+    this.setupState,
+    this.setupError,
   });
 
   factory Worktree.fromJson(Json json) => Worktree(
@@ -413,6 +417,10 @@ class Worktree {
     baseCommit: _as<String>(json['baseCommit']) ?? '',
     prefix: _as<String>(json['prefix']),
     removedAt: _int(json['removedAt']),
+    linked: _strings(json['linked']),
+    copied: _strings(json['copied']),
+    setupState: _as<String>(json['setupState']),
+    setupError: _as<String>(json['setupError']),
   );
 
   final String name;
@@ -433,6 +441,18 @@ class Worktree {
   /// 從 Tap-Code 刪掉的時間；之後這個會話就像一般會話。
   final int? removedAt;
 
+  /// 建立時已軟鏈接共享的依賴目錄路徑。
+  final List<String> linked;
+
+  /// 建立時已複製的環境檔案路徑。
+  final List<String> copied;
+
+  /// 初始化命令狀態：`untrusted`、`ok` 或 `failed`。
+  final String? setupState;
+
+  /// 初始化命令執行失敗原因。
+  final String? setupError;
+
   Json toJson() => {
     'name': name,
     'path': path,
@@ -441,6 +461,10 @@ class Worktree {
     'baseCommit': baseCommit,
     'prefix': ?prefix,
     'removedAt': ?removedAt,
+    if (linked.isNotEmpty) 'linked': linked,
+    if (copied.isNotEmpty) 'copied': copied,
+    'setupState': ?setupState,
+    'setupError': ?setupError,
   };
 }
 

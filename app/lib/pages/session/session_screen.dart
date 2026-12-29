@@ -200,6 +200,7 @@ import 'session_options.dart';
 import 'share_image_menu.dart' show ShareSetup;
 import 'shell_dock.dart';
 import 'status_row.dart';
+import 'worktree_setup_note.dart';
 import '../team/team_inspector.dart' show TeamInspectorTab;
 import '../team/team_dashboard.dart' show TeamDashboardView;
 import '../team/team_flow.dart' show TeamFlowView;
@@ -464,6 +465,8 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
   var _compacting = false;
   String? _limitNotice;
   String? _dismissedLimit;
+  String? _lastAutoFilledSnippet;
+  final _dismissedWorktreeSetup = <String>{};
   Timer? _progressTimer;
 
   void _terminalProgress() {
@@ -5665,6 +5668,8 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
             return true;
           }
         : null,
+    onFillComposer: (_running || _isAutoWakeable) ? _fillComposerSnippet : null,
+    readOnly: _away && !_switching && _team == null,
     result: ResultActions(
       goal: widget.session.goal,
       busy: _goalBusy,
@@ -5695,12 +5700,45 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
   final _stepTarget = ValueNotifier<StepTarget?>(null);
   var _stepSerial = 0;
 
+  bool get _isAutoWakeable {
+    final session = widget.session;
+    return !_running &&
+        _team == null &&
+        !widget.space.isProjectUnavailable(session.projectId) &&
+        !(session.reconnect != null &&
+            (session.reconnect!.running ||
+                session.reconnect!.done ||
+                (session.reconnect!.error?.isNotEmpty ?? false))) &&
+        resumes(session.agent) &&
+        (session.agentSessionId ?? '').isNotEmpty &&
+        (session.hibernated || (session.pinnedAt ?? 0) != 0);
+  }
+
   /// 帶上失敗的測試繼續：放進輸入卡（有草稿時接在後面），你看過再送；手機端先關閉全屏右側欄再回填聚焦。
   void _putInComposer(String text) {
     final closingSheet = _mobileLayout && _inspectorRoute != null;
     if (closingSheet) _closeInspectorSheet();
     final current = _draft.text;
     final next = current.trim().isNotEmpty ? '$current\n$text' : text;
+    _draft.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: next.length),
+    );
+    if (closingSheet) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _focus.requestFocus();
+      });
+    } else {
+      _focus.requestFocus();
+    }
+  }
+
+  /// 將 CI 失敗日誌或初始化失敗片段填入輸入框（若前一次自動填入尚未改動則直接替換，否則換行附加，絕不自動送出）。
+  void _fillComposerSnippet(String snippet) {
+    final closingSheet = _mobileLayout && _inspectorRoute != null;
+    if (closingSheet) _closeInspectorSheet();
+    final next = applyAutoFilledSnippet(_draft.text, snippet, previousSnippet: _lastAutoFilledSnippet);
+    _lastAutoFilledSnippet = snippet;
     _draft.value = TextEditingValue(
       text: next,
       selection: TextSelection.collapsed(offset: next.length),
@@ -6464,6 +6502,8 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
       ),
     ),
     onCommit: (hash) => _showInspector((view) => view.patch(tab: InspectorTab.git, commit: hash, commitFile: null)),
+    onOpenPullRequest: () =>
+        _showInspector((view) => view.patch(tab: InspectorTab.git, commit: null, commitFile: null)),
     prefs: widget.prefs,
     context: () => context,
     look: look,
@@ -6984,7 +7024,15 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                     },
                     onEdit: () {
                       close();
-                      unawaited(showActionsSheet(context, api: space.api, sessionId: session.id));
+                      unawaited(
+                        showActionsSheet(
+                          context,
+                          api: space.api,
+                          sessionId: session.id,
+                          projectId: session.projectId,
+                          worktreeSetup: space.capabilities['worktreeSetup'] == true,
+                        ),
+                      );
                     },
                   ),
             onSwitch: () {
@@ -7391,17 +7439,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
         : PetMood.idle;
     // 重新連接的提示（Agent 的設定改了、CLI 更新了，這個會話還在用舊的）：忽略過的那一次不再提示。
     final reconnectDismissed = _reconnectDismissed;
-    final autoWakeable =
-        !running &&
-        team == null &&
-        !widget.space.isProjectUnavailable(session.projectId) &&
-        !(session.reconnect != null &&
-            (session.reconnect!.running ||
-                session.reconnect!.done ||
-                (session.reconnect!.error?.isNotEmpty ?? false))) &&
-        resumes(session.agent) &&
-        (session.agentSessionId ?? '').isNotEmpty &&
-        (session.hibernated || (session.pinnedAt ?? 0) != 0);
+    final autoWakeable = _isAutoWakeable;
     if (!running ||
         team != null ||
         (session.teamId?.isNotEmpty ?? false) ||
@@ -7418,6 +7456,12 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     final startupWaitingPrompt = pendingInitialPrompt != null && running && (startup != null || asking)
         ? (startup ?? 'choice')
         : null;
+    final wtSetupKey = '${session.id}:${session.worktree?.setupState}:${session.worktree?.setupError}';
+    final wtSetupShown = worktreeSetupNoteShown(
+      session,
+      capabilityEnabled: widget.space.capabilities['worktreeSetup'] == true,
+      dismissed: _dismissedWorktreeSetup.contains(wtSetupKey),
+    );
     final terminalNoticeShown = running && !_terminalInView && _terminalNotice != null && _terminalNotice!.isNotEmpty;
     final docked =
         compacting ||
@@ -7428,6 +7472,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
         gapShown ||
         (asking && _stream.mine && !chatView) ||
         (running && reconnectShown(session, dismissed: reconnectDismissed)) ||
+        wtSetupShown ||
         _poolNoteShown ||
         _poolUnpushedBarShown;
     // 團隊切換至純數據「面板」分頁時對話視圖處於 Offstage：手機端同時隱藏底部輸入卡，電腦端保留輸入卡；
@@ -8025,6 +8070,16 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                                             : null,
                                         // 團隊模式沒有「切换到这台」：重新連接經後端的接口，不需要輸入權。
                                         disabled: away && team == null,
+                                      ),
+                                    if (wtSetupShown)
+                                      WorktreeSetupNote(
+                                        session: session,
+                                        api: widget.space.api,
+                                        capabilityEnabled: widget.space.capabilities['worktreeSetup'] == true,
+                                        dismissed: _dismissedWorktreeSetup.contains(wtSetupKey),
+                                        onDismiss: () => setState(() => _dismissedWorktreeSetup.add(wtSetupKey)),
+                                        onRefresh: () => unawaited(widget.space.refresh()),
+                                        onFillComposer: (running || autoWakeable) ? _fillComposerSnippet : null,
                                       ),
                                     // 工作目錄在共享副本裡、來源有新版本：一鍵更新（不需要輸入權，不動 CLI）。
                                     if (_poolNoteShown) _poolNote(),

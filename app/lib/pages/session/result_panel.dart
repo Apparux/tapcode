@@ -7,6 +7,7 @@ import 'package:flutter/widgets.dart';
 import '../../api/models.dart' show DevPort, Goal;
 import '../../logic/format.dart' show clock;
 import '../../logic/git.dart' show PullInfo;
+import '../../state/workspace.dart' show ServerSpace;
 import '../../logic/review.dart' show planGoal;
 import '../../logic/transcript.dart';
 import '../../logic/turn_result.dart';
@@ -71,11 +72,20 @@ class ResultPanel extends StatefulWidget {
     required this.actions,
     this.sheet = true,
     this.pull,
+    this.space,
+    this.session,
+    this.onReloadPull,
+    this.onFillComposer,
     this.onOpenGit,
     this.onCommit,
     this.onDiffFile,
     this.onLink,
   });
+
+  final ServerSpace? space;
+  final String? session;
+  final VoidCallback? onReloadPull;
+  final ValueChanged<String>? onFillComposer;
 
   final Timeline? timeline;
 
@@ -374,7 +384,16 @@ class _ResultPanelState extends State<ResultPanel> {
                   ),
               ]),
             if (widget.onOpenGit != null && PullSection.shown(widget.pull))
-              PullSection(info: widget.pull, onOpenGit: widget.onOpenGit!, onLink: widget.onLink ?? (_) {}, head: head),
+              PullSection(
+                info: widget.pull,
+                onOpenGit: widget.onOpenGit!,
+                onLink: widget.onLink ?? (_) {},
+                head: head,
+                space: widget.space,
+                session: widget.session,
+                onReload: widget.onReloadPull,
+                onFillComposer: widget.onFillComposer,
+              ),
             if (result.files.isNotEmpty)
               section('改动', [
                 for (final file in files)

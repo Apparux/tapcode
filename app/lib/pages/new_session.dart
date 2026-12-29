@@ -22,6 +22,8 @@ import '../logic/plans.dart' show newCompareId;
 import '../logic/pool.dart';
 import '../logic/servers.dart' show isIdleDisconnected;
 import '../logic/worktree.dart';
+import '../logic/worktree_setup.dart';
+import '../logic/github_issues.dart';
 import '../state/prefs.dart';
 import '../state/workspace.dart';
 import '../theme/theme.dart';
@@ -36,7 +38,9 @@ import 'history_list.dart';
 import 'settings/pool_authorize_sheet.dart' show showPoolAuthorizeSheet;
 import 'settings/pool_parts.dart' show PoolBranchChoiceCard;
 import 'team/team_member_options.dart' show TeamMemberOptionBar, ensureTeamModels, teamModelsOf, teamStartMenus;
+import 'github_issues_sheet.dart';
 import 'worktree_fields.dart';
+import 'worktree_setup_sheet.dart';
 
 /// 打開時在哪個分頁。
 enum NewSessionMode { create, history }
@@ -136,6 +140,9 @@ class _NewSessionState extends State<NewSession> {
   var _worktree = false;
   final _worktreeName = TextEditingController();
   var _worktreeBase = '';
+  GitHubIssue? _pickedIssue;
+  String? _issueInitialPrompt;
+  final _setupSummaries = <String, String?>{};
   final _startFocus = FocusNode();
 
   /// 按過送出（之後才寫檢查沒通過的原因；按鈕平常就停用）。
@@ -276,10 +283,50 @@ class _NewSessionState extends State<NewSession> {
       final bases = WorktreeBases.fromJson(json);
       if (!mounted) return;
       setState(() => _bases[id] = (bases: bases, at: DateTime.now().millisecondsSinceEpoch));
-      if (_projectId == id) _offIfUnusable(bases);
+      if (_projectId == id) {
+        _offIfUnusable(bases);
+        if (bases.usable && space.capabilities['worktreeSetup'] == true) {
+          unawaited(_loadWorktreeSetupSummary(space, id));
+        }
+      }
     } catch (_) {
       // 讀不到就當成不是倉庫（不畫這一塊）。
     }
+  }
+
+  Future<void> _loadWorktreeSetupSummary(ServerSpace space, String projectId) async {
+    try {
+      final json = await space.api.get<Map<String, dynamic>>(
+        '/projects/${Uri.encodeComponent(projectId)}/worktree/setup',
+      );
+      if (!mounted) return;
+      final state = WorktreeSetupState.fromJson(json);
+      setState(() => _setupSummaries[projectId] = worktreeSetupSummary(state.config));
+    } catch (_) {}
+  }
+
+  Future<void> _openWorktreeSetup(ServerSpace space, String projectId) async {
+    final saved = await showWorktreeSetupSheet(
+      context,
+      api: space.api,
+      projectId: projectId,
+      onChanged: () => unawaited(_loadWorktreeSetupSummary(space, projectId)),
+    );
+    if (!mounted || saved == null) return;
+    setState(() => _setupSummaries[projectId] = worktreeSetupSummary(saved.config));
+  }
+
+  Future<void> _pickIssue(ServerSpace space, String projectId, WorktreeBases bases) async {
+    final picked = await showGitHubIssuesSheet(context, api: space.api, projectId: projectId);
+    if (!mounted || picked == null) return;
+    setState(() {
+      _pickedIssue = picked;
+      _issueInitialPrompt = formatIssueSessionPrompt(picked);
+      if (bases.usable) {
+        _worktree = true;
+        _worktreeName.text = issueWorktreeSlug(picked.number, picked.title);
+      }
+    });
   }
 
   /// 不是倉庫（或還沒有提交）就關掉，送出時不會帶上。
@@ -365,6 +412,8 @@ class _NewSessionState extends State<NewSession> {
       _archiveError = null;
       if (notLocal) _executionServerId = null;
       _worktreeBase = '';
+      _pickedIssue = null;
+      _issueInitialPrompt = null;
     });
     if (prevSpace != _targetSpace) {
       setState(_reconcileStart);
@@ -607,6 +656,7 @@ class _NewSessionState extends State<NewSession> {
             : null,
         profile: _selectedProfile,
         contextWindow: resolved.contextWindow,
+        initialPrompt: !terminalLike(_agent) ? _issueInitialPrompt : null,
       );
       if (space.capabilities['sessionContextWindow'] != true && resolved.contextWindow != null) {
         widget.prefs?.setSessionContextWindow(session.id, resolved.contextWindow);
@@ -948,13 +998,52 @@ class _NewSessionState extends State<NewSession> {
               ),
             ],
           ),
-        if (bases != null && bases.repo)
+        if (bases != null && bases.repo) ...[
+          if (!_isRemoteExecution &&
+              !terminalLike(_agent) &&
+              _spaceOfProject(_projectId)?.capabilities['githubIssues'] == true)
+            Row(
+              spacing: 8 * k,
+              children: [
+                TapButton(
+                  label: '从 Issue 开始',
+                  icon: TapIcon.circleDot,
+                  iconSize: 14 * k,
+                  small: true,
+                  onPressed: _submitting
+                      ? null
+                      : () => unawaited(_pickIssue(_spaceOfProject(_projectId)!, _projectId, bases)),
+                ),
+                if (_pickedIssue case final picked?) ...[
+                  Expanded(
+                    child: Text(
+                      '已选 #${picked.number}：${picked.title}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TapText.sans(11.6071, height: 17.4107, color: c.fg2),
+                    ),
+                  ),
+                  TapTextButton(
+                    label: '清除',
+                    size: 11.1429,
+                    onPressed: () => setState(() {
+                      _pickedIssue = null;
+                      _issueInitialPrompt = null;
+                    }),
+                  ),
+                ],
+              ],
+            ),
           WorktreeFields(
             key: ValueKey(_projectId),
             bases: bases,
             on: _worktree,
             name: _worktreeName,
             base: _worktreeBase,
+            onSetup: _spaceOfProject(_projectId)?.capabilities['worktreeSetup'] == true
+                ? () => unawaited(_openWorktreeSetup(_spaceOfProject(_projectId)!, _projectId))
+                : null,
+            setupSummary: _setupSummaries[_projectId],
             onToggle: (on) => setState(() {
               _worktree = on;
               if (on && _worktreeName.text.isEmpty) _worktreeName.text = suggestWorktreeName();
@@ -962,6 +1051,7 @@ class _NewSessionState extends State<NewSession> {
             onBase: (base) => setState(() => _worktreeBase = base),
             onSubmit: _submit,
           ),
+        ],
         if (!_isRemoteExecution && resumes(_agent) && !_worktree)
           SwitchRow(
             title: '继续最近的对话',

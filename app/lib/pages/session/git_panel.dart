@@ -89,11 +89,16 @@ class GitPanel extends StatefulWidget {
     required this.onView,
     required this.onChanges,
     required this.onMissing,
+    this.onFillComposer,
+    this.readOnly = false,
     this.split = false,
     this.onSplit,
     this.prefs,
     this.notice,
   });
+
+  final ValueChanged<String>? onFillComposer;
+  final bool readOnly;
 
   final ServerSpace space;
   final String session;
@@ -173,6 +178,10 @@ class _GitPanelState extends State<GitPanel> {
     agent: widget.agent,
     onChanges: ({bool compose = false}) => widget.onChanges(compose: compose),
     onCommit: (hash) => widget.onView((view) => view.patch(commit: hash, commitFile: null)),
+    onOpenPullRequest: () {
+      widget.onView((view) => view.patch(commit: null, commitFile: null));
+      if (_scroll.hasClients) _scroll.jumpTo(0);
+    },
     prefs: widget.prefs,
     context: () => context,
     look: look,
@@ -571,6 +580,9 @@ class _GitPanelState extends State<GitPanel> {
                     runner: _runner,
                     onReload: reload,
                     onLink: (url) => openUrl(context, url),
+                    openCreateToken: view.openPullCreate,
+                    onFillComposer: widget.onFillComposer,
+                    readOnly: widget.readOnly,
                   ),
                 ),
                 if (operation != null)

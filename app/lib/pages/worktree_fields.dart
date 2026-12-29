@@ -12,6 +12,7 @@ import '../theme/theme.dart';
 import '../ui/controls.dart';
 import '../ui/form.dart';
 import '../ui/icon.dart';
+import '../ui/key_focus.dart';
 import '../ui/ui_scale.dart';
 
 class WorktreeFields extends StatefulWidget {
@@ -25,6 +26,8 @@ class WorktreeFields extends StatefulWidget {
     required this.onBase,
     required this.onSubmit,
     this.plans = 1,
+    this.onSetup,
+    this.setupSummary,
   });
 
   /// 那個專案的倉庫資訊（是倉庫才畫這一塊）。
@@ -44,6 +47,12 @@ class WorktreeFields extends StatefulWidget {
 
   /// 同時做幾個方案（新會話首頁的「更多选项」）：大於 1 時開關鎖在打開，名稱要留兩個字元給後面的 -a。
   final int plans;
+
+  /// 打開「Worktree 环境准备」配置面板（僅在後端支援 `worktreeSetup` 時傳入）。
+  final VoidCallback? onSetup;
+
+  /// 已配置的環境準備摘要（例如 `共享 1 · 复制 1`）。
+  final String? setupSummary;
 
   @override
   State<WorktreeFields> createState() => _WorktreeFieldsState();
@@ -109,6 +118,8 @@ class _WorktreeFieldsState extends State<WorktreeFields> {
           dim: !usable || locked,
           onChanged: usable && !locked ? widget.onToggle : null,
         ),
+        if (usable && widget.onSetup != null && !widget.on)
+          _WorktreeSetupEntry(summary: widget.setupSummary, onTap: widget.onSetup!),
         if (widget.on)
           InsetGroup(
             spacing: 0,
@@ -211,9 +222,89 @@ class _WorktreeFieldsState extends State<WorktreeFields> {
                 style: TapText.sans(11.1429, height: 17.8286, color: c.mutedFg),
                 strutStyle: lineStrut(11.1429, 1.6),
               ),
+              if (usable && widget.onSetup != null) ...[
+                SizedBox(height: 10 * k),
+                _WorktreeSetupEntry(summary: widget.setupSummary, onTap: widget.onSetup!),
+              ],
             ],
           ),
       ],
+    );
+  }
+}
+
+class _WorktreeSetupEntry extends StatefulWidget {
+  const _WorktreeSetupEntry({required this.summary, required this.onTap});
+
+  final String? summary;
+  final VoidCallback onTap;
+
+  @override
+  State<_WorktreeSetupEntry> createState() => _WorktreeSetupEntryState();
+}
+
+class _WorktreeSetupEntryState extends State<_WorktreeSetupEntry> {
+  var _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = TapTheme.colorsOf(context);
+    final k = cssPx(context);
+    final touch = UiScale.touchOf(context);
+    final summary = widget.summary;
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: FocusTap(
+        onTap: widget.onTap,
+        radius: TapSizes.radiusSm * k,
+        unit: k,
+        child: Semantics(
+          container: true,
+          button: true,
+          label: summary == null ? 'Worktree 环境准备' : 'Worktree 环境准备，$summary',
+          onTap: widget.onTap,
+          excludeSemantics: true,
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            onEnter: (_) => setState(() => _hover = true),
+            onExit: (_) => setState(() => _hover = false),
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: widget.onTap,
+              child: Container(
+                constraints: BoxConstraints(minHeight: touch ? 36 : 28 * k),
+                padding: EdgeInsets.symmetric(horizontal: 10 * k, vertical: 4 * k),
+                decoration: BoxDecoration(
+                  color: _hover && !touch ? c.muted : c.bg,
+                  border: Border.all(color: c.border, width: k),
+                  borderRadius: BorderRadius.circular(TapSizes.radiusSm * k),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  spacing: 6 * k,
+                  children: [
+                    TapIconView(TapIcon.slidersHorizontal, size: 13 * k, color: c.brand),
+                    Text(
+                      'Worktree 环境准备…',
+                      style: TapText.sans(
+                        11.6071,
+                        height: 17.4107,
+                        weight: FontWeight.w500,
+                        letterSpacing: noSpacing,
+                        color: c.brand,
+                      ),
+                    ),
+                    if (summary != null && summary.isNotEmpty) ...[
+                      Text('·', style: TapText.sans(11.1429, height: 16.7143, color: c.mutedFg)),
+                      Text(summary, style: TapText.sans(11.1429, height: 16.7143, color: c.mutedFg)),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

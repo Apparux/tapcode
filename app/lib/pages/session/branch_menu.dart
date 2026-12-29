@@ -525,6 +525,18 @@ class _BranchMenuState extends State<BranchMenu> {
           onTap: () => _create(_levels, from: current ?? 'HEAD'),
         ),
       ),
+      if (_menus.space.capabilities['prManage'] == true && _menus.onOpenPullRequest != null)
+        (
+          label: 'Pull Request…',
+          enabled: true,
+          run: () => _levels.choose(_menus.onOpenPullRequest!),
+          row: GitMenuItem(
+            look: _look,
+            icon: TapIcon.gitPullRequest,
+            label: 'Pull Request…',
+            onTap: () => _levels.choose(_menus.onOpenPullRequest!),
+          ),
+        ),
       if (_tagsSupported == true)
         (
           label: '标签',

@@ -88,6 +88,7 @@ class GitMenus {
     required this.onChanges,
     required this.context,
     this.onCommit,
+    this.onOpenPullRequest,
     this.prefs,
     this.look = GitItemLook.context,
   });
@@ -105,6 +106,9 @@ class GitMenus {
 
   /// 在提交記錄中打開指定提交（供標籤操作「在提交记录中查看」使用）。
   final ValueChanged<String>? onCommit;
+
+  /// 一鍵跳轉至「Git」分頁的 Pull Request 區域。
+  final VoidCallback? onOpenPullRequest;
 
   /// 用於記住「新建标签」上次是否勾選「同时推送到 <远程>」。
   final Prefs? prefs;

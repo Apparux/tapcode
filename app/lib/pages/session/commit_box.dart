@@ -1309,6 +1309,7 @@ List<Widget> fileActions(
   required bool reviewed,
   required VoidCallback onReview,
   required VoidCallback onPreview,
+  VoidCallback? onEdit,
   bool writable = true,
 }) {
   final name = splitPath(file.path).name;
@@ -1339,6 +1340,8 @@ List<Widget> fileActions(
     ),
     if (file.kind != 'deleted')
       GitMenuItem(icon: TapIcon.fileText, label: '查看整个文件', onTap: () => levels.choose(onPreview)),
+    if (file.kind != 'deleted' && !file.binary && writable && onEdit != null)
+      GitMenuItem(icon: TapIcon.pencil, label: '编辑文件', onTap: () => levels.choose(onEdit)),
     if (!conflicted && writable) ...[
       if (file.kind == 'untracked')
         GitMenuItem(
