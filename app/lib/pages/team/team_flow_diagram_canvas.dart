@@ -1725,7 +1725,7 @@ class _FlowStepNodeCardState extends State<_FlowStepNodeCard> {
                                   ConstrainedBox(
                                     constraints: BoxConstraints(maxWidth: 160 * k),
                                     child: Text(
-                                      n.result!,
+                                      cleanFlowInlineText(n.result!),
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       textAlign: TextAlign.right,
@@ -2292,7 +2292,8 @@ class _GeneralSharedWaitCard extends StatelessWidget {
               if (durMs != null) Text(formatFlowWaitElapsed(durMs), style: TapText.sans(11.4, color: c.mutedFg)),
             ],
           ),
-          if (wait.result != null) Text(wait.result!, style: TapText.sans(11.8, height: 17.2, color: c.fg2)),
+          if (wait.result != null)
+            Text(cleanFlowInlineText(wait.result!), style: TapText.sans(11.8, height: 17.2, color: c.fg2)),
           Wrap(
             spacing: 8 * k,
             runSpacing: 6 * k,
@@ -2719,7 +2720,8 @@ class _ReworkDecisionGateCardState extends State<_ReworkDecisionGateCard> {
                       final isLatest = i == returnNodes.length - 1;
                       final must = rn.counts?.must ?? 0;
                       final head = '第 ${i + 1} 次退回${must > 0 ? '（必改 $must 项）' : ''}';
-                      final line = rn.reason != null ? '$head：${rn.reason!}' : head;
+                      final cleanReason = rn.reason == null ? null : cleanFlowInlineText(rn.reason!);
+                      final line = (cleanReason != null && cleanReason.isNotEmpty) ? '$head：$cleanReason' : head;
                       return Text(
                         line,
                         maxLines: widget.mobile ? 1 : 2,

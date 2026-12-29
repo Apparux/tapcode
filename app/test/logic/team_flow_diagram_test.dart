@@ -11,6 +11,7 @@ import 'package:tap_code/logic/status_overview.dart'
     show TeamAttentionTarget, nextAttentionTarget, teamWaitingCount, waitingTeams;
 import 'package:tap_code/logic/team.dart';
 import 'package:tap_code/logic/team_flow_diagram.dart';
+import 'package:tap_code/logic/team_notice_markdown.dart' show preserveMarkdownSingleNewlines;
 
 Map<String, Object?> _loadSamples() =>
     (jsonDecode(File('test/fixtures/team_flow_samples.json').readAsStringSync()) as Map).cast<String, Object?>();
@@ -510,5 +511,42 @@ void main() {
       ]),
       4,
     );
+  });
+
+  test('preserveMarkdownSingleNewlines 為段落單一換行補硬換行，但表格、清單、標題與程式碼區塊不加', () {
+    const src = '''### 派工目标
+第一件事：更新 `ReadingPalette`
+第二件事：核对 **对比度**
+- 清单项甲
+- 清单项乙
+1. 步骤一
+2. 步骤二
+
+| 列名 | 值 |
+| --- | --- |
+| 模式 | 夜间 |
+
+```dart
+final a = 1;
+final b = 2;
+```
+收尾第一行
+收尾第二行''';
+
+    final out = preserveMarkdownSingleNewlines(src);
+    expect(out, contains('### 派工目标\n第一件事'));
+    expect(out, isNot(contains('### 派工目标  \n')));
+    expect(out, contains('第一件事：更新 `ReadingPalette`  \n第二件事：核对 **对比度**\n- 清单项甲'));
+    expect(out, contains('- 清单项甲\n- 清单项乙'));
+    expect(out, contains('1. 步骤一\n2. 步骤二'));
+    expect(out, contains('| 列名 | 值 |\n| --- | --- |\n| 模式 | 夜间 |'));
+    expect(out, contains('```dart\nfinal a = 1;\nfinal b = 2;\n```'));
+    expect(out, isNot(contains('final a = 1;  \n')));
+    expect(out, contains('收尾第一行  \n收尾第二行'));
+  });
+
+  test('cleanFlowInlineText 沿用 stripMarkdownInline 去除短摘要中的 **、反引號與 #', () {
+    expect(cleanFlowInlineText('### 完成 **夜间护眼** 与 `palette.dart` 适配'), '完成 夜间护眼 与 palette.dart 适配');
+    expect(cleanFlowInlineText('## 结论\n- 修复 `toc` 锚点\n- 补齐 **回归测试**'), '结论 修复 toc 锚点 补齐 回归测试');
   });
 }

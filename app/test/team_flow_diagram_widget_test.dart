@@ -9,11 +9,13 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' show Tristate;
 
+import 'package:flutter/gestures.dart' show TapGestureRecognizer;
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/semantics.dart' show SemanticsAction;
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart' show Brightness, MaterialApp, ThemeData;
+import 'package:material_ui/material_ui.dart' show Brightness, MaterialApp, SelectionArea, ThemeData;
 import 'package:tap_code/api/api.dart' show Api, ApiError;
 import 'package:tap_code/api/models.dart' show Project, Session;
 import 'package:tap_code/logic/team.dart' show TeamSummary;
@@ -29,6 +31,7 @@ import 'package:tap_code/pages/team/team_lead.dart';
 import 'package:tap_code/pages/team/team_lead_tabs.dart';
 import 'package:tap_code/pages/team/team_live.dart' show TeamStatusItems;
 import 'package:tap_code/pages/team/team_notice.dart' show TeamNoticeLine;
+import 'package:tap_code/platform/open_url.dart' show urlLauncher;
 import 'package:tap_code/state/servers.dart' show MemoryStore, Server, Servers;
 import 'package:tap_code/state/team_dashboard.dart' show TeamDashboardController;
 import 'package:tap_code/state/team_flow_diagram.dart';
@@ -36,6 +39,7 @@ import 'package:tap_code/state/workspace.dart';
 import 'package:tap_code/theme/builtin_themes.dart' show builtinClaudePack;
 import 'package:tap_code/theme/theme.dart';
 import 'package:tap_code/ui/icon.dart' show TapIconView;
+import 'package:tap_code/ui/markdown.dart' show MarkdownCollapsibleRegion, MarkdownView;
 import 'package:tap_code/ui/title_tip.dart' show TitleTip;
 import 'package:tap_code/ui/ui_scale.dart';
 
@@ -2355,5 +2359,678 @@ void main() {
       expectedClickTab: LeaderTab.team,
       expectedRevealedPrefix: 'insert:wait:approval:ap-legacy',
     );
+  });
+
+  testWidgets('步驟詳情：派工說明、審查說明與交付結果以 Markdown 渲染（保留單一換行、禁圖片與 HTML、連結可開、程式碼橫滑、可選取，無說明時隱藏）', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 860));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final launchedUris = <Uri>[];
+    final prevLauncher = urlLauncher;
+    urlLauncher = (uri) async {
+      launchedUris.add(uri);
+      return true;
+    };
+    addTearDown(() => urlLauncher = prevLauncher);
+
+    const richInstruction = '''### 实现要点
+第一行要求：核对 **夜间对比度** 与 `ReadingPalette`
+第二行要求：同步更新导出目录样式
+- 支持三级目录折叠与展开
+- 详情参考 [排版规范](https://example.com/reading-spec)
+
+| 参数 | 默认值 |
+| --- | --- |
+| contrast | 4.5 |
+
+```dart
+const kNightReadingFallbackSignature = 'night-reading-theme-palette-fallback-long-identifier-for-horizontal-scroll-check';
+final applied = applyReadingPalette(signature: kNightReadingFallbackSignature);
+```
+
+![远程追踪图](https://example.invalid/tracker.png)
+<script>window.__hack = 1;</script>''';
+
+    const richResult = '''### 交付摘要
+已完成 **夜间配色** 切换与 `epub_toc.dart` 适配
+补齐深浅两套对比度回归测试''';
+
+    final baseA = _sample(samples, 'a');
+    final modNodes = [
+      for (final n in baseA.selected!.nodes)
+        if (n.id == 'task:T2')
+          FlowDiagramNode(
+            id: n.id,
+            kind: n.kind,
+            title: n.title,
+            stage: n.stage,
+            state: 'done',
+            ownerId: n.ownerId,
+            startedAt: n.startedAt,
+            endedAt: (n.startedAt ?? 1000) + 660000,
+            model: n.model,
+            result: richResult,
+            changes: n.changes,
+          )
+        else if (n.id == 'task:T3')
+          FlowDiagramNode(
+            id: n.id,
+            kind: n.kind,
+            title: n.title,
+            stage: n.stage,
+            state: n.state,
+            ownerId: n.ownerId,
+            startedAt: n.startedAt,
+            model: n.model,
+          )
+        else
+          n,
+    ];
+    final modDetails = Map<String, FlowDiagramNodeDetail>.from(baseA.selected!.details);
+    modDetails['task:T2'] = const FlowDiagramNodeDetail(
+      instruction: richInstruction,
+      events: [FlowDiagramEvent(at: 1700000100000, text: '完成 **对比度** 校验与 `epub_toc.dart` 回归')],
+      files: [FlowDiagramFileChange(path: 'lib/reading/palette.dart', added: 24, removed: 5)],
+    );
+    // task:T3 故意不提供 instruction，驗證「沒有說明時整塊隱藏維持不變」。
+    modDetails['task:T3'] = const FlowDiagramNodeDetail(currentAction: 'flutter test test/reading_test.dart');
+
+    final snap = FlowDiagramSnapshot(
+      schema: 1,
+      teamId: baseA.teamId,
+      revision: baseA.revision,
+      asOf: baseA.asOf,
+      pendingCount: baseA.pendingCount,
+      members: baseA.members,
+      requirements: baseA.requirements,
+      ended: baseA.ended,
+      selected: FlowDiagramSelected(
+        id: baseA.selected!.id,
+        original: baseA.selected!.original,
+        next: baseA.selected!.next,
+        nodes: modNodes,
+        rows: baseA.selected!.rows,
+        edges: baseA.selected!.edges,
+        details: modDetails,
+      ),
+    );
+
+    final ctrl = TeamFlowDiagramController(api: FakeApi(), teamId: 'demo', initialSnapshot: snap);
+    addTearDown(ctrl.dispose);
+    ctrl.selectNode('task:T2');
+
+    await tester.pumpWidget(_wrapApp(TeamFlowDiagramView(controller: ctrl, visible: false, utcOffsetMinutes: 480)));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    // 短「交付结果」（約 3 行，未超過 8 行）完整顯示且不出現任何展開／收起按鈕；
+    // 長「统筹派工说明」（超過 8 行）預設收合並顯示底部「展开全文」，點擊後展開全文以檢查表格、程式碼橫滑與連結。
+    expect(find.byKey(const ValueKey('flow-detail-toggle-bottom:result')), findsNothing, reason: '短交付结果不应出现展开／收起按钮');
+    expect(find.byKey(const ValueKey('flow-detail-toggle-bottom:instruction')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('flow-detail-toggle-bottom:instruction')));
+    await tester.pumpAndSettle();
+
+    // 1) 標題、清單、粗體、行內程式碼以 MarkdownView 渲染，不露出 ###、**、反引號與圍欄 ``` 原始標記。
+    expect(find.byType(MarkdownView), findsNWidgets(2), reason: '统筹派工说明与交付结果各一个 MarkdownView');
+    expect(find.textContaining('### 实现要点', findRichText: true), findsNothing);
+    expect(find.textContaining('### 交付摘要', findRichText: true), findsNothing);
+    expect(find.textContaining('**夜间对比度**', findRichText: true), findsNothing);
+    expect(find.textContaining('`ReadingPalette`', findRichText: true), findsNothing);
+    expect(find.textContaining('```dart', findRichText: true), findsNothing);
+    expect(find.textContaining('实现要点', findRichText: true), findsOneWidget);
+    expect(find.textContaining('支持三级目录折叠与展开', findRichText: true), findsOneWidget);
+    expect(
+      find.descendant(of: find.byType(MarkdownView), matching: find.textContaining('交付摘要', findRichText: true)),
+      findsOneWidget,
+    );
+
+    // 2) 單一換行仍分行：「第一行要求」與「第二行要求」的文字盒落在不同垂直行上（不被併成同一行空格）。
+    final paraFinder = find.byWidgetPredicate(
+      (w) => w is RichText && w.text.toPlainText().contains('第一行要求') && w.text.toPlainText().contains('第二行要求'),
+    );
+    expect(paraFinder, findsOneWidget, reason: '相邻非空行应在同一个段落内通过硬换行分成两行');
+    final para = tester.renderObject<RenderParagraph>(paraFinder);
+    final plain = para.text.toPlainText();
+    final idx1 = plain.indexOf('第一行要求');
+    final idx2 = plain.indexOf('第二行要求');
+    final box1 = para.getBoxesForSelection(TextSelection(baseOffset: idx1, extentOffset: idx1 + 5)).first;
+    final box2 = para.getBoxesForSelection(TextSelection(baseOffset: idx2, extentOffset: idx2 + 5)).first;
+    expect(box2.top, greaterThan(box1.bottom - 2.0), reason: '单一换行后第二行必须位于第一行下方');
+
+    // 3) 表格正常解析為 Table，程式碼區塊不被多加空行且在自己的框內左右捲動、不撐寬右欄。
+    expect(find.byType(Table), findsOneWidget, reason: '表格不被硬换行破坏');
+    final codeRichFinder = find.byWidgetPredicate(
+      (w) => w is RichText && w.text.toPlainText().contains('kNightReadingFallbackSignature'),
+    );
+    expect(codeRichFinder, findsOneWidget);
+    final codeText = tester.widget<RichText>(codeRichFinder).text.toPlainText();
+    expect(codeText.contains('  \n'), isFalse, reason: '代码块内部不可被插入两个尾随空格硬换行');
+    final hScrollFinder = find.ancestor(
+      of: codeRichFinder,
+      matching: find.byWidgetPredicate((w) => w is SingleChildScrollView && w.scrollDirection == Axis.horizontal),
+    );
+    expect(hScrollFinder, findsOneWidget, reason: '长代码块在自己的框内横向滚动、不加代码块工具栏');
+    expect(find.text('复制'), findsNothing, reason: '不新增代码块复制工具栏');
+
+    // 4) 不載入遠端圖片，原始 HTML 當純文字不執行，網頁連結可點擊開啟。
+    expect(find.byType(Image), findsNothing);
+    TapGestureRecognizer? linkTap;
+    for (final rich in tester.widgetList<RichText>(find.byType(RichText))) {
+      rich.text.visitChildren((span) {
+        if (span is TextSpan && (span.text ?? '').contains('排版规范') && span.recognizer is TapGestureRecognizer) {
+          linkTap = span.recognizer! as TapGestureRecognizer;
+          return false;
+        }
+        return true;
+      });
+    }
+    expect(linkTap, isNotNull, reason: '网页链接应挂上点击手势');
+    linkTap!.onTap!();
+    await tester.pump();
+    expect(launchedUris.map((u) => u.toString()), contains('https://example.com/reading-spec'));
+
+    // 5) 文字仍可選取與複製（存在 SelectionArea 且選取後可取得完整正文）。
+    final selAreaFinder = find.ancestor(of: paraFinder, matching: find.byType(SelectionArea));
+    expect(selAreaFinder, findsOneWidget);
+    final selectableRegion = tester.state<SelectableRegionState>(
+      find.descendant(of: selAreaFinder, matching: find.byType(SelectableRegion)),
+    );
+    selectableRegion.selectAll(SelectionChangedCause.keyboard);
+    await tester.pump();
+    final selDelegate = tester
+        .widgetList<SelectionContainer>(find.descendant(of: selAreaFinder, matching: find.byType(SelectionContainer)))
+        .map((c) => c.delegate)
+        .whereType<StaticSelectionContainerDelegate>()
+        .first;
+    final selectedPlain = selDelegate.getSelectedContent()?.plainText ?? '';
+    expect(selectedPlain, contains('实现要点'));
+    expect(selectedPlain, contains('第一行要求'));
+
+    // 6) 切換至無 instruction 的步驟（task:T3）：「统筹派工说明」與「交付结果」整塊隱藏維持不變。
+    ctrl.selectNode('task:T3');
+    await tester.pumpAndSettle();
+    expect(find.text('统筹派工说明'), findsNothing);
+    expect(find.text('审查说明'), findsNothing);
+    expect(find.text('交付结果'), findsNothing);
+
+    // 7) 360×800 窄屏手機推入步驟詳情頁（含長程式碼區塊與表格）：零水平與垂直溢出。
+    ctrl.selectNode(null);
+    await tester.binding.setSurfaceSize(const Size(360, 800));
+    await tester.pumpWidget(
+      _wrapApp(
+        TeamFlowDiagramView(controller: ctrl, visible: false, utcOffsetMinutes: 480),
+        mobile: true,
+        size: const Size(360, 800),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('flow-node:task:T2')));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull, reason: '360 宽手机步骤详情零溢出');
+    expect(find.byType(MarkdownView), findsNWidgets(2));
+  });
+
+  testWidgets('短摘要位置（「本需求摘要」「执行过程」與返工決定卡退回原因）去除 Markdown 標記且不顯示 **、反引號、#', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 860));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final baseC = _sample(samples, 'c');
+    final modNodes = [
+      for (final n in baseC.selected!.nodes)
+        if (n.id == 'review:22')
+          FlowDiagramNode(
+            id: n.id,
+            kind: n.kind,
+            title: n.title,
+            stage: n.stage,
+            state: n.state,
+            ownerId: n.ownerId,
+            ofNodeId: n.ofNodeId,
+            startedAt: n.startedAt,
+            endedAt: n.endedAt,
+            counts: n.counts,
+            reason: '### 离线补传缺少 `tzOffset` 与 **时区校验**',
+          )
+        else if (n.id == 'task:T5')
+          FlowDiagramNode(
+            id: n.id,
+            kind: n.kind,
+            title: n.title,
+            stage: n.stage,
+            state: n.state,
+            ownerId: n.ownerId,
+            startedAt: n.startedAt,
+            endedAt: n.endedAt,
+            result: '## 确定 **时区口径** 与 `csv` 字段',
+          )
+        else
+          n,
+    ];
+    final modDetails = Map<String, FlowDiagramNodeDetail>.from(baseC.selected!.details);
+    modDetails['task:T11'] = const FlowDiagramNodeDetail(
+      instruction: '按最新意见补齐时区偏移字段',
+      events: [FlowDiagramEvent(at: 1700000200000, text: '### 已更新 `export_csv.dart` 的 **夏令时** 边界判断')],
+    );
+
+    final snap = FlowDiagramSnapshot(
+      schema: 1,
+      teamId: baseC.teamId,
+      revision: baseC.revision,
+      asOf: baseC.asOf,
+      pendingCount: baseC.pendingCount,
+      members: baseC.members,
+      requirements: baseC.requirements,
+      ended: baseC.ended,
+      selected: FlowDiagramSelected(
+        id: baseC.selected!.id,
+        original: baseC.selected!.original,
+        next: baseC.selected!.next,
+        nodes: modNodes,
+        rows: baseC.selected!.rows,
+        edges: baseC.selected!.edges,
+        details: modDetails,
+      ),
+    );
+
+    final ctrl = TeamFlowDiagramController(api: FakeApi(), teamId: 'demo', initialSnapshot: snap);
+    addTearDown(ctrl.dispose);
+
+    await tester.pumpWidget(_wrapApp(TeamFlowDiagramView(controller: ctrl, visible: false, utcOffsetMinutes: 480)));
+    await tester.pumpAndSettle();
+
+    // 未選節點時：中央返工決定卡的退回原因與右欄「本需求摘要」均不露出 ###、**、反引號。
+    expect(find.textContaining('离线补传缺少 tzOffset 与 时区校验', findRichText: true), findsWidgets);
+    expect(find.textContaining('确定 时区口径 与 csv 字段', findRichText: true), findsOneWidget);
+    expect(find.textContaining('`tzOffset`', findRichText: true), findsNothing);
+    expect(find.textContaining('**时区校验**', findRichText: true), findsNothing);
+    expect(find.textContaining('## 确定', findRichText: true), findsNothing);
+
+    // 點開 task:T11 看「执行过程」：事件列同樣去除 ###、**、反引號。
+    ctrl.selectNode('task:T11');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('已更新 export_csv.dart 的 夏令时 边界判断', findRichText: true), findsOneWidget);
+    expect(find.textContaining('`export_csv.dart`', findRichText: true), findsNothing);
+    expect(find.textContaining('**夏令时**', findRichText: true), findsNothing);
+  });
+
+  testWidgets('步驟詳情長說明自動收合：短說明無按鈕、長說明預設露 6 行不切字且首屏見執行過程、展開與底部收起錨定標題、刷新保留與切換重設', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 860));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    // 1. 短說明（6 行以內與恰好 8 行）：不出現「展开全文」或「收起」按鈕。
+    final eightLineShort = List<String>.generate(8, (i) => '第 ${i + 1} 行简短核对要求').join('\n');
+    final baseA = _sample(samples, 'a');
+
+    FlowDiagramSnapshot buildSnap({
+      required int revision,
+      required String instructionT2,
+      String currentActionT2 = 'flutter test test/reading_palette_test.dart',
+      List<FlowDiagramEvent>? eventsT2,
+    }) {
+      final modDetails = Map<String, FlowDiagramNodeDetail>.from(baseA.selected!.details);
+      modDetails['task:T2'] = FlowDiagramNodeDetail(
+        instruction: instructionT2,
+        currentAction: currentActionT2,
+        events:
+            eventsT2 ??
+            const [
+              FlowDiagramEvent(at: 1700000100000, text: '已生成护眼色板令牌与章节切换映射'),
+              FlowDiagramEvent(at: 1700000160000, text: '完成目录抽屉与批注浮层对比度校验'),
+            ],
+        files: [
+          for (var i = 1; i <= 26; i++)
+            FlowDiagramFileChange(path: 'lib/reading/module_$i.dart', added: i * 3, removed: i),
+        ],
+      );
+      return FlowDiagramSnapshot(
+        schema: 1,
+        teamId: baseA.teamId,
+        revision: revision,
+        asOf: baseA.asOf + revision * 1000,
+        pendingCount: baseA.pendingCount,
+        members: baseA.members,
+        requirements: baseA.requirements,
+        ended: baseA.ended,
+        selected: FlowDiagramSelected(
+          id: baseA.selected!.id,
+          original: baseA.selected!.original,
+          next: baseA.selected!.next,
+          nodes: baseA.selected!.nodes,
+          rows: baseA.selected!.rows,
+          edges: baseA.selected!.edges,
+          details: modDetails,
+        ),
+      );
+    }
+
+    final shortCtrl = TeamFlowDiagramController(
+      api: FakeApi(),
+      teamId: 'demo',
+      initialSnapshot: buildSnap(revision: 1, instructionT2: eightLineShort),
+    );
+    addTearDown(shortCtrl.dispose);
+    shortCtrl.selectNode('task:T2');
+
+    await tester.pumpWidget(
+      _wrapApp(TeamFlowDiagramView(controller: shortCtrl, visible: false, utcOffsetMinutes: 480)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('展开全文'), findsNothing, reason: '未超过 8 行的说明不显示展开全文按钮');
+    expect(find.text('收起'), findsNothing, reason: '未超过 8 行的说明不显示收起按钮');
+    expect(find.textContaining('第 8 行简短核对要求', findRichText: true), findsOneWidget);
+
+    // 2. 長說明（約 28 行）：桌面端（1280×860）預設收合為 6 行、底緣不切半行字、首屏直接看到「执行过程」。
+    final longBuf = StringBuffer('### 阅读页夜间配色与批注同步规范\n');
+    for (var i = 1; i <= 26; i++) {
+      longBuf.writeln('第 $i 条核对项：保持章节锚点与护眼配色状态同步');
+    }
+    final longInstruction = longBuf.toString().trimRight();
+
+    final ctrl = TeamFlowDiagramController(
+      api: FakeApi(),
+      teamId: 'demo',
+      initialSnapshot: buildSnap(revision: 10, instructionT2: longInstruction),
+      fetcher: ({required teamId, requirementId, required ended}) async {
+        final rawA = jsonDecode(jsonEncode(samples['a'])) as Map<String, Object?>;
+        rawA['revision'] = 11;
+        final selMap = (rawA['selected']! as Map).cast<String, Object?>();
+        final detailsMap = (selMap['details']! as Map).cast<String, Object?>();
+        detailsMap['task:T2'] = <String, Object?>{
+          'instruction': longInstruction,
+          'currentAction': 'flutter test test/reading_toc_test.dart',
+          'events': <Map<String, Object?>>[
+            {'at': 1700000100000, 'text': '已生成护眼色板令牌与章节切换映射'},
+            {'at': 1700000160000, 'text': '完成目录抽屉与批注浮层对比度校验'},
+            {'at': 1700000220000, 'text': '新增夜间书签高亮边界检查'},
+          ],
+          'files': <Map<String, Object?>>[
+            for (var i = 1; i <= 26; i++) {'path': 'lib/reading/module_$i.dart', 'added': i * 3, 'removed': i},
+          ],
+        };
+        return rawA;
+      },
+    );
+    addTearDown(ctrl.dispose);
+    ctrl.selectNode('task:T2');
+
+    await tester.pumpWidget(
+      _wrapApp(
+        TeamFlowDiagramView(
+          key: const ValueKey('flow-view-long-collapse-test'),
+          controller: ctrl,
+          visible: false,
+          utcOffsetMinutes: 480,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final bottomToggle = find.byKey(const ValueKey('flow-detail-toggle-bottom:instruction'));
+    final topCollapse = find.byKey(const ValueKey('flow-detail-collapse-top:instruction'));
+    expect(bottomToggle, findsOneWidget);
+    expect(find.descendant(of: bottomToggle, matching: find.text('展开全文')), findsOneWidget);
+    expect(topCollapse, findsNothing, reason: '收合状态下标题右侧不显示收起');
+
+    // 幾何驗證：收合容器高度精確對齊第 6 行底緣，沒有任何一行文字盒被底緣切成兩半。
+    final collapsibleFinder = find.byType(MarkdownCollapsibleRegion);
+    expect(collapsibleFinder, findsOneWidget);
+    final clipRender = tester.renderObject<RenderBox>(
+      find.descendant(of: collapsibleFinder, matching: find.byType(ClipRect)).first,
+    );
+    final clipHeight = clipRender.size.height;
+    var visibleLineCount = 0;
+    var lastBottom = double.negativeInfinity;
+    for (final para in tester.renderObjectList<RenderParagraph>(
+      find.descendant(of: collapsibleFinder, matching: find.byType(RichText)),
+    )) {
+      final transform = para.getTransformTo(clipRender);
+      final plainLen = para.text.toPlainText(includeSemanticsLabels: false).length;
+      for (final tb in para.getBoxesForSelection(TextSelection(baseOffset: 0, extentOffset: plainLen))) {
+        final r = MatrixUtils.transformRect(transform, tb.toRect());
+        if (r.height <= 0) continue;
+        final slicedInHalf = r.top < clipHeight - 0.75 && r.bottom > clipHeight + 0.75;
+        expect(slicedInHalf, isFalse, reason: '收合底缘 clipHeight=$clipHeight 不可把行框 $r 切成一半');
+        if (r.bottom <= clipHeight + 0.75 && r.center.dy >= lastBottom) {
+          visibleLineCount++;
+          lastBottom = r.bottom;
+        }
+      }
+    }
+    expect(visibleLineCount, 6, reason: '收合时默认露出 6 行');
+
+    // 桌面首屏無需捲動即可看見「执行过程（2）」與第一筆事件。
+    final eventsHeadingRect = tester.getRect(find.text('执行过程（2）'));
+    final firstEventRect = tester.getRect(find.text('已生成护眼色板令牌与章节切换映射'));
+    expect(eventsHeadingRect.bottom, lessThanOrEqualTo(860.0), reason: '桌面右栏首屏必须看得见执行过程标题');
+    expect(firstEventRect.bottom, lessThanOrEqualTo(860.0), reason: '桌面右栏首屏必须看得见执行过程首条记录');
+
+    // 點按內文不觸發展開；收合時仍可選取露出的前 6 行，且不會把隱藏的第 26 條選進剪貼簿。
+    await tester.tapAt(tester.getCenter(collapsibleFinder));
+    await tester.pump();
+    expect(
+      find.descendant(of: bottomToggle, matching: find.text('展开全文')),
+      findsOneWidget,
+      reason: '点按正文不可触发展开',
+    );
+
+    final selArea = find.ancestor(of: collapsibleFinder, matching: find.byType(SelectionArea));
+    final selRegion = tester.state<SelectableRegionState>(
+      find.descendant(of: selArea, matching: find.byType(SelectableRegion)),
+    );
+    selRegion.selectAll(SelectionChangedCause.keyboard);
+    await tester.pump();
+    final selDelegate = tester
+        .widgetList<SelectionContainer>(find.descendant(of: selArea, matching: find.byType(SelectionContainer)))
+        .map((c) => c.delegate)
+        .whereType<StaticSelectionContainerDelegate>()
+        .first;
+    final collapsedSelected = selDelegate.getSelectedContent()?.plainText ?? '';
+    expect(collapsedSelected, contains('阅读页夜间配色与批注同步规范'));
+    expect(collapsedSelected, isNot(contains('第 26 条核对项')), reason: '收合态选字仅限可见部分');
+
+    // 電腦讀屏標籤與鍵盤操作：具備獨立讀屏按鈕節點，聚焦後按 Enter 可展開全文。
+    final semHandle = tester.ensureSemantics();
+    try {
+      final expandSem = tester.getSemantics(find.bySemanticsLabel('展开全文，统筹派工说明'));
+      expect(expandSem.flagsCollection.isButton, isTrue);
+      expect(expandSem.getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
+    } finally {
+      semHandle.dispose();
+    }
+    final expandFocus = tester.widget<Focus>(find.descendant(of: bottomToggle, matching: find.byType(Focus)).first);
+    expandFocus.focusNode!.requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+
+    // 3. 展開後：標題右側與內容底部都有「收起」，且全文（含第 26 條）皆可選取。
+    expect(topCollapse, findsOneWidget, reason: '展开后标题那一列右侧出现收起');
+    expect(
+      find.descendant(of: bottomToggle, matching: find.text('收起')),
+      findsOneWidget,
+      reason: '展开后底部变为收起',
+    );
+    selRegion.selectAll(SelectionChangedCause.keyboard);
+    await tester.pump();
+    final expandedSelected = selDelegate.getSelectedContent()?.plainText ?? '';
+    expect(expandedSelected, contains('第 26 条核对项'), reason: '展开全文后可选取全文');
+
+    // 4. 資料刷新（執行中每隔幾秒更新 revision／currentAction／events）時：展開狀態與捲動位置均不被重設。
+    final detailListFinder = find.ancestor(of: collapsibleFinder, matching: find.byType(Scrollable)).first;
+    final detailScrollPos = tester.state<ScrollableState>(detailListFinder).position;
+    detailScrollPos.jumpTo(195.0);
+    await tester.pump();
+    expect(detailScrollPos.pixels, closeTo(195.0, 0.5));
+
+    await ctrl.load();
+    await tester.pumpAndSettle();
+    expect(ctrl.snapshot?.revision, 11, reason: '新快照已载入');
+    expect(find.byKey(const ValueKey('flow-detail-collapse-top:instruction')), findsOneWidget, reason: '刷新后仍保持展开');
+    expect(detailScrollPos.pixels, closeTo(195.0, 0.5), reason: '刷新后滚动位置不可被重设');
+
+    // 5. 捲到底部按底部的「收起」：畫面停在「统筹派工说明」這一塊的標題，不跳往下方檔案列表。
+    await tester.ensureVisible(find.byKey(const ValueKey('flow-detail-toggle-bottom:instruction')));
+    await tester.pumpAndSettle();
+    expect(detailScrollPos.pixels, greaterThan(220.0), reason: '已卷过说明标题，使标题滚出视口上方');
+
+    await tester.tap(find.byKey(const ValueKey('flow-detail-toggle-bottom:instruction')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('flow-detail-collapse-top:instruction')), findsNothing, reason: '已收回为收合状态');
+    expect(find.text('执行过程（3）'), findsOneWidget, reason: '收起后下方新增的第 3 条执行过程也在首屏可见');
+    final paneTop = tester
+        .getRect(find.ancestor(of: find.byType(MarkdownCollapsibleRegion), matching: find.byType(Scrollable)).first)
+        .top;
+    final sectionHeaderRect = tester.getRect(find.byKey(const ValueKey('flow-detail-section-header:instruction')));
+    expect(sectionHeaderRect.top, greaterThanOrEqualTo(paneTop), reason: '底部收起后该块标题必须停在视口内，不可留在上方视口外');
+    expect(sectionHeaderRect.top, lessThanOrEqualTo(paneTop + 180.0), reason: '底部收起后画面停在该块标题附近，不跳到别处');
+
+    // 6. 展開後切換到別的步驟再切回來：一律回到收合。
+    await tester.tap(find.byKey(const ValueKey('flow-detail-toggle-bottom:instruction')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('flow-detail-collapse-top:instruction')), findsOneWidget);
+    ctrl.selectNode('task:T3');
+    await tester.pumpAndSettle();
+    ctrl.selectNode('task:T2');
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('flow-detail-collapse-top:instruction')), findsNothing, reason: '切回步骤后一律回到收合');
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('flow-detail-toggle-bottom:instruction')),
+        matching: find.text('展开全文'),
+      ),
+      findsOneWidget,
+    );
+
+    // 7. 手機端（390×844，含 iPhone 安全區上 59、下 34）：長說明預設收合，「执行过程」在首屏看得到，且按鈕點擊高度不少於 44。
+    ctrl.selectNode(null);
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    await tester.pumpWidget(
+      _wrapApp(
+        MediaQuery(
+          data: const MediaQueryData(
+            size: Size(390, 844),
+            padding: EdgeInsets.only(top: 59, bottom: 34),
+            viewPadding: EdgeInsets.only(top: 59, bottom: 34),
+          ),
+          child: TeamFlowDiagramView(
+            key: const ValueKey('flow-view-long-collapse-phone-test'),
+            controller: ctrl,
+            visible: false,
+            utcOffsetMinutes: 480,
+          ),
+        ),
+        mobile: true,
+        size: const Size(390, 844),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('flow-node:task:T2')));
+    await tester.pumpAndSettle();
+
+    final phoneBottomBtn = find.byKey(const ValueKey('flow-detail-toggle-bottom:instruction'));
+    expect(phoneBottomBtn, findsOneWidget);
+    expect(tester.getRect(phoneBottomBtn).height, greaterThanOrEqualTo(44.0), reason: '手机展开全文按钮高度不少于 44');
+    final phoneEventsRect = tester.getRect(find.text('执行过程（3）'));
+    final phoneFirstEvRect = tester.getRect(find.text('已生成护眼色板令牌与章节切换映射'));
+    expect(phoneEventsRect.bottom, lessThanOrEqualTo(844.0 - 34.0), reason: '手机 390×844 首屏看得到执行过程标题');
+    expect(phoneFirstEvRect.bottom, lessThanOrEqualTo(844.0 - 34.0), reason: '手机 390×844 首屏看得到执行过程记录');
+
+    final phoneHeaderFinder = find.byKey(const ValueKey('flow-detail-section-header:instruction'));
+    final collapsedHeaderRect = tester.getRect(phoneHeaderFinder);
+    final collapsedCardTop = tester.getRect(find.byType(MarkdownCollapsibleRegion)).top;
+
+    await tester.tap(phoneBottomBtn);
+    await tester.pumpAndSettle();
+    final phoneTopBtn = find.byKey(const ValueKey('flow-detail-collapse-top:instruction'));
+    expect(phoneTopBtn, findsOneWidget);
+    final expandedHeaderRect = tester.getRect(phoneHeaderFinder);
+    final expandedCardTop = tester.getRect(find.byType(MarkdownCollapsibleRegion)).top;
+    expect(expandedHeaderRect.top, closeTo(collapsedHeaderRect.top, 0.5), reason: '手机展开前后标题垂直位置不动');
+    expect(expandedHeaderRect.height, closeTo(collapsedHeaderRect.height, 0.5), reason: '手机展开前后标题列高度维持收合时高度');
+    expect(expandedCardTop, closeTo(collapsedCardTop, 0.5), reason: '手机展开前后卡片上缘不被撑高下移');
+    expect(tester.getRect(phoneBottomBtn).height, greaterThanOrEqualTo(44.0), reason: '手机底部收起按钮高度不少于 44');
+    // 標題列維持緊湊不跳高，且頂部「收起」僅靠 TouchHitPad 擴大點擊範圍至 44，在中心上方與下方 18px 點按皆可觸發收起。
+    final topCenter = tester.getCenter(phoneTopBtn);
+    await tester.tapAt(Offset(topCenter.dx, topCenter.dy - 18.0));
+    await tester.pumpAndSettle();
+    expect(phoneTopBtn, findsNothing, reason: '手机顶部收起按钮上方 18px 属于 44 触控范围');
+    await tester.tap(phoneBottomBtn);
+    await tester.pumpAndSettle();
+    expect(phoneTopBtn, findsOneWidget);
+    final topCenter2 = tester.getCenter(phoneTopBtn);
+    await tester.tapAt(Offset(topCenter2.dx, topCenter2.dy + 18.0));
+    await tester.pumpAndSettle();
+    expect(phoneTopBtn, findsNothing, reason: '手机顶部收起按钮下方 18px 属于 44 触控范围');
+  });
+
+  testWidgets('一萬字長派工說明：收合狀態下打開步驟詳情無明顯停頓且預設收合露出執行過程', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 860));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final buf = StringBuffer('## 章节导出与批注同步实施说明\n');
+    var idx = 1;
+    while (buf.length < 10200) {
+      buf.writeln('### 第 $idx 节核对清单');
+      buf.writeln('第一条：检查 **阅读进度** 与 `ChapterAnchor_$idx` 的跨端一致性');
+      buf.writeln('第二条：确认页眉页脚留白、字重对比度与断行位置符合规范');
+      buf.writeln('- 校验目录层级嵌套与书签跳转定位');
+      buf.writeln('- 保持长段落与代码块横向滚动边界清晰\n');
+      if (idx % 6 == 0) {
+        buf.writeln(
+          '```dart\nfinal checkResult$idx = verifyChapterBookmarkAnchor(chapterIndex: $idx, strictMode: true);\n```\n',
+        );
+      }
+      idx++;
+    }
+    final tenKInstruction = buf.toString();
+    expect(tenKInstruction.length, greaterThanOrEqualTo(10000));
+
+    final baseA = _sample(samples, 'a');
+    final modDetails = Map<String, FlowDiagramNodeDetail>.from(baseA.selected!.details);
+    modDetails['task:T2'] = FlowDiagramNodeDetail(
+      instruction: tenKInstruction,
+      events: const [FlowDiagramEvent(at: 1700000100000, text: '已完成首轮章节锚点扫描')],
+    );
+    final snap = FlowDiagramSnapshot(
+      schema: 1,
+      teamId: baseA.teamId,
+      revision: baseA.revision,
+      asOf: baseA.asOf,
+      pendingCount: baseA.pendingCount,
+      members: baseA.members,
+      requirements: baseA.requirements,
+      ended: baseA.ended,
+      selected: FlowDiagramSelected(
+        id: baseA.selected!.id,
+        original: baseA.selected!.original,
+        next: baseA.selected!.next,
+        nodes: baseA.selected!.nodes,
+        rows: baseA.selected!.rows,
+        edges: baseA.selected!.edges,
+        details: modDetails,
+      ),
+    );
+
+    final ctrl = TeamFlowDiagramController(api: FakeApi(), teamId: 'demo', initialSnapshot: snap);
+    addTearDown(ctrl.dispose);
+
+    await tester.pumpWidget(_wrapApp(TeamFlowDiagramView(controller: ctrl, visible: false, utcOffsetMinutes: 480)));
+    await tester.pump();
+
+    final sw = Stopwatch()..start();
+    ctrl.selectNode('task:T2');
+    await tester.pump();
+    await tester.pump();
+    sw.stop();
+
+    // ignore: avoid_print
+    print(
+      'BENCHMARK_10K_INSTRUCTION: length=${tenKInstruction.length} chars, collapsedOpenAndLayoutMs=${sw.elapsedMilliseconds}ms',
+    );
+    expect(tester.takeException(), isNull);
+    expect(find.byType(MarkdownView), findsOneWidget);
+    expect(find.text('展开全文'), findsOneWidget, reason: '一万字说明默认处于收合状态');
+    expect(tester.getRect(find.text('执行过程（1）')).bottom, lessThanOrEqualTo(860.0), reason: '收合后首屏仍可见执行过程');
+    expect(sw.elapsedMilliseconds, lessThan(1000));
   });
 }

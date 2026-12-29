@@ -46,7 +46,28 @@ const requestedScenes = (scenesArgIdx >= 0 ? argv[scenesArgIdx + 1] : 'a,b,c,d,e
   .split(',')
   .map((s) => s.trim())
   .filter(Boolean);
-const SPECIAL_SCENES = new Set(['activity', 'no-requirements']);
+const SPECIAL_SCENES = new Set(['activity', 'no-requirements', 'detail-markdown']);
+
+const DETAIL_MARKDOWN_INSTRUCTION = [
+  '### 阅读页夜间配色适配要点',
+  '接入 **护眼色板** 并在章节切换时保持 `ReadingThemeScope` 状态同步',
+  '核对目录抽屉、批注浮层与页码栏的文字对比度均不低于 4.5:1',
+  '- 跟随系统外观自动切换，支持阅读页内手动覆盖',
+  '- 高亮批注色带使用 `MixSpace.srgb` 插值，避免底色偏粉',
+  '- 翻页过渡期间保持字重与行距稳定，不产生版面抖动',
+  '',
+  '### 实施与验收步骤',
+  '切换色板后保留当前章节阅读锚点与批注选中态',
+  '离线书签列表与脚注弹层同步套用夜间边框令牌',
+  '',
+  '```dart',
+  'final nightPalette = ReadingPalette.resolve(brightness: Brightness.dark, preserveBookmarkContrast: true);',
+  'final applied = ReadingThemeScope.apply(palette: nightPalette, syncFootnoteOverlay: true);',
+  '```',
+  '',
+  '- 验证日间、护眼羊皮纸与夜间深色三组色板切换无闪烁',
+  '- 核对长段落批注导出时的目录层级与字重样式',
+].join('\n');
 
 const rawSamples = JSON.parse(fs.readFileSync(SAMPLES_PATH, 'utf8'));
 const report = new Report(opts.out);
@@ -335,6 +356,16 @@ async function startDiagramProxy(backendUrl, state) {
       const endedParam = Number(parsed.searchParams.get('ended') || '0');
       const baseRaw = rawSamples[state.scene] || rawSamples.a;
       const baseSample = remapSampleIds(baseRaw, state.teamId, state.memberIdMap);
+      if (state.scene === 'detail-markdown' && baseSample.selected?.details?.['task:T3']) {
+        baseSample.selected.details['task:T3'] = {
+          ...baseSample.selected.details['task:T3'],
+          instruction: DETAIL_MARKDOWN_INSTRUCTION,
+          events: [
+            { at: 1800001800000, text: '已生成 **夜间色板** 令牌与 `reading_theme.dart` 映射' },
+            { at: 1800001980000, text: '完成目录抽屉与批注浮层的 4.5:1 对比度核对' },
+          ],
+        };
+      }
 
       if (reqParam && reqParam !== baseSample.selected?.id) {
         const altKey = byRequirementScene.get(reqParam);
@@ -979,6 +1010,109 @@ try {
             '[activity] 「按需求｜按时间｜动态」单行完整容纳且直接 @成员 讯息与回复均可见、零水平溢出',
             hasDirectAsk && hasDirectReply && switchesInViewport && !ov.docOverflow,
             `directAsk=${hasDirectAsk}, directReply=${hasDirectReply}, switches=${topTabSwitches.length} (inBounds=${switchesInViewport}), 溢出=${ov.docOverflow}`,
+          );
+          continue;
+        }
+
+        if (scene === 'detail-markdown') {
+          await until(
+            `[detail-markdown/${view.id}] 流程图加载夜间阅读与护眼配色`,
+            async () => {
+              const list = await nodes(page);
+              return list.some((n) => normalize(n.label).includes('切换与阅读页适配'));
+            },
+            15000,
+          );
+          await sleep(400);
+          await ensureControlTaken(page, view);
+          await click(page, view, /^开发,\s*切换与阅读页适配/, { role: 'button' });
+          await waitText(page, '阅读页夜间配色适配要点', { timeout: 10000 });
+          await until(
+            `[detail-markdown/${view.id}] 长派工说明默认收合并露出展开全文`,
+            async () => {
+              const list = await nodes(page);
+              return list.some((n) => n.role === 'button' && normalize(n.label).startsWith('展开全文'));
+            },
+            8000,
+          );
+          await sleep(420);
+          await page.mouse.move(4, 4);
+          await sleep(140);
+          await shoot(page, report, view, 'scene-detail-collapsed');
+
+          const collapsedNodes = await nodes(page);
+          const wantExpandLabel = normalize('展开全文，统筹派工说明');
+          const wantCollapseLabel = normalize('收起，统筹派工说明');
+          const expandBtn = collapsedNodes.find(
+            (n) => n.role === 'button' && normalize(n.label) === wantExpandLabel,
+          );
+          const topCollapseWhileClosed = collapsedNodes.find(
+            (n) => n.role === 'button' && normalize(n.label) === wantCollapseLabel,
+          );
+          const eventsHeading = collapsedNodes.find(
+            (n) => n.leaf && normalize(n.label).startsWith('执行过程'),
+          );
+          const eventsInFirstScreen = Boolean(
+            eventsHeading && eventsHeading.top >= 0 && eventsHeading.bottom <= view.height - 20,
+          );
+          const collapsedJoined = collapsedNodes.map((n) => normalize(n.label)).join(' | ');
+          const collapsedClean =
+            Boolean(expandBtn) &&
+            !topCollapseWhileClosed &&
+            eventsInFirstScreen &&
+            collapsedJoined.includes('阅读页夜间配色适配要点') &&
+            !collapsedJoined.includes('### 阅读页') &&
+            !collapsedJoined.includes('**护眼色板**') &&
+            !collapsedJoined.includes('`ReadingThemeScope`') &&
+            !collapsedJoined.includes('**夜间色板**');
+          report.check(
+            view,
+            '[detail-markdown] 收合态：默认露出约 6 行与「展开全文」、首屏可见「执行过程」且无原始标记',
+            collapsedClean,
+            `expandBtn=${Boolean(expandBtn)}, eventsBottom=${Math.round(eventsHeading?.bottom ?? -1)}<=${view.height - 20}`,
+          );
+
+          // 點擊「展开全文」並匯出展開態截圖
+          await click(page, view, '展开全文，统筹派工说明', { role: 'button', exact: true });
+          await until(
+            `[detail-markdown/${view.id}] 展开全文后标题右侧与底部均显示收起`,
+            async () => {
+              const list = await nodes(page);
+              const collapseBtns = list.filter(
+                (n) => n.role === 'button' && normalize(n.label) === wantCollapseLabel,
+              );
+              return collapseBtns.length === 2;
+            },
+            8000,
+          );
+          await sleep(360);
+          await page.mouse.move(4, 4);
+          await sleep(140);
+          await shoot(page, report, view, 'scene-detail-expanded');
+
+          const expandedNodes = await nodes(page);
+          const collapseBtns = expandedNodes
+            .filter((n) => n.role === 'button' && normalize(n.label) === wantCollapseLabel)
+            .sort((a, b) => a.top - b.top);
+          const joinedMd = expandedNodes.map((n) => normalize(n.label)).join(' | ');
+          const renderedClean =
+            collapseBtns.length === 2 &&
+            joinedMd.includes('阅读页夜间配色适配要点') &&
+            joinedMd.includes('实施与验收步骤') &&
+            joinedMd.includes('核对目录抽屉') &&
+            joinedMd.includes('跟随系统外观自动切换') &&
+            joinedMd.includes('ReadingPalette.resolve') &&
+            !joinedMd.includes('### 阅读页') &&
+            !joinedMd.includes('**护眼色板**') &&
+            !joinedMd.includes('`ReadingThemeScope`') &&
+            !joinedMd.includes('```dart') &&
+            !joinedMd.includes('**夜间色板**');
+          const ov = await checkNoHorizontalOverflow(page, view);
+          report.check(
+            view,
+            '[detail-markdown] 展开态：完整渲染标题／清单／粗体／行内代码／代码块／单一换行、顶底双收起按钮且零溢出',
+            renderedClean && !ov.docOverflow,
+            `renderedClean=${renderedClean}, collapseBtns=${collapseBtns.length}, 溢出=${ov.docOverflow}`,
           );
           continue;
         }

@@ -103,7 +103,7 @@ class _FlowRightInspectorPane extends StatelessWidget {
   }
 }
 
-class _StepDetailPane extends StatelessWidget {
+class _StepDetailPane extends StatefulWidget {
   const _StepDetailPane({
     required this.snapshot,
     required this.selected,
@@ -131,7 +131,49 @@ class _StepDetailPane extends StatelessWidget {
   final ValueChanged<String>? onOpenVerify;
 
   @override
+  State<_StepDetailPane> createState() => _StepDetailPaneState();
+}
+
+class _StepDetailPaneState extends State<_StepDetailPane> {
+  final _scroll = ScrollController();
+  var _instructionExpanded = false;
+  var _resultExpanded = false;
+
+  @override
+  void didUpdateWidget(_StepDetailPane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final sameStep =
+        oldWidget.snapshot.teamId == widget.snapshot.teamId &&
+        oldWidget.selected.id == widget.selected.id &&
+        oldWidget.selectedNodeId == widget.selectedNodeId;
+    if (!sameStep) {
+      _instructionExpanded = false;
+      _resultExpanded = false;
+      if (_scroll.hasClients) {
+        _scroll.jumpTo(0);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final snapshot = widget.snapshot;
+    final selected = widget.selected;
+    final card = widget.card;
+    final selectedNodeId = widget.selectedNodeId;
+    final teamSummary = widget.teamSummary;
+    final inSheet = widget.inSheet;
+    final utcOffsetMinutes = widget.utcOffsetMinutes;
+    final onBackToSummary = widget.onBackToSummary;
+    final onOpenSession = widget.onOpenSession;
+    final onOpenVerify = widget.onOpenVerify;
+
     final theme = TapTheme.of(context);
     final c = theme.colors;
     final k = cssPx(context);
@@ -174,7 +216,12 @@ class _StepDetailPane extends StatelessWidget {
       statusColor = c.mutedFg;
     }
 
-    final instructionText = detail?.instruction ?? (isReworkReview ? n.reason : null);
+    final rawInstruction = detail?.instruction ?? (isReworkReview ? n.reason : null);
+    final instructionText = (rawInstruction != null && rawInstruction.trim().isNotEmpty) ? rawInstruction : null;
+    final rawResult = n.result;
+    final resultText = (rawResult != null && rawResult.trim().isNotEmpty && rawResult != instructionText)
+        ? rawResult
+        : null;
     final currentAction = detail?.currentAction;
     final events = detail?.events ?? const <FlowDiagramEvent>[];
     final files = detail?.files ?? const <FlowDiagramFileChange>[];
@@ -207,7 +254,7 @@ class _StepDetailPane extends StatelessWidget {
           ),
         Expanded(
           child: ListView(
-            controller: scrollController,
+            controller: _scroll,
             padding: EdgeInsets.all(14 * k),
             children: [
               Wrap(
@@ -260,7 +307,7 @@ class _StepDetailPane extends StatelessWidget {
                       _InlineLinkButton(
                         key: const ValueKey('flow-detail-open-session'),
                         label: '打开会话 ↗',
-                        onTap: () => onOpenSession!(ownerId),
+                        onTap: () => onOpenSession(ownerId),
                       ),
                   ],
                 ),
@@ -288,51 +335,27 @@ class _StepDetailPane extends StatelessWidget {
                   ),
                 ),
               ],
-              if (instructionText != null) ...[
-                SizedBox(height: 14 * k),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        isReworkReview ? '审查说明' : '统筹派工说明',
-                        style: TapText.sans(11.4, weight: FontWeight.w600, color: c.mutedFg),
-                      ),
-                    ),
-                    if (n.startedAt != null)
-                      Text(
-                        formatFlowClock(n.startedAt!, utcOffsetMinutes: utcOffsetMinutes),
-                        style: TapText.mono(11.0, color: c.mutedFg),
-                      ),
-                  ],
+              if (instructionText != null)
+                _CollapsibleStepMarkdownSection(
+                  key: ValueKey('flow-detail-md:${selected.id}:$selectedNodeId:instruction'),
+                  sectionId: 'instruction',
+                  title: isReworkReview ? '审查说明' : '统筹派工说明',
+                  trailingClock: n.startedAt != null
+                      ? formatFlowClock(n.startedAt!, utcOffsetMinutes: utcOffsetMinutes)
+                      : null,
+                  markdown: instructionText,
+                  expanded: _instructionExpanded,
+                  onChanged: (next) => setState(() => _instructionExpanded = next),
                 ),
-                SizedBox(height: 5 * k),
-                Container(
-                  padding: EdgeInsets.all(10 * k),
-                  decoration: BoxDecoration(
-                    color: c.panelBg,
-                    border: Border.all(color: c.border, width: k),
-                    borderRadius: BorderRadius.circular(TapSizes.radiusSm * k),
-                  ),
-                  child: Text(instructionText, style: TapText.sans(12.2, height: 18.2, color: c.fg)),
+              if (resultText != null)
+                _CollapsibleStepMarkdownSection(
+                  key: ValueKey('flow-detail-md:${selected.id}:$selectedNodeId:result'),
+                  sectionId: 'result',
+                  title: '交付结果',
+                  markdown: resultText,
+                  expanded: _resultExpanded,
+                  onChanged: (next) => setState(() => _resultExpanded = next),
                 ),
-              ],
-              if (n.result != null && n.result != instructionText) ...[
-                SizedBox(height: 14 * k),
-                Text(
-                  '交付结果',
-                  style: TapText.sans(11.4, weight: FontWeight.w600, color: c.mutedFg),
-                ),
-                SizedBox(height: 5 * k),
-                Container(
-                  padding: EdgeInsets.all(10 * k),
-                  decoration: BoxDecoration(
-                    color: c.panelBg,
-                    border: Border.all(color: c.border, width: k),
-                    borderRadius: BorderRadius.circular(TapSizes.radiusSm * k),
-                  ),
-                  child: Text(n.result!, style: TapText.sans(12.2, height: 18.0, color: c.fg)),
-                ),
-              ],
               if (events.isNotEmpty) ...[
                 SizedBox(height: 14 * k),
                 Text(
@@ -362,7 +385,10 @@ class _StepDetailPane extends StatelessWidget {
                                 style: TapText.mono(11.0, height: 17.0, color: c.mutedFg),
                               ),
                             Expanded(
-                              child: Text(ev.text, style: TapText.sans(11.8, height: 17.0, color: c.fg2)),
+                              child: Text(
+                                cleanFlowInlineText(ev.text),
+                                style: TapText.sans(11.8, height: 17.0, color: c.fg2),
+                              ),
                             ),
                           ],
                         ),
@@ -450,7 +476,7 @@ class _StepDetailPane extends StatelessWidget {
                 SizedBox(height: 14 * k),
                 Align(
                   alignment: Alignment.centerLeft,
-                  child: TapButton(label: '查看验证日志', small: true, onPressed: () => onOpenVerify!(n.jobId!)),
+                  child: TapButton(label: '查看验证日志', small: true, onPressed: () => onOpenVerify(n.jobId!)),
                 ),
               ],
             ],
@@ -551,6 +577,398 @@ class _PlanDocumentPane extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+Widget? _suppressStepDetailImage(String src, String alt, Widget missing) => null;
+
+/// 步驟詳情的派工說明、審查說明與交付結果 Markdown 區塊：
+/// - 經共用的 [preserveMarkdownSingleNewlines] 保留段落內單一換行，不改動表格、清單與程式碼區塊；
+/// - 依實際排版高度判斷：超過約 8 行時預設收合至第 6 行底緣（不切半行字、無漸層與陰影），底部顯示「展开全文」；
+///   未超過時完整顯示且不出現展開／收起按鈕；
+/// - 展開後於標題列右側與內容底部同時提供「收起」，按底部「收起」後將視口錨定回本區塊標題；
+/// - 手機端按鈕高度不少於 44，桌面端支援鍵盤焦點與讀屏標籤；點按內文不觸發展開，收合與展開狀態皆可選取與複製文字。
+class _CollapsibleStepMarkdownSection extends StatefulWidget {
+  const _CollapsibleStepMarkdownSection({
+    super.key,
+    required this.sectionId,
+    required this.title,
+    this.trailingClock,
+    required this.markdown,
+    required this.expanded,
+    required this.onChanged,
+  });
+
+  final String sectionId;
+  final String title;
+  final String? trailingClock;
+  final String markdown;
+  final bool expanded;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  State<_CollapsibleStepMarkdownSection> createState() => _CollapsibleStepMarkdownSectionState();
+}
+
+class _CollapsibleStepMarkdownSectionState extends State<_CollapsibleStepMarkdownSection> {
+  static const double _kFontSize = 12.2;
+  static const double _kLineHeightPx = 18.0;
+
+  final _headerKey = GlobalKey();
+  final _topCollapseHitKey = GlobalKey();
+  late final _focus = FocusNode(debugLabel: 'flow-step-detail-selection:${widget.sectionId}', skipTraversal: true);
+  late String _raw = widget.markdown;
+  late String _formatted = preserveMarkdownSingleNewlines(_raw);
+  var _overflow = false;
+
+  @override
+  void didUpdateWidget(_CollapsibleStepMarkdownSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.markdown != _raw) {
+      _raw = widget.markdown;
+      _formatted = preserveMarkdownSingleNewlines(_raw);
+    }
+  }
+
+  @override
+  void dispose() {
+    _focus.dispose();
+    super.dispose();
+  }
+
+  void _onOverflowChanged(bool overflow) {
+    if (mounted && overflow != _overflow) {
+      setState(() => _overflow = overflow);
+    }
+  }
+
+  void _collapseFromBottom() {
+    final headerCtx = _headerKey.currentContext;
+    final scrollableState = headerCtx == null ? null : Scrollable.maybeOf(headerCtx);
+    final position = scrollableState?.position;
+    final headerObj = headerCtx?.findRenderObject();
+    final scrollObj = scrollableState?.context.findRenderObject();
+    if (position != null &&
+        headerObj is RenderBox &&
+        scrollObj is RenderBox &&
+        headerObj.hasSize &&
+        scrollObj.hasSize) {
+      final k = cssPx(context);
+      final headerTopInViewport = headerObj.localToGlobal(Offset.zero, ancestor: scrollObj).dy;
+      if (headerTopInViewport < 12 * k || headerTopInViewport > scrollObj.size.height * 0.55) {
+        final target = (position.pixels + headerTopInViewport - 12 * k).clamp(0.0, position.maxScrollExtent);
+        position.jumpTo(target);
+      }
+    }
+    widget.onChanged(false);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final ctx = _headerKey.currentContext;
+      if (ctx == null) return;
+      final sc = Scrollable.maybeOf(ctx);
+      final hObj = ctx.findRenderObject();
+      final sObj = sc?.context.findRenderObject();
+      if (sc == null || hObj is! RenderBox || sObj is! RenderBox || !hObj.hasSize || !sObj.hasSize) return;
+      final top = hObj.localToGlobal(Offset.zero, ancestor: sObj).dy;
+      if (top < 0 || top > sObj.size.height - 48) {
+        Scrollable.ensureVisible(ctx, alignment: 0.02, duration: Duration.zero);
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = TapTheme.colorsOf(context);
+    final k = cssPx(context);
+    final lineExtent = MediaQuery.textScalerOf(context).scale(_kFontSize) * (_kLineHeightPx / _kFontSize);
+    final showButtons = _overflow;
+    final isExpanded = widget.expanded;
+
+    final mdView = MarkdownView(
+      _formatted,
+      fontSize: _kFontSize,
+      lineHeight: _kLineHeightPx / _kFontSize,
+      compact: true,
+      compactHeadings: true,
+      color: c.fg,
+      richPreview: false,
+      image: _suppressStepDetailImage,
+      richImage: null,
+      onFile: null,
+      onFileAt: null,
+      onLink: (href) {
+        if (externalUri(href) != null) unawaited(openUrl(context, href));
+      },
+      codeBlockTools: false,
+      horizontalScrollCodeBlocks: true,
+      live: false,
+      shrinkWrap: false,
+    );
+
+    final collapsibleBody = MarkdownCollapsibleRegion(
+      open: isExpanded,
+      visibleLines: 6,
+      collapseThresholdLines: 8,
+      lineHeight: lineExtent,
+      onOverflowChanged: _onOverflowChanged,
+      child: mdView,
+    );
+
+    final selectableBody = SelectionContainer.maybeOf(context) != null
+        ? collapsibleBody
+        : SelectionArea(focusNode: _focus, child: collapsibleBody);
+
+    final touch = UiScale.touchOf(context);
+
+    return _HeaderPriorityHitBox(
+      enabled: touch && showButtons && isExpanded,
+      targetKey: _topCollapseHitKey,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(height: 14 * k),
+          Row(
+            key: _headerKey,
+            children: [
+              Expanded(
+                child: Text(
+                  widget.title,
+                  key: ValueKey('flow-detail-section-header:${widget.sectionId}'),
+                  style: TapText.sans(11.4, weight: FontWeight.w600, color: c.mutedFg),
+                ),
+              ),
+              if (widget.trailingClock != null)
+                Text(widget.trailingClock!, style: TapText.mono(11.0, color: c.mutedFg)),
+              if (showButtons && isExpanded) ...[
+                if (widget.trailingClock != null) SizedBox(width: 8 * k),
+                KeyedSubtree(
+                  key: _topCollapseHitKey,
+                  child: _StepMarkdownHeaderCollapseButton(
+                    key: ValueKey('flow-detail-collapse-top:${widget.sectionId}'),
+                    semanticsLabel: '收起，${widget.title}',
+                    onTap: () => widget.onChanged(false),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          SizedBox(height: 5 * k),
+          Container(
+            decoration: BoxDecoration(
+              color: c.panelBg,
+              border: Border.all(color: c.border, width: k),
+              borderRadius: BorderRadius.circular(TapSizes.radiusSm * k),
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(math.max(0.0, TapSizes.radiusSm * k - k)),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(10 * k, 10 * k, 10 * k, (showButtons ? 8 : 10) * k),
+                    child: selectableBody,
+                  ),
+                  if (showButtons)
+                    SelectionContainer.disabled(
+                      child: _StepMarkdownBottomToggleBar(
+                        key: ValueKey('flow-detail-toggle-bottom:${widget.sectionId}'),
+                        label: isExpanded ? '收起' : '展开全文',
+                        semanticsLabel: isExpanded ? '收起，${widget.title}' : '展开全文，${widget.title}',
+                        onTap: isExpanded ? _collapseFromBottom : () => widget.onChanged(true),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 在不撐高標題列排版高度的前提下，讓標題列右側「收起」的 44×44 觸控範圍可跨越上下相鄰間距與卡片上緣命中。
+class _HeaderPriorityHitBox extends SingleChildRenderObjectWidget {
+  const _HeaderPriorityHitBox({required this.enabled, required this.targetKey, required super.child});
+
+  final bool enabled;
+  final GlobalKey targetKey;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderHeaderPriorityHitBox(enabled, targetKey);
+
+  @override
+  void updateRenderObject(BuildContext context, RenderObject renderObject) {
+    (renderObject as _RenderHeaderPriorityHitBox)
+      ..enabled = enabled
+      ..targetKey = targetKey;
+  }
+}
+
+class _RenderHeaderPriorityHitBox extends RenderProxyBox {
+  _RenderHeaderPriorityHitBox(this.enabled, this.targetKey);
+
+  bool enabled;
+  GlobalKey targetKey;
+
+  @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) {
+    if (!hasSize || !size.contains(position)) return false;
+    if (enabled) {
+      final targetObj = targetKey.currentContext?.findRenderObject();
+      if (targetObj is RenderBox && targetObj.attached && targetObj.hasSize) {
+        final origin = targetObj.localToGlobal(Offset.zero, ancestor: this);
+        final center = origin + Offset(targetObj.size.width / 2, targetObj.size.height / 2);
+        final hitRect = Rect.fromCenter(
+          center: center,
+          width: math.max(44.0, targetObj.size.width),
+          height: math.max(44.0, targetObj.size.height),
+        );
+        if (hitRect.contains(position)) {
+          final clamped = Offset(
+            (position.dx - origin.dx).clamp(0.0, math.max(0.0, targetObj.size.width - 0.01)),
+            (position.dy - origin.dy).clamp(0.0, math.max(0.0, targetObj.size.height - 0.01)),
+          );
+          if (targetObj.hitTest(result, position: clamped)) return true;
+        }
+      }
+    }
+    return super.hitTest(result, position: position);
+  }
+}
+
+class _StepMarkdownHeaderCollapseButton extends StatefulWidget {
+  const _StepMarkdownHeaderCollapseButton({super.key, required this.semanticsLabel, required this.onTap});
+
+  final String semanticsLabel;
+  final VoidCallback onTap;
+
+  @override
+  State<_StepMarkdownHeaderCollapseButton> createState() => _StepMarkdownHeaderCollapseButtonState();
+}
+
+class _StepMarkdownHeaderCollapseButtonState extends State<_StepMarkdownHeaderCollapseButton> {
+  var _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = TapTheme.of(context);
+    final c = theme.colors;
+    final k = cssPx(context);
+    final touch = UiScale.touchOf(context);
+    final resolvedColor = c.link == c.brand ? (theme.dark ? const Color(0xFF6FA3D8) : const Color(0xFF2B6CB0)) : c.link;
+    final fg = _hover ? mix(c.fg, 0.2, resolvedColor, space: MixSpace.srgb) : resolvedColor;
+
+    return TouchHitPad(
+      minWidth: 44,
+      minHeight: 44,
+      enabled: touch,
+      child: FocusTap(
+        onTap: widget.onTap,
+        radius: 4 * k,
+        unit: k,
+        child: Semantics(
+          container: true,
+          button: true,
+          enabled: true,
+          label: widget.semanticsLabel,
+          onTap: widget.onTap,
+          excludeSemantics: true,
+          child: MouseRegion(
+            cursor: touch ? MouseCursor.defer : SystemMouseCursors.click,
+            onEnter: touch ? null : (_) => setState(() => _hover = true),
+            onExit: touch ? null : (_) => setState(() => _hover = false),
+            child: NoSelectTap(
+              behavior: HitTestBehavior.opaque,
+              onTap: widget.onTap,
+              child: Padding(
+                padding: EdgeInsets.symmetric(horizontal: 4 * k),
+                child: Text(
+                  '收起',
+                  style: TapText.sans(11.4, height: 16.0, weight: FontWeight.w500, color: fg),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _StepMarkdownBottomToggleBar extends StatefulWidget {
+  const _StepMarkdownBottomToggleBar({
+    super.key,
+    required this.label,
+    required this.semanticsLabel,
+    required this.onTap,
+  });
+
+  final String label;
+  final String semanticsLabel;
+  final VoidCallback onTap;
+
+  @override
+  State<_StepMarkdownBottomToggleBar> createState() => _StepMarkdownBottomToggleBarState();
+}
+
+class _StepMarkdownBottomToggleBarState extends State<_StepMarkdownBottomToggleBar> {
+  var _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = TapTheme.of(context);
+    final c = theme.colors;
+    final k = cssPx(context);
+    final touch = UiScale.touchOf(context);
+    final resolvedColor = c.link == c.brand ? (theme.dark ? const Color(0xFF6FA3D8) : const Color(0xFF2B6CB0)) : c.link;
+    final fg = _hover ? mix(c.fg, 0.2, resolvedColor, space: MixSpace.srgb) : resolvedColor;
+    final bg = _hover && !touch ? mix(c.fg, theme.dark ? 0.06 : 0.035, c.panelBg, space: MixSpace.srgb) : c.panelBg;
+
+    return TouchHitPad(
+      minWidth: 44,
+      minHeight: 44,
+      enabled: touch,
+      child: FocusTap(
+        onTap: widget.onTap,
+        radius: 0,
+        unit: k,
+        child: Semantics(
+          container: true,
+          button: true,
+          enabled: true,
+          label: widget.semanticsLabel,
+          onTap: widget.onTap,
+          excludeSemantics: true,
+          child: MouseRegion(
+            cursor: touch ? MouseCursor.defer : SystemMouseCursors.click,
+            onEnter: touch ? null : (_) => setState(() => _hover = true),
+            onExit: touch ? null : (_) => setState(() => _hover = false),
+            child: NoSelectTap(
+              behavior: HitTestBehavior.opaque,
+              onTap: widget.onTap,
+              child: Container(
+                constraints: BoxConstraints(minHeight: touch ? 44.0 : 28 * k),
+                padding: EdgeInsets.symmetric(horizontal: 10 * k),
+                alignment: Alignment.centerLeft,
+                decoration: BoxDecoration(
+                  color: bg,
+                  border: Border(
+                    top: BorderSide(color: c.border, width: k),
+                  ),
+                ),
+                child: Text(
+                  widget.label,
+                  style: TapText.sans(11.6, weight: FontWeight.w500, color: fg),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

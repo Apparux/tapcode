@@ -666,4 +666,26 @@ void main() {
     final singleWidth = tester.getSize(find.byType(Table)).width;
     expect(brokenWidth, lessThan(singleWidth));
   });
+
+  testWidgets('既有 excerpt（wrap: true）在「兩行文字加一張高圖」時仍完整顯示且不出現展開按鈕', (tester) async {
+    await phone(tester);
+    const md = '第一行文字\n\n第二行文字\n\n![圖表](chart.png)';
+    await tester.pumpWidget(
+      wrap(
+        MarkdownView(
+          md,
+          richPreview: true,
+          richImage: (req) => const SizedBox(key: ValueKey('tall-excerpt-image'), width: 220, height: 180),
+          excerpt: (characters: 2000, lines: 6, open: false, wrap: true, toggle: const Text('展开'), fade: null),
+        ),
+        Brightness.light,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('展开'), findsNothing, reason: '文字行數不到 lines、後接高圖時不應出現展開按鈕');
+    final imgRect = tester.getRect(find.byKey(const ValueKey('tall-excerpt-image')));
+    final mdRect = tester.getRect(find.byType(MarkdownView));
+    expect(mdRect.bottom, greaterThanOrEqualTo(imgRect.bottom - 0.5), reason: '高圖必須完整顯示，不可在末行文字處截斷');
+  });
 }

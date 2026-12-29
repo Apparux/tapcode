@@ -167,6 +167,7 @@ class MarkdownView extends StatefulWidget {
     this.face,
     this.lineHeight = 1.6,
     this.compact = false,
+    this.compactHeadings = false,
     this.color,
     this.highlight,
     this.image,
@@ -176,6 +177,7 @@ class MarkdownView extends StatefulWidget {
     this.excerpt,
     this.live = true,
     this.codeBlockTools = false,
+    this.horizontalScrollCodeBlocks = false,
     this.codeOutset = 0,
     this.shrinkWrap = false,
   });
@@ -205,6 +207,9 @@ class MarkdownView extends StatefulWidget {
   /// 思考等次要內容使用較緊湊的段落與清單間距，保留原有字級與 Markdown 結構。
   final bool compact;
 
+  /// 在右側詳情欄等窄欄中使用較克制的標題字級比例，避免一、二級標題過大喧賓奪主。
+  final bool compactHeadings;
+
   /// 正文的字色；不給是 fg（「复制为图片」的過程是 fg-2）。
   final Color? color;
 
@@ -232,6 +237,9 @@ class MarkdownView extends StatefulWidget {
 
   /// 在圍欄程式碼區塊頂部顯示語言標籤與快捷複製按鈕，並在左側繪製精準對齊折行的行號（對話模式頁面啟用）。
   final bool codeBlockTools;
+
+  /// 未啟用 [codeBlockTools] 時，讓圍欄程式碼區塊在自身框內左右捲動而不折行或撐寬外層欄位。
+  final bool horizontalScrollCodeBlocks;
 
   /// 程式碼區塊往左右各多伸出多少，左右內距也換成它：裡面的字跟正文同一條左緣。只有對話正文給（電腦 16），氣泡、卡片與
   /// 清單裡的 Markdown 外面有框，伸出去會壓到框線。
@@ -402,6 +410,7 @@ class _MarkdownViewState extends State<MarkdownView> {
       face,
       widget.lineHeight,
       widget.compact,
+      widget.compactHeadings,
       widget.color,
       highlight,
       math,
@@ -412,6 +421,7 @@ class _MarkdownViewState extends State<MarkdownView> {
       widget.richImage != null,
       widget.richPreview,
       widget.codeBlockTools,
+      widget.horizontalScrollCodeBlocks,
       widget.codeOutset,
       widget.shrinkWrap,
       TapText.code,
@@ -440,6 +450,7 @@ class _MarkdownViewState extends State<MarkdownView> {
       face: face,
       height: widget.lineHeight,
       compact: widget.compact,
+      compactHeadings: widget.compactHeadings,
       color: widget.color,
       highlight: highlight,
       formula: math,
@@ -447,6 +458,7 @@ class _MarkdownViewState extends State<MarkdownView> {
       blockSearchText: blockSearchText,
       dark: dark,
       codeBlockTools: widget.codeBlockTools,
+      horizontalScrollCodeBlocks: widget.horizontalScrollCodeBlocks,
       codeOutset: widget.codeOutset,
       shrinkWrap: widget.shrinkWrap,
       unclosedFence: unclosedFence,
@@ -716,6 +728,73 @@ class _WrappedExcerptState extends State<_WrappedExcerpt> {
   }
 }
 
+/// 依實際排版行框高度自動收合的 Markdown 容器：
+/// - 內容超過 [collapseThresholdLines] 行時預設收合至第 [visibleLines] 行底緣（不把文字切半），並透過 [onOverflowChanged]
+///   通知外層顯示樸素的展開／收起操作列；未超過門檻時完整顯示且回報 `false`；
+/// - 收合時以 [_ExcerptSelection] 將文字選取邊界限制在可見末行，展開後立即支援全文選取與複製。
+class MarkdownCollapsibleRegion extends StatefulWidget {
+  const MarkdownCollapsibleRegion({
+    super.key,
+    required this.open,
+    required this.visibleLines,
+    required this.collapseThresholdLines,
+    required this.lineHeight,
+    required this.onOverflowChanged,
+    required this.child,
+  });
+
+  final bool open;
+  final int visibleLines;
+  final int collapseThresholdLines;
+  final double lineHeight;
+  final ValueChanged<bool> onOverflowChanged;
+  final Widget child;
+
+  @override
+  State<MarkdownCollapsibleRegion> createState() => _MarkdownCollapsibleRegionState();
+}
+
+class _MarkdownCollapsibleRegionState extends State<MarkdownCollapsibleRegion> {
+  final _bounds = GlobalKey();
+  late final _selection = _ExcerptSelection(() => _bounds.currentContext?.findRenderObject() as _RenderExcerptBounds?);
+
+  @override
+  void didUpdateWidget(MarkdownCollapsibleRegion oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.open && !widget.open && _selection.value.hasSelection) {
+      _selection.dispatchSelectionEvent(const ClearSelectionEvent());
+    }
+  }
+
+  @override
+  void dispose() {
+    _selection.dispose();
+    super.dispose();
+  }
+
+  void _measured(bool overflow) {
+    if (mounted) widget.onOverflowChanged(overflow);
+  }
+
+  @override
+  Widget build(BuildContext context) => ClipRect(
+    child: SelectionContainer(
+      delegate: _selection,
+      child: _ExcerptBounds(
+        key: _bounds,
+        height: widget.lineHeight * widget.visibleLines,
+        lineHeight: widget.lineHeight,
+        lines: widget.visibleLines,
+        maxLinesBeforeCollapse: widget.collapseThresholdLines,
+        open: widget.open,
+        truncated: false,
+        measured: _measured,
+        child: widget.child,
+      ),
+    ),
+  );
+}
+
 /// 收起狀態下疊於末行尾端的「展开」按鈕外層：左側漸層淡出文字，右側以背景色承托按鈕，不另起一行。
 class _InlineExpandOverlay extends StatelessWidget {
   const _InlineExpandOverlay({required this.fade, required this.child});
@@ -790,6 +869,7 @@ class _ExcerptBounds extends SingleChildRenderObjectWidget {
     required this.height,
     required this.lineHeight,
     required this.lines,
+    this.maxLinesBeforeCollapse,
     required this.open,
     required this.truncated,
     required this.measured,
@@ -799,13 +879,14 @@ class _ExcerptBounds extends SingleChildRenderObjectWidget {
   final double height;
   final double lineHeight;
   final int lines;
+  final int? maxLinesBeforeCollapse;
   final bool open;
   final bool truncated;
   final ValueChanged<bool> measured;
 
   @override
   _RenderExcerptBounds createRenderObject(BuildContext context) =>
-      _RenderExcerptBounds(height, lineHeight, lines, open, truncated, measured);
+      _RenderExcerptBounds(height, lineHeight, lines, maxLinesBeforeCollapse, open, truncated, measured);
 
   @override
   void updateRenderObject(BuildContext context, _RenderExcerptBounds renderObject) {
@@ -814,12 +895,14 @@ class _ExcerptBounds extends SingleChildRenderObjectWidget {
         renderObject.lineHeight == lineHeight &&
         renderObject.open == open &&
         renderObject.lines == lines &&
+        renderObject.maxLinesBeforeCollapse == maxLinesBeforeCollapse &&
         renderObject.truncated == truncated) {
       return;
     }
     renderObject.height = height;
     renderObject.lineHeight = lineHeight;
     renderObject.lines = lines;
+    renderObject.maxLinesBeforeCollapse = maxLinesBeforeCollapse;
     renderObject.open = open;
     renderObject.truncated = truncated;
     renderObject.markNeedsLayout();
@@ -827,11 +910,20 @@ class _ExcerptBounds extends SingleChildRenderObjectWidget {
 }
 
 class _RenderExcerptBounds extends RenderProxyBox {
-  _RenderExcerptBounds(this.height, this.lineHeight, this.lines, this.open, this.truncated, this.measured);
+  _RenderExcerptBounds(
+    this.height,
+    this.lineHeight,
+    this.lines,
+    this.maxLinesBeforeCollapse,
+    this.open,
+    this.truncated,
+    this.measured,
+  );
 
   double height;
   double lineHeight;
   int lines;
+  int? maxLinesBeforeCollapse;
   bool open;
   bool truncated;
   ValueChanged<bool> measured;
@@ -839,24 +931,99 @@ class _RenderExcerptBounds extends RenderProxyBox {
 
   Offset? _visibleEnd;
 
+  static Offset _offsetToContent(RenderObject node, RenderBox content) {
+    var dx = 0.0;
+    var dy = 0.0;
+    RenderObject? cur = node;
+    while (cur != null && !identical(cur, content)) {
+      final pd = cur.parentData;
+      if (pd is BoxParentData) {
+        dx += pd.offset.dx;
+        dy += pd.offset.dy;
+      }
+      cur = cur.parent;
+    }
+    return Offset(dx, dy);
+  }
+
   double _visibleHeight(RenderBox content) {
     _visibleEnd = null;
     if (content.size.height <= height + 1 || (open && truncated)) return content.size.height;
+    final customThreshold = maxLinesBeforeCollapse;
+    if (customThreshold == null) {
+      // 既有對話頁 excerpt（工具結果與過程回顧）完全沿用原本的座標轉換、判斷條件與截斷位置。
+      final rows = <({Rect rect, Offset end, int order})>[];
+      void collectLegacy(RenderObject node) {
+        if (node is! RenderParagraph) {
+          node.visitChildren(collectLegacy);
+          return;
+        }
+        final transform = node.getTransformTo(content);
+        for (final box in node.getBoxesForSelection(
+          TextSelection(baseOffset: 0, extentOffset: node.text.toPlainText(includeSemanticsLabels: false).length),
+          boxHeightStyle: ui.BoxHeightStyle.max,
+        )) {
+          // 以文字邏輯結尾（RTL 在左）及行框中線定位；不使用外框右下角，避免命中下一行。
+          rows.add((
+            rect: MatrixUtils.transformRect(transform, box.toRect()),
+            end: MatrixUtils.transformPoint(transform, Offset(box.end, (box.top + box.bottom) / 2)),
+            order: rows.length,
+          ));
+        }
+      }
+
+      collectLegacy(content);
+      rows.sort((a, b) => a.rect.top.compareTo(b.rect.top));
+      var count = 0, order = -1;
+      var bottom = double.negativeInfinity;
+      double? clampBottom;
+      Offset? clampEnd;
+      for (final row in rows) {
+        if (row.rect.height <= 0) continue;
+        if (row.rect.center.dy >= bottom) {
+          count++;
+          if (count == lines + 1) {
+            clampBottom = bottom.clamp(0.0, content.size.height);
+            clampEnd = _visibleEnd;
+          }
+          // 僅超出 1 行時直接完整顯示，避免為了隱藏 1 行反而降低資訊密度；實際超出 2 行以上才折疊。
+          if (count > lines + 1) {
+            _visibleEnd = clampEnd;
+            return clampBottom!;
+          }
+          order = -1;
+        }
+        if (count <= lines && row.order > order) {
+          _visibleEnd = row.end;
+          order = row.order;
+        }
+        bottom = math.max(bottom, row.rect.bottom);
+      }
+      // 若第 lines 行後接的是圖片或大型區塊（剩餘高度超過 1.5 行），仍應折疊。
+      if (clampBottom != null && content.size.height - clampBottom > lineHeight * 1.5) {
+        _visibleEnd = clampEnd;
+        return clampBottom;
+      }
+      _visibleEnd = null;
+      return content.size.height;
+    }
+
+    // 新規則僅在 MarkdownCollapsibleRegion（明確指定 maxLinesBeforeCollapse）時生效。
+    final maxLines = customThreshold;
     final rows = <({Rect rect, Offset end, int order})>[];
     void collect(RenderObject node) {
       if (node is! RenderParagraph) {
         node.visitChildren(collect);
         return;
       }
-      final transform = node.getTransformTo(content);
+      final off = _offsetToContent(node, content);
       for (final box in node.getBoxesForSelection(
         TextSelection(baseOffset: 0, extentOffset: node.text.toPlainText(includeSemanticsLabels: false).length),
         boxHeightStyle: ui.BoxHeightStyle.max,
       )) {
-        // 以文字邏輯結尾（RTL 在左）及行框中線定位；不使用外框右下角，避免命中下一行。
         rows.add((
-          rect: MatrixUtils.transformRect(transform, box.toRect()),
-          end: MatrixUtils.transformPoint(transform, Offset(box.end, (box.top + box.bottom) / 2)),
+          rect: box.toRect().shift(off),
+          end: Offset(box.end + off.dx, (box.top + box.bottom) / 2 + off.dy),
           order: rows.length,
         ));
       }
@@ -873,11 +1040,11 @@ class _RenderExcerptBounds extends RenderProxyBox {
       if (row.rect.center.dy >= bottom) {
         count++;
         if (count == lines + 1) {
-          clampBottom = bottom.clamp(0.0, content.size.height);
+          final safeCut = row.rect.top >= bottom - 3.0 ? math.min(bottom, row.rect.top) : bottom;
+          clampBottom = safeCut.clamp(0.0, content.size.height);
           clampEnd = _visibleEnd;
         }
-        // 僅超出 1 行時直接完整顯示，避免為了隱藏 1 行反而降低資訊密度；實際超出 2 行以上才折疊。
-        if (count > lines + 1) {
+        if (count > maxLines) {
           _visibleEnd = clampEnd;
           return clampBottom!;
         }
@@ -889,8 +1056,7 @@ class _RenderExcerptBounds extends RenderProxyBox {
       }
       bottom = math.max(bottom, row.rect.bottom);
     }
-    // 若第 lines 行後接的是圖片或大型區塊（剩餘高度超過 1.5 行），仍應折疊。
-    if (clampBottom != null && content.size.height - clampBottom > lineHeight * 1.5) {
+    if (clampBottom != null && bottom.isFinite && content.size.height - bottom > lineHeight * 1.5) {
       _visibleEnd = clampEnd;
       return clampBottom;
     }
@@ -2201,6 +2367,7 @@ class _Builder {
     required this.face,
     this.height = 1.6,
     this.compact = false,
+    this.compactHeadings = false,
     this.color,
     required this.highlight,
     this.formula,
@@ -2208,6 +2375,7 @@ class _Builder {
     this.blockSearchText = const {},
     this.dark = false,
     this.codeBlockTools = false,
+    this.horizontalScrollCodeBlocks = false,
     this.codeOutset = 0,
     this.shrinkWrap = false,
     this.unclosedFence = false,
@@ -2304,6 +2472,7 @@ class _Builder {
   /// 正文的行高倍數與字色（見 [MarkdownView.lineHeight]、[MarkdownView.color]）。
   final double height;
   final bool compact;
+  final bool compactHeadings;
   final Color? color;
   final CodeHighlighter? highlight;
 
@@ -2315,6 +2484,7 @@ class _Builder {
   final Map<String, String Function(String source)> blockSearchText;
   final bool dark;
   final bool codeBlockTools;
+  final bool horizontalScrollCodeBlocks;
   final double codeOutset;
   final bool shrinkWrap;
   final bool unclosedFence;
@@ -2443,12 +2613,12 @@ class _Builder {
         final built = _htmlImageBlock(children, centered: centered);
         return built == null ? null : _Block(built, ownBottom: (compact ? 0.25 : 0.7) * s);
       case 'h1' || 'h2' || 'h3' || 'h4' || 'h5':
-        // 標題跟著對話字號：h1、h2 稍大，h3 以下與正文同大、靠粗細區分；外距照自己的字級（em）。
+        // 標題跟著對話字號：h1、h2 稍大，h3 以下與正文同大、靠粗細區分；窄欄（compactHeadings）收斂一、二級比例。
         final size =
             s *
             switch (node.tag) {
-              'h1' => 1.25,
-              'h2' => 1.125,
+              'h1' => compactHeadings ? 1.12 : 1.25,
+              'h2' => compactHeadings ? 1.06 : 1.125,
               _ => 1.0,
             };
         // 粗細照主題（`font-weight: var(--heading-weight)`，官方 600）。
@@ -2456,11 +2626,15 @@ class _Builder {
         final headingChild = _wrapAnchor(node.textContent, _paragraph(children, heading) ?? const SizedBox.shrink());
         return _Block(headingChild, ownTop: (compact ? 0.5 : 1.1) * size, ownBottom: (compact ? 0.2 : 0.4) * size);
       case 'h6':
-        // styles.css 沒有管 h6：照瀏覽器的預設（0.67em、粗體、上下 2.33em），行高照回覆的 1.6。
-        final size = s * 0.67;
+        // styles.css 沒有管 h6：照瀏覽器的預設（0.67em、粗體、上下 2.33em），窄欄模式收斂為緊湊小標題。
+        final size = s * (compactHeadings ? 0.95 : 0.67);
         final heading = style.copyWith(size: size, weight: FontWeight.w700);
         final headingChild = _wrapAnchor(node.textContent, _paragraph(children, heading) ?? const SizedBox.shrink());
-        return _Block(headingChild, ownTop: 2.33 * size, ownBottom: 2.33 * size);
+        return _Block(
+          headingChild,
+          ownTop: (compactHeadings ? 0.45 : 2.33) * size,
+          ownBottom: (compactHeadings ? 0.2 : 2.33) * size,
+        );
       case 'ul' || 'ol':
         return _list(node, style);
       case 'blockquote':
@@ -2898,6 +3072,23 @@ class _Builder {
         fullCodeCacheKey: fullCodeCacheKey,
         previewCode: previewWidget,
         forceExpand: hits.isNotEmpty,
+      );
+    } else if (horizontalScrollCodeBlocks && text.isNotEmpty) {
+      final clipRadius = decoration is BoxDecoration && decoration.borderRadius is BorderRadius
+          ? decoration.borderRadius! as BorderRadius
+          : radius;
+      box = DecoratedBox(
+        decoration: decoration,
+        child: ClipRRect(
+          borderRadius: clipRadius,
+          child: _HorizontalFadeScroll(
+            fadeColor: colors.codeBg,
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: pad, vertical: 10 * px),
+              child: buildCodeText(text, full: true),
+            ),
+          ),
+        ),
       );
     } else {
       box = Container(

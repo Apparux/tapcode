@@ -9,8 +9,34 @@ import 'dart:math' as math;
 
 import 'agent_kinds.dart' show cliOf;
 import 'member_color.dart' show memberColorIndicesOf;
-import 'team.dart' show TeamTask;
+import 'team.dart' show TeamTask, stripMarkdownInline;
 import 'transcript.dart' show bareModel, turnModel;
+
+final _flowSummarySkipLine = RegExp(r'^(?:`{3,}|~{3,}|(?:[-*_]\s*){3,}|\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?)$');
+
+/// 將只有一兩行位置的短摘要／事件／退回原因逐行經 [stripMarkdownInline] 去除 `**`、反引號、`#` 等標記，合併為純文字。
+String cleanFlowInlineText(String raw) {
+  final trimmedRaw = raw.trim();
+  if (trimmedRaw.isEmpty) return '';
+  if (!trimmedRaw.contains('\n') && !trimmedRaw.contains('\r')) {
+    final single = stripMarkdownInline(trimmedRaw);
+    return single.isNotEmpty ? single : trimmedRaw;
+  }
+  final parts = <String>[];
+  for (final line in trimmedRaw.split(RegExp(r'\r?\n'))) {
+    final t = line.trim();
+    if (t.isEmpty || _flowSummarySkipLine.hasMatch(t)) continue;
+    final clean = stripMarkdownInline(t);
+    if (clean.isNotEmpty) parts.add(clean);
+  }
+  return parts.isNotEmpty ? parts.join(' ') : stripMarkdownInline(trimmedRaw.replaceAll(RegExp(r'\s+'), ' '));
+}
+
+String? _cleanOptionalInline(String? raw) {
+  if (raw == null) return null;
+  final c = cleanFlowInlineText(raw);
+  return c.isEmpty ? null : c;
+}
 
 /// 後端 `/info` 的 `capabilities.teamFlowDiagram` 是否支援需求流程圖接口（整數 >= 1 或 `true`）。
 bool teamFlowDiagramSupported(Map<String, Object?>? capabilities) => switch (capabilities?['teamFlowDiagram']) {
@@ -1246,7 +1272,7 @@ List<FlowRequirementSummaryItem> buildRequirementSummaryItems(
           nodeId: bucket.last.id,
           at: latestEnd,
           title: '${flowStageLabel(bucket.first.stage)}：已完成 ${bucket.length} 项',
-          detail: bucket.last.result,
+          detail: _cleanOptionalInline(bucket.last.result),
           durationText: durText,
           tone: FlowSummaryItemTone.success,
         ),
@@ -1274,7 +1300,7 @@ List<FlowRequirementSummaryItem> buildRequirementSummaryItems(
             FlowRequirementSummaryItem(
               nodeId: n.id,
               at: at,
-              title: '${flowStageLabel(n.stage)}进行中：${n.title}',
+              title: '${flowStageLabel(n.stage)}进行中：${cleanFlowInlineText(n.title)}',
               detail: ownerName,
               durationText: durText,
               tone: FlowSummaryItemTone.running,
@@ -1286,7 +1312,7 @@ List<FlowRequirementSummaryItem> buildRequirementSummaryItems(
             FlowRequirementSummaryItem(
               nodeId: n.id,
               at: at,
-              title: '额度已用尽：${n.title}',
+              title: '额度已用尽：${cleanFlowInlineText(n.title)}',
               detail: [?ownerName, ?reset].isEmpty ? null : [?ownerName, ?reset].join(' · '),
               tone: FlowSummaryItemTone.quota,
             ),
@@ -1296,19 +1322,20 @@ List<FlowRequirementSummaryItem> buildRequirementSummaryItems(
             FlowRequirementSummaryItem(
               nodeId: n.id,
               at: at,
-              title: '${flowStageLabel(n.stage)}异常：${n.title}',
-              detail: n.result ?? ownerName,
+              title: '${flowStageLabel(n.stage)}异常：${cleanFlowInlineText(n.title)}',
+              detail: _cleanOptionalInline(n.result) ?? ownerName,
               durationText: durText,
               tone: FlowSummaryItemTone.danger,
             ),
           );
         } else if (n.state == 'done' && n.result != null) {
           final roundLabel = (n.round != null && n.round! > 1) ? ' · 第 ${n.round} 轮' : '';
+          final cleanedResult = _cleanOptionalInline(n.result) ?? cleanFlowInlineText(n.title);
           items.add(
             FlowRequirementSummaryItem(
               nodeId: n.id,
               at: at,
-              title: '${flowStageLabel(n.stage)}$roundLabel：${n.result}',
+              title: '${flowStageLabel(n.stage)}$roundLabel：$cleanedResult',
               detail: ownerName,
               durationText: durText,
               changes: n.changes,
@@ -1320,7 +1347,8 @@ List<FlowRequirementSummaryItem> buildRequirementSummaryItems(
         if (n.state == 'rework') {
           reworkSeq++;
           final must = n.counts?.must ?? 0;
-          final parts = <String>[if (must > 0) '必改 $must 项', if (n.reason != null) n.reason!];
+          final cleanReason = _cleanOptionalInline(n.reason);
+          final parts = <String>[if (must > 0) '必改 $must 项', ?cleanReason];
           items.add(
             FlowRequirementSummaryItem(
               nodeId: n.id,
@@ -1336,22 +1364,23 @@ List<FlowRequirementSummaryItem> buildRequirementSummaryItems(
               nodeId: n.id,
               at: at,
               title: '审查通过',
-              detail: n.reason ?? ownerName,
+              detail: _cleanOptionalInline(n.reason) ?? ownerName,
               tone: FlowSummaryItemTone.success,
             ),
           );
         }
       case 'wait':
         if (n.state == 'open') {
+          final cleanWaitTitle = cleanFlowInlineText(n.title);
           items.add(
             FlowRequirementSummaryItem(
               nodeId: n.id,
               at: at,
               title: n.gateType == 'plan'
-                  ? '方案确认：${n.title}'
+                  ? '方案确认：$cleanWaitTitle'
                   : n.gateType == 'rework'
-                  ? n.title
-                  : '待确认：${n.title}',
+                  ? cleanWaitTitle
+                  : '待确认：$cleanWaitTitle',
               detail: durMs != null ? formatFlowWaitElapsed(durMs) : '等你处理',
               tone: FlowSummaryItemTone.warning,
             ),
@@ -1361,20 +1390,21 @@ List<FlowRequirementSummaryItem> buildRequirementSummaryItems(
             FlowRequirementSummaryItem(
               nodeId: n.id,
               at: at,
-              title: '${n.title}：${n.resolution!.label}',
-              detail: n.resolution!.comment,
+              title: '${cleanFlowInlineText(n.title)}：${cleanFlowInlineText(n.resolution!.label)}',
+              detail: _cleanOptionalInline(n.resolution!.comment),
               tone: FlowSummaryItemTone.success,
             ),
           );
         }
       case 'verify':
         final failed = n.state == 'failed';
+        final cleanVerifyTitle = cleanFlowInlineText(n.title);
         items.add(
           FlowRequirementSummaryItem(
             nodeId: n.id,
             at: at,
-            title: failed ? '${n.title}未通过' : '${n.title}通过',
-            detail: n.result,
+            title: failed ? '$cleanVerifyTitle未通过' : '$cleanVerifyTitle通过',
+            detail: _cleanOptionalInline(n.result),
             durationText: durText,
             tone: failed ? FlowSummaryItemTone.danger : FlowSummaryItemTone.success,
           ),
@@ -1385,8 +1415,8 @@ List<FlowRequirementSummaryItem> buildRequirementSummaryItems(
             FlowRequirementSummaryItem(
               nodeId: n.id,
               at: at,
-              title: n.title,
-              detail: n.mergedCommit != null ? '提交 ${n.mergedCommit}' : n.result,
+              title: cleanFlowInlineText(n.title),
+              detail: n.mergedCommit != null ? '提交 ${n.mergedCommit}' : _cleanOptionalInline(n.result),
               tone: FlowSummaryItemTone.success,
             ),
           );
