@@ -19,7 +19,7 @@
 
 - 用普通用户运行。最简单是你自己的登录用户：CLI 直接用你已经登录好的 `~/.claude`、`~/.codex`，但它也碰得到你所有的文件。想跟自己的文件隔开，就新建一个专用用户（`sudo useradd --create-home --shell /bin/bash tapcode`），以那个用户登录 CLI、放项目，再以它安装。
 - 系统级部署须由 root 执行并明确加 `--system`；普通用户加 `--system` 会被拒绝。安装完成时提示「此执行内核以 root 运行。持有访问凭据的设备可以操作本机的 root 终端。」
-- 执行内核只听本机或内网地址。手机和别的电脑经过 HTTPS 反向代理（Caddy、Nginx、Traefik）、Tailscale／WireGuard，或 SSH 隧道连进来。不要把端口直接开到公网，也不要听 `0.0.0.0`：安装脚本会拒绝，执行内核启动时与 `tap-code doctor` 也会提醒。云主机的内网网卡也可能映射到公网，不要靠地址前缀判断安全。
+- 执行内核默认监听 `127.0.0.1:3001`，也可按需监听局域网或 Tailscale 内网地址。跨网或公网环境建议通过 HTTPS 反向代理（Caddy、Nginx、Traefik）、Tailscale／WireGuard 或 SSH 隧道连入；可信家庭／办公局域网或 Tailscale 组网可在 Mac／Windows 客户端「设置 → 访问与连接 → 局域网访问」开启对外监听（或在安装时通过 `--listen` 指定内网 IP、在 `server.env` 中配置 `TAP_CODE_LISTEN`）。切勿在带公网网卡的主机上把明文端口直接暴露到公网：命令行安装参数 `--listen` 默认拒绝直接传入 `0.0.0.0`，执行内核监听 `0.0.0.0` 启动时与 `tap-code doctor` 也会记录提醒。云主机的内网网卡也可能映射到公网，不要仅靠地址前缀判断安全。
 - 来源只放自己的：经反向代理时用 `--origin` 写你的 https 网址（可以给出多个），不要为了方便放开所有来源；反向代理要保留 `Host`、`Origin` 与 WebSocket 升级。
 - 推送通知要 https 网址，执行内核要能连到 Apple、Google、Mozilla 的推送服务。
 - 凭据要能收回：「设置 → 设备与登录」能看每台设备、单独退出、撤销 token；新设备可以扫码登录（二维码里没有长期凭据）。丢了设备就在这里撤销——任何一把凭据都能再建新的 token，所以要把可疑的都撤掉。
@@ -41,7 +41,7 @@ sudo bash install.sh --preview --system      # 系统服务：root 且须明确�
 
 - **首次访问凭据**：首次安装且没有任何凭据时，执行内核（`tap-code-server bootstrap-credential`）建立一把标签为「初始访问凭据」的 token，只向控制终端显示一次「首次访问凭据：…」与「请保存在密码管理器中。登录后可在“设置 → 设备与登录”配对其他设备并撤销此凭据。」，不写入日志、命令输出或文件；root 运行时前面另有一行 root 提醒。重跑安装、已有凭据、凭据曾发出后已撤销，都不再新建或重印。没有控制终端时不建立凭据，显示「没有控制终端，未创建首次访问凭据。请在服务器终端执行：NAME token create --label '恢复登录'」；在 Tap-Code 自己的终端里安装（带 `TAP_CODE_SESSION`）时，终端回放会保存输出，同样不建立凭据，显示「此终端会保存回放，未创建首次访问凭据。请改用 SSH 终端，或在其中执行：NAME token create --label '恢复登录'」。凭据遗失时同样执行该命令，不必重装。
 - **安装摘要**：首次凭据先显示，安装摘要随后显示：「实例：NAME（当前用户|系统级）」「状态：运行中」（`--no-start` 时为「已安装，未启动」并加「请执行：NAME start」）「部署命令：…」「本机工作区：http://127.0.0.1:3001」与「远程连接请使用 SSH 隧道或 HTTPS 反向代理。请勿通过不受信任的网络发送访问凭据。」。普通用户未启用 linger 时之后另有「如需在退出登录后继续运行：loginctl enable-linger USER」，命令目录不在 `PATH` 时提示「请将 … 加入 PATH。」。
-- **地址**：只设 `TAP_CODE_LISTEN`，默认 `127.0.0.1:3001`，不接受 `0.0.0.0` 或 `[::]`；同一地址提供 `/`、`/api/v1` 与 WebSocket。`--listen` 只接受 `IP:PORT`（IPv6 加方括号）或 `docker:NETWORK[:PORT]`，不接受主机名（例如 `localhost:3001`），`install.sh` 与 `tap-code install` 都显示「监听地址须为明确的 IP:PORT 或 docker:NETWORK[:PORT]，不能监听所有接口。」并返回 2；找不到 Docker 网络的网关时显示「找不到 Docker 网络 NET 的网关。」并返回 1；摘要的网址不猜测公共域名。
+- **地址**：只设 `TAP_CODE_LISTEN`，默认 `127.0.0.1:3001`；同一地址提供 `/`、`/api/v1` 与 WebSocket。命令行参数 `--listen` 接受明确的 `IP:PORT`（如本机回环、局域网 `192.168.x.x:3001`、Tailscale `100.x.x.x:3001`，IPv6 加方括号）或 `docker:NETWORK[:PORT]`，监听单一非回环 IP 时自动同时监听本机 `127.0.0.1` 同端口；安装参数不直接接受主机名（如 `localhost:3001`）、`0.0.0.0` 或 `[::]`，`install.sh` 与 `tap-code install` 会显示「监听地址须为明确的 IP:PORT 或 docker:NETWORK[:PORT]，不能监听所有接口。」并返回 2（可信内网确需监听 `0.0.0.0` 时可在安装后编辑 `server.env` 中的 `TAP_CODE_LISTEN` 并重启）；找不到 Docker 网络的网关时显示「找不到 Docker 网络 NET 的网关。」并返回 1；摘要的网址不猜测公共域名。
 - **远程访问**：SSH 隧道 `ssh -N -L 13001:127.0.0.1:3001 user@server` 后打开 `http://127.0.0.1:13001`；或 HTTPS 反向代理（见「反向代理」）、`tailscale serve`。
 - **多实例**：`--name NAME` 安装另一份，各有自己的服务、程序、数据与设置，命令也以这个名称命名。名称须小写字母开头、只含小写字母、数字与 `-`；不能新装以 `-manager`、`-retained`、`-frontend` 结尾的实例（这些后缀留给旧服务管理器、数据定位记录与旧入口），显示「实例名称格式有误：不能以 -manager、-retained、-frontend 结尾。」并返回 2（`install.sh` 一律拒绝，`tap-code install` 只拒绝新装）。已安装的这类执行内核实例仍可用 `status`、`update`、`uninstall` 等命令操作；名称对应的单元不是本工具为同名执行内核写出的（例如属于旧服务管理器）时，所有命令（包括 `install`）与 `uninstall.sh` 都显示「名称 NAME 不是已安装的执行内核实例（可能属于旧服务管理器或其他用途），未更改本机。」并返回 2，不改动任何文件。
 - **只装不启动**：`--no-start`，摘要状态为「已安装，未启动」，并提示「请执行：NAME start」。
@@ -114,7 +114,7 @@ irm https://raw.githubusercontent.com/tapaixx/Tap-Code/main/install.ps1 | iex
 - **自建插件与主题**：执行内核一律从数据目录的 `plugins\`、`themes\` 读取，自建的放在其中的 `custom\<id>\`（与设置中提示的位置一致）；第一次启动时，以前直接放在 `plugins\<id>\`、`themes\<id>\` 的自动移入 `custom\`。默认插件与主题由桌面客户端挂载的网页客户端提供。回退到此调整之前的版本时，自建的插件与主题需从 `custom\` 移回上一层才会显示。
 - **首次访问凭据**：首次安装成功时，由 `tap-code-server.exe bootstrap-credential` 直接写入控制终端（`CONOUT$`）一次性显示，不写入日志或文件。
 - **更新、回退与重启**：可在「设置 → 执行内核」中检查更新、下载并应用，也可回到上一版或重启服务，命令行支持 `tap-code update`、`tap-code rollback`、`tap-code restart` 与 `tap-code channel`。仅更新网页端时不重启执行内核；执行内核有改动时以脱离方式重启，受保管程序与正在运行的 CLI 保持运行，新版本健康检查未通过时自动切回上一版本并保留失败版本供排查。旧版本的 `tap-code-server.exe` 如仍被保管程序占用，延迟至后续清理。
-- **停止与卸载**：`tap-code stop` 仅核对记录的 PID 与本实例目录内的 `tap-code-server.exe` 路径后停止后端进程，不按进程名称强杀，也不中止保管程序与 CLI。卸载运行 `uninstall.ps1`（默认保留 `data\`，加 `-Purge` 才清除；非交互卸载须同时指定 `-Name`、`-Yes` 与 `-ConfirmName`）。
+- **停止与卸载**：`tap-code stop` 仅核对记录的 PID 与本实例目录内的 `tap-code-server.exe` 路径后停止后端进程，不按进程名称强杀，也不中止保管程序与 CLI。卸载可在桌面客户端面板操作，或在 PowerShell 运行 `tap-code uninstall`／`irm https://raw.githubusercontent.com/tapaixx/Tap-Code/main/uninstall.ps1 | iex`（下载脚本后可执行 `.\uninstall.ps1 -DryRun` 演练或加 `-Purge` 清除 `data\`，默认保留 `data\`；非交互卸载须同时指定 `-Name`、`-Yes` 与 `-ConfirmName`）。
 - **桌面客户端**：客户端版本页面附带 Windows 安装包 `Tap-Code-<ver>-windows-x64-setup.exe`（附 `.sha256` 与 `.sig`），仅为当前用户安装，无需管理员权限，之后可在客户端内更新；另附便携版 `Tap-Code-<ver>-windows-x64-unsigned.zip`。安装、更新与卸载步骤见「Flutter 原生客户端」。
 
 ## 在 macOS 上运行
@@ -141,7 +141,7 @@ irm https://raw.githubusercontent.com/tapaixx/Tap-Code/main/install.ps1 | iex
 
 `<名称> retire-app [App 的位置]` 也用于较早迁移、旧版托管应用仍保留的部署（较早的部署工具迁移时不移除旧版托管应用）。不指定位置时，依次查找迁移时记录的位置、`~/Applications/Tap-Code.app`、`~/Applications/Tap-Code (<名称>).app` 与 `/Applications` 中的同名 App；旧版托管应用位于其他位置（例如自行构建的 `macos/build/Tap-Code.app`）时须指定位置。该命令只接受属于该部署的 App；部署仍由旧版托管应用管理时拒绝执行，并提示先迁移。使用较早的部署工具迁移后，执行 `retire-app` 之前不要打开旧版托管应用：部分版本再次打开（包括登录时自动打开）会把执行内核重新交回旧版托管应用。所有旧版托管应用都移除后，可删除 `~/Library/Logs/Tap-Code`。
 
-- 远程与局域网连接：执行内核默认只听 `127.0.0.1:3001`；推荐经 Tailscale（`tailscale serve --bg http://127.0.0.1:3001`）、SSH 隧道、HTTPS 反向代理或 iPhone 客户端的「附近连接」访问，无需开启 macOS 的「远程登录」。如在可信的家庭或办公局域网内需直接用手机浏览器打开，可在 Mac 客户端的「本机执行内核」开启「允许局域网浏览器访问」。
+- 远程与局域网连接：执行内核默认监听 `127.0.0.1:3001`；推荐经 Tailscale（`tailscale serve --bg http://127.0.0.1:3001`）、SSH 隧道、HTTPS 反向代理或 iPhone 客户端的「附近连接」访问，无需开启 macOS 的「远程登录」。如在可信家庭或办公局域网及 Tailscale 组网内需直接访问，可在 Mac 客户端「设置 → 访问与连接 → 局域网访问」（或「本机执行内核」面板）开启「允许局域网访问」。
 - Mac 睡眠时执行内核与 CLI 一起暂停，其他设备无法连接。需要随时可用时，在「系统设置」中防止自动睡眠，或运行 `caffeinate -s`（接通电源时有效）。
 - macOS 不允许读取其他程序的环境变量：会话结束后脱离进程树的程序（例如 CLI 启动的后台服务）无法认出来自哪个会话，「本机」页不会把它们列为已删除会话留下的程序。仍在会话进程树中的程序照常归到会话。
 
@@ -153,7 +153,7 @@ Mac 客户端可以独立管理当前用户的默认 `tap-code` 服务：在登�
 
 Windows 客户端同样可以管理当前用户的默认 `tap-code` 实例（入口与 Mac 相同，「设置 → 执行内核」中显示为「此电脑」）：安装运行客户端随附的 `install.ps1`，与在终端安装相同，从 GitHub Releases 下载并核对 `.sha256`，以当前用户运行、无需管理员权限，并注册登录计划任务 `Tap-Code-tap-code`；客户端安装时不显示首次访问凭据，而是另行创建标签为「Windows · Tap Code」的登录凭据，从登录页安装完成后直接连接。启动、停止、重启、更新与卸载（保留数据）运行已安装版本的 `tap-code.ps1`，与终端中的 `tap-code` 命令管理同一实例。
 
-「本机执行内核」面板另提供「允许局域网浏览器访问」开关（默认关闭；网页版、iPhone、Android 与管理远程执行内核时不提供，Linux 部署仍通过编辑 `server.env` 修改）：
+Mac 与 Windows 桌面客户端在「设置 → 访问与连接 → 局域网访问」（以及「本机执行内核」面板）提供「允许局域网访问」开关（默认关闭；管理远程执行内核时不提供开关，Linux 网页版与远程直连页面展示当前监听状态、检测到的局域网／Tailscale 网卡地址以及 `TAP_CODE_LISTEN` 与 `tailscale serve` 配置命令）：
 
 - 开启时可选择监听所有网卡（`0.0.0.0:<端口>`）、本机某张网卡的私有 IPv4 地址（如 `192.168.x.x`、`10.x.x.x`，显示对应接口名如 `en0`）并指定端口，或选择「自定义」填写 `IPv4:端口`（仅支持 IPv4 地址，包括 `0.0.0.0`）。
 - 应用前须确认明文传输风险：局域网内以 HTTP 明文传输，登录凭据、终端内容与文件可能被同一网络中的其他设备截获；浏览器会将该地址视为不安全来源，剪贴板、系统通知等功能可能无法使用；此设置在更换网络后仍然有效，「所有网卡」会对本机连接的所有网络开放（包括公共 Wi-Fi 与 VPN），离开可信网络前请关闭；指定具体网卡地址时，更换网络或本机 IP 变动后执行内核将无法启动，届时可在面板点击「改为仅本机」或重新选择地址；仅建议在可信的家庭或办公网络中使用；对外监听或更新执行内核后，macOS 防火墙可能询问是否允许传入网络连接，请选择允许。需要从外网或更安全地访问时，建议保持关闭并使用 Tailscale Serve（`tailscale serve --bg http://127.0.0.1:<端口>`）或 iPhone 客户端的「附近连接」。

@@ -128,14 +128,15 @@ Tap Code 由两个独立组件配合工作，**按机器承担的角色区分**�
 
 **第 2 步：按用途选择连接方式（二选一）**
 
-- **方式 A — 运行本机 Mac 上的 CLI**：在登录页点击 **本机执行内核**，选择「预览版」频道点击安装。客户端自动配置当前用户的 LaunchAgent 后台服务（默认仅监听 `127.0.0.1:3001`，无需 `sudo`、无需手动复制凭据）并自动登录连接。
+- **方式 A — 运行本机 Mac 上的 CLI**：在登录页点击 **本机执行内核**，选择「预览版」频道点击安装。客户端自动配置当前用户的 LaunchAgent 后台服务（初始默认监听 `127.0.0.1:3001`，可在设置中随时开启局域网或 Tailscale 访问，无需 `sudo`、无需手动复制凭据）并自动登录连接。
 - **方式 B — 仅连接远程 Linux 服务器或其他电脑**：**无需在本机安装执行内核**，直接在登录页输入远程服务器地址与访问凭据，或使用已登录设备生成的 8 位配对码登录。
 
 **Mac 使用注意事项**
 
+- **局域网、Tailscale 与跨网访问本机（不必局限于 `127.0.0.1`）**：打开 **「设置 → 访问与连接 → 局域网访问」** 开启 **允许局域网访问**，即可选择监听**所有网卡 `0.0.0.0:3001`**、**指定局域网／Tailscale 网卡 IP**（如 `192.168.x.x`、`100.x.x.x`）或自定义 `IPv4:端口`（监听指定非回环 IP 时，执行内核自动同时监听本机 `127.0.0.1` 同端口），页面直接生成局域网／Tailscale 访问地址与一次性扫码配对二维码（局域网采用 HTTP 明文传输，仅建议在可信家庭／办公网开启）；跨公网或需启用浏览器 Web Push 推送时，推荐使用 `tailscale serve --bg http://127.0.0.1:3001` 或 HTTPS 反向代理。
 - **休眠暂停**：Mac 合盖或进入系统睡眠时，本机执行内核与运行中的 CLI 会一并暂停，手机等外部设备暂时无法连入；需远程随时访问时，请在系统设置中关闭自动睡眠或接通电源运行 `caffeinate -s`。
 - **内置网页端生命周期**：Mac 桌面客户端开启并连接本机内核期间，会在同一端口按需挂载网页端；关闭桌面客户端后网页端立即停止提供，但后台 LaunchAgent 执行内核与 CLI 会话继续运行。
-- **局域网与外网访问本机**：在「设置 → 执行内核 → 本机执行内核」可按需开启局域网明文访问二维码（仅限可信家庭／办公网）；跨网连接推荐使用 Tailscale（`tailscale serve --bg http://127.0.0.1:3001`）或 HTTPS 反向代理。
+- **卸载**：本机执行内核可在客户端「本机执行内核」面板一键卸载，或在终端执行 `tap-code uninstall`／公开仓库 `uninstall.sh`（默认保留会话数据与凭据）；客户端应用直接拖入废纸篓（详见[卸载与卸载脚本](#3-卸载与卸载脚本默认保留会话记录与凭据)）。
 
 ---
 
@@ -149,19 +150,21 @@ Tap Code 由两个独立组件配合工作，**按机器承担的角色区分**�
    - 安装包尚未进行 Authenticode 代码签名，若弹出 Windows SmartScreen 提示，点击 **更多信息 → 仍要运行**。
    - 程序安装至 `%LOCALAPPDATA%\Programs\Tap-Code` 并自动创建桌面与「开始」菜单快捷方式，后续支持应用内一键自动更新。（同版本另附便携版 `Tap-Code-<版本>-windows-x64-unsigned.zip`，解压即用，但不支持应用内自动更新。）
 2. 启动 **Tap Code** 后按用途二选一：
-   - **运行本机 Windows 上的 CLI**：在登录页点击 **本机执行内核**（或在「设置 → 执行内核 → 此电脑」），选择预览版频道一键下载安装。客户端自动完成 SHA-256 校验、注册当前用户登录自启计划任务 `Tap-Code-tap-code`（默认仅监听 `127.0.0.1:3001`）并自动配对连接，无需打开 PowerShell。
+   - **运行本机 Windows 上的 CLI**：在登录页点击 **本机执行内核**（或在「设置 → 本设备 → 版本与更新 → 执行内核」），选择预览版频道一键下载安装。客户端自动完成 SHA-256 校验、注册当前用户登录自启计划任务 `Tap-Code-tap-code`（初始默认监听 `127.0.0.1:3001`）并自动配对连接，无需打开 PowerShell。
    - **仅连接远程服务器**：无需安装本机执行内核，直接填写服务器地址与访问凭据或输入 8 位配对码登录。
+3. **开启局域网与 Tailscale 访问（不必局限于 `127.0.0.1`）**：安装本机内核后，打开 **「设置 → 访问与连接 → 局域网访问」** 开启 **允许局域网访问**（按 Windows 防火墙提示允许访问网络），可选择监听**所有网卡 `0.0.0.0:3001`**、指定局域网／Tailscale 网卡 IP 或自定义 `IPv4:端口`，页面直接提供局域网／Tailscale 地址与一次性扫码配对二维码。
 
 **方式二：PowerShell 命令行独立安装执行内核（适用于无界面的远程 Windows 主机）**
 
-在运行 AI CLI 的当前普通用户 PowerShell 中执行：
+在运行 AI CLI 的当前普通用户 PowerShell 中执行（默认监听 `127.0.0.1:3001`；如需让局域网或 Tailscale 设备直连，可在安装前设置 `$env:TAP_CODE_LISTEN = '你的内网或Tailscale_IP:3001'`，执行内核会自动同时监听本机 `127.0.0.1:3001`）：
 
 ```powershell
 $env:TAP_CODE_CHANNEL = 'preview'
+# $env:TAP_CODE_LISTEN = '192.168.1.10:3001'   # 可选：直接指定局域网固定 IP 或 Tailscale 100.x.x.x:3001
 irm https://raw.githubusercontent.com/tapaixx/Tap-Code/main/install.ps1 | iex
 ```
 
-（也可先下载审查脚本：`irm https://raw.githubusercontent.com/tapaixx/Tap-Code/main/install.ps1 -OutFile install.ps1`，查看后执行 `.\install.ps1 -Preview`。）安装完成后控制台会**一次性显示初始访问凭据**（请立即保存），并将 `%LOCALAPPDATA%\tap-code\bin` 加入当前用户 `PATH`（可通过 `tap-code status`、`tap-code update`、`tap-code logs` 管理）。注意：纯执行内核包不含网页端资源，远程连接该主机请使用桌面／手机原生客户端，或在本机打开一次 Windows 桌面客户端挂载网页端。
+（也可先下载审查脚本：`irm https://raw.githubusercontent.com/tapaixx/Tap-Code/main/install.ps1 -OutFile install.ps1`，查看后执行 `.\install.ps1 -Preview -Listen 192.168.1.10:3001`；已安装实例可编辑 `%APPDATA%\tap-code\server.env` 中的 `TAP_CODE_LISTEN`，在可信内网亦可设为 `0.0.0.0:3001`，保存后执行 `tap-code restart`。）安装完成后控制台会**一次性显示初始访问凭据**（请立即保存），并将 `%LOCALAPPDATA%\tap-code\bin` 加入当前用户 `PATH`。注意：纯执行内核包不含网页端资源，远程连接该主机请使用桌面／手机原生客户端，或在本机打开一次 Windows 桌面客户端挂载网页端。卸载桌面客户端请在系统「设置 → 应用」操作，卸载执行内核可在客户端面板或通过 `uninstall.ps1`／`tap-code uninstall` 执行（详见[卸载与卸载脚本](#3-卸载与卸载脚本默认保留会话记录与凭据)）。
 
 ---
 
@@ -189,19 +192,19 @@ bash install.sh --preview
 
 首次安装通过健康检查后，控制终端会**仅打印一次** `首次访问凭据：…`（不写入日志或磁盘文件）。请立即存入密码管理器；日后若遗失凭据，在服务器 SSH 终端执行 `tap-code token create --label '恢复登录'` 即可生成新凭据，无需重装。
 
-**第 3 步：从电脑或手机连接该 Linux 服务器**
+**第 3 步：选择监听地址与远程连接方式（不必局限于 `127.0.0.1`）**
 
-安全起见，执行内核默认仅监听本机回环 `127.0.0.1:3001`（拒绝直接监听 `0.0.0.0` 裸露公网），同一端口同时提供网页、REST 接口与 WebSocket。请按使用场景任选一种连接方式：
+未指定 `--listen` 时，执行内核默认监听本机回环 `127.0.0.1:3001`（防止云服务器安装后意外将端口直接暴露至公网），**并非只能监听 `127.0.0.1`**；同一端口同时提供网页、REST 接口与 WebSocket。请按网络环境选择连接方式：
 
-1. **电脑临时访问（SSH 本地端口转发，零服务器配置）**
-   在你的个人电脑终端运行并保持连接：
-   ```bash
-   ssh -N -L 13001:127.0.0.1:3001 user@你的服务器IP
-   ```
-   随后在个人电脑浏览器打开 `http://127.0.0.1:13001`（或在 Mac／Windows 客户端填写该地址），粘贴访问凭据登录。
+1. **家庭／办公局域网或 Tailscale 内网直连（直接监听内网 IP 或网卡）**
+   - **安装时直接指定内网或 Tailscale 网卡 IP**（如 `192.168.x.x:3001`、`100.x.x.x:3001` 或 IPv6；监听单一非回环地址时，执行内核**自动同时绑定本机 `127.0.0.1:3001`**，本机管理与隧道不受影响）：
+     ```bash
+     curl -fsSL https://raw.githubusercontent.com/tapaixx/Tap-Code/main/install.sh | bash -s -- --preview --listen 192.168.1.10:3001
+     ```
+   - **已安装实例修改监听地址（含可信内网监听 `0.0.0.0`）**：编辑 `~/.config/tap-code/server.env`（系统级为 `/etc/tap-code/server.env`），将 `TAP_CODE_LISTEN` 改为指定内网 IP（如 `192.168.1.10:3001`、Tailscale `100.x.x.x:3001`），或在**无公网直通网卡的可信内网主机**上设为 `TAP_CODE_LISTEN=0.0.0.0:3001`（命令行安装参数 `--listen` 为防误开公网不直接接受 `0.0.0.0`，须在 `server.env` 中显式配置），保存后执行 `tap-code restart`。重启后在网页端打开 **「设置 → 访问与连接 → 局域网访问」** 即可查看识别到的局域网／Tailscale 地址并用一次性二维码扫码配对手机。（注意：带公网 IP 的云服务器请勿对公网开放明文 `0.0.0.0:3001`；非 HTTPS 的局域网 HTTP 地址不支持浏览器 Web Push 系统通知。）
 
-2. **手机与多设备长期访问 — Tailscale（推荐，自动配置 HTTPS 证书且不暴露公网端口）**
-   在 Linux 服务器启用 Tailscale Serve 获取专属 `https://<机器名>.<tailnet>.ts.net` 地址，并将该来源写入允许列表：
+2. **跨网与手机长期访问 — Tailscale Serve（推荐，自动配置 HTTPS 证书且支持 Web Push）**
+   保持内核监听 `127.0.0.1:3001`，在 Linux 服务器启用 Tailscale Serve 获取专属 `https://<机器名>.<tailnet>.ts.net` 地址，并将该来源写入允许列表：
    ```bash
    tailscale serve --bg 3001
    # 若尚未安装 Tap Code，可在安装时直接带上 --origin：
@@ -209,8 +212,17 @@ bash install.sh --preview
    ```
    若已安装完成，编辑 `~/.config/tap-code/server.env`（系统级为 `/etc/tap-code/server.env`），添加或修改 `TAP_CODE_ORIGINS=https://你的机器名.tailnet.ts.net`（多个地址以英文逗号分隔），再执行 `tap-code restart`。之后组网内的电脑与手机均可直接打开该 HTTPS 网址或填入客户端登录。
 
-3. **手机与外网长期访问 — Caddy / Nginx HTTPS 反向代理**
-   使用自有域名配置 HTTPS 反向代理转发至 `127.0.0.1:3001`（须保留 `Host`、`Origin` 与 WebSocket `Upgrade` 头），并在安装时传入 `--origin https://tap.example.com`（已安装则写入 `server.env` 的 `TAP_CODE_ORIGINS` 后执行 `tap-code restart`；Web Push 离线通知要求 HTTPS 来源）。
+3. **公网云服务器自有域名 — Caddy / Nginx HTTPS 反向代理**
+   保持内核监听 `127.0.0.1:3001`（若反向代理运行在 Docker 容器内，安装时传入 `--listen docker:网络名` 自动监听该 Docker 网关 IP），使用自有域名配置 HTTPS 反向代理转发至该地址（须保留 `Host`、`Origin` 与 WebSocket `Upgrade` 头），并在安装时传入 `--origin https://tap.example.com`（已安装则写入 `server.env` 的 `TAP_CODE_ORIGINS` 后执行 `tap-code restart`）。
+
+4. **电脑临时访问 — SSH 本地端口转发（零服务器配置）**
+   在你的个人电脑终端运行并保持连接：
+   ```bash
+   ssh -N -L 13001:127.0.0.1:3001 user@你的服务器IP
+   ```
+   随后在个人电脑浏览器打开 `http://127.0.0.1:13001`（或在 Mac／Windows 客户端填写该地址），粘贴访问凭据登录。
+
+- **卸载**：如需移除 Linux 上的执行内核与网页客户端，在 SSH 终端运行 `tap-code uninstall` 或公开仓库 `uninstall.sh` 脚本（默认保留会话记录与凭据，详见[卸载与卸载脚本](#3-卸载与卸载脚本默认保留会话记录与凭据)）。
 
 <details>
 <summary>展开查看：Caddy / Nginx / Docker 反向代理配置示例、系统级部署与脚本校验细节</summary>
@@ -260,11 +272,11 @@ server {
 
 ### iPhone 与 iPad
 
-iPhone 与 iPad 仅作为客户端连接已运行的 Linux、Mac 或 Windows 执行内核（手机无法连接服务器的 `127.0.0.1`，请先按上方说明为服务器配置 Tailscale HTTPS 地址或反向代理；登录时优先在已登录电脑打开「设置 → 设备与登录 → 扫码登录新设备」使用一次性 8 位配对码）。提供以下两种使用方式：
+iPhone 与 iPad 仅作为客户端连接已运行的 Linux、Mac 或 Windows 执行内核（手机无法访问服务器自身的 `127.0.0.1`，请先按上方说明为服务器开启局域网／Tailscale 监听、配置 Tailscale Serve HTTPS 或反向代理；登录时优先在已登录电脑打开「设置 → 访问与连接 → 局域网访问」或「设备与访问令牌 → 扫码授权新设备」使用一次性 8 位配对码）。提供以下两种使用方式：
 
 **方式一：Safari 主屏幕网页 App（免签名、支持 iOS 原生 Web Push 推送，推荐首次使用）**
 
-1. 用 iPhone / iPad 上的 **Safari** 打开执行内核的 HTTPS 地址。
+1. 用 iPhone / iPad 上的 **Safari** 打开执行内核的 HTTPS 地址（注：局域网 HTTP 地址可在浏览器访问，但 iOS Web Push 系统推送要求 HTTPS 来源，如 Tailscale Serve 或反向代理域名）。
 2. 点击浏览器分享按钮，选择 **添加到主屏幕**（若系统显示「作为网页 App 打开」请保持开启）。
 3. **从主屏幕图标打开 Tap Code** 并登录，在设置中开启「系统通知」并允许系统权限，即可在锁屏与后台接收「等你确认」与「本轮完成」加密推送（普通 Safari 标签页不支持 iOS Web Push）。
 
@@ -454,13 +466,13 @@ Tap Code 与 [T3 Code](https://github.com/pingdotgg/t3code)、[Orca](https://git
 
 ### 5. 多服务器连接与「本地项目，远程执行」
 
-- **添加远程服务器**：在「设置 → 服务器」通过扫码、8 位配对码或探测在线 Tailscale 节点连接其他运行 `Tap Code Core` 的机器（闲置 5 分钟自动休眠省流，点击即刻重连，远端通知统一转发）。
+- **添加远程服务器**：在「设置 → 访问与连接 → 服务器与连接」通过扫码、8 位配对码或探测在线 Tailscale 节点连接其他运行 `Tap Code Core` 的机器（闲置 5 分钟自动休眠省流，点击即刻重连，远端通知统一转发）。
 - **本地项目，远程执行**：在本地项目的「新会话」页点击 **执行位置：本机** 并选择已添加的远程服务器完成首次项目授权。发送任务后本机内核主动建立反向通道在远端克隆副本执行；完成后点击 **推送并写回本机**（或远端 `git push`），校验无冲突即自动写回本地目录，若本地存在未同步修改则自动拦截保护（详见 [共享文件夹说明](docs/shared-folders.md)）。
 
 ### 6. 设备安全、离线通知与独立版本更新
 
-- **设备配对与随时撤销**：新设备优先在已登录设备「设置 → 设备与登录 → 扫码登录新设备」使用 5 分钟有效的一次性 8 位配对码并核对 4 位校验码登录；遗失或停用设备可随时单独撤销（建议配对日常设备后撤销首次安装凭据）。
-- **离线通知与独立更新**：支持开启 Web Push 系统通知，或在「设置 → 通知渠道」配置 Bark 与企业微信／钉钉／飞书群机器人；在「设置 → 本设备 → 版本与更新」可分别管理 **客户端（或网页客户端）** 与 **执行内核** 的频道切换和在线升级。
+- **设备配对与随时撤销**：新设备优先在已登录设备「设置 → 访问与连接 → 设备与访问令牌 → 扫码授权新设备」（或「局域网访问」页面）使用 5 分钟有效的一次性 8 位配对码并核对 4 位校验码登录；遗失或停用设备可随时单独撤销（建议配对日常设备后撤销首次安装凭据）。
+- **离线通知与独立更新**：支持开启 Web Push 系统通知，或在「设置 → Agent 与对话 → 通知渠道」配置 Bark 与企业微信／钉钉／飞书群机器人；在「设置 → 本设备 → 版本与更新」可分别管理 **客户端（或网页客户端）** 与 **执行内核** 的频道切换和在线升级。
 
 ---
 
@@ -485,14 +497,41 @@ tap-code rollback         # 新版执行内核异常时，回退至上一个完�
 tap-code rollback --web   # Linux 专用：仅将网页客户端回退至上一版（零重启）
 ```
 
-### 3. 卸载（默认保留会话记录与凭据）
+### 3. 卸载与卸载脚本（默认保留会话记录与凭据）
 
-卸载执行内核会停止该实例、结束该实例所有运行中会话并移除程序与 `server.env` 部署配置，但**默认保留数据目录**（SQLite 数据库、历史回放、访问与设备凭据、自定义插件与主题）；项目源码与各 AI CLI 自身配置不受影响。**请勿在 Tap Code 自己的会话终端内执行卸载**，须使用 SSH 或系统独立终端：
+公开仓库提供独立的跨平台卸载脚本 **`uninstall.sh`**（Linux／macOS）与 **`uninstall.ps1`**（Windows），与已安装实例自带的 `tap-code uninstall` 共用同一套安全卸载流程。卸载执行内核会停止该实例、结束该实例所有运行中会话，并移除服务单元／计划任务、程序目录与 `server.env` 部署配置，但**默认保留数据目录**（SQLite 会话库、历史回放、访问与设备凭据、自定义插件与主题；同一用户以同名重新安装时自动接回原数据与凭据）；显式指定 `--purge`（Windows 为 `-Purge`）时才不可恢复地彻底删除数据目录。项目源码与各 AI CLI 自身配置始终不受影响。**请勿在 Tap Code 自己的会话终端内执行卸载**，须使用 SSH 或系统独立终端：
 
-- **Linux（普通用户）**：先演练确认计划 `curl -fsSL https://raw.githubusercontent.com/tapaixx/Tap-Code/main/uninstall.sh | bash -s -- --dry-run`，确认无误后下载运行 `bash uninstall.sh`（系统级实例加 `sudo` 与 `--system`；如需连同数据不可恢复地彻底删除则加 `--purge`）。
-- **macOS**：本机执行内核在客户端「本机执行内核」面板点击卸载（或终端运行 `uninstall.sh`，勿加 `sudo`，需系统已安装 `xcode-select --install` 提供的 `python3`）；客户端应用本身直接拖入废纸篓。
-- **Windows**：桌面客户端在系统「设置 → 应用 → 安装的应用」中卸载（保留已存服务器列表）；本机执行内核在客户端「此电脑」面板卸载，或在 PowerShell 运行 `.\uninstall.ps1 -DryRun` 核对后运行 `.\uninstall.ps1`。
-- **iPhone / Android**：直接删除手机上的应用即可，不影响服务器上的执行内核与会话。
+- **Linux 与 macOS 执行内核卸载脚本（`uninstall.sh`）**（交互确认直接从控制终端 `/dev/tty` 读取，支持一行命令或下载后运行；Linux 系统级 `--system` 实例请换为 `sudo bash -s -- --system`）：
+  ```bash
+  # 1. 演练模式：仅列出将停止的会话数、移除路径与保留目录，不做任何更改
+  curl -fsSL https://raw.githubusercontent.com/tapaixx/Tap-Code/main/uninstall.sh | bash -s -- --dry-run
+
+  # 2. 卸载执行内核（默认保留数据目录；终端提示输入实例名 tap-code 确认）
+  curl -fsSL https://raw.githubusercontent.com/tapaixx/Tap-Code/main/uninstall.sh | bash
+  # 若 tap-code 已在 PATH 中，也可直接运行：tap-code uninstall
+
+  # 3. 彻底卸载并不可恢复地删除数据目录（终端提示输入「删除数据 tap-code」确认）
+  curl -fsSL https://raw.githubusercontent.com/tapaixx/Tap-Code/main/uninstall.sh | bash -s -- --purge
+  ```
+  - 如需先下载审阅脚本：`curl -fsSLO https://raw.githubusercontent.com/tapaixx/Tap-Code/main/uninstall.sh && less uninstall.sh && bash uninstall.sh`；无控制终端的自动化环境须同时传入 `--name tap-code --yes --confirm-name tap-code`。Mac 用户也可直接在桌面客户端「本机执行内核」面板点击卸载（勿加 `sudo`，系统需已安装 `xcode-select --install` 提供的 `python3`）。
+
+- **Windows 执行内核卸载脚本（`uninstall.ps1`）**（可在 Windows 桌面客户端面板一键卸载，或在当前用户 PowerShell 执行）：
+  ```powershell
+  # 方式 A：交互式一键卸载（默认保留 %LOCALAPPDATA%\tap-code\data\；已加入 PATH 时也可直接运行 tap-code uninstall）
+  irm https://raw.githubusercontent.com/tapaixx/Tap-Code/main/uninstall.ps1 | iex
+
+  # 方式 B：下载脚本以使用演练（-DryRun）、彻底清除数据（-Purge）或非交互参数
+  irm https://raw.githubusercontent.com/tapaixx/Tap-Code/main/uninstall.ps1 -OutFile uninstall.ps1
+  .\uninstall.ps1 -DryRun      # 仅查看将移除与保留的路径、计划任务与 PATH 条目，零更改
+  .\uninstall.ps1              # 卸载执行内核（保留会话数据与凭据）
+  .\uninstall.ps1 -Purge       # 卸载执行内核并不可恢复地删除数据目录
+  ```
+  - 非交互自动化卸载须同时传入 `-Name tap-code -Yes -ConfirmName tap-code`。
+
+- **各平台客户端应用本身的卸载**（与执行内核独立，卸载客户端不影响后台或远端正在运行的执行内核与会话）：
+  - **Windows 桌面客户端**：在 Windows 系统「设置 → 应用 → 安装的应用」中卸载 **Tap Code**（默认保留已保存的服务器列表）；便携版直接删除解压目录。
+  - **macOS 桌面客户端**：退出应用后将 `/Applications/Tap Code.app` 拖入废纸篓（如需一并清理客户端本地偏好，删除 `~/Library/Application Support/com.tap-code.client`）。
+  - **iPhone / iPad / Android 客户端**：直接删除手机上的应用（或移除主屏幕网页图标）。
 
 <details>
 <summary>展开查看：更新失败时的保留数据重装步骤、网页停机核对命令与旧版本迁移</summary>
@@ -589,7 +628,7 @@ tap-code rollback --web   # Linux 专用：仅将网页客户端回退至上一�
 | `--dev` | 正式版 | 可以（无影响） | — | 安装私有仓库开发版并开启实例开发环境；须通过 `TAP_CODE_REPO` 指定私有仓库，并通过 `TAP_CODE_GITHUB_TOKEN` 或已登录的 `gh` 提供访问权限；不能与 `--preview` 同时指定 |
 | `--version VER` | 最新版本 | 否（「--version 只能指定一次。」） | — | 安装指定版本的执行内核（例如 `0.1`、`pre-0.1.3` 或 `dev-0.1.3`），不查询发布列表；格式不符时显示「版本号格式有误。请使用例如 0.1、pre-0.1.3 或 dev-0.1.3。」并返回 2。指定 `pre-*` 自动设为预览版频道，指定 `dev-*` 自动设为开发版频道 |
 | `--system` | 普通用户的 systemd 用户服务 | 可以（无影响） | 需要 root | 安装为 Linux 系统服务。root 未给出时提示「系统级安装需要明确指定 --system。建议以日常使用 CLI 的普通用户安装。」，普通用户给出时提示「--system 需要 root 权限。」 |
-| `--listen ADDR` | `127.0.0.1:3001` | 否（「只能指定一个监听地址；旧版 --listen 曾指向服务管理器。」） | — | 监听地址：`IP:PORT`（IPv6 加方括号，如 `[::1]:3001`）或 `docker:NETWORK[:PORT]`（该 Docker 网络网关地址，端口默认 3001）。不接受主机名、`0.0.0.0`、`[::]` |
+| `--listen ADDR` | `127.0.0.1:3001` | 否（「只能指定一个监听地址；旧版 --listen 曾指向服务管理器。」） | — | 监听地址：`IP:PORT`（如 `127.0.0.1:3001`、局域网 `192.168.x.x:3001`、Tailscale `100.x.x.x:3001`，IPv6 加方括号如 `[::1]:3001`）或 `docker:NETWORK[:PORT]`（该 Docker 网络网关地址，端口默认 3001）；监听单一非回环 IP 时执行内核自动同时绑定本机 `127.0.0.1` 同端口。安装脚本参数不直接接受主机名、`0.0.0.0`、`[::]`（可信内网需监听 `0.0.0.0` 请在安装后编辑 `server.env` 的 `TAP_CODE_LISTEN`） |
 | `--origin URL` | 无 | 可以，重复值只写一次 | — | 允许的网页来源：`http://` 或 `https://` 加主机与可选端口，不能含路径或通配符。经反向代理或 Tailscale 访问时填写 |
 | `--no-start` | 安装后启动 | 可以（无影响） | — | 只安装，不启动 |
 | `--help`、`-h` | — | — | — | 显示用法，不做任何更改 |
@@ -700,7 +739,7 @@ tap-code install [--listen IP:PORT|docker:NETWORK[:PORT]] [--origin URL]…
 | `-Preview` | 正式版 | 否 | 安装 `preview` 频道（正式版发布前须指定；不可与 `-Dev` 同时指定） |
 | `-Dev` | 正式版 | 否 | 安装私有仓库 `dev` 开发版并启用实例开发环境（需配合 `TAP_CODE_REPO` 与 `TAP_CODE_GITHUB_TOKEN` 或 `gh` 登录） |
 | `-Version VER` | 最新版本 | 否 | 安装指定版本（如 `0.1`、`pre-0.1.3`、`dev-0.1.3`），不查询发布列表 |
-| `-Listen IP:PORT` | `127.0.0.1:3001` | 否 | 监听地址（IPv6 加方括号，禁止 `0.0.0.0`、`[::]` 与主机名） |
+| `-Listen IP:PORT` | `127.0.0.1:3001` | 否 | 监听地址（支持本机回环、局域网 IP、Tailscale IP，IPv6 加方括号；监听单一非回环 IP 时自动同时绑定本机 `127.0.0.1` 同端口。安装脚本参数不直接接受主机名、`0.0.0.0`、`[::]`；安装后可在桌面客户端「设置 → 访问与连接 → 局域网访问」或编辑 `server.env` 开启 `0.0.0.0` 监听） |
 | `-Origin URL` | 无 | 可以（字符串数组） | 反向代理来源（仅接受 `http://` 或 `https://`，不可含路径或通配符） |
 | `-NoStart` | 安装后启动 | 否 | 仅安装与配置，不立即启动执行内核 |
 | `-NoPath` | 加入当前用户 PATH | 否 | 不修改当前用户 `HKCU\Environment\Path` |
