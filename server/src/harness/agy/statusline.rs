@@ -270,24 +270,9 @@ pub fn run(data: &Path, session: &str) {
 fn save(data: &Path, session: &str, mut value: Value, observed: u64) -> std::io::Result<()> {
     let directory = data.join("statusline");
     std::fs::create_dir_all(&directory)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))?;
-    }
+    crate::system::access::set_mode(&directory, 0o700)?;
     let target = directory.join(format!("{session}.json"));
-    #[cfg(unix)]
-    let _lock = {
-        use std::os::unix::fs::OpenOptionsExt;
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .mode(0o600)
-            .open(directory.join(format!("{session}.lock")))?;
-        rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)?;
-        file
-    };
+    let _lock = crate::system::access::lock_exclusive(&directory.join(format!("{session}.lock")))?;
     let previous = match std::fs::read(&target) {
         Ok(bytes) => serde_json::from_slice::<Value>(&bytes).ok(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -304,22 +289,29 @@ fn save(data: &Path, session: &str, mut value: Value, observed: u64) -> std::io:
     }
     value["at"] = json!(at);
     value["observedNs"] = json!(observed);
-    let temporary = directory.join(format!("{session}.json.{}", std::process::id()));
+    let temporary = directory.join(format!(
+        "{session}.json.{}.{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
     std::fs::write(&temporary, value.to_string())?;
-    std::fs::rename(temporary, target)
+    let renamed = std::fs::rename(&temporary, &target);
+    if renamed.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    renamed
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn concurrent_writes_preserve_the_latest_observation_even_in_the_same_millisecond() {
         let d = tempfile::tempdir().unwrap();
         let dir = d.path().join("statusline");
         std::fs::create_dir(&dir).unwrap();
-        let file = std::fs::File::create(dir.join("test.lock")).unwrap();
-        rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive).unwrap();
+        let guard = crate::system::access::lock_exclusive(&dir.join("test.lock")).unwrap();
         std::thread::scope(|scope| {
             let (tx, rx) = std::sync::mpsc::channel();
             for (time, state) in [(9000001, "working"), (9000002, "idle")] {
@@ -333,7 +325,7 @@ mod tests {
             rx.recv().unwrap();
             rx.recv().unwrap();
             assert!(!dir.join("test.json").exists());
-            drop(file);
+            drop(guard);
         });
         save(d.path(), "test", json!({"agent_state":"tool_use"}), 8000000).unwrap();
         let got: Value =

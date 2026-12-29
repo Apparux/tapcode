@@ -116,10 +116,7 @@ pub struct ScanContext<'a> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FileStamp {
-    #[cfg(unix)]
-    dev: u64,
-    #[cfg(unix)]
-    ino: u64,
+    file_id: Option<(u64, u128)>,
     len: u64,
     modified: Option<std::time::SystemTime>,
     end_cursor: u64,
@@ -127,33 +124,18 @@ struct FileStamp {
 }
 
 impl FileStamp {
-    fn of(meta: &Metadata, end_cursor: u64, head_hash: u64) -> Self {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            Self {
-                dev: meta.dev(),
-                ino: meta.ino(),
-                len: meta.len(),
-                modified: meta.modified().ok(),
-                end_cursor,
-                head_hash,
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            Self {
-                len: meta.len(),
-                modified: meta.modified().ok(),
-                end_cursor,
-                head_hash,
-            }
+    fn of(file: &File, meta: &Metadata, end_cursor: u64, head_hash: u64) -> Self {
+        Self {
+            file_id: crate::system::access::file_handle_id(file),
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            end_cursor,
+            head_hash,
         }
     }
 
     fn was_rewritten_from(&self, prev: &Self) -> bool {
-        #[cfg(unix)]
-        if self.dev != prev.dev || self.ino != prev.ino {
+        if self.file_id != prev.file_id {
             return true;
         }
         self.len < prev.len || self.end_cursor < prev.end_cursor || self.head_hash != prev.head_hash
@@ -224,7 +206,7 @@ impl CompactCache {
             Ok(h) => h,
             Err(_) => return CompactSummary::unreadable(),
         };
-        let stamp = FileStamp::of(&meta, end_cursor, head_hash);
+        let stamp = FileStamp::of(&file, &meta, end_cursor, head_hash);
         let rewritten = {
             let guard = self.entries.lock().unwrap();
             if let Some((cached_stamp, summary)) = guard.get(path) {

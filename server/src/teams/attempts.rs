@@ -15,7 +15,8 @@ const PICKUP_WINDOW_MS: u64 = 10 * 60_000;
 /// 對話的檔案身分與位元組位置。位置是寫入前的檔尾，半行不可當成新的完整事件。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Cursor {
-    pub file: (u64, u64),
+    #[serde(with = "serde_file_id")]
+    pub file: (u64, u128),
     pub offset: u64,
     pub len: u64,
     #[serde(default)]
@@ -26,6 +27,71 @@ pub(crate) struct Cursor {
     /// CLI 明確回報尚無對話時，只接受之後新對話的第一筆原生輸入。true 表示該筆已檢查但不相符。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_input_checked: Option<bool>,
+}
+
+/// 相容既有 SQLite JSON 的 `[dev, ino]` 二元陣列，並以 `[dev, lo, hi]` 無損序列化 Windows 128 位元 FileId（避開 serde_json 不支援 u128 的限制）。
+mod serde_file_id {
+    use serde::{
+        de::{self, SeqAccess, Visitor},
+        ser::SerializeSeq,
+        Deserializer, Serializer,
+    };
+    use std::fmt;
+
+    pub fn serialize<S>(value: &(u64, u128), serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let (dev, id) = *value;
+        let lo = id as u64;
+        let hi = (id >> 64) as u64;
+        if hi == 0 {
+            let mut seq = serializer.serialize_seq(Some(2))?;
+            seq.serialize_element(&dev)?;
+            seq.serialize_element(&lo)?;
+            seq.end()
+        } else {
+            let mut seq = serializer.serialize_seq(Some(3))?;
+            seq.serialize_element(&dev)?;
+            seq.serialize_element(&lo)?;
+            seq.serialize_element(&hi)?;
+            seq.end()
+        }
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<(u64, u128), D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct FileIdVisitor;
+
+        impl<'de> Visitor<'de> for FileIdVisitor {
+            type Value = (u64, u128);
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a 2- or 3-element array of u64")
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                let dev: u64 = seq
+                    .next_element()?
+                    .ok_or_else(|| de::Error::invalid_length(0, &self))?;
+                let lo: u64 = seq
+                    .next_element()?
+                    .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                let hi: u64 = seq.next_element()?.unwrap_or(0);
+                if seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                    return Err(de::Error::invalid_length(4, &self));
+                }
+                Ok((dev, u128::from(lo) | (u128::from(hi) << 64)))
+            }
+        }
+
+        deserializer.deserialize_seq(FileIdVisitor)
+    }
 }
 
 #[derive(Serialize)]
@@ -605,6 +671,30 @@ mod tests {
     use crate::{queue::Delivery, transcript::LineParser};
     use serde_json::{json, Value};
     use std::{fs, io::Write};
+
+    #[test]
+    fn cursor_file_id_roundtrips_64bit_legacy_and_128bit_windows_ids() {
+        let legacy = Cursor {
+            file: (42, 99),
+            offset: 10,
+            len: 10,
+            skip_first: false,
+            absent_path: None,
+            first_input_checked: None,
+        };
+        let raw_legacy = serde_json::to_string(&legacy).unwrap();
+        assert!(raw_legacy.contains(r#""file":[42,99]"#), "{raw_legacy}");
+        assert_eq!(serde_json::from_str::<Cursor>(&raw_legacy).unwrap(), legacy);
+
+        let high_id = (123_u128 << 64) | 456_u128;
+        let win = Cursor {
+            file: (7, high_id),
+            ..legacy
+        };
+        let raw_win = serde_json::to_string(&win).unwrap();
+        assert!(raw_win.contains(r#""file":[7,456,123]"#), "{raw_win}");
+        assert_eq!(serde_json::from_str::<Cursor>(&raw_win).unwrap(), win);
+    }
 
     #[test]
     fn an_unbound_conversation_uses_only_the_first_dated_native_input() {

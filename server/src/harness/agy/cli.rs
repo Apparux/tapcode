@@ -916,11 +916,11 @@ impl Cli for Antigravity {
     }
 
     fn profile_accounts(&self) -> Option<&'static dyn crate::harness::cli::ProfileAccounts> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         {
             Some(&super::profile::AgyProfiles)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
             None
         }

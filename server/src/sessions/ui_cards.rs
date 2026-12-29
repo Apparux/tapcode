@@ -77,9 +77,6 @@ impl Manager {
     }
 
     fn ui_cards_problem(&self, cli: &dyn Cli, cards: &UiCards) -> Result<Option<String>> {
-        if cfg!(windows) {
-            return Ok(Some("Windows 执行内核暂不提供".into()));
-        }
         let agent = self.agent(cli.id())?;
         if !agent.available {
             return Ok(Some("未安装".into()));
@@ -137,8 +134,7 @@ impl Manager {
         cwd: &Path,
         version: Option<&str>,
     ) {
-        if cfg!(windows)
-            || !self.ui_cards_enabled(cli.id())
+        if !self.ui_cards_enabled(cli.id())
             || !self.ui_cards_active.get().is_some_and(|active| active())
         {
             return;
@@ -177,7 +173,6 @@ impl Manager {
 }
 
 #[cfg(test)]
-#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::{harness::cli, native::Native, storage::Store};
@@ -229,11 +224,10 @@ mod tests {
         }
 
         fn guides(&self) -> PathBuf {
-            self.directory
-                .path()
-                .canonicalize()
-                .unwrap()
-                .join("data/agent-guides/ui-cards")
+            crate::winpath::strip_verbatim_path(self.directory.path().canonicalize().unwrap())
+                .join("data")
+                .join("agent-guides")
+                .join("ui-cards")
         }
 
         /// 這個 CLI 的最終參數；原本的是 `BEFORE`。
@@ -269,9 +263,11 @@ mod tests {
             let args = fixture.launch(id, Some(version), None);
             assert_eq!(args.len(), 4, "{id}");
             let folder = fixture.guides().join(id);
+            let folder_text = folder.display().to_string();
+            let escaped = folder_text.replace('\\', "\\\\");
             assert!(
                 args.iter()
-                    .any(|arg| arg.contains(&folder.display().to_string())),
+                    .any(|arg| arg.contains(&folder_text) || arg.contains(&escaped)),
                 "{id}: {args:?}"
             );
             assert!(folder.is_dir());
@@ -334,9 +330,25 @@ mod tests {
         assert_eq!(fixture.launch("codex", Some("0.179.0"), None), BEFORE);
         // 其他 CLI 不受影響。
         assert_eq!(fixture.launch("claude", Some("2.1.354"), None).len(), 4);
-        // 資料目錄不在了：寫不進去，參數不變。
-        std::fs::remove_dir_all(fixture.directory.path().join("data")).unwrap();
-        assert_eq!(fixture.launch("claude", Some("2.1.354"), None), BEFORE);
+        // 資料目錄無法寫入說明檔時：參數不變，會話照常開。
+        #[cfg(unix)]
+        {
+            std::fs::remove_dir_all(fixture.directory.path().join("data")).unwrap();
+            assert_eq!(fixture.launch("claude", Some("2.1.354"), None), BEFORE);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let guides = fixture.directory.path().join("data").join("agent-guides");
+            std::fs::remove_dir_all(&guides).unwrap();
+            let _locked = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .share_mode(0)
+                .open(&guides)
+                .unwrap();
+            assert_eq!(fixture.launch("claude", Some("2.1.354"), None), BEFORE);
+        }
     }
 
     #[test]

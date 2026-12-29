@@ -96,10 +96,7 @@ struct CodexChildScan {
     len: u64,
     scanned: u64,
     modified: Option<std::time::SystemTime>,
-    #[cfg(unix)]
-    dev: u64,
-    #[cfg(unix)]
-    ino: u64,
+    file_id: Option<(u64, u128)>,
     head: [u8; HEAD_SAMPLE_BYTES],
     head_len: usize,
     initialized: bool,
@@ -115,10 +112,7 @@ impl Default for CodexChildScan {
             len: 0,
             scanned: 0,
             modified: None,
-            #[cfg(unix)]
-            dev: 0,
-            #[cfg(unix)]
-            ino: 0,
+            file_id: None,
             head: [0u8; HEAD_SAMPLE_BYTES],
             head_len: 0,
             initialized: false,
@@ -131,18 +125,23 @@ impl Default for CodexChildScan {
 }
 
 impl CodexChildScan {
-    fn matches_meta(&self, meta: &fs::Metadata) -> bool {
-        if !self.initialized {
+    fn matches_meta(&self, path: &Path, meta: &fs::Metadata) -> bool {
+        if !self.initialized || self.len != meta.len() || self.modified != meta.modified().ok() {
             return false;
         }
         #[cfg(unix)]
         {
+            let _ = path;
             use std::os::unix::fs::MetadataExt;
-            if self.dev != meta.dev() || self.ino != meta.ino() {
-                return false;
-            }
+            self.file_id == Some((meta.dev(), u128::from(meta.ino())))
         }
-        self.len == meta.len() && self.modified == meta.modified().ok()
+        #[cfg(not(unix))]
+        {
+            let current = File::open(path)
+                .ok()
+                .and_then(|f| crate::system::access::file_handle_id(&f));
+            self.file_id.is_some() && self.file_id == current
+        }
     }
 
     /// 驗證檔首指紋並從 `scanned` 增量讀取至 `meta.len()` 的完整行；首行 `session_meta` 尚未寫完時傳回 `None`。
@@ -154,22 +153,13 @@ impl CodexChildScan {
     ) -> Option<u64> {
         let len = meta.len();
         let mut file = File::open(path).ok()?;
+        let current_file_id = crate::system::access::file_handle_id(&file);
         let sample_len = (len as usize).min(HEAD_SAMPLE_BYTES);
         let mut current_head = [0u8; HEAD_SAMPLE_BYTES];
         if sample_len > 0 && file.read_exact(&mut current_head[..sample_len]).is_err() {
             return None;
         }
-        let inode_changed = {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                self.scanned > 0 && (self.dev != meta.dev() || self.ino != meta.ino())
-            }
-            #[cfg(not(unix))]
-            {
-                false
-            }
-        };
+        let inode_changed = self.scanned > 0 && self.file_id != current_file_id;
         let head_changed = self.head_len > 0
             && (sample_len < self.head_len
                 || current_head[..self.head_len] != self.head[..self.head_len]);
@@ -273,12 +263,7 @@ impl CodexChildScan {
         }
         self.len = len;
         self.modified = meta.modified().ok();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            self.dev = meta.dev();
-            self.ino = meta.ino();
-        }
+        self.file_id = current_file_id;
         Some(self.scanned.saturating_sub(prev_scanned))
     }
 }
@@ -406,7 +391,10 @@ impl Cache {
         let meta = path.metadata().ok()?;
         let mut scan = {
             let mut guard = self.codex.lock().ok()?;
-            if let Some(hit) = guard.get(path).filter(|scan| scan.matches_meta(&meta)) {
+            if let Some(hit) = guard
+                .get(path)
+                .filter(|scan| scan.matches_meta(path, &meta))
+            {
                 return Some(hit.stats.clone());
             }
             guard.remove(path).unwrap_or_default()
@@ -423,7 +411,7 @@ impl Cache {
         let stats = scan.stats.clone();
         if let Ok(mut guard) = self.codex.lock() {
             let keep_existing = guard.get(path).is_some_and(|existing| {
-                existing.matches_meta(&meta) && existing.scanned >= scan.scanned
+                existing.matches_meta(path, &meta) && existing.scanned >= scan.scanned
             });
             if !keep_existing {
                 if guard.len() >= CHILD_LIMIT && !guard.contains_key(path) {

@@ -1720,8 +1720,66 @@ pub(crate) fn local_offset(seconds: i64) -> i64 {
     unsafe { tm.assume_init() }.gmtoff
 }
 
+/// 格里曆 `(year, month 1..=12, day 1..=31)` 自 1970-01-01 起的整天數（Howard Hinnant 算法）。
+#[cfg(any(windows, test))]
+const fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Windows：以 UCRT `_tzset` 與可重入 `_localtime64_s` 計算該時刻的本機時區 UTC 偏移秒數（含夏令時間）。
+#[cfg(windows)]
+pub(crate) fn local_offset(seconds: i64) -> i64 {
+    use std::{mem::MaybeUninit, os::raw::c_int, sync::Once};
+
+    #[repr(C)]
+    struct WinTm {
+        second: c_int,
+        minute: c_int,
+        hour: c_int,
+        day: c_int,
+        month: c_int,
+        year: c_int,
+        weekday: c_int,
+        yearday: c_int,
+        dst: c_int,
+    }
+    extern "C" {
+        fn _tzset();
+        fn _localtime64_s(tm_out: *mut WinTm, time: *const i64) -> c_int;
+    }
+
+    static INIT: Once = Once::new();
+    // SAFETY: `_tzset` 讀取系統時區與 TZ 環境變數初始化 CRT 時區表。
+    INIT.call_once(|| unsafe { _tzset() });
+    // Microsoft UCRT `_localtime64_s` 僅接受 1970-01-01 至 3000-12-31 的非負秒數；負值退回 epoch 基準偏移。
+    let query = seconds.clamp(0, 32_535_215_999);
+    let mut tm = MaybeUninit::<WinTm>::zeroed();
+    // SAFETY: `_localtime64_s` 為執行緒安全版本，僅寫入 `tm` 且回傳 0 代表成功。
+    let rc = unsafe { _localtime64_s(tm.as_mut_ptr(), &query) };
+    if rc != 0 {
+        return 0;
+    }
+    // SAFETY: `rc == 0` 時結構已完整寫入。
+    let tm = unsafe { tm.assume_init() };
+    let days = days_from_civil(
+        i64::from(tm.year) + 1900,
+        i64::from(tm.month) + 1,
+        i64::from(tm.day),
+    );
+    let local_seconds = days * 86_400
+        + i64::from(tm.hour) * 3_600
+        + i64::from(tm.minute) * 60
+        + i64::from(tm.second);
+    local_seconds - query
+}
+
 /// 其他平台沒有可靠的本機時區來源，以 UTC 切日。
-#[cfg(not(all(unix, target_pointer_width = "64")))]
+#[cfg(not(any(all(unix, target_pointer_width = "64"), windows)))]
 pub(crate) fn local_offset(_seconds: i64) -> i64 {
     0
 }
@@ -1820,9 +1878,15 @@ mod tests {
 
     #[test]
     fn local_offset_is_a_plausible_zone() {
-        let offset = local_offset(1_792_048_526);
-        assert!((-14 * 3600..=14 * 3600).contains(&offset), "{offset}");
-        assert_eq!(offset % 900, 0, "時區偏移以刻鐘為單位");
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(days_from_civil(1969, 12, 31), -1);
+        assert_eq!(days_from_civil(2000, 2, 29), 11_016);
+        assert_eq!(days_from_civil(2026, 10, 15), 20_741);
+        for ts in [1_792_048_526_i64, 0, -86_400] {
+            let offset = local_offset(ts);
+            assert!((-14 * 3600..=14 * 3600).contains(&offset), "{ts}: {offset}");
+            assert_eq!(offset % 900, 0, "時區偏移以刻鐘為單位: {offset}");
+        }
     }
 
     #[test]

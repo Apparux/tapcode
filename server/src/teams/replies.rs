@@ -710,16 +710,25 @@ pub(crate) fn before_write(
     (conversation, baseline)
 }
 
-fn file_identity(meta: &std::fs::Metadata) -> (u64, u64) {
+fn file_identity_of_file(file: &std::fs::File) -> (u64, u128) {
+    crate::system::access::file_handle_id(file).unwrap_or((0, 0))
+}
+
+fn file_identity(path: &std::path::Path, meta: &std::fs::Metadata) -> (u64, u128) {
     #[cfg(unix)]
     {
+        let _ = path;
         use std::os::unix::fs::MetadataExt;
-        (meta.dev(), meta.ino())
+        (meta.dev(), u128::from(meta.ino()))
     }
     #[cfg(not(unix))]
     {
         let _ = meta;
-        (0, 0)
+        std::fs::File::open(path)
+            .ok()
+            .as_ref()
+            .and_then(crate::system::access::file_handle_id)
+            .unwrap_or((0, 0))
     }
 }
 
@@ -747,7 +756,7 @@ pub(crate) fn eof_cursor(path: &std::path::Path) -> std::io::Result<attempts::Cu
         file.read_exact(&mut last)?;
     }
     Ok(attempts::Cursor {
-        file: file_identity(&meta),
+        file: file_identity_of_file(&file),
         offset: len,
         len,
         skip_first: last[0] != b'\n',
@@ -767,7 +776,7 @@ pub(crate) fn pickup_page(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    let file = file_identity(&meta);
+    let file = file_identity(path, &meta);
     let baseline = previous.unwrap_or(attempts::Cursor {
         file,
         offset: 0,
@@ -825,7 +834,7 @@ pub(crate) fn pickup_page(
             skip: baseline.skip_first.then_some(baseline.offset),
         },
     )?;
-    if file_identity(&std::fs::metadata(path)?) != file || page.cursor < baseline.offset {
+    if file_identity(path, &std::fs::metadata(path)?) != file || page.cursor < baseline.offset {
         return Ok(None);
     }
     let cursor = attempts::Cursor {

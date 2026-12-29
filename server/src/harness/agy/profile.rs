@@ -81,8 +81,17 @@ pub(crate) fn strip_gemini_dir_args(args: &mut Vec<String>) {
     *args = cleaned;
 }
 
-/// 僅以 `symlink_metadata` 檢查令牌檔為一般檔案且非空；絕不開啟或讀取檔案內容。
+/// 僅以不跟隨連結的中繼資料檢查令牌檔為一般檔案且非空；絕不開啟或讀取檔案內容。
 fn token_file_present(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        if !matches!(
+            crate::system::access::inspect_path_no_follow(path),
+            Ok(Some((false, false, _)))
+        ) {
+            return false;
+        }
+    }
     match fs::symlink_metadata(path) {
         Ok(meta) => meta.is_file() && meta.len() > 0,
         Err(_) => false,
@@ -98,14 +107,21 @@ fn default_gemini_root(native: &Native) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-/// 解析不隨 `--gemini_dir` 移動的非憑據快取 `credential-user-scope` 路徑。
-pub(crate) fn scope_cache_path(native: &Native) -> PathBuf {
-    let config_root = native.config_home().unwrap_or_else(|| {
-        let inferred_home = native
+fn inferred_home_dir(native: &Native) -> Option<PathBuf> {
+    native.home.clone().or_else(|| {
+        native
             .agy_dir
             .parent()
             .and_then(Path::parent)
-            .unwrap_or(&native.agy_dir);
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+    })
+}
+
+/// 解析不隨 `--gemini_dir` 移動的非憑據快取 `credential-user-scope` 主要路徑（XDG 或 `<home>/.config`）。
+pub(crate) fn scope_cache_path(native: &Native) -> PathBuf {
+    let config_root = native.config_home().unwrap_or_else(|| {
+        let inferred_home = inferred_home_dir(native).unwrap_or_else(|| native.agy_dir.clone());
         inferred_home.join(".config")
     });
     config_root
@@ -113,41 +129,85 @@ pub(crate) fn scope_cache_path(native: &Native) -> PathBuf {
         .join("credential-user-scope")
 }
 
-/// 確保目錄存在，新建層級設 `0700` 權限，不更動既有目錄權限，亦不跟隨符號連結。
-fn ensure_private_dir(dir: &Path) -> Result<()> {
-    match fs::symlink_metadata(dir) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() {
-                bail!("配置目录路径为符号链接，拒绝操作");
-            }
-            if !meta.is_dir() {
-                bail!("配置目录路径不是目录，拒绝操作");
-            }
-            return Ok(());
+/// 各平台可能寫入 `credential-user-scope` 的設定根目錄（XDG、macOS `Library/Application Support`、Windows `%APPDATA%`／`%LOCALAPPDATA%`）。
+pub(crate) fn scope_cache_paths(native: &Native) -> Vec<PathBuf> {
+    let mut paths = vec![scope_cache_path(native)];
+    let mut push_root = |root: PathBuf| {
+        let candidate = root.join("antigravity").join("credential-user-scope");
+        if !paths.contains(&candidate) {
+            paths.push(candidate);
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
-    if let Some(parent) = dir.parent() {
-        if !parent.as_os_str().is_empty() {
-            ensure_private_dir(parent)?;
+    };
+    if let Some(home) = inferred_home_dir(native) {
+        if cfg!(target_os = "macos") {
+            push_root(home.join("Library").join("Application Support"));
+        }
+        if cfg!(windows) {
+            push_root(home.join("AppData").join("Roaming"));
+            push_root(home.join("AppData").join("Local"));
         }
     }
-    fs::create_dir(dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    if cfg!(windows) && native.live_env {
+        for var in ["APPDATA", "LOCALAPPDATA"] {
+            if let Some(val) = std::env::var_os(var).filter(|v| !v.is_empty()) {
+                push_root(PathBuf::from(val));
+            }
+        }
     }
-    Ok(())
+    paths
 }
 
-/// 確保共用項目以符號連結指向 `source`：
-/// - 若目標已存在且非符號連結：
+/// 確保目錄存在，新建層級設 `0700`（Windows 為僅目前使用者 DACL），不更動既有目錄權限，亦不跟隨符號連結或重解析點。
+fn ensure_private_dir(dir: &Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        match crate::system::access::inspect_path_no_follow(dir)? {
+            Some((_, true, _)) => bail!("配置目录路径为符号链接，拒绝操作"),
+            Some((false, false, _)) => bail!("配置目录路径不是目录，拒绝操作"),
+            Some((true, false, _)) => return Ok(()),
+            None => {}
+        }
+        if let Some(parent) = dir.parent() {
+            if !parent.as_os_str().is_empty() {
+                ensure_private_dir(parent)?;
+            }
+        }
+        crate::system::access::create_private_dir(dir)?;
+        crate::system::access::set_mode(dir, 0o700)?;
+        return Ok(());
+    }
+    #[cfg(not(windows))]
+    {
+        match fs::symlink_metadata(dir) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    bail!("配置目录路径为符号链接，拒绝操作");
+                }
+                if !meta.is_dir() {
+                    bail!("配置目录路径不是目录，拒绝操作");
+                }
+                return Ok(());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        if let Some(parent) = dir.parent() {
+            if !parent.as_os_str().is_empty() {
+                ensure_private_dir(parent)?;
+            }
+        }
+        crate::system::access::create_private_dir(dir)?;
+        crate::system::access::set_mode(dir, 0o700)?;
+        Ok(())
+    }
+}
+
+/// 確保共用項目連結指向 `source`：
+/// - 若目標已存在且非符號連結／重解析點：
 ///   - `strict == true`（對話資料目錄 `brain/`、`conversations/`）明確拒絕，避免對話紀錄靜默分散；
 ///   - `strict == false`（其他共用設定）保留使用者自行建立的實體檔或目錄不動；
-/// - 若目標已是指向同一 `source` 的符號連結則略過；
-/// - 若目標是指向其他位置的舊符號連結則更新。
+/// - 若目標已是指向同一 `source` 的連結則略過；
+/// - 若目標是指向其他位置的舊連結則更新。
 #[cfg(unix)]
 fn ensure_symlink(source: &Path, link: &Path, strict: bool) -> Result<()> {
     match fs::symlink_metadata(link) {
@@ -174,13 +234,100 @@ fn ensure_symlink(source: &Path, link: &Path, strict: bool) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(unix))]
+/// Windows：共用目錄以不需系統管理員權限的 NTFS 目錄聯結（`IO_REPARSE_TAG_MOUNT_POINT`）指向 `source`；
+/// 共用檔案先嘗試非特權檔案符號連結，受系統開發者模式策略限制時退回同卷硬連結或私有原子複製。
+#[cfg(windows)]
+fn ensure_symlink(source: &Path, link: &Path, strict: bool) -> Result<()> {
+    let source_meta = match fs::metadata(source) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && !strict => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let existing = crate::system::access::inspect_path_no_follow(link)?;
+    if source_meta.is_dir() {
+        if let Some((_, is_reparse, _)) = existing {
+            if !is_reparse {
+                if strict {
+                    let name = link.file_name().and_then(|n| n.to_str()).unwrap_or("目录");
+                    bail!(
+                        "配置目录中的 {name} 已是独立实体目录，为避免对话记录分散已停止准备，请先检查或移走该目录"
+                    );
+                }
+                return Ok(());
+            }
+            let same_target = match (fs::canonicalize(link), fs::canonicalize(source)) {
+                (Ok(a), Ok(b)) => a == b,
+                _ => false,
+            };
+            if same_target {
+                return Ok(());
+            }
+            crate::system::access::remove_tree_no_follow(link)?;
+        }
+        crate::system::access::create_directory_junction(link, source)
+            .with_context(|| format!("建立目录联结失败：{}", link.display()))?;
+        return Ok(());
+    }
+
+    if let Some((_, is_reparse, _)) = existing {
+        if !is_reparse {
+            if strict {
+                let name = link.file_name().and_then(|n| n.to_str()).unwrap_or("文件");
+                bail!("配置目录中的 {name} 已是独立实体文件，已停止准备，请先检查或移走该文件");
+            }
+            return Ok(());
+        }
+        let same_target = match (fs::canonicalize(link), fs::canonicalize(source)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        };
+        if same_target {
+            return Ok(());
+        }
+        crate::system::access::remove_tree_no_follow(link)?;
+    }
+
+    if crate::system::access::create_unprivileged_file_symlink(link, source).is_ok() {
+        return Ok(());
+    }
+    if fs::hard_link(source, link).is_ok() {
+        return Ok(());
+    }
+    let bytes = fs::read(source)?;
+    let parent = link
+        .parent()
+        .ok_or_else(|| anyhow!("目标路径缺少父目录：{}", link.display()))?;
+    let tmp = parent.join(format!(
+        ".tap-agy-seed-{}.tmp",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let mut file = crate::system::access::private_file(&tmp)?;
+    if let Err(err) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = crate::system::access::remove_tree_no_follow(&tmp);
+        return Err(err.into());
+    }
+    drop(file);
+    match crate::system::access::move_no_replace(&tmp, link) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let _ = crate::system::access::remove_tree_no_follow(&tmp);
+            Ok(())
+        }
+        Err(error) => {
+            let _ = crate::system::access::remove_tree_no_follow(&tmp);
+            Err(error).with_context(|| format!("写入共享配置文件失败：{}", link.display()))
+        }
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn ensure_symlink(_source: &Path, _link: &Path, _strict: bool) -> Result<()> {
     Ok(())
 }
 
-/// 若目標 `settings.json` 尚不存在且預設目錄有 `settings.json`，原樣複製一份實體檔（`0600`）。
-/// `agy` 修改設定時會以 `.tmp` + `renameat` 原子取代，因此絕不對 `settings.json` 建符號連結。
+/// 若目標 `settings.json` 尚不存在且預設目錄有 `settings.json`，原樣複製一份實體檔（`0600`／僅目前使用者 DACL）。
+/// `agy` 修改設定時會以 `.tmp` + `rename` 原子取代，因此絕不對 `settings.json` 建符號連結。
 fn seed_settings_copy(default_agy_dir: &Path, target_agy_dir: &Path) -> Result<()> {
     let dst = target_agy_dir.join("settings.json");
     if fs::symlink_metadata(&dst).is_ok() {
@@ -190,14 +337,7 @@ fn seed_settings_copy(default_agy_dir: &Path, target_agy_dir: &Path) -> Result<(
     let Ok(bytes) = fs::read(&src) else {
         return Ok(());
     };
-    let mut opts = fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    match opts.open(&dst) {
+    match crate::system::access::private_file(&dst) {
         Ok(mut file) => {
             file.write_all(&bytes)?;
             file.sync_all()?;
@@ -231,18 +371,18 @@ impl ProbeTempDir {
             "tap-code-agy-probe-{}",
             uuid::Uuid::new_v4().simple()
         ));
-        fs::create_dir(&dir).with_context(|| "无法创建探测用临时目录")?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-        }
+        crate::system::access::create_private_dir(&dir)
+            .with_context(|| "无法创建探测用临时目录")?;
+        crate::system::access::set_mode(&dir, 0o700)?;
         Ok(Self(dir))
     }
 }
 
 impl Drop for ProbeTempDir {
     fn drop(&mut self) {
+        #[cfg(windows)]
+        let _ = crate::system::access::remove_tree_no_follow(&self.0);
+        #[cfg(not(windows))]
         let _ = fs::remove_dir_all(&self.0);
     }
 }
@@ -270,6 +410,11 @@ fn run_profile_probe_with_timeout(
     let stderr_stdio = Stdio::from(stderr_file.try_clone()?);
 
     let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
     command
         .args([
             "--gemini_dir",
@@ -341,10 +486,13 @@ impl ProfileAccounts for AgyProfiles {
 
     fn prepare_profile(&self, native: &Native, profile_dir: &Path) -> Result<()> {
         ensure_private_dir(profile_dir)?;
+        crate::system::access::set_mode(profile_dir, 0o700)?;
         let config_dir = profile_dir.join("config");
         let app_dir = profile_dir.join(APP_DATA_SUBDIR);
         ensure_private_dir(&config_dir)?;
+        crate::system::access::set_mode(&config_dir, 0o700)?;
         ensure_private_dir(&app_dir)?;
+        crate::system::access::set_mode(&app_dir, 0o700)?;
 
         // 1. 共用設定：根層 AGENTS.md、GEMINI.md、skills/ 與 config/ 下的共用設定以符號連結指向預設 ~/.gemini。
         if let Some(default_root) = default_gemini_root(native) {
@@ -465,16 +613,43 @@ impl ProfileAccounts for AgyProfiles {
     }
 
     fn invalidate_shared_caches(&self, native: &Native) -> Result<()> {
-        let scope = scope_cache_path(native);
-        match fs::symlink_metadata(&scope) {
-            Ok(meta) if meta.file_type().is_symlink() => Ok(()),
-            Ok(_) => {
-                fs::remove_file(&scope).with_context(|| "无法清理 Antigravity 身份范围缓存")?;
-                Ok(())
+        for scope in scope_cache_paths(native) {
+            #[cfg(windows)]
+            {
+                match crate::system::access::inspect_path_no_follow(&scope)? {
+                    Some((is_dir, is_reparse, readonly)) => {
+                        if is_dir || is_reparse {
+                            continue;
+                        }
+                        if readonly {
+                            let _ = crate::system::access::clear_readonly_no_follow(&scope);
+                        }
+                        match fs::remove_file(&scope) {
+                            Ok(()) => {}
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                            Err(error) => {
+                                return Err(error)
+                                    .with_context(|| "无法清理 Antigravity 身份范围缓存");
+                            }
+                        }
+                    }
+                    None => {}
+                }
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error.into()),
+            #[cfg(not(windows))]
+            {
+                match fs::symlink_metadata(&scope) {
+                    Ok(meta) if meta.file_type().is_symlink() || meta.is_dir() => {}
+                    Ok(_) => {
+                        fs::remove_file(&scope)
+                            .with_context(|| "无法清理 Antigravity 身份范围缓存")?;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
         }
+        Ok(())
     }
 
     fn settings_path(&self, native: &Native, profile_dir: Option<&Path>) -> PathBuf {
@@ -586,7 +761,55 @@ mod tests {
             }
         }
 
-        // settings.json 必須為獨立實體檔（0600），且原樣複製全部欄位不做鍵名過濾。
+        #[cfg(windows)]
+        {
+            for (link, target) in [
+                (profile.join("skills"), gemini.join("skills")),
+                (
+                    profile.join("config").join("skills"),
+                    gemini.join("config").join("skills"),
+                ),
+                (
+                    profile.join("antigravity-cli").join("brain"),
+                    native.agy_dir.join("brain"),
+                ),
+                (
+                    profile.join("antigravity-cli").join("conversations"),
+                    native.agy_dir.join("conversations"),
+                ),
+            ] {
+                let inspected = crate::system::access::inspect_path_no_follow(&link)
+                    .unwrap()
+                    .expect("junction exists");
+                assert!(
+                    inspected.0 && inspected.1,
+                    "{} 應為目錄聯結",
+                    link.display()
+                );
+                assert_eq!(
+                    fs::canonicalize(&link).unwrap(),
+                    fs::canonicalize(&target).unwrap()
+                );
+            }
+            assert_eq!(
+                fs::read_to_string(profile.join("AGENTS.md")).unwrap(),
+                "# agents\n"
+            );
+            assert_eq!(
+                fs::read_to_string(profile.join("GEMINI.md")).unwrap(),
+                "# gemini\n"
+            );
+            assert_eq!(
+                fs::read_to_string(profile.join("config").join("mcp_config.json")).unwrap(),
+                "{}\n"
+            );
+            assert!(crate::system::access::only_current_user(&profile).unwrap());
+            assert!(
+                crate::system::access::only_current_user(&profile.join("antigravity-cli")).unwrap()
+            );
+        }
+
+        // settings.json 必須為獨立實體檔（0600／OnlyUser），且原樣複製全部欄位不做鍵名過濾。
         let settings = profile.join("antigravity-cli/settings.json");
         let meta = fs::symlink_metadata(&settings).unwrap();
         assert!(!meta.file_type().is_symlink());
@@ -594,6 +817,16 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        }
+        #[cfg(windows)]
+        {
+            assert!(crate::system::access::only_current_user(&settings).unwrap());
+            assert_ne!(
+                crate::system::access::file_handle_id(&fs::File::open(&settings).unwrap()),
+                crate::system::access::file_handle_id(
+                    &fs::File::open(native.agy_dir.join("settings.json")).unwrap()
+                )
+            );
         }
         let copied: serde_json::Value =
             serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
@@ -612,29 +845,37 @@ mod tests {
         assert!(!AgyProfiles.profile_has_login(&profile));
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn prepare_profile_rejects_existing_real_brain_directory_and_creates_default_dirs_0700() {
-        use std::os::unix::fs::PermissionsExt;
-
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
         let native = test_native(&home);
         let profile = tmp.path().join("data/accounts/agy/acct-2/profile");
         AgyProfiles.prepare_profile(&native, &profile).unwrap();
-        // 原本不存在的 ~/.gemini 與共用目錄以 0700 建立。
-        assert_eq!(
-            fs::symlink_metadata(native.agy_dir.join("brain"))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o700
-        );
+        // 原本不存在的 ~/.gemini 與共用目錄以 0700／OnlyUser 建立。
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::symlink_metadata(native.agy_dir.join("brain"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o700
+            );
+        }
+        #[cfg(windows)]
+        {
+            assert!(
+                crate::system::access::only_current_user(&native.agy_dir.join("brain")).unwrap()
+            );
+        }
 
         // 若設定檔目錄中已有實體 brain/ 目錄，明確拒絕以避免對話分散。
         let broken = tmp.path().join("data/accounts/agy/acct-3/profile");
-        fs::create_dir_all(broken.join("antigravity-cli/brain")).unwrap();
+        fs::create_dir_all(broken.join("antigravity-cli").join("brain")).unwrap();
         let err = AgyProfiles
             .prepare_profile(&native, &broken)
             .unwrap_err()
@@ -800,15 +1041,19 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
         let native = test_native(&home);
-        let scope = scope_cache_path(&native);
-        fs::create_dir_all(scope.parent().unwrap()).unwrap();
-        fs::write(&scope, "scope-cache").unwrap();
+        let scopes = scope_cache_paths(&native);
+        for scope in &scopes {
+            fs::create_dir_all(scope.parent().unwrap()).unwrap();
+            fs::write(scope, "scope-cache").unwrap();
+        }
         let token = native.agy_dir.join(TOKEN_FILE_NAME);
         fs::create_dir_all(token.parent().unwrap()).unwrap();
         fs::write(&token, "untouched-token").unwrap();
 
         AgyProfiles.invalidate_shared_caches(&native).unwrap();
-        assert!(!scope.exists());
+        for scope in &scopes {
+            assert!(!scope.exists(), "{}", scope.display());
+        }
         assert_eq!(fs::read_to_string(&token).unwrap(), "untouched-token");
     }
 }

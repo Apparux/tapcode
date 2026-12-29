@@ -88,14 +88,30 @@ fn config_files(native: &Native, cwd: Option<&Path>) -> Vec<PathBuf> {
     files.extend(
         cwd.into_iter()
             .flat_map(Path::ancestors)
-            .map(|dir| dir.join(".codex/config.toml")),
+            .map(|dir| dir.join(".codex").join("config.toml")),
     );
     if cfg!(unix) {
         files.extend(
             ["config.toml", "managed_config.toml"].map(|name| Path::new("/etc/codex").join(name)),
         );
     }
+    if cfg!(windows) {
+        files.extend(windows_program_data_configs(
+            std::env::var_os("PROGRAMDATA").as_deref(),
+        ));
+    }
     files
+}
+
+fn windows_program_data_configs(program_data: Option<&std::ffi::OsStr>) -> Vec<PathBuf> {
+    let Some(raw) = program_data.filter(|value| !value.is_empty()) else {
+        return Vec::new();
+    };
+    let root = PathBuf::from(raw).join("codex");
+    ["config.toml", "managed_config.toml"]
+        .into_iter()
+        .map(|name| root.join(name))
+        .collect()
 }
 
 /// 這個設定檔有沒有設 `key`（最上層，或舊寫法的 `[profiles.<名稱>]`）；讀不到時是 Err。只看有沒有，不取出內容。
@@ -1372,5 +1388,23 @@ enabled = true
         ] {
             assert_eq!(valid_standalone_release_name(invalid), None, "{invalid:?}");
         }
+    }
+
+    #[test]
+    fn windows_program_data_configs_checks_system_codex_directory_when_set() {
+        assert!(windows_program_data_configs(None).is_empty());
+        assert!(windows_program_data_configs(Some(std::ffi::OsStr::new(""))).is_empty());
+        let configs = windows_program_data_configs(Some(std::ffi::OsStr::new(r"C:\ProgramData")));
+        assert_eq!(
+            configs,
+            vec![
+                PathBuf::from(r"C:\ProgramData")
+                    .join("codex")
+                    .join("config.toml"),
+                PathBuf::from(r"C:\ProgramData")
+                    .join("codex")
+                    .join("managed_config.toml"),
+            ]
+        );
     }
 }

@@ -2041,33 +2041,35 @@ struct StatusFile {
     path: std::path::PathBuf,
     len: u64,
     modified: Option<std::time::SystemTime>,
-    #[cfg(unix)]
-    identity: (u64, u64),
+    identity: Option<(u64, u128)>,
 }
 
 impl StatusFile {
     fn same_file(&self, other: &Self) -> bool {
-        if self.path != other.path {
-            return false;
-        }
-        #[cfg(unix)]
-        if self.identity != other.identity {
-            return false;
-        }
-        true
+        self.path == other.path && self.identity == other.identity
     }
 }
 
 fn status_file(path: std::path::PathBuf) -> Option<StatusFile> {
-    #[cfg(unix)]
-    use std::os::unix::fs::MetadataExt;
     let meta = std::fs::metadata(&path).ok()?;
+    let identity = {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Some((meta.dev(), u128::from(meta.ino())))
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::File::open(&path)
+                .ok()
+                .and_then(|file| crate::system::access::file_handle_id(&file))
+        }
+    };
     Some(StatusFile {
         path,
         len: meta.len(),
         modified: meta.modified().ok(),
-        #[cfg(unix)]
-        identity: (meta.dev(), meta.ino()),
+        identity,
     })
 }
 
