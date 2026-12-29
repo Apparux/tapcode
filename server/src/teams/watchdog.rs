@@ -4,7 +4,7 @@ use super::*;
 use axum::{body::Bytes, extract::Query};
 use rusqlite::Connection;
 
-const CONCLUSION_GRACE: u64 = 5_000;
+pub(super) const CONCLUSION_GRACE: u64 = 5_000;
 const APPROVAL_GRACE: u64 = 300_000;
 const INTERRUPTED_GRACE: u64 = 5_000;
 
@@ -645,6 +645,125 @@ pub(super) fn recent_done_task(
     Ok(Some(task_id))
 }
 
+/// 只查詢該成員目前是否有「主動回報 `running` 後尚未寫出結論」的執行中任務候選（以 `+t.created_at` 避免查詢規劃器
+/// 為了省排序而改走 `idx_team_tasks_team` 倒掃全部已完成任務，強制命中部分索引 `team_watchdog_active_tasks`，
+/// 不掃描已完成任務、也不讀取 `prompt` 欄位）。
+pub(super) const SQL_UNNOTIFIED_RUNNING_CANDIDATE: &str = "
+    SELECT t.id, a.id, w.progress_at
+    FROM team_tasks t
+    JOIN team_task_attempts a
+      ON a.id = (
+          SELECT id FROM team_task_attempts
+          WHERE team_id = t.team_id AND task_id = t.id
+          ORDER BY rowid DESC LIMIT 1
+      )
+    JOIN team_watchdog_work w
+      ON w.attempt_id = a.id
+    WHERE t.team_id = ?1
+      AND t.status IN ('pending', 'running', 'waiting_approval', 'blocked')
+      AND t.status = 'running'
+      AND t.assignee_session_id = ?2
+      AND w.report_kind = 'progress'
+      AND w.progress_at IS NOT NULL
+      AND (w.concluded_at IS NULL OR w.concluded_at < w.progress_at)
+    ORDER BY +t.created_at DESC, +t.rowid DESC
+    LIMIT 1";
+
+/// 鎖外輕量檢查：成員空閒且距離進入 Idle 與回報 `running` 均已滿 `CONCLUSION_GRACE`（5 秒）時，
+/// 判斷是否存在尚未通知統籌的 `running` 進度候選。沒有候選時完全不取團隊寫鎖、不讀任務清單。
+pub(super) fn has_unnotified_running_candidate(
+    store: &Store,
+    team_id: &str,
+    session_id: &str,
+    idle_since: u64,
+    at: u64,
+) -> bool {
+    if at.saturating_sub(idle_since) < CONCLUSION_GRACE {
+        return false;
+    }
+    let db = store.0.lock().unwrap();
+    let Ok(mut stmt) = db.prepare_cached(SQL_UNNOTIFIED_RUNNING_CANDIDATE) else {
+        return false;
+    };
+    let found: Option<(String, String, u64)> = stmt
+        .query_row(params![team_id, session_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .optional()
+        .ok()
+        .flatten();
+    found.is_some_and(|(_, _, progress_at)| {
+        at.saturating_sub(idle_since.max(progress_at)) >= CONCLUSION_GRACE
+    })
+}
+
+/// 成員主動執行 `team report --status running` 後若停在 Idle 滿 `CONCLUSION_GRACE`（無背景工作、無進行中驗證）
+/// 且本輪未再寫出新回覆結論，在團隊寫鎖內再次核對同一條件並只讀取該單一任務，補記一次結論時間戳供通知統籌
+/// （保留 `report_kind = 'progress'` 以維持看守的 `AwaitingInstruction`）。
+pub(super) fn conclude_unnotified_running_report(
+    store: &Store,
+    team_id: &str,
+    session_id: &str,
+    idle_since: u64,
+    at: u64,
+) -> Result<Option<(TeamTask, String)>> {
+    if at.saturating_sub(idle_since) < CONCLUSION_GRACE {
+        return Ok(None);
+    }
+    let mut db = store.0.lock().unwrap();
+    let tx = db.transaction()?;
+    let candidate: Option<(String, String, u64)> = tx
+        .prepare_cached(SQL_UNNOTIFIED_RUNNING_CANDIDATE)?
+        .query_row(params![team_id, session_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .optional()?;
+    let Some((task_id, attempt, progress_at)) = candidate else {
+        return Ok(None);
+    };
+    if at.saturating_sub(idle_since.max(progress_at)) < CONCLUSION_GRACE {
+        return Ok(None);
+    }
+    let raw_payload: Option<String> = tx
+        .query_row(
+            "SELECT payload_json FROM team_events
+             WHERE team_id = ?1 AND task_id = ?2 AND session_id = ?3 AND kind = 'task_progress'
+             ORDER BY seq DESC LIMIT 1",
+            params![team_id, task_id, session_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(raw) = raw_payload else {
+        return Ok(None);
+    };
+    let text = serde_json::from_str::<Value>(&raw)
+        .ok()
+        .and_then(|v| {
+            v["text"]
+                .as_str()
+                .or_else(|| v["summary"].as_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_default();
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    let Some(task) = read_task_by_id(&tx, team_id, &task_id)? else {
+        return Ok(None);
+    };
+    let concluded_at = at.max(progress_at);
+    let fallback_key = format!("running-stop:{attempt}:{progress_at}");
+    tx.execute(
+        "UPDATE team_watchdog_work
+         SET conclusion_key = COALESCE(conclusion_key, ?2),
+             concluded_at = ?3
+         WHERE attempt_id = ?1",
+        params![attempt, fallback_key, concluded_at],
+    )?;
+    tx.commit()?;
+    Ok(Some((task, text)))
+}
+
 /// 原生歸屬不足時保留統籌原有的驗收流程。這是目前任務的推定結論，不填原生收據欄位。
 pub(super) fn conclude_current(
     db: &Connection,
@@ -892,49 +1011,59 @@ fn diagnose(
             "尚未确认成员已接手",
         ));
     }
-    if task.status == "blocked" || observed.verify || observed.background {
+    if task.status == "blocked" || observed.verify {
         return None;
     }
-    // 舊資料沒有接手收據；部署時鐘或單獨的忙閒變化不能當作工作進展。
-    if task.phase == "legacy"
-        && progress.is_none()
-        && (observed.cli == CliState::Idle || member_progress.is_none())
-    {
-        return None;
-    }
-    if observed.cli == CliState::Idle {
-        if observed.reminder_in_queue {
+    if !observed.background {
+        // 舊資料沒有接手收據；部署時鐘或單獨的忙閒變化不能當作工作進展。
+        if task.phase == "legacy"
+            && progress.is_none()
+            && (observed.cli == CliState::Idle || member_progress.is_none())
+        {
             return None;
         }
-        return observed
-            .idle_since
-            .filter(|idle| task.phase != "legacy" || *idle > task.queued)
-            .map(|idle| idle.max(start).max(progress.unwrap_or(0)))
-            .filter(|idle| past(*idle, CONCLUSION_GRACE))
-            .map(|idle| {
-                if reported_progress {
-                    return (
-                        Kind::AwaitingInstruction,
+        if observed.cli == CliState::Idle {
+            if observed.reminder_in_queue {
+                return None;
+            }
+            return observed
+                .idle_since
+                .filter(|idle| task.phase != "legacy" || *idle > task.queued)
+                .map(|idle| idle.max(start).max(progress.unwrap_or(0)))
+                .filter(|idle| past(*idle, CONCLUSION_GRACE))
+                .map(|idle| {
+                    if reported_progress {
+                        return (
+                            Kind::AwaitingInstruction,
+                            idle,
+                            "confirmed",
+                            "成员已汇报进度，正在等待统筹指示",
+                        );
+                    }
+                    (
+                        Kind::NoConclusion,
                         idle,
-                        "confirmed",
-                        "成员已汇报进度，正在等待统筹指示",
-                    );
-                }
-                (
-                    Kind::NoConclusion,
-                    idle,
-                    "inferred",
-                    "原回合已停止，尚无可验收的汇报",
-                )
-            });
+                        "inferred",
+                        "原回合已停止，尚无可验收的汇报",
+                    )
+                });
+        }
+    }
+    if task.phase == "legacy" && progress.is_none() && member_progress.is_none() {
+        return None;
     }
     // 最近一次解除也是重新觀察的起點。後端重啟或忙閒切換都不能用舊期限立即重開。
+    // 背景工作（Background／後台命令）若逾無進展期限同樣視為卡死，在現有時限內通知統籌。
     let quiet_since = progress
         .max(member_progress)
         .into_iter()
         .chain(task.no_progress_resolved_at)
         .fold(start, u64::max);
-    (observed.cli == CliState::Busy && past(quiet_since, profile.progress())).then_some((
+    ((observed.cli == CliState::Busy
+        || observed.cli == CliState::Background
+        || observed.background)
+        && past(quiet_since, profile.progress()))
+    .then_some((
         Kind::NoProgress,
         quiet_since,
         "inferred",
@@ -2233,11 +2362,34 @@ mod tests {
             kind(&task, &observation, Profile::Relaxed, 1_810_000),
             Some(Kind::NoProgress)
         );
+        // 背景工作進行期間不提前觸發 5 秒空閒無結論，但若卡死逾無進展時限仍須觸發 NoProgress。
+        assert_eq!(
+            kind(
+                &task,
+                &Observed {
+                    cli: CliState::Idle,
+                    background: true,
+                    ..observed()
+                },
+                Profile::Standard,
+                909_999
+            ),
+            None
+        );
+        assert_eq!(
+            kind(
+                &task,
+                &Observed {
+                    cli: CliState::Background,
+                    background: true,
+                    ..observed()
+                },
+                Profile::Standard,
+                910_000
+            ),
+            Some(Kind::NoProgress)
+        );
         for waiting in [
-            Observed {
-                background: true,
-                ..observed()
-            },
             Observed {
                 verify: true,
                 ..observed()
@@ -2442,10 +2594,10 @@ mod tests {
         assert_ne!(second.id, first.id);
         assert_eq!(second.since, at);
         assert_eq!(second.last_progress_at, Some(at));
-        // 有工作狀態變化、但沒有新的原生事件時，也從解除時間重新觀察。
+        // 有工作狀態變化（如進入等待確認後恢復執行）、但沒有新的原生事件時，也從解除時間重新觀察。
         let ended = at + deadline + 10_000;
         let rt = running_runtime(&f.state.sessions, &f.member.session_id).unwrap();
-        rt.observe_cli(CliState::Background, Default::default(), ended);
+        rt.observe_cli(CliState::Waiting, Default::default(), ended);
         assert!(f.scan(ended).is_empty());
         rt.observe_cli(CliState::Busy, Default::default(), ended + 1_000);
         assert!(f.scan(ended + 120_000).is_empty());

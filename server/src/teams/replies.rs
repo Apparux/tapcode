@@ -256,6 +256,12 @@ pub struct Activity {
     truncated: bool,
 }
 
+impl Activity {
+    pub(super) fn summary_text(&self) -> &str {
+        &self.text
+    }
+}
+
 #[derive(Clone, Default)]
 pub(super) struct ActivityTracker {
     pub current: Option<Activity>,

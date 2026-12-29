@@ -744,6 +744,24 @@ async fn verify_cli_captures_the_callers_linked_worktree_and_rejects_other_repos
         )
         .await;
     assert!(ok && assign_out.contains("T01"), "{assign_out}");
+    // linked 與 shared 工作樹仍留有測試驗證快照時寫入的 dirty 未追蹤檔：直接回報完成會被攔下（主目錄的 tap-code.json 則被排除）。
+    let (dirty_ok, dirty_out) = backend
+        .run(
+            &worker,
+            &format!(
+                r#""$TAP_CODE_SERVER" team report --task T01 --status done --commit {root_commit} --commit {short_linked} --changes "- 改动一" --verification "- cargo test 通过" --notes "无遗留""#
+            ),
+        )
+        .await;
+    assert!(
+        !dirty_ok
+            && dirty_out.contains("工作树「member」、「same」存在未提交或未追踪的文件")
+            && dirty_out.contains("dirty")
+            && !dirty_out.contains("tap-code.json"),
+        "{dirty_out}"
+    );
+    fs::remove_file(linked.join("dirty")).unwrap();
+    fs::remove_file(shared.join("dirty")).unwrap();
     let (ok, rep_out) = backend
         .run(
             &worker,
@@ -10687,5 +10705,136 @@ async fn heartbeat_progress_overwrite_handoff_preview_and_reassign_attachment() 
 
     backend.end(&worker_b).await;
     backend.end(&worker_a).await;
+    backend.end(&leader).await;
+}
+
+#[tokio::test]
+async fn team_progress_and_allow_dirty_cli_work_end_to_end() {
+    use std::fs;
+    let backend = Backend::with_fake_shell();
+    let root = backend.project.path();
+    git_repo(root);
+    fs::write(root.join("app.txt"), "v1\n").unwrap();
+    git(root, &["add", "app.txt"]);
+    git(root, &["commit", "-qm", "init"]);
+    let project = backend.project_id().await;
+    let (team, members) = backend
+        .team_of(
+            &project,
+            "沟通优化组",
+            true,
+            &[("统筹", false), ("后端", true)],
+        )
+        .await;
+    let leader = backend.wake(&team, &members[0]).await;
+    let worker = backend.wake(&team, &members[1]).await;
+    let wt_path = PathBuf::from(
+        backend.session(&worker).await["worktree"]["path"]
+            .as_str()
+            .unwrap(),
+    );
+
+    // 1. 統籌以 --notify-progress 派工，續派不帶旗標時仍沿用。
+    let (ok, out) = backend
+        .run(
+            &leader,
+            r#""$TAP_CODE_SERVER" team assign --to 后端 --title 核对进度与工作树 --prompt 实现接口 --notify-progress"#,
+        )
+        .await;
+    assert!(ok && out.contains("T01"), "{out}");
+    let (ok, out) = backend
+        .run(
+            &leader,
+            r#""$TAP_CODE_SERVER" team assign --task T01 --prompt 继续补测试"#,
+        )
+        .await;
+    assert!(ok && out.contains("T01"), "{out}");
+    let detail = backend.ok("GET", &format!("/teams/{team}"), None).await;
+    assert_eq!(detail["tasks"][0]["notifyProgress"], json!(true));
+
+    // 2. 成員回報 running 並在工作樹建立提交與一筆未提交暫存檔；非統籌執行 team progress 被拒，統籌可查全局與單人。
+    fs::write(wt_path.join("app.txt"), "v2\n").unwrap();
+    git(&wt_path, &["commit", "-qam", "update app"]);
+    let head = git(&wt_path, &["rev-parse", "--short", "HEAD"])
+        .trim()
+        .to_string();
+    fs::write(wt_path.join("scratch.tmp"), "local benchmark\n").unwrap();
+
+    let (ok, rep_running) = backend
+        .run(
+            &worker,
+            r#""$TAP_CODE_SERVER" team report --task T01 --status running --summary "已完成核心修改，正在核对基准""#,
+        )
+        .await;
+    assert!(ok, "{rep_running}");
+
+    let (member_ok, member_prog) = backend
+        .run(&worker, r#""$TAP_CODE_SERVER" team progress"#)
+        .await;
+    assert!(
+        !member_ok && member_prog.contains("只有当值统筹可以查看成员进度"),
+        "{member_prog}"
+    );
+
+    let (lead_ok, all_prog) = backend
+        .run(&leader, r#""$TAP_CODE_SERVER" team progress"#)
+        .await;
+    assert!(lead_ok, "{all_prog}");
+    assert!(all_prog.lines().count() <= 6, "{all_prog}");
+    assert!(
+        all_prog.contains("[T01] 核对进度与工作树")
+            && all_prog.contains("成员：后端")
+            && all_prog.contains("未提交文件：1 个")
+            && all_prog.contains("已完成核心修改，正在核对基准"),
+        "{all_prog}"
+    );
+
+    let (single_ok, single_prog) = backend
+        .run(&leader, r#""$TAP_CODE_SERVER" team progress --task T01"#)
+        .await;
+    assert!(
+        single_ok && single_prog.contains(&head) && single_prog.contains("最近 3 笔进度："),
+        "{single_prog}"
+    );
+
+    // 3. 工作樹仍有 scratch.tmp 時，不帶 --allow-dirty 回報 done 被退回；帶 --allow-dirty 放行並寫入結論。
+    let (dirty_ok, dirty_err) = backend
+        .run(
+            &worker,
+            &format!(
+                r#""$TAP_CODE_SERVER" team report --task T01 --status done --commit {head} --changes "更新 app.txt" --verification "测试通过" --notes "无""#
+            ),
+        )
+        .await;
+    assert!(
+        !dirty_ok && dirty_err.contains("scratch.tmp") && dirty_err.contains("--allow-dirty"),
+        "{dirty_err}"
+    );
+
+    let (allow_ok, allow_out) = backend
+        .run(
+            &worker,
+            &format!(
+                r#""$TAP_CODE_SERVER" team report --task T01 --status done --commit {head} --changes "更新 app.txt" --verification "测试通过" --notes "无" --allow-dirty "保留基准样本供统筹复核""#
+            ),
+        )
+        .await;
+    assert!(allow_ok, "{allow_out}");
+
+    let after_detail = backend.ok("GET", &format!("/teams/{team}"), None).await;
+    let done_text = after_detail["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["kind"] == "task_done" && e["payload"]["taskCode"] == "T01")
+        .unwrap()["payload"]["text"]
+        .as_str()
+        .unwrap();
+    assert!(
+        done_text.contains("工作树保留未提交文件说明：保留基准样本供统筹复核"),
+        "{done_text}"
+    );
+
+    backend.end(&worker).await;
     backend.end(&leader).await;
 }

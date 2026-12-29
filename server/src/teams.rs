@@ -57,6 +57,8 @@ pub mod leadership;
 mod notice;
 mod notice_markdown;
 pub(crate) mod outbox;
+mod progress;
+pub use progress::cli_progress;
 mod quota;
 pub(crate) mod replies;
 mod review_report;
@@ -395,6 +397,8 @@ pub struct TeamTask {
     pub batch_id: Option<String>,
     #[serde(default)]
     pub rework_of: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notify_progress: bool,
     #[serde(default)]
     pub latest_review_result: Option<dashboard::TaskReviewResult>,
     pub created_at: u64,
@@ -1199,7 +1203,7 @@ fn parked_pending_tasks(store: &Store, team_id: &str, session_id: &str) -> Resul
     let conn = store.0.lock().unwrap();
     let mut latest_reviews = dashboard::latest_task_reviews(&conn, team_id)?;
     let mut stmt = conn.prepare(
-        "SELECT id, team_id, code, assignee_session_id, title, status, worktree_branch, created_at, updated_at, delivered_at, prompt, finished_at, requirement_id, batch_id, rework_of
+        "SELECT id, team_id, code, assignee_session_id, title, status, worktree_branch, created_at, updated_at, delivered_at, prompt, finished_at, requirement_id, batch_id, rework_of, notify_progress
          FROM team_tasks
          WHERE team_id = ?1 AND assignee_session_id = ?2 AND status = 'pending' AND queue_id IS NULL
          ORDER BY created_at ASC, rowid ASC",
@@ -1220,6 +1224,7 @@ fn parked_pending_tasks(store: &Store, team_id: &str, session_id: &str) -> Resul
                 requirement_id: row.get(12)?,
                 batch_id: row.get(13)?,
                 rework_of: row.get(14)?,
+                notify_progress: row.get::<_, i64>(15)? != 0,
                 latest_review_result: None,
                 created_at: row.get::<_, i64>(7)? as u64,
                 updated_at: row.get::<_, i64>(8)? as u64,
@@ -1268,7 +1273,7 @@ fn park_member_pending_tasks(
         let conn = store.0.lock().unwrap();
         let mut latest_reviews = dashboard::latest_task_reviews(&conn, team_id)?;
         let mut stmt = conn.prepare(
-            "SELECT id, team_id, code, assignee_session_id, title, status, worktree_branch, created_at, updated_at, delivered_at, prompt, finished_at, queue_id, requirement_id, batch_id, rework_of
+            "SELECT id, team_id, code, assignee_session_id, title, status, worktree_branch, created_at, updated_at, delivered_at, prompt, finished_at, queue_id, requirement_id, batch_id, rework_of, notify_progress
              FROM team_tasks
              WHERE team_id = ?1 AND assignee_session_id = ?2 AND status = 'pending'
              ORDER BY created_at ASC, rowid ASC",
@@ -1290,6 +1295,7 @@ fn park_member_pending_tasks(
                         requirement_id: row.get(13)?,
                         batch_id: row.get(14)?,
                         rework_of: row.get(15)?,
+                        notify_progress: row.get::<_, i64>(16)? != 0,
                         latest_review_result: None,
                         created_at: row.get::<_, i64>(7)? as u64,
                         updated_at: row.get::<_, i64>(8)? as u64,
@@ -1492,15 +1498,53 @@ fn read_members(conn: &Connection, team_id: &str) -> Result<Vec<TeamMemberRecord
     Ok(rows)
 }
 
+#[cfg(test)]
+std::thread_local! {
+    pub(super) static READ_TASKS_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub fn load_tasks(store: &Store, team_id: &str) -> Result<Vec<TeamTask>> {
     let conn = store.0.lock().unwrap();
     read_tasks(&conn, team_id)
 }
 
+fn read_task_by_id(conn: &Connection, team_id: &str, task_id: &str) -> Result<Option<TeamTask>> {
+    conn.query_row(
+        "SELECT id, team_id, code, assignee_session_id, title, status, worktree_branch, created_at, updated_at, delivered_at, prompt, finished_at, requirement_id, batch_id, rework_of, notify_progress
+         FROM team_tasks WHERE team_id = ?1 AND id = ?2",
+        params![team_id, task_id],
+        |row| {
+            Ok(TeamTask {
+                delivered_at: row.get::<_, Option<i64>>(9)?.map(|at| at as u64),
+                finished_at: row.get::<_, Option<i64>>(11)?.map(|at| at as u64),
+                id: row.get(0)?,
+                team_id: row.get(1)?,
+                code: row.get(2)?,
+                assignee_session_id: row.get(3)?,
+                title: row.get(4)?,
+                prompt: row.get(10)?,
+                status: row.get(5)?,
+                worktree_branch: row.get(6)?,
+                requirement_id: row.get(12)?,
+                batch_id: row.get(13)?,
+                rework_of: row.get(14)?,
+                notify_progress: row.get::<_, i64>(15)? != 0,
+                latest_review_result: None,
+                created_at: row.get::<_, i64>(7)? as u64,
+                updated_at: row.get::<_, i64>(8)? as u64,
+            })
+        },
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
 fn read_tasks(conn: &Connection, team_id: &str) -> Result<Vec<TeamTask>> {
+    #[cfg(test)]
+    READ_TASKS_CALLS.with(|c| c.set(c.get() + 1));
     let mut latest_reviews = dashboard::latest_task_reviews(conn, team_id)?;
     let mut stmt = conn.prepare(
-        "SELECT id, team_id, code, assignee_session_id, title, status, worktree_branch, created_at, updated_at, delivered_at, prompt, finished_at, requirement_id, batch_id, rework_of
+        "SELECT id, team_id, code, assignee_session_id, title, status, worktree_branch, created_at, updated_at, delivered_at, prompt, finished_at, requirement_id, batch_id, rework_of, notify_progress
          FROM team_tasks WHERE team_id = ?1 ORDER BY created_at ASC, rowid ASC",
     )?;
     let mut rows = stmt
@@ -1519,6 +1563,7 @@ fn read_tasks(conn: &Connection, team_id: &str) -> Result<Vec<TeamTask>> {
                 requirement_id: row.get(12)?,
                 batch_id: row.get(13)?,
                 rework_of: row.get(14)?,
+                notify_progress: row.get::<_, i64>(15)? != 0,
                 latest_review_result: None,
                 created_at: row.get::<_, i64>(7)? as u64,
                 updated_at: row.get::<_, i64>(8)? as u64,
@@ -1669,8 +1714,8 @@ fn insert_task(store: &Store, task: &TeamTask) -> Result<()> {
 
 fn write_task(conn: &rusqlite::Connection, task: &TeamTask, queue_id: Option<&str>) -> Result<()> {
     conn.execute(
-        "INSERT INTO team_tasks (id, team_id, code, assignee_session_id, title, status, worktree_branch, created_at, updated_at, delivered_at, prompt, finished_at, queue_id, requirement_id, batch_id, rework_of)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+        "INSERT INTO team_tasks (id, team_id, code, assignee_session_id, title, status, worktree_branch, created_at, updated_at, delivered_at, prompt, finished_at, queue_id, requirement_id, batch_id, rework_of, notify_progress)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
         params![
             task.id,
             task.team_id,
@@ -1688,6 +1733,7 @@ fn write_task(conn: &rusqlite::Connection, task: &TeamTask, queue_id: Option<&st
             task.requirement_id,
             task.batch_id,
             task.rework_of,
+            i64::from(task.notify_progress),
         ],
     )?;
     Ok(())
@@ -1703,8 +1749,8 @@ fn write_task_waiting(
     wait_reason: &str,
 ) -> Result<()> {
     conn.execute(
-        "INSERT INTO team_tasks (id, team_id, code, assignee_session_id, title, status, worktree_branch, created_at, updated_at, delivered_at, prompt, finished_at, queue_id, requirement_id, batch_id, rework_of, wait_reason)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, NULL, ?13, ?14, ?15, ?16)",
+        "INSERT INTO team_tasks (id, team_id, code, assignee_session_id, title, status, worktree_branch, created_at, updated_at, delivered_at, prompt, finished_at, queue_id, requirement_id, batch_id, rework_of, wait_reason, notify_progress)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, NULL, ?13, ?14, ?15, ?16, ?17)",
         params![
             task.id,
             task.team_id,
@@ -1722,6 +1768,7 @@ fn write_task_waiting(
             task.batch_id,
             task.rework_of,
             wait_reason,
+            i64::from(task.notify_progress),
         ],
     )?;
     Ok(())
@@ -4834,6 +4881,7 @@ async fn from_session(
                 requirement_id: None,
                 batch_id: None,
                 rework_of: None,
+                notify_progress: false,
                 latest_review_result: None,
                 created_at: at,
                 updated_at: at,
@@ -6053,6 +6101,7 @@ async fn assign_task(
             requirement_id: classification.requirement_id,
             batch_id: classification.batch_id,
             rework_of: classification.rework_of,
+            notify_progress: false,
             latest_review_result: None,
             created_at: at,
             updated_at: at,
@@ -8836,6 +8885,59 @@ fn poll_teams_with_returns(
                     }
                 }
             }
+            // 成員主動執行 `team report --status running` 後若未再寫出新回覆而直接停在 Idle（無背景工作與驗證），
+            // 等空閒滿 CONCLUSION_GRACE（5 秒）後補送一次，避免輪詢先看到空閒、幾秒內才讀到最後回覆時重複通知；
+            // 先在鎖外以輕量單列查詢判斷是否有候選，無候選時不取團隊寫鎖、不查驗證、也不讀全部任務。
+            if !ended && current_cli == CliState::Idle && approvals == 0 {
+                let cli_idle_since = runtime
+                    .and_then(|rt| *rt.cli.lock().unwrap())
+                    .and_then(|(st, since)| (st == CliState::Idle).then_some(since))
+                    .or(idle_since_ms);
+                let idle_settled = cli_idle_since.is_some_and(|since| {
+                    now_ms.saturating_sub(since) >= watchdog::CONCLUSION_GRACE
+                }) && matches!(
+                    settled_cli(sessions, runtime, current_cli, now_ms),
+                    Some((CliState::Idle, false))
+                ) && runtime.is_none_or(|rt| {
+                    rt.step.lock().unwrap().tasks.is_empty()
+                        && rt.sending.load(Ordering::Relaxed) == 0
+                        && !rt.typing.load(Ordering::Relaxed)
+                });
+                if let Some(since) = cli_idle_since.filter(|_| idle_settled) {
+                    if watchdog::has_unnotified_running_candidate(
+                        store,
+                        &team.id,
+                        &member.session_id,
+                        since,
+                        now_ms,
+                    ) {
+                        let locks = team_locks(&team.id);
+                        let _write = hold(&locks.write);
+                        let has_active_verify = verify::active_requesters(store, &team.id)
+                            .map_or(true, |active| active.contains_key(&member.session_id));
+                        if !has_active_verify {
+                            if let Ok(Some((task, progress_text))) =
+                                watchdog::conclude_unnotified_running_report(
+                                    store,
+                                    &team.id,
+                                    &member.session_id,
+                                    since,
+                                    now_ms,
+                                )
+                            {
+                                queue_notice(
+                                    store,
+                                    team,
+                                    &member,
+                                    Notice::new(NoticeKind::Turn, &member, Some(&task))
+                                        .summary(&progress_text),
+                                );
+                                bumped = true;
+                            }
+                        }
+                    }
+                }
+            }
 
             // 情況 3：休假中成員完成本輪後立即休眠；一般成員空閒滿設定分鐘數後自動休眠。
             if let Some(rt) = runtime.filter(|_| !ended && current_cli == CliState::Idle) {
@@ -9128,28 +9230,28 @@ fn leader_briefing(
         [
         "在终端运行：".to_string(),
         "- 用户请求评价时：team review --to <成员> --score <0–100> --comment \"评价\" [--request <请求 ID>]（评价仅供用户查看）。".into(),
-        format!("- 查看成员、角色说明全文与任务：{command} team status"),
+        format!("- 查看成员与任务：{command} team status；查实时进度：team progress [--to <成员>] [--task <T>]"),
         format!("- 设置角色说明：{command} team role --to {example} --prompt \"角色说明\"（空字符串清除）"),
         "分派时参考角色说明。没有说明时，按角色名称用 team role 写初稿，用户可在页面上修改。".into(),
         format!("- 验证（仅统筹可执行）：{} team verify <名称> [--rerun] [--wait <分钟>]；优先复用结果。", shell.server_env()),
-        "- 需由用户决定时，请调用 CLI 原生提问工具（AskUserQuestion、request_user_input 或 ask_question），用提问卡提供 2–4 个选项，推荐项排在首位。避免在纯文字回复中列出选项后等待。".into(),
+        "- 需用户决定时，调用原生提问工具（AskUserQuestion、request_user_input 或 ask_question）提供 2–4 个选项（推荐项排首），勿纯文字等待。".into(),
             "- 续派原任务：team assign --task <编号> --prompt '继续执行的具体指示'。".into(),
         format!(
             "- 分派任务：{command} team assign --to {example} --title \"任务标题\" --prompt \"具体要求\""
         ),
-        "  独立分支加 --worktree；相同命令不会重复分派；休假中的成员不能分派。更正或改变成员正在做的工作时加 --now 直接发送，一般新任务照常排队。"
+        "  独立分支加 --worktree，恢复中途通知加 --notify-progress，更正运行中工作加 --now；相同命令不重复分派；休假中的成员不能分派。"
             .to_string(),
         format!(
-            "- 汇报结论、验收任务：{command} team report --summary \"结论\" --task T01 --status done（进度用 running 仅保留最新一笔且不通知统筹，受阻用 blocked 并可带 --waiting-on user|leader|member|external|resource，不再处理用 cancelled）；成员汇报 --status done 须提供 --commit / --changes / --verification / --notes 固定字段"
+            "- 汇报与验收：{command} team report --summary \"结论\" --task T01 --status done（进度 running 留最新一笔不通知统筹，受阻 blocked 可带 --waiting-on user|leader|member|external|resource，取消 cancelled）；成员 done 须填 --commit/--changes/--verification/--notes（工作树须干净，例外加 --allow-dirty）"
         ),
         "- 记录需求与批次：team requirement add/set｜team batch open/set；分派时可带 --requirement <R> --batch <B> --rework-of <T> [--report <路径>]（返工自动附审查报告原文，含返工结论行时自动登记审查结果），或用 team task set 补登归类。".into(),
-        "- 记录阶段、审查对象、步骤与依赖：带需求的新任务必须指定 --stage <阶段>（方案、开发、审查、整合验证、交付、其他；审查用 --review-of <T> 自动设为审查，返工默认沿用上一轮阶段），也可用 --after <已完成T> 记同需求前置、--next \"下一步\" 记提示；需要时用 team step add/skip 记下一步或不适用、team depend add 记依赖。".into(),
+        "- 阶段与依赖：带需求的新任务须指定 --stage <阶段>（方案、开发、审查、整合验证、交付、其他；审查用 --review-of <T>，返工沿用原阶段），可选 --after <T>、--next \"下一步\"；另可用 team step add/skip、team depend add。".into(),
         "- 流程关卡：提交方案确认用 team gate open --requirement <R> --title \"标题\" --file <路径>（取消自愿确认用 team gate cancel --id <D> [--release]，用户已在对话决定时用 team gate resolve --id <D> --revision <N> --option <o1|o2|o3> [--comment/--member] 补记，查询用 team gate list）；连续退回达上限会自动开启返工关卡。".into(),
         "- 整合与交付：批次进入整合后用 team verify <名称> --batch <B> 验证（只算该批本轮整合，上一轮的结果须再要求一次）；发布、部署或验收后用 team deliver --requirement <R> [--batch <B>] --kind released|deployed|accepted --ref <版本或提交> 记录交付。".into(),
-        "- 记录代码审查结果：team review-result --task <编号> --report <路径> [--reason \"简短原因\"]（报告含「结论：通过|返工；必修 N，应修 N，可选 N」一行时自动读取；也可传 --must/--should/--optional/--verdict 显式指定或覆盖，补登时间参数详见 --help）。".into(),
+        "- 记录审查结果：team review-result --task <编号> --report <路径> [--reason \"原因\"]（自动读报告结论行，或传 --must/--should/--optional/--verdict，详见 --help）。".into(),
         if notify {
             format!(
-                "结论与改动的文件数会自动发给你（以{}开头）；验收通过时用 team report --task <编号> --status done。",
+                "结论与改动的文件数会自动发给你（以{}开头）；不再通知中途进度，需要时用 team progress；验收用 team report --task <编号> --status done。",
                 headers::NOTICE
             )
         } else {
@@ -10449,6 +10551,7 @@ pub async fn handle_ipc(state: &Arc<AppState>, request: &Value, peer: Option<u32
         let (team, me) = resolve_caller(&state.store, &caller, wanted)?;
         match cmd {
             "status" => ipc_status(&state, team, &me, &req),
+            "progress" => progress::ipc_progress(&state, &team, &me, &req),
             "assign" => ipc_assign(&state, &team, &me, &req),
             "requirement" => dashboard::ipc_requirement(&state.store, &team, &me, &req),
             "batch" => dashboard::ipc_batch(&state.store, &team, &me, &req),
@@ -10742,6 +10845,7 @@ fn assign_instruction(
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let immediate = req["now"].as_bool().unwrap_or(false);
+    let notify_progress_opt = req.get("notifyProgress").and_then(Value::as_bool);
     let req_hint = req.get("requirement").and_then(Value::as_str);
     let batch_hint = req.get("batch").and_then(Value::as_str);
     let rework_hint = req.get("reworkOf").and_then(Value::as_str);
@@ -10883,6 +10987,9 @@ fn assign_instruction(
     }
     if immediate {
         key.push_str(":now");
+    }
+    if notify_progress_opt == Some(true) {
+        key.push_str(":notify_progress");
     }
     if let Some(task) = repeated_assign(&state.store, &team.id, &key, now())? {
         let classification_unchanged = (!initial_classification.is_empty()
@@ -11115,6 +11222,7 @@ fn assign_instruction(
             requirement_id: classification.requirement_id,
             batch_id: classification.batch_id,
             rework_of: classification.rework_of,
+            notify_progress: notify_progress_opt.unwrap_or(false),
             latest_review_result: None,
             created_at: at,
             updated_at: at,
@@ -11320,6 +11428,7 @@ fn assign_instruction(
             updated_at: at,
             worktree_branch: branch.clone(),
             prompt: effective_prompt.clone().or_else(|| t.prompt.clone()),
+            notify_progress: notify_progress_opt.unwrap_or(t.notify_progress),
             ..t.clone()
         }
     } else {
@@ -11337,6 +11446,7 @@ fn assign_instruction(
             requirement_id: classification.requirement_id,
             batch_id: classification.batch_id,
             rework_of: classification.rework_of,
+            notify_progress: notify_progress_opt.unwrap_or(false),
             latest_review_result: None,
             created_at: at,
             updated_at: at,
@@ -11377,8 +11487,8 @@ fn assign_instruction(
                 notice::clear_task_buffer(conn, &team.id, &task.id)?;
                 conn.execute(
                     "UPDATE team_tasks SET status=?8,title=?2,prompt=?3,assignee_session_id=?4,worktree_branch=?5,
-                     updated_at=?6,queue_id=?7,delivered_at=?9,finished_at=NULL,requirement_id=?10,batch_id=?11,wait_reason=NULL WHERE id=?1",
-                    params![task.id,task.title,task.prompt,real_session_id,branch,at,item.id,task.status,task.delivered_at,task.requirement_id,task.batch_id],
+                     updated_at=?6,queue_id=?7,delivered_at=?9,finished_at=NULL,requirement_id=?10,batch_id=?11,wait_reason=NULL,notify_progress=?12 WHERE id=?1",
+                    params![task.id,task.title,task.prompt,real_session_id,branch,at,item.id,task.status,task.delivered_at,task.requirement_id,task.batch_id,i64::from(task.notify_progress)],
                 )?;
                 resumed.push(task.id.clone());
                 "resume"
@@ -11544,7 +11654,7 @@ fn member_work_dir(
 /// 驗證提交是否存在於成員工作目錄所屬的 Git 倉庫中並解析為確定的提交雜湊：
 /// - 使用 `git rev-parse --verify --quiet --end-of-options <提交>^{commit}`；
 /// - 傳入 4–40 位純十六進位雜湊時原樣保留；傳入 `HEAD`、`main` 等符號引用時改寫為實際的 8 碼短雜湊，避免事後分支推進導致紀錄失真。
-fn resolve_git_commit(work_dir: &std::path::Path, commit: &str) -> Result<String> {
+fn resolve_git_commit_pair(work_dir: &std::path::Path, commit: &str) -> Result<(String, String)> {
     if commit.is_empty()
         || commit.starts_with('-')
         || commit.chars().any(|c| c.is_whitespace() || c.is_control())
@@ -11573,11 +11683,12 @@ fn resolve_git_commit(work_dir: &std::path::Path, commit: &str) -> Result<String
     }
     let is_hex_hash =
         (4..=40).contains(&commit.len()) && commit.bytes().all(|b| b.is_ascii_hexdigit());
-    if is_hex_hash {
-        Ok(commit.to_string())
+    let display = if is_hex_hash {
+        commit.to_string()
     } else {
-        Ok(resolved[..8].to_string())
-    }
+        resolved[..8].to_string()
+    };
+    Ok((display, resolved.to_ascii_lowercase()))
 }
 
 /// 依固定欄位順序組裝成員完成回報的結論文字。
@@ -11641,6 +11752,20 @@ fn resolve_report_summary(
         .and_then(Value::as_str)
         .map(notice_markdown::trim_blank_lines)
         .filter(|s| !s.is_empty());
+    let allow_dirty = match req.get("allowDirty") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(raw)) => {
+            if status != Some("done") {
+                bail!("--allow-dirty 只能与 --status done 一起使用");
+            }
+            let trimmed = notice_markdown::trim_blank_lines(raw).trim().to_string();
+            if trimmed.is_empty() {
+                bail!("--allow-dirty 需要填写原因");
+            }
+            Some(trimmed)
+        }
+        Some(_) => bail!("--allow-dirty 格式有误"),
+    };
 
     // 團隊規則的 `report.structured` 關掉時，成員回報完成也可以只寫摘要。
     let member_done = status == Some("done")
@@ -11683,21 +11808,49 @@ fn resolve_report_summary(
         if has_none_marker && commits.len() > 1 {
             bail!("--commit 无 不能与其他提交编号同时使用");
         }
+        let mut final_notes = notes.expect("checked").to_string();
         let resolved_commits = if !has_none_marker {
+            let project = find_project(&state.store, &team.project_id)?;
             let work_dir = member_work_dir(state, team, me)?;
             let mut resolved = Vec::with_capacity(commits.len());
+            let mut full_shas = Vec::with_capacity(commits.len());
             for commit in commits {
-                resolved.push(resolve_git_commit(&work_dir, commit)?);
+                let (disp, full) = resolve_git_commit_pair(&work_dir, commit)?;
+                resolved.push(disp);
+                full_shas.push(full);
+            }
+            if !is_effective_leader && status == Some("done") {
+                match progress::verify_done_worktree_cleanliness(
+                    &work_dir,
+                    std::path::Path::new(&project.path),
+                    &full_shas,
+                    allow_dirty.as_deref(),
+                )? {
+                    progress::WorktreeCheckOutcome::CleanOrSkipped => {}
+                    progress::WorktreeCheckOutcome::AllowedDirty { reason } => {
+                        final_notes.push_str(&format!("\n\n工作树保留未提交文件说明：{reason}"));
+                    }
+                    progress::WorktreeCheckOutcome::Unverified => {
+                        if let Some(reason) = allow_dirty.as_deref() {
+                            final_notes
+                                .push_str(&format!("\n\n工作树保留未提交文件说明：{reason}"));
+                        }
+                        final_notes.push_str("\n\n（未核对工作树）");
+                    }
+                }
             }
             resolved
         } else {
+            if let Some(reason) = allow_dirty.as_deref() {
+                final_notes.push_str(&format!("\n\n工作树保留未提交文件说明：{reason}"));
+            }
             commits.clone()
         };
         let composed = compose_structured_done_report(
             &resolved_commits,
             changes.expect("checked"),
             verification.expect("checked"),
-            notes.expect("checked"),
+            &final_notes,
         );
         if composed.chars().count() > MESSAGE_MAX_CHARS {
             bail!("请输入 1–{MESSAGE_MAX_CHARS} 字的汇报内容");
@@ -11705,11 +11858,14 @@ fn resolve_report_summary(
         return Ok(composed);
     }
 
-    let summary = raw_summary.context("汇报内容不能为空")?;
+    let mut summary = raw_summary.context("汇报内容不能为空")?.to_string();
+    if let Some(reason) = allow_dirty.as_deref() {
+        summary.push_str(&format!("\n\n工作树保留未提交文件说明：{reason}"));
+    }
     if summary.chars().count() > MESSAGE_MAX_CHARS {
         bail!("请输入 1–{MESSAGE_MAX_CHARS} 字的汇报内容");
     }
-    Ok(summary.to_string())
+    Ok(summary)
 }
 
 fn ipc_report(
@@ -12017,31 +12173,32 @@ pub fn cli_assign(
     review_of: Option<&str>,
     after: &[String],
     next: Option<&str>,
+    notify_progress: bool,
 ) -> Result<()> {
     let report = review_report::absolutize_cli_report_path(report);
-    let reply = ipc_call(
-        data_dir,
-        json!({
-            "team": "assign",
-            "teamId": team_id,
-            "to": to, "task":task,
-            "title": title,
-            "prompt": prompt,
-            "worktree": worktree,
-            "now": immediate,
-            "requirement": requirement,
-            "batch": batch,
-            "reworkOf": rework_of,
-            "report": report,
-            "stage": stage,
-            "stageName": stage_name,
-            "step": step,
-            "reviewOf": review_of,
-            "after": after,
-            "next": next,
-        }),
-        "分派任务失败",
-    )?;
+    let mut req = json!({
+        "team": "assign",
+        "teamId": team_id,
+        "to": to, "task":task,
+        "title": title,
+        "prompt": prompt,
+        "worktree": worktree,
+        "now": immediate,
+        "requirement": requirement,
+        "batch": batch,
+        "reworkOf": rework_of,
+        "report": report,
+        "stage": stage,
+        "stageName": stage_name,
+        "step": step,
+        "reviewOf": review_of,
+        "after": after,
+        "next": next,
+    });
+    if notify_progress {
+        req["notifyProgress"] = json!(true);
+    }
+    let reply = ipc_call(data_dir, req, "分派任务失败")?;
     let code = reply["task"]["code"].as_str().unwrap_or("T?");
     let name = reply["memberName"]
         .as_str()
@@ -12177,6 +12334,7 @@ pub fn cli_report(
     notes: Option<&str>,
     status: Option<&str>,
     waiting_on: Option<&str>,
+    allow_dirty: Option<&str>,
     task: Option<&str>,
 ) -> Result<()> {
     let mut body = json!({
@@ -12188,6 +12346,9 @@ pub fn cli_report(
     });
     if let Some(waiting_on) = waiting_on {
         body["waitingOn"] = json!(waiting_on);
+    }
+    if let Some(allow_dirty) = allow_dirty {
+        body["allowDirty"] = json!(allow_dirty);
     }
     if !commits.is_empty() {
         body["commits"] = json!(commits);
@@ -12562,6 +12723,7 @@ mod tests {
             requirement_id: None,
             batch_id: None,
             rework_of: None,
+            notify_progress: false,
             latest_review_result: None,
             created_at: 1,
             updated_at: 1,
@@ -12754,6 +12916,7 @@ mod tests {
                 requirement_id: None,
                 batch_id: None,
                 rework_of: None,
+                notify_progress: false,
                 latest_review_result: None,
                 created_at: 1001,
                 updated_at: 1001,
@@ -12919,6 +13082,7 @@ mod tests {
                 requirement_id: None,
                 batch_id: None,
                 rework_of: None,
+                notify_progress: false,
                 latest_review_result: None,
                 created_at: 1001,
                 updated_at: 1001,
@@ -13059,6 +13223,7 @@ mod tests {
                 requirement_id: None,
                 batch_id: None,
                 rework_of: None,
+                notify_progress: false,
                 latest_review_result: None,
                 delivered_at: None,
                 finished_at: None,
@@ -13191,6 +13356,7 @@ mod tests {
             requirement_id: None,
             batch_id: None,
             rework_of: None,
+            notify_progress: false,
             latest_review_result: None,
             created_at: 1001,
             updated_at: 1001,
@@ -14501,6 +14667,7 @@ mod tests {
                 requirement_id: None,
                 batch_id: None,
                 rework_of: None,
+                notify_progress: false,
                 latest_review_result: None,
                 created_at: 1001,
                 updated_at: 1001,
@@ -14572,6 +14739,7 @@ mod tests {
                 requirement_id: None,
                 batch_id: None,
                 rework_of: None,
+                notify_progress: false,
                 latest_review_result: None,
                 created_at: 1001,
                 updated_at: 1001,
@@ -16384,6 +16552,7 @@ mod process_tests {
                 requirement_id: None,
                 batch_id: None,
                 rework_of: None,
+                notify_progress: false,
                 latest_review_result: None,
                 created_at: now(),
                 updated_at: now(),
@@ -17060,6 +17229,7 @@ mod process_tests {
                     requirement_id: None,
                     batch_id: None,
                     rework_of: None,
+                    notify_progress: false,
                     latest_review_result: None,
                     created_at: now(),
                     updated_at: now(),
@@ -17787,6 +17957,7 @@ mod process_tests {
                 requirement_id: None,
                 batch_id: None,
                 rework_of: None,
+                notify_progress: false,
                 latest_review_result: None,
                 created_at: t0 + 2_000,
                 updated_at: t0 + 2_000,
@@ -17908,6 +18079,7 @@ mod process_tests {
             requirement_id: None,
             batch_id: None,
             rework_of: None,
+            notify_progress: false,
             latest_review_result: None,
             created_at: t0 + 7_000,
             updated_at: t0 + 7_000,
@@ -18237,8 +18409,8 @@ mod process_tests {
                 .unwrap();
         };
 
-        // 0. 成員連續 3 輪在 Background 寫出中間回報（「正在跑測試」），全部作為進度送達統籌，
-        //    不扣輪數也不觸發暫停；第 4 次在 Idle 寫出真正結論時照常送達統籌並記為第 1 輪。
+        // 0. 成員連續 3 輪在 Background 寫出中間回報（「正在跑測試」）：預設只記時間線、不通知統籌，
+        //    也不扣輪數或觸發暫停；第 4 次在 Idle 寫出真正結論時照常送達統籌並記為第 1 輪。
         for n in 1..=3 {
             let locks = team_locks(&team.id);
             let _w = hold(&locks.write);
@@ -18252,7 +18424,7 @@ mod process_tests {
                 true,
             ));
             drop(_w);
-            complete_leader_notice();
+            assert!(notice::pending_notices(&team.id).is_empty());
             assert_eq!(notice::task_notice_state(&team.id, &t1_id), (0, false));
         }
         {
@@ -19095,12 +19267,51 @@ mod process_tests {
             sent_blk[0]
         );
 
-        // === 情境 5：中途進度（unfinished=true）照常送出，且不覆蓋延後中的 task_done；延後中被統籌驗收則自動清除 ===
+        // === 情境 5：預設任務中途進度（unfinished=true）只記時間線不送統籌；開啟 notifyProgress 時恢復送出且不覆蓋延後中的 task_done；延後中被統籌驗收則自動清除 ===
+        let r6_quiet = ipc_assign(
+            &state,
+            &team,
+            &lead,
+            &json!({"to": "后端", "title": "常规静默任务"}),
+        )
+        .unwrap();
+        let t6_quiet_code = r6_quiet["task"]["code"].as_str().unwrap().to_string();
+        deliver_all(&dev_sid);
+        {
+            let locks = team_locks(&team.id);
+            let _w = hold(&locks.write);
+            assert!(record_turn(
+                &state.store,
+                &team,
+                &dev,
+                "常规任务后台编译中。",
+                None,
+                "rk-t6-quiet-prog",
+                true,
+            ));
+        }
+        notice::age_notices(&team.id, notice::NOTICE_SETTLE_MS);
+        assert_eq!(
+            notice_step(&state.sessions, &state.store, &team, now()),
+            NoticeStep::Done
+        );
+        assert!(
+            drain_leader_notices().is_empty(),
+            "默认任务的中途进度不应唤醒统筹"
+        );
+        ipc_report(
+            &state,
+            &team,
+            &lead,
+            &json!({"task": t6_quiet_code, "status": "cancelled", "summary": "收尾常规静默测试任务"}),
+        )
+        .unwrap();
+
         let r6 = ipc_assign(
             &state,
             &team,
             &lead,
-            &json!({"to": "后端", "title": "长耗时任务"}),
+            &json!({"to": "后端", "title": "长耗时紧盯任务", "notifyProgress": true}),
         )
         .unwrap();
         let t6_code = r6["task"]["code"].as_str().unwrap().to_string();
@@ -19124,7 +19335,11 @@ mod process_tests {
             NoticeStep::Done
         );
         let sent_prog = drain_leader_notices();
-        assert_eq!(sent_prog.len(), 1, "中途进度应照常送出 1 则：{sent_prog:?}");
+        assert_eq!(
+            sent_prog.len(),
+            1,
+            "开启 notifyProgress 时中途进度应照常送出 1 则：{sent_prog:?}"
+        );
         assert!(
             sent_prog[0].contains("正在等待编译结果"),
             "{}",
@@ -22417,8 +22632,8 @@ mod rules_tests {
             updated,
             "【团队规则已更新】\n\
              - 不要发起验证（team verify）：由统筹在整合分支统一验证。（执行内核会检查）\n\
-             - 完成任务时用 team report --status done 汇报，并填写 --commit、--changes、--verification、--notes。（执行内核会检查）\n\
-             - 任务受阻时用 team report --status blocked --waiting-on user|leader|member|external|resource 汇报；只有确实需要用户决定或操作时才用 user。\n\
+             - 完成用 team report --status done 填 --commit、--changes、--verification、--notes，工作树须无未提交文件。（执行内核会检查）\n\
+             - 受阻用 team report --status blocked --waiting-on user|leader|member|external|resource；仅需用户决定或操作时用 user。\n\
              - 不要推送到远程仓库：由统筹或用户推送。\n\n\
              以下是本次的消息："
         );

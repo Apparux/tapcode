@@ -155,6 +155,18 @@ enum TeamCommand {
         #[arg(long)]
         json: bool,
     },
+    /// 统筹按需查看进行中任务与成员当前进度（只读）
+    Progress {
+        /// 指定成员名称或会话 ID
+        #[arg(long, allow_hyphen_values = true)]
+        to: Option<String>,
+        /// 指定任务编号（如 T01）
+        #[arg(long, allow_hyphen_values = true)]
+        task: Option<String>,
+        /// 团队 ID；默认为当前会话所在的团队
+        #[arg(long, env = "TAP_CODE_TEAM_ID")]
+        team: Option<String>,
+    },
     /// 统筹把任务分派给成员（按成员名称或会话 ID 查找）；重新运行相同的命令不会重复分派
     Assign {
         /// 成员名称或会话 ID；续派时默认沿用原负责人
@@ -205,6 +217,9 @@ enum TeamCommand {
         /// 当前需求接下来准备推进的一步提示（选填，最多 80 字，不能包含换行）
         #[arg(long, allow_hyphen_values = true)]
         next: Option<String>,
+        /// 对该任务恢复中途进度自动通知（默认仅记录时间线、不唤醒统筹；续派未指定时沿用原设置）
+        #[arg(long)]
+        notify_progress: bool,
         /// 团队 ID；默认为当前会话所在的团队
         #[arg(long, env = "TAP_CODE_TEAM_ID")]
         team: Option<String>,
@@ -366,6 +381,9 @@ enum TeamCommand {
         /// 受阻时等待的对象（仅 --status blocked 可用）：user（用户）、leader（统筹）、member（其他成员）、external（外部条件）、resource（资源）
         #[arg(long)]
         waiting_on: Option<String>,
+        /// 工作树保留未提交或未追踪文件的原因（仅 --status done 可用；原因将写入汇报结论）
+        #[arg(long, value_name = "原因", allow_hyphen_values = true)]
+        allow_dirty: Option<String>,
         /// 任务编号（例如 T01）；默认为分派给自己的最新任务
         #[arg(long)]
         task: Option<String>,
@@ -932,6 +950,12 @@ fn main() -> Result<()> {
                 TeamCommand::Status { team, json } => {
                     tap_code_server::teams::cli_status(&args.data_dir, team.as_deref(), *json)
                 }
+                TeamCommand::Progress { to, task, team } => tap_code_server::teams::cli_progress(
+                    &args.data_dir,
+                    team.as_deref(),
+                    to.as_deref(),
+                    task.as_deref(),
+                ),
                 TeamCommand::Assign {
                     task,
                     to,
@@ -949,6 +973,7 @@ fn main() -> Result<()> {
                     review_of,
                     after,
                     next,
+                    notify_progress,
                     team,
                 } => tap_code_server::teams::cli_assign(
                     &args.data_dir,
@@ -969,6 +994,7 @@ fn main() -> Result<()> {
                     review_of.as_deref(),
                     after,
                     next.as_deref(),
+                    *notify_progress,
                 ),
                 TeamCommand::Requirement { command } => match command {
                     TeamRequirementCommand::Add {
@@ -1278,6 +1304,7 @@ fn main() -> Result<()> {
                     notes,
                     status,
                     waiting_on,
+                    allow_dirty,
                     task,
                     team,
                 } => tap_code_server::teams::cli_report(
@@ -1290,6 +1317,7 @@ fn main() -> Result<()> {
                     notes.as_deref(),
                     status.as_deref(),
                     waiting_on.as_deref(),
+                    allow_dirty.as_deref(),
                     task.as_deref(),
                 ),
                 TeamCommand::Handoff { command } => match command {

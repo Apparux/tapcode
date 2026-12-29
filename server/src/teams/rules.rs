@@ -317,11 +317,11 @@ impl TeamRules {
         }
         if self.report.structured {
             lines.push(
-                "完成任务时用 team report --status done 汇报，并填写 --commit、--changes、--verification、--notes。（执行内核会检查）"
+                "完成用 team report --status done 填 --commit、--changes、--verification、--notes，工作树须无未提交文件。（执行内核会检查）"
                     .to_string(),
             );
             lines.push(
-                "任务受阻时用 team report --status blocked --waiting-on user|leader|member|external|resource 汇报；只有确实需要用户决定或操作时才用 user。"
+                "受阻用 team report --status blocked --waiting-on user|leader|member|external|resource；仅需用户决定或操作时用 user。"
                     .to_string(),
             );
         }
@@ -877,8 +877,8 @@ mod tests {
             briefing_block(&rules, Some("main"), false).unwrap(),
             "【团队规则】\n\
              - 不要发起验证（team verify）：由统筹在整合分支统一验证。（执行内核会检查）\n\
-             - 完成任务时用 team report --status done 汇报，并填写 --commit、--changes、--verification、--notes。（执行内核会检查）\n\
-             - 任务受阻时用 team report --status blocked --waiting-on user|leader|member|external|resource 汇报；只有确实需要用户决定或操作时才用 user。\n\
+             - 完成用 team report --status done 填 --commit、--changes、--verification、--notes，工作树须无未提交文件。（执行内核会检查）\n\
+             - 受阻用 team report --status blocked --waiting-on user|leader|member|external|resource；仅需用户决定或操作时用 user。\n\
              - 不要更新 main、release 分支：在自己的分支提交，由统筹合并。\n\
              - 不要推送到远程仓库：由统筹或用户推送。\n\
              - 提交的作者使用 dev-bot <dev@example.com>。\n\

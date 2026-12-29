@@ -619,7 +619,7 @@ impl Store {
             CREATE TABLE IF NOT EXISTS team_leader_leave_receipts (
                 team_id TEXT NOT NULL, request_id TEXT NOT NULL, fingerprint TEXT NOT NULL, response_json TEXT NOT NULL, PRIMARY KEY(team_id,request_id)
             );
-            CREATE TABLE IF NOT EXISTS team_tasks (id TEXT PRIMARY KEY, team_id TEXT NOT NULL, code TEXT NOT NULL, assignee_session_id TEXT, title TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', worktree_branch TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, requirement_id TEXT, batch_id TEXT, rework_of TEXT, next_hint TEXT, assigned_model TEXT);
+            CREATE TABLE IF NOT EXISTS team_tasks (id TEXT PRIMARY KEY, team_id TEXT NOT NULL, code TEXT NOT NULL, assignee_session_id TEXT, title TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', worktree_branch TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, requirement_id TEXT, batch_id TEXT, rework_of TEXT, next_hint TEXT, assigned_model TEXT, notify_progress INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS team_requirements (
                 team_id TEXT NOT NULL, id TEXT NOT NULL, title TEXT NOT NULL, quote TEXT,
                 status TEXT NOT NULL DEFAULT 'open', created_at INTEGER NOT NULL,
@@ -1203,6 +1203,8 @@ impl Store {
             // 需求流程圖的下一步短提示與派工當下的成員模型快照。
             ("next_hint", "TEXT"),
             ("assigned_model", "TEXT"),
+            // 統籌單獨開啟該任務的中途進度通知（預設 0 靜默）。
+            ("notify_progress", "INTEGER NOT NULL DEFAULT 0"),
         ] {
             if !task_cols.iter().any(|name| name == column) {
                 conn.execute(
