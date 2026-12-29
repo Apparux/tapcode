@@ -16,7 +16,7 @@ use axum::{
     extract::{Extension, Path, Query, State},
     http::StatusCode,
     response::IntoResponse,
-    routing::{delete, get, post},
+    routing::{get, post},
     Json, Router,
 };
 use rusqlite::{params, Connection, OptionalExtension};
@@ -35,6 +35,7 @@ use uuid::Uuid;
 pub(crate) mod attempts;
 pub mod dashboard;
 pub mod dashboard_summary;
+pub(crate) mod detail;
 // 流程頁與時間線的只讀投影。
 pub(crate) mod flow;
 mod flow_deliveries;
@@ -701,7 +702,7 @@ pub struct ReassignTaskRequest {
     pub note: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DetailQuery {
     /// 只要這個序號之後的事件（增量讀取）。
@@ -710,6 +711,18 @@ pub struct DetailQuery {
     /// 只要這個序號之前的事件（往前翻頁）；有 `afterSeq` 時不看。
     #[serde(default)]
     pub before_seq: Option<i64>,
+    /// `1`：頁面看得懂精簡的詳情（見 `detail.rs`）。沒帶的是舊頁面，照舊給完整的任務、角色說明與評價。
+    #[serde(default)]
+    pub slim: Option<String>,
+    /// 上次拿到的任務版本標記（`tasksRev`）：只回跟那一份不同的任務。
+    #[serde(default)]
+    pub tasks_rev: Option<String>,
+    /// `1`：只要這一頁事件，不附摘要與任務（成員會話頁、往前翻頁）。
+    #[serde(default)]
+    pub events_only: Option<String>,
+    /// 只要這一種事件；只在 `eventsOnly=1` 時有效。
+    #[serde(default)]
+    pub kind: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -939,7 +952,9 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/teams/{id}/members", post(add_member))
         .route(
             "/teams/{id}/members/{session_id}",
-            delete(remove_member).patch(update_member),
+            get(detail::member_profile)
+                .delete(remove_member)
+                .patch(update_member),
         )
         .route("/teams/{id}/members/{session_id}/wake", post(wake_member))
         .route(
@@ -960,7 +975,11 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/teams/{id}/reviews/interview", post(reviews::interview))
         .route("/teams/{id}/verify", get(verify::list).post(verify::submit))
         .route("/teams/{id}/verify/{job}/log", get(verify::log))
-        .route("/teams/{id}/tasks", post(assign_task))
+        .route(
+            "/teams/{id}/tasks",
+            get(detail::ended_tasks).post(assign_task),
+        )
+        .route("/teams/{id}/tasks/{task_id}", get(detail::task_detail))
         .route("/teams/{id}/tasks/{task_id}/retry", post(retry_task))
         .route("/teams/{id}/tasks/{task_id}/reassign", post(reassign_task))
         .route("/teams/{id}/tasks/{task_id}/stop", post(stop_task))
@@ -1508,67 +1527,66 @@ pub fn load_tasks(store: &Store, team_id: &str) -> Result<Vec<TeamTask>> {
     read_tasks(&conn, team_id)
 }
 
+/// 讀任務一列的欄位；`$prompt` 給 `NULL` 時不讀派工全文（一項約兩三千字，清單用不到）。
+macro_rules! task_columns {
+    ($prompt:literal) => {
+        concat!(
+            "id, team_id, code, assignee_session_id, title, status, worktree_branch, created_at, updated_at, delivered_at, ",
+            $prompt,
+            ", finished_at, requirement_id, batch_id, rework_of, notify_progress, rowid"
+        )
+    };
+}
+const TASK_COLUMNS: &str = task_columns!("prompt");
+const TASK_COLUMNS_LIGHT: &str = task_columns!("NULL");
+
+/// 任務一列（欄位照 `task_columns!`）；最近的審查結果另外補上。
+fn task_of(row: &rusqlite::Row) -> rusqlite::Result<TeamTask> {
+    Ok(TeamTask {
+        delivered_at: row.get::<_, Option<i64>>(9)?.map(|at| at as u64),
+        finished_at: row.get::<_, Option<i64>>(11)?.map(|at| at as u64),
+        id: row.get(0)?,
+        team_id: row.get(1)?,
+        code: row.get(2)?,
+        assignee_session_id: row.get(3)?,
+        title: row.get(4)?,
+        prompt: row.get(10)?,
+        status: row.get(5)?,
+        worktree_branch: row.get(6)?,
+        requirement_id: row.get(12)?,
+        batch_id: row.get(13)?,
+        rework_of: row.get(14)?,
+        notify_progress: row.get::<_, i64>(15)? != 0,
+        latest_review_result: None,
+        created_at: row.get::<_, i64>(7)? as u64,
+        updated_at: row.get::<_, i64>(8)? as u64,
+    })
+}
+
+/// 讀單一任務（含派工全文）；最近的審查結果不在這裡讀。
 fn read_task_by_id(conn: &Connection, team_id: &str, task_id: &str) -> Result<Option<TeamTask>> {
-    conn.query_row(
-        "SELECT id, team_id, code, assignee_session_id, title, status, worktree_branch, created_at, updated_at, delivered_at, prompt, finished_at, requirement_id, batch_id, rework_of, notify_progress
-         FROM team_tasks WHERE team_id = ?1 AND id = ?2",
-        params![team_id, task_id],
-        |row| {
-            Ok(TeamTask {
-                delivered_at: row.get::<_, Option<i64>>(9)?.map(|at| at as u64),
-                finished_at: row.get::<_, Option<i64>>(11)?.map(|at| at as u64),
-                id: row.get(0)?,
-                team_id: row.get(1)?,
-                code: row.get(2)?,
-                assignee_session_id: row.get(3)?,
-                title: row.get(4)?,
-                prompt: row.get(10)?,
-                status: row.get(5)?,
-                worktree_branch: row.get(6)?,
-                requirement_id: row.get(12)?,
-                batch_id: row.get(13)?,
-                rework_of: row.get(14)?,
-                notify_progress: row.get::<_, i64>(15)? != 0,
-                latest_review_result: None,
-                created_at: row.get::<_, i64>(7)? as u64,
-                updated_at: row.get::<_, i64>(8)? as u64,
-            })
-        },
-    )
-    .optional()
-    .map_err(Into::into)
+    Ok(conn
+        .query_row(
+            &format!("SELECT {TASK_COLUMNS} FROM team_tasks WHERE team_id=?1 AND id=?2"),
+            params![team_id, task_id],
+            task_of,
+        )
+        .optional()?)
 }
 
 fn read_tasks(conn: &Connection, team_id: &str) -> Result<Vec<TeamTask>> {
+    read_task_columns(conn, team_id, TASK_COLUMNS)
+}
+
+fn read_task_columns(conn: &Connection, team_id: &str, columns: &str) -> Result<Vec<TeamTask>> {
     #[cfg(test)]
     READ_TASKS_CALLS.with(|c| c.set(c.get() + 1));
     let mut latest_reviews = dashboard::latest_task_reviews(conn, team_id)?;
-    let mut stmt = conn.prepare(
-        "SELECT id, team_id, code, assignee_session_id, title, status, worktree_branch, created_at, updated_at, delivered_at, prompt, finished_at, requirement_id, batch_id, rework_of, notify_progress
-         FROM team_tasks WHERE team_id = ?1 ORDER BY created_at ASC, rowid ASC",
-    )?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {columns} FROM team_tasks WHERE team_id = ?1 ORDER BY created_at ASC, rowid ASC"
+    ))?;
     let mut rows = stmt
-        .query_map(params![team_id], |row| {
-            Ok(TeamTask {
-                delivered_at: row.get::<_, Option<i64>>(9)?.map(|at| at as u64),
-                finished_at: row.get::<_, Option<i64>>(11)?.map(|at| at as u64),
-                id: row.get(0)?,
-                team_id: row.get(1)?,
-                code: row.get(2)?,
-                assignee_session_id: row.get(3)?,
-                title: row.get(4)?,
-                prompt: row.get(10)?,
-                status: row.get(5)?,
-                worktree_branch: row.get(6)?,
-                requirement_id: row.get(12)?,
-                batch_id: row.get(13)?,
-                rework_of: row.get(14)?,
-                notify_progress: row.get::<_, i64>(15)? != 0,
-                latest_review_result: None,
-                created_at: row.get::<_, i64>(7)? as u64,
-                updated_at: row.get::<_, i64>(8)? as u64,
-            })
-        })?
+        .query_map(params![team_id], task_of)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for task in &mut rows {
         task.latest_review_result = latest_reviews.remove(&task.id);
@@ -1612,28 +1630,40 @@ pub fn load_event_page(
     window: EventWindow,
     limit: usize,
 ) -> Result<EventPage> {
-    let (sql, bound) = match window {
-        EventWindow::Latest => (
-            "SELECT seq, team_id, kind, session_id, task_id, payload_json, created_at
-             FROM team_events WHERE team_id = ?1 AND seq < ?2 ORDER BY seq DESC LIMIT ?3",
-            i64::MAX,
+    load_event_page_of(store, team_id, window, limit, None)
+}
+
+/// 同 [`load_event_page`]；給了 `kind` 時這一頁只含那一種事件（先照種類的索引挑序號，不逐筆掃描整條時間線）。
+fn load_event_page_of(
+    store: &Store,
+    team_id: &str,
+    window: EventWindow,
+    limit: usize,
+    kind: Option<&str>,
+) -> Result<EventPage> {
+    let (compare, order, bound) = match window {
+        EventWindow::Latest => ("<", "DESC", i64::MAX),
+        EventWindow::Before(before) => ("<", "DESC", before),
+        EventWindow::After(after) => (">", "ASC", after),
+    };
+    let columns = "seq, team_id, kind, session_id, task_id, payload_json, created_at";
+    let sql = match kind {
+        None => format!(
+            "SELECT {columns} FROM team_events
+             WHERE team_id = ?1 AND seq {compare} ?2 AND ?4 IS NULL ORDER BY seq {order} LIMIT ?3"
         ),
-        EventWindow::Before(before) => (
-            "SELECT seq, team_id, kind, session_id, task_id, payload_json, created_at
-             FROM team_events WHERE team_id = ?1 AND seq < ?2 ORDER BY seq DESC LIMIT ?3",
-            before,
-        ),
-        EventWindow::After(after) => (
-            "SELECT seq, team_id, kind, session_id, task_id, payload_json, created_at
-             FROM team_events WHERE team_id = ?1 AND seq > ?2 ORDER BY seq ASC LIMIT ?3",
-            after,
+        Some(_) => format!(
+            "SELECT {columns} FROM team_events WHERE seq IN (
+                 SELECT seq FROM team_events INDEXED BY idx_team_events_team_kind_at
+                 WHERE team_id = ?1 AND kind = ?4 AND seq {compare} ?2 ORDER BY seq {order} LIMIT ?3
+             ) ORDER BY seq {order}"
         ),
     };
     let conn = store.0.lock().unwrap();
-    let mut stmt = conn.prepare(sql)?;
+    let mut stmt = conn.prepare(&sql)?;
     // 多讀一筆：讀得到就是這一頁之外還有。
     let mut rows = stmt
-        .query_map(params![team_id, bound, (limit + 1) as i64], |row| {
+        .query_map(params![team_id, bound, (limit + 1) as i64, kind], |row| {
             let raw: String = row.get(5)?;
             let mut payload: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
             let kind: String = row.get(2)?;
@@ -2644,10 +2674,23 @@ fn refresh_member_status(sessions: &Manager, store: &Store, id: &str, at: u64) -
     changed
 }
 
+/// 摘要與詳情要讀哪些任務。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TaskScope {
+    /// 全部，連派工全文（`team status`）。
+    Full,
+    /// 全部，不讀派工全文（還沒表示支援精簡的頁面）。
+    All,
+    /// 未結束的，加上每位成員最近送達的一項（[`turn_task`] 判斷成員手上是哪一項要用）；需求與批次只讀開放的。
+    /// 推送與精簡的詳情用它：讀取量不隨已結束的任務增加。
+    Open,
+}
+
 struct TaskSnapshot {
     revision: u64,
     verify_request_revision: u64,
     tasks: Vec<TeamTask>,
+    counts: detail::TaskCounts,
     requirements: Vec<dashboard::TeamRequirement>,
     batches: Vec<dashboard::TeamBatch>,
     attention: HashMap<String, watchdog::Attention>,
@@ -2656,10 +2699,12 @@ struct TaskSnapshot {
 }
 
 impl TaskSnapshot {
-    fn load(store: &Store, team: &str) -> Result<Self> {
+    fn load(store: &Store, team: &str, scope: TaskScope) -> Result<Self> {
         // 修訂號先讀；任務與事故同鎖讀取，詳情與摘要共用這份資料，避免掃描或轉派穿插。
         let revision = revision();
         let db = store.0.lock().unwrap();
+        let members = read_members(&db, team)?;
+        let open = scope == TaskScope::Open;
         Ok(Self {
             revision,
             verify_request_revision: db
@@ -2670,18 +2715,31 @@ impl TaskSnapshot {
                 )
                 .optional()?
                 .unwrap_or(0),
-            tasks: read_tasks(&db, team)?,
-            requirements: dashboard::read_requirements(&db, team)?,
-            batches: dashboard::read_batches(&db, team)?,
+            tasks: match scope {
+                TaskScope::Full => read_tasks(&db, team)?,
+                TaskScope::All => read_task_columns(&db, team, TASK_COLUMNS_LIGHT)?,
+                TaskScope::Open => detail::read_open_tasks(&db, team, &members)?,
+            },
+            counts: detail::TaskCounts::read(&db, team)?,
+            requirements: if open {
+                dashboard::read_open_requirements(&db, team)?
+            } else {
+                dashboard::read_requirements(&db, team)?
+            },
+            batches: if open {
+                dashboard::read_open_batches(&db, team)?
+            } else {
+                dashboard::read_batches(&db, team)?
+            },
             attention: watchdog::active(&db, team)?,
             leadership: leadership::effective_leader(&db, team)?,
-            members: read_members(&db, team)?,
+            members,
         })
     }
 }
 
 fn build_summary(state: &AppState, team: TeamRecord) -> Result<TeamSummary> {
-    let snapshot = TaskSnapshot::load(&state.store, &team.id)?;
+    let snapshot = TaskSnapshot::load(&state.store, &team.id, TaskScope::Open)?;
     summary_from_tasks(state, team, &snapshot)
 }
 
@@ -2955,18 +3013,11 @@ fn summary_from_tasks(
         });
     }
 
-    let total_tasks = tasks
-        .iter()
-        .filter(|task| task.status != "cancelled")
-        .count();
-    let done_tasks = tasks.iter().filter(|t| t.status == "done").count();
     let blocked_tasks = tasks.iter().filter(|t| t.status == "blocked").count();
     let unmerged_branches = unmerged_of(&team.id);
     let (verify_running, verify_queued) = verify::counts(&state.store, &team.id)?;
     let stored_rules = rules::load(&state.store, &team.id)?;
-    let effective_rules = stored_rules
-        .rules
-        .effective(rules_default_branch(&state.store, &team, &stored_rules.rules).as_deref());
+    let effective_rules = effective_rules(&state.store, &team, &stored_rules.rules);
 
     let reviewable_leaders = reviews::leader_seats(
         &state.store.0.lock().unwrap(),
@@ -3030,8 +3081,8 @@ fn summary_from_tasks(
                 .count(),
             verify_running,
             verify_queued,
-            total_tasks,
-            done_tasks,
+            total_tasks: snapshot.counts.total(),
+            done_tasks: snapshot.counts.done,
             running_members,
             waiting_approvals,
             blocked_tasks,
@@ -3044,6 +3095,15 @@ fn summary_from_tasks(
         effective_rules,
         rules_version: stored_rules.version,
     })
+}
+
+/// 存著的規則換成生效的：`@default` 換成專案實際的預設分支。
+fn effective_rules(
+    store: &Store,
+    team: &TeamRecord,
+    stored: &rules::TeamRules,
+) -> rules::TeamRules {
+    stored.effective(rules_default_branch(store, team, stored).as_deref())
 }
 
 /// `git.protect` 有 `@default` 時才找專案的預設分支（跑 git，結果快取一分鐘）。
@@ -3064,12 +3124,18 @@ fn rules_default_branch(
     rules::default_branch(std::path::Path::new(&project.path))
 }
 
-/// 供 `events.rs` 與 `GET /api/v1/teams` 使用：列出全部未歸檔團隊摘要。
-pub fn summaries(state: &AppState) -> Result<Vec<TeamSummary>> {
+/// 供 `events.rs` 與 `GET /api/v1/teams` 使用：列出全部未歸檔團隊摘要。`slim` 是頁面表示看得懂精簡的摘要（成員不帶
+/// 角色說明全文與評語，見 `detail::slim_summary`）；沒表示的照舊給完整內容。
+pub fn summaries(state: &AppState, slim: bool) -> Result<Vec<Value>> {
     let records = load_teams(&state.store, false)?;
     let mut out = Vec::with_capacity(records.len());
     for record in records {
-        out.push(build_summary(state, record)?);
+        let summary = build_summary(state, record)?;
+        out.push(if slim {
+            detail::slim_summary(&summary)?
+        } else {
+            serde_json::to_value(&summary)?
+        });
     }
     Ok(out)
 }
@@ -4472,8 +4538,11 @@ async fn clear_member_vacation(
 // ---------------------------------------------------------------------------------------------------------------------
 // HTTP Handlers
 
-async fn list_teams(State(state): State<Arc<AppState>>) -> ApiResult<Json<Value>> {
-    let list = blocking(move || summaries(&state)).await?;
+async fn list_teams(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<detail::ListQuery>,
+) -> ApiResult<Json<Value>> {
+    let list = blocking(move || summaries(&state, query.slim())).await?;
     Ok(Json(json!({ "teams": list })))
 }
 
@@ -4481,17 +4550,14 @@ async fn team_detail(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     Query(query): Query<DetailQuery>,
-) -> ApiResult<Json<TeamDetail>> {
-    let window = EventWindow::of(&query);
-    let detail = blocking(move || -> Result<Option<TeamDetail>> {
-        let Some(record) = load_team(&state.store, &id)? else {
-            return Ok(None);
-        };
-        Ok(Some(build_detail(&state, record, window)?))
+) -> ApiResult<Json<detail::Reply>> {
+    let reply = blocking(move || match load_team(&state.store, &id)? {
+        Some(record) => detail::reply(&state, record, &query).map(Some),
+        None => Ok(None),
     })
     .await?
     .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "团队不存在".into()))?;
-    Ok(Json(detail))
+    Ok(Json(reply))
 }
 
 /// 團隊詳情：摘要、全部任務與最新一頁時間線（建立、升級團隊時回給頁面）。
@@ -4499,34 +4565,22 @@ fn latest_detail(state: &AppState, record: TeamRecord) -> Result<TeamDetail> {
     build_detail(state, record, EventWindow::Latest)
 }
 
+/// 完整的詳情：給還沒表示支援精簡的頁面，含全部任務、需求與批次。任務不帶派工全文：沒有
+/// 頁面讀它，要看單一任務的完整內容走 `GET /teams/{id}/tasks/{task_id}`。
 fn build_detail(state: &AppState, record: TeamRecord, window: EventWindow) -> Result<TeamDetail> {
-    let team_id = record.id.clone();
-    let team_for_heartbeat = record.clone();
-    let snapshot = TaskSnapshot::load(&state.store, &team_id)?;
+    let team = record.clone();
+    let snapshot = TaskSnapshot::load(&state.store, &team.id, TaskScope::All)?;
     let mut summary = summary_from_tasks(state, record, &snapshot)?;
     summary.requirements = snapshot.requirements.clone();
     summary.batches = snapshot.batches.clone();
-    let tasks = watchdog::task_views(
-        &state.store,
-        &team_id,
-        &snapshot.tasks,
-        &snapshot.attention,
-        snapshot
-            .tasks
-            .iter()
-            .map(serde_json::to_value)
-            .collect::<serde_json::Result<_>>()?,
-    )?;
-    let tasks = with_wait_reasons(&state.store, &team_id, tasks)?;
-    let tasks = heartbeat::with_task_heartbeat(
-        &state.sessions,
-        &state.store,
-        &team_for_heartbeat,
+    let tasks = detail::task_views(
+        state,
+        &team,
         &summary.effective_rules.heartbeat,
+        &snapshot.attention,
         &snapshot.tasks,
-        tasks,
     )?;
-    let page = load_event_page(&state.store, &team_id, window, EVENT_PAGE)?;
+    let page = load_event_page(&state.store, &team.id, window, EVENT_PAGE)?;
     Ok(TeamDetail {
         summary,
         tasks,
@@ -4539,26 +4593,22 @@ fn build_detail(state: &AppState, record: TeamRecord, window: EventWindow) -> Re
 /// 任務的 JSON 加上 `waitReason`（喚醒前檢查不通過、任務留在佇列的原因；沒有時是 `null`）。不放進
 /// `TeamTask`：那個結構建構的地方很多，等待原因只有頁面要看。
 fn with_wait_reasons(store: &Store, team_id: &str, mut tasks: Vec<Value>) -> Result<Vec<Value>> {
-    let reasons = {
+    let reasons: Vec<Option<String>> = {
         let conn = store.0.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT id, wait_reason FROM team_tasks WHERE team_id = ?1 AND wait_reason IS NOT NULL",
-        )?;
-        let rows = stmt
-            .query_map(params![team_id], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })?
-            .collect::<rusqlite::Result<HashMap<_, _>>>()?;
-        rows
+        let mut stmt = conn
+            .prepare_cached("SELECT wait_reason FROM team_tasks WHERE team_id = ?1 AND id = ?2")?;
+        tasks
+            .iter()
+            .map(|task| {
+                let id = task["id"].as_str().unwrap_or_default();
+                stmt.query_row([team_id, id], |row| row.get(0)).optional()
+            })
+            .map(|found| found.map(Option::flatten))
+            .collect::<rusqlite::Result<_>>()?
     };
-    for task in &mut tasks {
-        let reason = task["id"]
-            .as_str()
-            .and_then(|id| reasons.get(id))
-            .map(|reason| Value::String(reason.clone()))
-            .unwrap_or(Value::Null);
+    for (task, reason) in tasks.iter_mut().zip(reasons) {
         if let Some(object) = task.as_object_mut() {
-            object.insert("waitReason".into(), reason);
+            object.insert("waitReason".into(), json!(reason));
         }
     }
     Ok(tasks)
@@ -10607,7 +10657,7 @@ fn ipc_status(
     req: &Value,
 ) -> Result<Value> {
     let team_id = team.id.clone();
-    let snapshot = TaskSnapshot::load(&state.store, &team_id)?;
+    let snapshot = TaskSnapshot::load(&state.store, &team_id, TaskScope::Full)?;
     let summary = summary_from_tasks(state, team, &snapshot)?;
     let tasks = &snapshot.tasks;
     if req.get("json").and_then(Value::as_bool) == Some(true) {
@@ -12452,7 +12502,7 @@ mod tests {
             .unwrap()
             .execute("DELETE FROM teams WHERE id=?1", [&team.id])
             .unwrap();
-        let snapshot = TaskSnapshot::load(&store, &listed[0].id).unwrap();
+        let snapshot = TaskSnapshot::load(&store, &listed[0].id, TaskScope::Open).unwrap();
         assert_eq!(snapshot.verify_request_revision, 0);
     }
 
@@ -13699,6 +13749,7 @@ mod tests {
         let query = |after: Option<i64>, before: Option<i64>| DetailQuery {
             after_seq: after,
             before_seq: before,
+            ..Default::default()
         };
         assert_eq!(EventWindow::of(&query(None, None)), EventWindow::Latest);
         assert_eq!(EventWindow::of(&query(Some(0), None)), EventWindow::Latest);

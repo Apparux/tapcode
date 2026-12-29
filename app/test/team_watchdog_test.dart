@@ -1160,14 +1160,14 @@ void main() {
 
         // 4. 模擬過期操作 409 stale_attempt：確認重送後顯示拒絕原因並自動觸發 GET /teams/team_1 刷新（不自動重送）。
         resendReturnStaleOnce = true;
-        final getsBefore = api.requests.where((r) => r.$1 == 'GET' && r.$2 == '/teams/team_1').length;
+        final getsBefore = api.requests.where((r) => r.$1 == 'GET' && Uri.parse(r.$2).path == '/teams/team_1').length;
         await tester.tap(find.descendant(of: box1, matching: find.text('重新发送')));
         await _settle(tester);
         await tester.tap(find.descendant(of: box1, matching: find.text('确认重新发送')));
         await _settle(tester);
 
         expect(find.descendant(of: box1, matching: find.text('任务状态已变化，请刷新后重试')), findsOneWidget);
-        final getsAfter = api.requests.where((r) => r.$1 == 'GET' && r.$2 == '/teams/team_1').length;
+        final getsAfter = api.requests.where((r) => r.$1 == 'GET' && Uri.parse(r.$2).path == '/teams/team_1').length;
         expect(getsAfter, greaterThan(getsBefore));
         expect(api.postBodies.where((e) => e.$1.endsWith('/watchdog/resend')).length, 1);
 

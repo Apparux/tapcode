@@ -1623,12 +1623,20 @@ pub(super) fn task_views(
     active: &HashMap<String, Attention>,
     mut values: Vec<Value>,
 ) -> Result<Vec<Value>> {
-    let db = store.0.lock().unwrap();
-    for (task, value) in tasks.iter().zip(&mut values) {
+    // 鎖只包住查詢，組 JSON 在外面做。
+    let rounds = {
+        let db = store.0.lock().unwrap();
+        tasks
+            .iter()
+            .map(|task| {
+                let attempt = latest(&db, team, &task.id)?;
+                rounds(&db, team, &task.id, attempt.as_deref())
+            })
+            .collect::<Result<Vec<_>>>()?
+    };
+    for ((task, value), rounds) in tasks.iter().zip(&mut values).zip(rounds) {
         value["attention"] = serde_json::to_value(active.get(&task.id))?;
-        let attempt = latest(&db, team, &task.id)?;
-        value["noticeRounds"] =
-            serde_json::to_value(rounds(&db, team, &task.id, attempt.as_deref())?)?;
+        value["noticeRounds"] = serde_json::to_value(rounds)?;
     }
     Ok(values)
 }
@@ -3387,7 +3395,7 @@ mod tests {
         insert_member(&state.store, &member).unwrap();
         let (task, attempt) = fixture(&state.store, "task", &member.session_id, "q1");
 
-        let snapshot = TaskSnapshot::load(&state.store, &team.id).unwrap();
+        let snapshot = TaskSnapshot::load(&state.store, &team.id, TaskScope::Open).unwrap();
         let summary = summary_from_tasks(&state, team.clone(), &snapshot).unwrap();
         assert_eq!(summary.stats.attention_tasks, 0);
         assert!(summary.members[0].attention.is_none());

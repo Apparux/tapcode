@@ -4548,9 +4548,11 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
       var maxSeq = _memberTypedSeq;
       Set<String>? next;
       for (var page = 0; page < 20; page++) {
-        final path = cursor > 0
-            ? '/teams/${Uri.encodeComponent(teamId)}?afterSeq=$cursor'
-            : '/teams/${Uri.encodeComponent(teamId)}';
+        // 這一頁只看使用者發給團隊的消息：不必連任務與摘要一起讀（舊的執行內核不認得這兩個參數，照舊回整份）。
+        final path = [
+          '/teams/${Uri.encodeComponent(teamId)}?eventsOnly=1&kind=user_msg',
+          if (cursor > 0) 'afterSeq=$cursor',
+        ].join('&');
         final body = await widget.space.api.get<Map<String, dynamic>>(path);
         if (!mounted || _team != null || _memberTypedTeamId != teamId || widget.session.id != sessionId) return;
         _memberTypedLoaded = true;

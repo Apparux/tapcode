@@ -221,6 +221,8 @@ async fn handle(
     drop(first_permit);
     // 頁面解得開 deflate：登入通過後送出的都壓縮（見 `stream::Sender`）。
     let deflate = auth.as_ref().is_some_and(|auth| auth["deflate"] == true);
+    // 頁面看得懂精簡的團隊摘要（見 `teams::summaries`）：沒表示的舊頁面照舊拿到完整內容。
+    let team_slim = auth.as_ref().is_some_and(|auth| auth["teamSlim"] == true);
     drop(auth);
     let Some(credential) = credential else {
         send(
@@ -303,7 +305,7 @@ async fn handle(
     let mut updater = crate::update::all::revision(&state);
     let direct = crate::memory_guard::api::direct_writable(&state, &credential, relayed);
     let mut parsers = crate::sessions::parsers_revision();
-    if let Ok(list) = crate::teams::summaries(&state) {
+    if let Ok(list) = crate::teams::summaries(&state, team_slim) {
         send(&mut sender, json!({"type":"teams","teams":list})).await?;
     }
     if let Ok(list) = crate::servers::snapshot(&state) {
@@ -681,7 +683,7 @@ async fn handle(
                 let revision=crate::teams::revision();
                 if revision!=teams{
                     teams=revision;
-                    if let Ok(list)=crate::teams::summaries(&state){
+                    if let Ok(list)=crate::teams::summaries(&state,team_slim){
                         send(&mut sender,json!({"type":"teams","teams":list})).await?;
                     }
                 }

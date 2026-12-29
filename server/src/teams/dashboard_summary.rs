@@ -4675,7 +4675,7 @@ error[E0425]: cannot find value
             .unwrap();
         }
 
-        let snapshot = TaskSnapshot::load(&state.store, &team.id).unwrap();
+        let snapshot = TaskSnapshot::load(&state.store, &team.id, TaskScope::Open).unwrap();
         let summary = summary_from_tasks(&state, team.clone(), &snapshot).unwrap();
         let from_summary: Vec<_> = summary
             .members

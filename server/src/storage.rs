@@ -1299,6 +1299,10 @@ impl Store {
             "CREATE INDEX IF NOT EXISTS team_watchdog_active_tasks ON team_tasks(team_id,status)
             WHERE status IN ('pending','running','waiting_approval','blocked');
             CREATE INDEX IF NOT EXISTS idx_team_tasks_team ON team_tasks(team_id, created_at);
+            CREATE INDEX IF NOT EXISTS idx_team_tasks_batch ON team_tasks(team_id, batch_id, status);
+            CREATE INDEX IF NOT EXISTS idx_team_tasks_code ON team_tasks(team_id, code COLLATE NOCASE, created_at);
+            CREATE INDEX IF NOT EXISTS idx_team_tasks_member ON team_tasks(team_id, assignee_session_id, COALESCE(delivered_at, created_at), created_at)
+            WHERE status<>'pending';
             CREATE INDEX IF NOT EXISTS idx_team_events_team_seq ON team_events(team_id, seq);
             CREATE INDEX IF NOT EXISTS idx_team_events_team_at ON team_events(team_id, created_at);
             CREATE INDEX IF NOT EXISTS idx_team_events_team_kind_at ON team_events(team_id, kind, created_at);

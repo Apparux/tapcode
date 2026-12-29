@@ -2069,6 +2069,155 @@ async fn opening_a_long_timeline_shows_the_latest_events_first() {
     assert_eq!(after["hasMore"], true);
 }
 
+/// 頁面表示支援精簡時只給常用的資料，已結束的任務、派工全文與角色說明各自讀取；沒有表示的舊頁面照舊拿到完整內容。
+#[tokio::test(flavor = "multi_thread")]
+async fn slim_pages_read_the_rest_on_demand_and_older_pages_still_get_everything() {
+    use tokio_tungstenite::tungstenite::Message;
+    let backend = Backend::start();
+    let (team, _, worker) = backend.shell_team().await;
+    let role = "负责后端接口\n第二行说明";
+    backend
+        .ok(
+            "PATCH",
+            &format!("/teams/{team}/members/{worker}"),
+            Some(json!({ "rolePrompt": role })),
+        )
+        .await;
+    let assign = |title: &'static str| {
+        let (backend, team, worker) = (&backend, team.clone(), worker.clone());
+        async move {
+            backend
+                .ok(
+                    "POST",
+                    &format!("/teams/{team}/tasks"),
+                    Some(json!({ "assigneeSessionId": worker, "title": title, "prompt": format!("{title}的完整要求") })),
+                )
+                .await
+        }
+    };
+    let old = assign("旧任务").await;
+    let old_id = old["id"].as_str().unwrap().to_string();
+    let worker = old["assigneeSessionId"].as_str().unwrap().to_string();
+    // 只有統籌的命令能要求中途通知；這裡直接設定，看各個接口都帶得到。
+    rusqlite::Connection::open(backend.data.path().join("tap-code.sqlite3"))
+        .unwrap()
+        .execute(
+            "UPDATE team_tasks SET notify_progress=1 WHERE id=?1",
+            [&old_id],
+        )
+        .unwrap();
+    let slim_path = format!("/teams/{team}?slim=1");
+    let first = backend.ok("GET", &slim_path, None).await;
+    assert_eq!(first["taskIds"], json!([old_id]));
+    assert_eq!(first["tasksDelta"], false);
+    assert_eq!(first["tasks"][0]["notifyProgress"], true);
+    backend
+        .ok(
+            "POST",
+            &format!("/teams/{team}/tasks/{old_id}/cancel"),
+            None,
+        )
+        .await;
+
+    // 帶上次的標記：剛結束的移出清單，附上對照。
+    let rev = first["tasksRev"].as_str().unwrap();
+    let seq = first["events"].as_array().unwrap().last().unwrap()["seq"].clone();
+    let delta = backend
+        .ok(
+            "GET",
+            &format!("{slim_path}&afterSeq={seq}&tasksRev={rev}"),
+            None,
+        )
+        .await;
+    assert_eq!(delta["tasksDelta"], true);
+    assert_eq!(delta["taskIds"], json!([]));
+    assert_eq!(delta["tasks"], json!([]));
+    assert_eq!(delta["taskRefs"][0]["title"], "旧任务");
+    assert_eq!(delta["taskRefs"][0]["status"], "cancelled");
+    assert_eq!(delta["endedCounts"]["cancelled"], 1);
+    let member = |detail: &Value| {
+        let members = detail["members"].as_array().unwrap();
+        members
+            .iter()
+            .find(|member| member["displayName"] == "成员")
+            .cloned()
+            .unwrap()
+    };
+    let view = member(&delta);
+    assert!(view.get("rolePrompt").is_none(), "{view}");
+    assert_eq!(view["rolePromptOmitted"], true);
+    assert_eq!(view["rolePromptPreview"], "负责后端接口");
+
+    // 需要時才讀：已結束的任務一頁一頁讀，單一任務與成員各自的完整內容。
+    let page = backend
+        .ok("GET", &format!("/teams/{team}/tasks?q=旧"), None)
+        .await;
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["tasks"][0]["id"], old_id);
+    assert_eq!(page["tasks"][0]["notifyProgress"], true);
+    assert_eq!(page["next"], Value::Null);
+    let one = backend
+        .ok("GET", &format!("/teams/{team}/tasks/{old_id}"), None)
+        .await;
+    assert_eq!(one["task"]["prompt"], "旧任务的完整要求");
+    assert_eq!(one["task"]["notifyProgress"], true);
+    let profile = backend
+        .ok("GET", &format!("/teams/{team}/members/{worker}"), None)
+        .await;
+    assert_eq!(profile["rolePrompt"], role);
+    for path in [
+        format!("/teams/{team}/tasks/none"),
+        format!("/teams/{team}/members/none"),
+        "/teams/none/tasks".to_string(),
+    ] {
+        assert_eq!(backend.call("GET", &path, None).await.0, 404, "{path}");
+    }
+
+    // 舊的頁面：任務、角色說明都照舊在同一份裡。
+    let full = backend.ok("GET", &format!("/teams/{team}"), None).await;
+    assert_eq!(full["tasks"][0]["id"], old_id);
+    assert_eq!(full["tasks"][0]["notifyProgress"], true);
+    assert_eq!(member(&full)["rolePrompt"], role);
+    assert!(full.get("tasksRev").is_none());
+    let list = backend.ok("GET", "/teams", None).await;
+    assert_eq!(member(&list["teams"][0])["rolePrompt"], role);
+    let list = backend.ok("GET", "/teams?slim=1", None).await;
+    assert_eq!(member(&list["teams"][0])["rolePromptOmitted"], true);
+
+    // 推送的團隊摘要也照連線時的表示。
+    for (slim, auth) in [
+        (
+            true,
+            json!({ "type": "auth", "token": backend.token, "teamSlim": true }),
+        ),
+        (false, json!({ "type": "auth", "token": backend.token })),
+    ] {
+        let (mut events, _) =
+            tokio_tungstenite::connect_async(format!("ws://{}/api/v1/events", backend.address))
+                .await
+                .unwrap();
+        events
+            .send(Message::Text(auth.to_string().into()))
+            .await
+            .unwrap();
+        let pushed = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                if let Message::Text(text) = events.next().await.unwrap().unwrap() {
+                    let value: Value = serde_json::from_str(&text).unwrap();
+                    if value["type"] == "teams" {
+                        return value;
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let view = member(&pushed["teams"][0]);
+        assert_eq!(view.get("rolePrompt").is_none(), slim, "{view}");
+        assert_eq!(view["rolePromptOmitted"] == true, slim, "{view}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn interrupting_a_member_and_errors_with_their_causes() {
     let backend = Backend::start();
@@ -4380,7 +4529,11 @@ impl Backend {
             );
             let (success, output) = self.run(&leader, &command).await;
             assert!(success, "{output}");
-            self.tasks(&team).await.remove(0)
+            // 團隊詳情不附派工全文，要讀單一任務。
+            let listed = self.tasks(&team).await.remove(0);
+            assert!(listed.get("prompt").is_none());
+            let path = format!("/teams/{team}/tasks/{}", listed["id"].as_str().unwrap());
+            self.ok("GET", &path, None).await["task"].clone()
         } else {
             self.ok("POST", &format!("/teams/{team}/tasks"), Some(json!({
                 "assigneeSessionId":members[1], "title":title, "prompt":format!("  {requirements}\n ")
@@ -4395,8 +4548,13 @@ impl Backend {
         let worker = task["assigneeSessionId"].as_str().unwrap();
         let original = format!("[团队任务 {code}] {title}\n\n{requirements}");
         assert_eq!(self.queued(worker).await, [original.clone()]);
+        // 團隊詳情不帶派工全文，要看時讀單一任務。
         let detail = self.ok("GET", &format!("/teams/{team}"), None).await;
-        assert_eq!(detail["tasks"][0]["prompt"], requirements);
+        assert!(detail["tasks"][0].get("prompt").is_none());
+        let one = self
+            .ok("GET", &format!("/teams/{team}/tasks/{task_id}"), None)
+            .await;
+        assert_eq!(one["task"]["prompt"], requirements);
         let (success, output) = self
             .run(
                 &leader,
@@ -4444,8 +4602,8 @@ impl Backend {
         assert_ne!(reassign.3, retry.3);
         assert_eq!(self.session(next).await["queue"][0]["id"], reassign.3);
         assert_eq!(self.queued(next).await, [format!("[转派任务 {code}] 请接手并完成「{title}」。\n{original}\n补充说明：额外检查旧版本兼容")]);
-        let detail = self.ok("GET", &format!("/teams/{team}"), None).await;
-        assert_eq!(detail["tasks"][0]["prompt"], requirements);
+        let one = self.ok("GET", &path, None).await;
+        assert_eq!(one["task"]["prompt"], requirements);
     }
 }
 

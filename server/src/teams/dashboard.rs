@@ -390,10 +390,26 @@ pub fn load_requirements(store: &Store, team_id: &str) -> Result<Vec<TeamRequire
 }
 
 pub(super) fn read_requirements(conn: &Connection, team_id: &str) -> Result<Vec<TeamRequirement>> {
-    let mut stmt = conn.prepare(
+    read_requirements_where(conn, team_id, "1")
+}
+
+/// 只讀開放中的需求（同 [`summary_requirements`] 的條件）。
+pub(super) fn read_open_requirements(
+    conn: &Connection,
+    team_id: &str,
+) -> Result<Vec<TeamRequirement>> {
+    read_requirements_where(conn, team_id, "status = 'open'")
+}
+
+fn read_requirements_where(
+    conn: &Connection,
+    team_id: &str,
+    filter: &str,
+) -> Result<Vec<TeamRequirement>> {
+    let mut stmt = conn.prepare(&format!(
         "SELECT id, team_id, title, quote, status, created_at, updated_at, finished_at, plan_required
-         FROM team_requirements WHERE team_id = ?1 ORDER BY created_at ASC, rowid ASC",
-    )?;
+         FROM team_requirements WHERE team_id = ?1 AND {filter} ORDER BY created_at ASC, rowid ASC"
+    ))?;
     let rows = stmt
         .query_map(params![team_id], |row| {
             Ok(TeamRequirement {
@@ -418,11 +434,20 @@ pub fn load_batches(store: &Store, team_id: &str) -> Result<Vec<TeamBatch>> {
 }
 
 pub(super) fn read_batches(conn: &Connection, team_id: &str) -> Result<Vec<TeamBatch>> {
-    let mut stmt = conn.prepare(
+    read_batches_where(conn, team_id, "1")
+}
+
+/// 只讀進行中與整合中的批次（同 [`summary_batches`] 的條件）。
+pub(super) fn read_open_batches(conn: &Connection, team_id: &str) -> Result<Vec<TeamBatch>> {
+    read_batches_where(conn, team_id, "status IN ('running', 'integrating')")
+}
+
+fn read_batches_where(conn: &Connection, team_id: &str, filter: &str) -> Result<Vec<TeamBatch>> {
+    let mut stmt = conn.prepare(&format!(
         "SELECT id, team_id, requirement_id, title, status, merged_commit, started_at, updated_at, ended_at, integrating_at,
                 integration_round
-         FROM team_batches WHERE team_id = ?1 ORDER BY started_at ASC, rowid ASC",
-    )?;
+         FROM team_batches WHERE team_id = ?1 AND {filter} ORDER BY started_at ASC, rowid ASC"
+    ))?;
     let rows = stmt
         .query_map(params![team_id], |row| {
             Ok(TeamBatch {
@@ -441,6 +466,33 @@ pub(super) fn read_batches(conn: &Connection, team_id: &str) -> Result<Vec<TeamB
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
+}
+
+/// 單一任務最近的審查結果，與 [`latest_task_reviews`] 取同一筆。
+pub(super) fn latest_task_review(
+    conn: &Connection,
+    team_id: &str,
+    task_id: &str,
+) -> Result<Option<TaskReviewResult>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT id, must_count, should_count, optional_count, verdict, report_path, reason, created_at
+         FROM team_task_reviews WHERE team_id = ?1 AND task_id = ?2
+         ORDER BY created_at DESC, rowid DESC LIMIT 1",
+    )?;
+    Ok(stmt
+        .query_row(params![team_id, task_id], |row| {
+            Ok(TaskReviewResult {
+                id: row.get(0)?,
+                must: row.get::<_, i64>(1)?.max(0) as u64,
+                should: row.get::<_, i64>(2)?.max(0) as u64,
+                optional: row.get::<_, i64>(3)?.max(0) as u64,
+                verdict: row.get(4)?,
+                report_path: row.get(5)?,
+                reason: row.get(6)?,
+                created_at: row.get::<_, i64>(7)? as u64,
+            })
+        })
+        .optional()?)
 }
 
 pub(super) fn latest_task_reviews(
@@ -1963,6 +2015,7 @@ mod tests {
                 "DROP TABLE team_requirements;
                  DROP TABLE team_batches;
                  DROP TABLE team_task_reviews;
+                 DROP INDEX idx_team_tasks_batch;
                  ALTER TABLE team_tasks DROP COLUMN requirement_id;
                  ALTER TABLE team_tasks DROP COLUMN batch_id;
                  ALTER TABLE team_tasks DROP COLUMN rework_of;",

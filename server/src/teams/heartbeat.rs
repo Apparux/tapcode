@@ -142,6 +142,39 @@ pub(super) fn replace_task_progress_event(
     )
 }
 
+type ProgressRow = (String, Option<String>, String, u64);
+
+fn progress_row(row: &rusqlite::Row) -> rusqlite::Result<ProgressRow> {
+    Ok((
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get::<_, i64>(3)? as u64,
+    ))
+}
+
+/// 一筆進度事件的任務與內容；內容損壞或沒有文字時是 `None`。
+fn progress_of((task_id, session_id, raw, at): ProgressRow) -> Option<(String, LatestProgress)> {
+    let payload = serde_json::from_str::<Value>(&raw).ok()?;
+    let text_of = |key: &str| {
+        payload
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    Some((
+        task_id,
+        LatestProgress {
+            text: text_of("text")?,
+            at,
+            attempt_id: text_of("attemptId"),
+            session_id,
+        },
+    ))
+}
+
 /// 一次載入整個團隊每個任務的最新進度（走部分索引 `idx_team_task_progress`，不掃描全表）。
 pub(super) fn load_latest_progress(
     conn: &Connection,
@@ -150,42 +183,37 @@ pub(super) fn load_latest_progress(
     // `kind = 'task_progress'` 須寫成字面常數以讓 SQLite 查詢規劃器命中部分索引。
     let mut stmt = conn.prepare(SQL_LATEST_PROGRESS)?;
     let mut map = HashMap::new();
-    let rows = stmt.query_map(params![team_id], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, Option<String>>(1)?,
-            row.get::<_, String>(2)?,
-            row.get::<_, i64>(3)? as u64,
-        ))
-    })?;
-    for row in rows {
-        let (task_id, session_id, raw, at) = row?;
-        let Ok(payload) = serde_json::from_str::<Value>(&raw) else {
-            continue;
-        };
-        let Some(text) = payload
-            .get("text")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            continue;
-        };
-        let attempt_id = payload
-            .get("attemptId")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        map.insert(
-            task_id,
-            LatestProgress {
-                text: text.to_string(),
-                at,
-                attempt_id,
-                session_id,
-            },
-        );
+    for row in stmt.query_map(params![team_id], progress_row)? {
+        map.extend(progress_of(row?));
+    }
+    Ok(map)
+}
+
+/// 任務不多時逐項讀（走 `idx_team_events_task_seq`）：每個任務都留著最後一筆進度，整團讀的量會隨已結束的任務一直增加。
+const PROGRESS_LOOKUP_MAX: usize = 200;
+
+fn load_progress_of(
+    conn: &Connection,
+    team_id: &str,
+    tasks: &[TeamTask],
+) -> Result<HashMap<String, LatestProgress>> {
+    if tasks.len() > PROGRESS_LOOKUP_MAX {
+        return load_latest_progress(conn, team_id);
+    }
+    let mut stmt = conn.prepare_cached(
+        "SELECT task_id, session_id, payload_json, created_at
+         FROM team_events INDEXED BY idx_team_events_task_seq
+         WHERE team_id = ?1 AND task_id = ?2 AND task_id IS NOT NULL AND kind = 'task_progress'
+         ORDER BY seq DESC",
+    )?;
+    let mut map = HashMap::new();
+    for task in tasks {
+        for row in stmt.query_map(params![team_id, task.id], progress_row)? {
+            if let Some((id, progress)) = progress_of(row?) {
+                map.insert(id, progress);
+                break;
+            }
+        }
     }
     Ok(map)
 }
@@ -878,7 +906,7 @@ pub(super) fn with_task_heartbeat(
 ) -> Result<Vec<Value>> {
     let progress_map = {
         let conn = store.0.lock().unwrap();
-        load_latest_progress(&conn, &team.id)?
+        load_progress_of(&conn, &team.id, tasks_src)?
     };
     let handoff_template = rules.handoff_path.as_deref();
     let src_by_id: HashMap<&str, &TeamTask> = if handoff_template.is_some() {

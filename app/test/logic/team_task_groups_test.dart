@@ -62,7 +62,7 @@ void main() {
     );
   });
 
-  test('分组：需要处理照紧急程度排，进行中、本批已完成、历史批次（新的在前、未归批在最后）、已取消', () {
+  test('分组：需要处理照紧急程度排，进行中、本批已完成、已取消、历史任务（从新到旧）', () {
     final tasks = [
       _task(1, batch: 'B1'),
       _task(2, batch: 'B1'),
@@ -88,24 +88,41 @@ void main() {
     expect(groups.attention.map((t) => t.code), ['T11', 'T9', 'T10', 'T8']);
     expect(groups.active.map((t) => t.code), ['T12', 'T7']);
     expect(groups.current, hasLength(1));
-    expect(groups.current.single.batch!.id, 'B3');
-    expect(groups.current.single.done.map((t) => t.code), ['T6']);
+    expect(groups.current.single.batch.id, 'B3');
+    expect(groups.current.single.tasks.map((t) => t.code), ['T6']);
     expect(currentBatchTitle(groups.current.single), '本批 B3 已完成 1/7');
-    // 歷史批次：摘要裡沒有的 B9（已結束，只知道編號，任務最後更新 13000）最新、B2（200）、B1（100）；沒有批次的放「未归批」。
-    expect(groups.history.map((g) => g.batch?.id), ['B9', 'B2', 'B1', null]);
-    expect(historyBatchTitle(groups.history[0]), 'B9 · 1 项');
-    groups.history.removeAt(0);
-    expect(groups.history[1].done.map((t) => t.code), ['T2', 'T1']);
-    expect(groups.history[1].total, 2, reason: '不算已取消的');
-    expect(historyBatchTitle(groups.history[1]), 'B1 · 登录改版 · 已合入 abcdef1 · 2 项');
-    expect(historyBatchTitle(groups.history[0]), 'B2 · 已取消 · 1 项');
-    expect(groups.history[2].done.map((t) => t.code), ['T5']);
-    expect(historyBatchTitle(groups.history[2]), '未归批 · 1 项');
+    // 歷史任務：不在開著的批次裡的已完成任務，不論有沒有批次，從新到舊平鋪。
+    expect(groups.history.map((t) => t.code), ['T13', 'T5', 'T4', 'T2', 'T1']);
+    expect(groups.historyCount, 5);
     expect(groups.cancelled.map((t) => t.code), ['T3']);
-    expect(groups.history.map((g) => g.key), ['batch:B2', 'batch:B1', 'batch:']);
+    expect(groups.cancelledCount, 1);
+    expect(batches.map(batchNote), ['登录改版 · 已合入 abcdef1', '已取消', null]);
   });
 
-  test('没有看守能力时不照 attention 分；旧的执行内核没有批次时已完成的都是未归批', () {
+  test('精简详情只有未结束的任务：本批、已取消、历史任务的数量照后端给的写', () {
+    final counts = TeamSlimTasks.fromJson(const {
+      'endedCounts': {'done': 1000, 'cancelled': 4},
+      'batchTasks': {
+        'B3': {'done': 6, 'total': 8},
+        'B4': {'done': 0, 'total': 2},
+        'B5': {'done': 0, 'total': 0},
+      },
+    });
+    final batches = [_batch('B3', 'running', ended: 1), _batch('B4', 'running', ended: 2), _batch('B5', 'running')];
+    final groups = groupTeamTasks(
+      [_task(1, batch: 'B3', status: 'running')],
+      batches,
+      counts: counts,
+    );
+    expect(groups.current.map(currentBatchTitle), ['本批 B4 已完成 0/2', '本批 B3 已完成 6/8']);
+    expect(groups.current.expand((group) => group.tasks), isEmpty);
+    expect((groups.historyCount, groups.cancelledCount), (994, 4));
+    expect(groups.isEmpty, isFalse);
+    // 只有歷史任務時不算空的。
+    expect(groupTeamTasks(const [], const [], counts: counts).isEmpty, isFalse);
+  });
+
+  test('没有看守能力时不照 attention 分；旧的执行内核没有批次时已完成的都是历史任务', () {
     final groups = groupTeamTasks(
       [_task(1, status: 'running', attention: 'exited'), _task(2)],
       const [],
@@ -114,7 +131,7 @@ void main() {
     expect(groups.attention, isEmpty);
     expect(groups.active.map((t) => t.code), ['T1']);
     expect(groups.current, isEmpty);
-    expect(groups.history.single.batch, isNull);
+    expect(groups.history.single.code, 'T2');
     expect(groupTeamTasks(const [], const []).isEmpty, isTrue);
   });
 
@@ -148,17 +165,17 @@ void main() {
     expect(searchTeamTasks(tasks, '没有'), isEmpty);
   });
 
-  test('历史批次按实际列出的已完成任务计数；无已完成任务的已结束或未知批次不列空组', () {
+  test('已结束或未知的批次：已完成的列入历史任务，未完成的仍按状态列出', () {
     final tasks = [
       _task(1, batch: 'B1'),
       _task(2, batch: 'B1'),
       _task(3, batch: 'B1', status: 'running'),
       _task(4, batch: 'B1', status: 'blocked'),
       _task(5, batch: 'B1', status: 'cancelled'),
-      // B2 已取消且底下只有未完成的任務：照常列在需要处理與进行中，历史批次不列空的 B2。
+      // B2 已取消且底下只有未完成的任務：照常列在需要处理與进行中。
       _task(6, batch: 'B2', status: 'blocked'),
       _task(7, batch: 'B2', status: 'pending'),
-      // B9 不在批次清單且只有執行中任務：不列空組。
+      // B9 不在批次清單且只有執行中任務。
       _task(8, batch: 'B9', status: 'running'),
     ];
     final batches = [
@@ -169,10 +186,7 @@ void main() {
     expect(groups.attention.map((t) => t.code), ['T6', 'T4']);
     expect(groups.active.map((t) => t.code), ['T8', 'T7', 'T3']);
     expect(groups.cancelled.map((t) => t.code), ['T5']);
-    expect(groups.history, hasLength(1));
-    expect(groups.history.single.batch!.id, 'B1');
-    expect(groups.history.single.done.map((t) => t.code), ['T2', 'T1']);
-    expect(groups.history.single.total, 2);
-    expect(historyBatchTitle(groups.history.single), 'B1 · 登录改版 · 已合入 abcdef1 · 2 项');
+    expect(groups.history.map((t) => t.code), ['T2', 'T1']);
+    expect(groups.current, isEmpty);
   });
 }

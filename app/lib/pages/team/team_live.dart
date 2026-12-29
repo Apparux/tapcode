@@ -68,9 +68,7 @@ class TeamStatusItems extends StatelessWidget {
     final total = team.activeMembers.length;
     final alerts = lead.canFlowDiagram ? lead.outsideFlowPendingCount : lead.pendingCount;
     final openReqCount = lead.canFlowDiagram ? lead.openRequirementCount : null;
-    final progress = lead.controller.loaded
-        ? teamTaskProgress(lead.controller.tasks)
-        : (done: team.stats.doneTasks, total: team.stats.totalTasks);
+    final progress = teamTaskProgress(team.stats);
     final verifying = team.stats.verifyRunning + team.stats.verifyQueued;
     final touch = UiScale.touchOf(context);
     final meta = TapText.sans(11.6, height: 16.0, color: c.mutedFg);
@@ -235,7 +233,7 @@ class _TeamLivePanelState extends State<TeamLivePanel> {
       final nowMs = clock.now().millisecondsSinceEpoch;
       final banner = lead.canWatchdog ? leaderWatchdogBannerInfo(team.watchdog, now: nowMs) : null;
       final leadMember = lead.leader;
-      final progress = teamTaskProgress(lead.controller.tasks);
+      final progress = teamTaskProgress(team.stats);
       final verifying = team.stats.verifyRunning + team.stats.verifyQueued;
       final touch = UiScale.touchOf(context);
       final meta = TapText.sans(11.0, height: 15.0, color: c.mutedFg);

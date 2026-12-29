@@ -1309,7 +1309,9 @@ class TeamLead extends ChangeNotifier with WidgetsBindingObserver {
     return false;
   }
 
+  /// 任務實際屬於哪個需求。精簡詳情時後端已沿返工來源算好；舊的執行內核給全部任務，在手上往回找。
   String? _effectiveTaskRequirementId(TeamTask task) {
+    if (controller.pagedHistory) return task.effectiveRequirementId;
     final batchReqs = <String, String>{
       for (final b in controller.batches)
         if ((b.requirementId?.trim() ?? '').isNotEmpty) b.id.toUpperCase(): b.requirementId!.trim(),
