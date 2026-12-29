@@ -793,7 +793,7 @@ fn info_capabilities(guidance: bool) -> Value {
     // `screen` 訊息帶外掛讀出的選項（`choices`），送鍵接口收 `choice`：頁面照此以選項按鈕操作，對話頁不顯示終端畫面。
     capabilities["screenChoices"] = Value::Bool(true);
     // 舊版令牌替換式多帳號已退役，不再透過舊旗標暴露 agy，防止舊用戶端誤觸覆寫預設 ~/.gemini；
-    // 獨立設定檔目錄多帳號透過新旗標 agentAccountProfiles 宣告（目前僅 Linux 啟用）。
+    // 獨立設定檔目錄多帳號透過新旗標 agentAccountProfiles 宣告（Linux、macOS 與 Windows 啟用）。
     capabilities["agentAccounts"] = json!(Vec::<&str>::new());
     capabilities["agentAccountProfiles"] = json!(crate::accounts::supported_clis());
     capabilities["agentAccountSwitches"] = json!(crate::accounts::supported_clis());
