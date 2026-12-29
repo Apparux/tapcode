@@ -99,3 +99,10 @@ python3 server/src/harness/agy/testdata/record/record_prompts.py --check-only
 
 - `1.5.30-confirm-command-reason.bin`（132×59，合成）：auto 模式命令确认面板，在 `Command` 盒线与 `Requesting permission for:` 之间带两行 `Reason: …` 说明、多行命令与 `⋯ (12 lines hidden)` 折叠标记，以及跨三行带省略号前缀的持久允许选项。用于验证 `prompt.rs` 解析 Reason 字段进 `fields`、标记截断并隐藏持久允许，以及 `choices.rs` 保持兼容。
 - `1.5.30-working-task-row.bin`（132×56，合成）：作答后回到主输入框并附带后台任务行（`  ● [00:00:00] demo command`）、分隔盒线与底部 `esc to cancel` 工作状态列。用于验证主输入框识别、`state()` 在无面板超过 1.2 秒后退出等待状态以及不误记未识别日志。
+
+## 长题目、长选项与折叠提问菜单（1.6.4）
+
+由官方 Antigravity CLI 1.6.4（Linux x64）通过 `record/record_prompts.py --version 1.6.4 --scenario question-zh-long` 在 48×22 窄小终端、隔离 HOME 与本机假 Gemini 兼容服务下实录，工作目录与家目录已替换为 `/work/demo`、`/home/demo` 并通过 `--check-only` 隐私扫描：
+
+- `1.6.4-question-zh-long.bin`：`Question 1/1:` 单独成行、题目跨行折行、选项编号 `> 1.` 单独成行且中文选项从下一行第 0 栏折行续接，画面仅容纳第 1 项并显示 `↓ 5 more` 收合提示与状态列 `⚑ 1 needs you`。
+- `1.6.4-question-zh-long-scrolled.bin`：同一提问向下移动三次后的画面，顶部与底部分别显示 `↑ 3 more` 与 `↓ 2 more`，仅显示 `> 4.` 及其折行正文，用于验证结合会话记录补齐全部选项后菜单滚动不改变卡片指纹。

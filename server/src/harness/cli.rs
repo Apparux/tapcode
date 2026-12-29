@@ -581,6 +581,10 @@ pub trait Cli: Sync + Send {
     fn uses_screen_approvals(&self) -> bool {
         false
     }
+    /// 終端畫面雖未解析出可作答的結構化卡片，但是否具有明確的等待面板特徵（底部提示列或狀態列等待標記且非主輸入框）。
+    fn has_waiting_screen(&self, _lines: &[String]) -> bool {
+        false
+    }
     /// 此 CLI 是否透過解析終端畫面辨識與模型服務斷線重連中的狀態（例如 Codex 0.177+ 不再持久化 stream_error）。
     fn detects_screen_reconnecting(&self) -> bool {
         false

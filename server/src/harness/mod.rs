@@ -308,7 +308,22 @@ pub trait Harness: Send + Sync {
     ) -> Option<PathBuf> {
         None
     }
-    fn extend_question_card(&self, _path: &Path, _card: &mut crate::approvals::ScreenPrompt) {}
+    /// 此 CLI 的提問卡片是否必須與會話紀錄檔尾尚未作答的提問呼叫核對並補齊完整題目與選項。
+    fn uses_question_record(&self) -> bool {
+        false
+    }
+    /// 讀取會話紀錄檔尾最後一筆完整的步驟 JSON，供核心按檔案戳記快取。
+    fn read_question_record_tail(&self, _path: &Path) -> Option<serde_json::Value> {
+        None
+    }
+    /// 以快取的紀錄檔尾步驟核對當下終端提問畫面並補齊完整題目與選項；核對不符或紀錄尚未寫好時傳回 `false`。
+    fn resolve_question_card(
+        &self,
+        _record: Option<&serde_json::Value>,
+        _card: &mut crate::approvals::ScreenPrompt,
+    ) -> bool {
+        true
+    }
 
     /// 外掛的版本與已核對的 CLI 版本：讀取方式改變時版本加一；以新版 CLI 寫入的真實紀錄核對後，更新已核對的版本。
     fn about(&self) -> About;

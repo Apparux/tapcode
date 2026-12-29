@@ -342,6 +342,10 @@ impl Cli for Antigravity {
         true
     }
 
+    fn has_waiting_screen(&self, lines: &[String]) -> bool {
+        super::prompt::has_waiting_panel_signal(lines)
+    }
+
     fn screen_prompt_from_lines(
         &self,
         lines: &[String],
