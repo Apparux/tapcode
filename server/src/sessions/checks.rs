@@ -547,6 +547,15 @@ impl Manager {
         files::read(&file, self.native.home.as_deref())
     }
 
+    pub(crate) fn project_backups_dir(&self, dir: &std::path::Path) -> std::path::PathBuf {
+        let key = etag_of_path(dir);
+        self.root
+            .parent()
+            .map_or_else(|| self.root.join("backups"), |data| data.join("backups"))
+            .join("project-files")
+            .join(key)
+    }
+
     /// 存回這個會話專案裡的一個設定檔（檢查格式、比對版本、先備份）。不自己標出要重新連接：CLI
     /// 自己也會寫這些檔（選「不再询问」時寫 settings.local.json），由你在會話裡按重新連接。
     pub fn save_session_file(
@@ -558,13 +567,7 @@ impl Manager {
         force: bool,
     ) -> std::result::Result<String, files::Error> {
         let (dir, file) = self.session_config(id, file)?;
-        let key = etag_of_path(&dir);
-        let backups = self
-            .root
-            .parent()
-            .map_or_else(|| self.root.join("backups"), |data| data.join("backups"))
-            .join("project-files")
-            .join(key);
+        let backups = self.project_backups_dir(&dir);
         files::write(&file, content, etag, force, &backups)
     }
 

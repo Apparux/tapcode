@@ -3368,7 +3368,12 @@ impl Manager {
                 .find(|project| project.id == request.project_id)
                 .context("项目不存在")?;
             let path = PathBuf::from(project.path);
-            let worktree = crate::worktree::create(&path, &wanted.name, wanted.base.as_deref())?;
+            let worktree = crate::worktree::create_with_store(
+                &path,
+                &wanted.name,
+                wanted.base.as_deref(),
+                Some(&self.store),
+            )?;
             return Ok((Some(worktree), Some(path)));
         }
         let inherited = request

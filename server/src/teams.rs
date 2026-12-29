@@ -22001,6 +22001,7 @@ mod process_tests {
             base_commit: c1.clone(),
             prefix: String::new(),
             removed_at: None,
+            ..Default::default()
         });
         state.store.save_session(&dev_info).unwrap();
 
@@ -22238,6 +22239,7 @@ mod process_tests {
             base_commit,
             prefix: String::new(),
             removed_at: Some(now()),
+            ..Default::default()
         });
         state.store.save_session(&dev_info).unwrap();
 
@@ -23166,6 +23168,7 @@ mod rules_tests {
             base_commit: full_hash.clone(),
             prefix: String::new(),
             removed_at: Some(now()),
+            ..Default::default()
         });
         state.store.save_session(&wt_info).unwrap();
         let summary_removed_wt = resolve_report_summary(

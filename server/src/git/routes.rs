@@ -38,7 +38,15 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/sessions/{id}/git/commit", post(commit_files))
         .route("/sessions/{id}/git/discard", post(discard))
         .route("/sessions/{id}/git/revert-hunk", post(revert_hunk))
-        .route("/sessions/{id}/git/pr", get(pull_info).post(create_pull))
+        .route(
+            "/sessions/{id}/git/pr",
+            get(pull_info).post(create_pull).patch(update_pull),
+        )
+        .route("/sessions/{id}/git/pr/prefill", get(pull_prefill))
+        .route("/sessions/{id}/git/pr/merge", post(merge_pull))
+        .route("/sessions/{id}/git/pr/state", post(pull_state))
+        .route("/sessions/{id}/git/pr/checks/log", get(pull_check_log))
+        .route("/projects/{id}/github/issues", get(project_github_issues))
         .route("/sessions/{id}/git/resolve", post(resolve))
         .route("/sessions/{id}/git/checkout", post(checkout))
         .route("/sessions/{id}/git/merge", post(merge))
@@ -342,14 +350,71 @@ async fn discard(
     written(&repo, done).await
 }
 
+fn session_worktree_base(state: &AppState, id: &str) -> Option<String> {
+    let info = state
+        .sessions
+        .live
+        .lock()
+        .unwrap()
+        .get(id)
+        .map(|rt| rt.info.lock().unwrap().clone())
+        .or_else(|| state.store.session(id).ok())?;
+    info.worktree
+        .filter(crate::worktree::Worktree::live)
+        .map(|wt| wt.base)
+}
+
+fn session_display_title(state: &AppState, id: &str) -> Option<String> {
+    state.store.session_label(id).or_else(|| {
+        state
+            .sessions
+            .live
+            .lock()
+            .unwrap()
+            .get(id)
+            .map(|rt| rt.info.lock().unwrap().title.clone())
+    })
+}
+
 /// 目前分支的 PR 與 CI（見 pr.rs）：gh 用不了時是 available: false 與原因，不算錯誤。
 async fn pull_info(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Reply<pr::PullInfo> {
     let repo = repo(&state, &id).await?;
+    let wt_base = session_worktree_base(&state, &id);
     let status = super::status(&repo.dir).await.map_err(other)?;
-    Ok(Json(pr::info(&repo, &status).await))
+    Ok(Json(
+        pr::info_for_session(&repo, &status, wt_base.as_deref()).await,
+    ))
+}
+
+#[derive(Deserialize, Default)]
+struct PrefillQuery {
+    base: Option<String>,
+}
+
+/// 建立 PR 表單預填：候選基礎分支、未合併提交數與建議標題／描述。
+async fn pull_prefill(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    params: Result<Query<PrefillQuery>, QueryRejection>,
+) -> Reply<pr::Prefill> {
+    let params: PrefillQuery = query(params)?;
+    let repo = repo(&state, &id).await?;
+    let wt_base = session_worktree_base(&state, &id);
+    let title = session_display_title(&state, &id);
+    let status = super::status(&repo.dir).await.map_err(other)?;
+    Ok(Json(
+        pr::prefill(
+            &repo,
+            &status,
+            params.base.as_deref(),
+            wt_base.as_deref(),
+            title.as_deref(),
+        )
+        .await?,
+    ))
 }
 
 /// 在功能分支上建立 PR（還沒推送的先推送）。
@@ -360,10 +425,158 @@ async fn create_pull(
 ) -> Reply<Written> {
     let request = body(request)?;
     let repo = repo(&state, &id).await?;
+    let wt_base = session_worktree_base(&state, &id);
     let status = super::status(&repo.dir).await.map_err(other)?;
-    let done = pr::create(&repo, &status, &request).await?;
+    let done = pr::create_with_base(&repo, &status, &request, wt_base.as_deref()).await?;
     state.pr_feed.kick(&id);
     written(&repo, done).await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PullActionReply {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<Status>,
+    info: pr::PullInfo,
+    message: String,
+}
+
+async fn pull_action_reply(
+    state: &AppState,
+    id: &str,
+    repo: &Repo,
+    message: String,
+) -> Reply<PullActionReply> {
+    state.pr_feed.kick(id);
+    let wt_base = session_worktree_base(state, id);
+    let status = super::status(&repo.dir).await.ok();
+    let info = match &status {
+        Some(st) => pr::info_for_session(repo, st, wt_base.as_deref()).await,
+        None => pr::PullInfo::default(),
+    };
+    Ok(Json(PullActionReply {
+        status,
+        info,
+        message,
+    }))
+}
+
+/// 編輯 PR 標題／描述或切換草稿狀態。
+async fn update_pull(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    request: Result<Json<pr::UpdatePullRequest>, JsonRejection>,
+) -> Reply<PullActionReply> {
+    let request = body(request)?;
+    let repo = repo(&state, &id).await?;
+    let message = pr::update_pull(&repo, &request).await?;
+    pull_action_reply(&state, &id, &repo, message).await
+}
+
+/// 合併 PR（不在子工作樹切換分支，選配刪除遠端分支）。
+async fn merge_pull(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    request: Result<Json<pr::MergePullRequest>, JsonRejection>,
+) -> Reply<PullActionReply> {
+    let request = body(request)?;
+    let repo = repo(&state, &id).await?;
+    let status = super::status(&repo.dir).await.map_err(other)?;
+    let message = pr::merge_pull(&repo, &status, &request).await?;
+    pull_action_reply(&state, &id, &repo, message).await
+}
+
+/// 關閉或重新開啟 PR。
+async fn pull_state(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    request: Result<Json<pr::PullStateRequest>, JsonRejection>,
+) -> Reply<PullActionReply> {
+    let request = body(request)?;
+    let repo = repo(&state, &id).await?;
+    let message = pr::change_state(&repo, &request).await?;
+    pull_action_reply(&state, &id, &repo, message).await
+}
+
+#[derive(Deserialize)]
+struct CheckLogQuery {
+    url: String,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+/// 讀取當前倉庫 GitHub Actions 檢查的失敗日誌摘錄。
+async fn pull_check_log(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    params: Result<Query<CheckLogQuery>, QueryRejection>,
+) -> Reply<pr::CheckLog> {
+    let params: CheckLogQuery = query(params)?;
+    let repo = repo(&state, &id).await?;
+    Ok(Json(pr::check_log(&repo, &params.url, params.name).await?))
+}
+
+#[derive(Deserialize, Default)]
+struct IssuesQuery {
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    q: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+/// 列出專案對應 GitHub 倉庫的 Issues。
+async fn project_github_issues(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    params: Result<Query<IssuesQuery>, QueryRejection>,
+) -> Reply<pr::IssuesResponse> {
+    let params: IssuesQuery = query(params)?;
+    let issue_state = match params
+        .state
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        None | Some("") | Some("open") => "open",
+        Some("closed") => "closed",
+        Some("all") => "all",
+        Some(_) => return Err(GitError::invalid("状态参数无效").into()),
+    };
+    if let Some(q) = params.q.as_deref() {
+        if q.contains('\0') || q.chars().count() > 200 {
+            return Err(GitError::invalid("搜索词不能超过 200 个字符").into());
+        }
+    }
+    let limit = match params.limit {
+        None => 30,
+        Some(n) if (1..=50).contains(&n) => n,
+        Some(_) => return Err(GitError::invalid("数量范围须为 1–50").into()),
+    };
+    let project_path = tokio::task::spawn_blocking({
+        let state = Arc::clone(&state);
+        move || {
+            state
+                .store
+                .projects()
+                .ok()
+                .and_then(|list| list.into_iter().find(|p| p.id == id))
+                .map(|p| PathBuf::from(p.path))
+        }
+    })
+    .await
+    .map_err(|err| other(anyhow::Error::new(err)))?
+    .ok_or_else(|| {
+        Failure(
+            StatusCode::NOT_FOUND,
+            GitError::new(Kind::Invalid, "项目不存在"),
+        )
+    })?;
+
+    Ok(Json(
+        pr::list_issues(&project_path, issue_state, params.q.as_deref(), limit).await?,
+    ))
 }
 
 /// 只撤銷一個檔案的其中一段（見 write::revert_hunk）。

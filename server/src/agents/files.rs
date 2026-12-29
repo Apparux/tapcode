@@ -274,9 +274,12 @@ pub fn validate(file: &ConfigFile, content: &str) -> Result<(), Error> {
             }
             match serde_json::from_str::<serde_json::Value>(content) {
                 Ok(value) if file.id == ACTIONS && value.is_object() => {
-                    crate::teams::verify::config(value)
+                    crate::teams::verify::config(value.clone())
                         .map(|_| ())
-                        .map_err(|err| Error::Invalid(err.to_string()))
+                        .map_err(|err| Error::Invalid(err.to_string()))?;
+                    crate::worktree::parse_config(&value)
+                        .map(|_| ())
+                        .map_err(Error::Invalid)
                 }
                 Ok(value) if value.is_object() => Ok(()),
                 Ok(_) => Err(Error::Invalid(format!(

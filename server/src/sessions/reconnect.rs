@@ -2562,6 +2562,7 @@ while read -r line; do :; done
             base_commit: "abc".into(),
             prefix: String::new(),
             removed_at: None,
+            ..Default::default()
         };
         fs::write(Path::new(&fixture.cwd).join(".git"), "gitdir: /unused").unwrap();
         let mut stored = info.clone();
