@@ -22,7 +22,7 @@ import 'login_test.dart' show phone, wrap;
 import 'settings_test.dart' show FakeWorkspace, open, openCoreTab, tapText;
 import 'test_now.dart';
 
-Map<String, Object?> _androidRelease(String ver, int build, {String repo = 'tapaixx/tapcode'}) {
+Map<String, Object?> _androidRelease(String ver, int build, {String repo = 'tapaixx/Tap-Code'}) {
   final tag = 'app-$ver';
   final name = 'Tap-Code-$ver-android-arm64.apk';
   final base = 'https://github.com/$repo/releases/download/$tag';
@@ -76,7 +76,7 @@ ClientRelease _apk(String ver, int build, {int? clientApiLevel, int? minCoreLeve
       version: ver,
       channel: 'stable',
       name: 'Tap-Code-$ver-android-arm64.apk',
-      url: 'https://github.com/tapaixx/tapcode/releases/download/app-$ver/Tap-Code-$ver-android-arm64.apk',
+      url: 'https://github.com/tapaixx/Tap-Code/releases/download/app-$ver/Tap-Code-$ver-android-arm64.apk',
       clientApiLevel: clientApiLevel,
       minCoreLevel: minCoreLevel,
       minCoreVersion: minCoreVersion,

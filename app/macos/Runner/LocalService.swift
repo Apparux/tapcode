@@ -188,7 +188,7 @@ final class LocalService {
       } else {
         if targetChannel == "preview" { args.append("--preview") }
         if testUpdateAPI == nil {
-          extraEnv["TAP_CODE_REPO"] = "tapaixx/tapcode"
+          extraEnv["TAP_CODE_REPO"] = "tapaixx/Tap-Code"
           extraEnv["TAP_CODE_NO_GH"] = "1"
         }
       }

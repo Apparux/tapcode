@@ -36,7 +36,7 @@ else
   build_name=$pubspec_ver
 fi
 number=${TAP_CODE_MACOS_BUILD:-1}
-repo=${TAP_CODE_REPO:-tapaixx/tapcode}
+repo=${TAP_CODE_REPO:-tapaixx/Tap-Code}
 client_channel=${TAP_CODE_CLIENT_CHANNEL:-}
 "$TAP_FLUTTER_BIN" pub get >/dev/null
 # 依倉庫公鑰清單產生內嵌於主執行檔的 32 位元組 Ed25519 公鑰常數（受 codesign 封印，不含路徑或註解）。

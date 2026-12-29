@@ -1098,7 +1098,7 @@ void main() {
         expect(find.byKey(const ValueKey('update-tab:core')), findsOneWidget);
         expect(find.textContaining('影响此服务器的所有设备与会话'), findsNothing);
         await tapText(tester, '前往发布页面');
-        expect(urls.single.toString(), 'https://github.com/tapaixx/tapcode/releases');
+        expect(urls.single.toString(), 'https://github.com/tapaixx/Tap-Code/releases');
         expect(target.workspace.api.requests.where((r) => r.$2.startsWith('/system/update') && r.$1 != 'GET'), isEmpty);
         expect(find.text('重启执行内核'), findsNothing);
         const ownVersion = String.fromEnvironment('TAP_CODE_CLIENT_VERSION');

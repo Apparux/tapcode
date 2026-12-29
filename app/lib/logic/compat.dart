@@ -7,13 +7,13 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'update.dart';
 
 /// 公開發佈倉庫（正式版與預覽版預設來源）。
-const String publicReleaseRepo = 'tapaixx/tapcode';
+const String publicReleaseRepo = 'tapaixx/Tap-Code';
 
-/// 公開發佈倉庫改名前的舊名稱（僅用於讀入本機偏好、快取快照或外部回報時正規化為 [publicReleaseRepo]）。
+/// 公開發佈倉庫最早的舊名稱（僅用於讀入本機偏好、快取快照或外部回報時正規化為 [publicReleaseRepo]）。
 const String legacyPublicReleaseRepo = 'tapaixx/tap-code-releases';
 
-/// 公開發佈倉庫的所有已知名稱（現行預設名稱、舊名稱與改名後的新名稱）；僅供不分大小寫且完整相符時正規化為 [publicReleaseRepo]。
-const List<String> publicReleaseRepoAliases = [publicReleaseRepo, legacyPublicReleaseRepo, 'tapaixx/Tap-Code'];
+/// 公開發佈倉庫的所有已知名稱（現行名稱與兩個舊名稱）；僅供不分大小寫且完整相符時正規化為 [publicReleaseRepo]。
+const List<String> publicReleaseRepoAliases = [publicReleaseRepo, legacyPublicReleaseRepo, 'tapaixx/tapcode'];
 
 /// 將公開發佈倉庫的已知名稱或不同大小寫正規化為 [publicReleaseRepo]；私有倉（如 `example/tap-code`）與其他倉庫原樣保留。
 String canonicalPublicReleaseRepo(String raw) {
