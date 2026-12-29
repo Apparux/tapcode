@@ -50,7 +50,7 @@ fi
 # 網頁客戶端也使用 app/ 自己的建置號，不借用執行內核或整份發佈版本。同一個號碼編進頁面（TAP_CODE_CLIENT_BUILD）、寫進
 # version.json 的 build_number：開著的頁面跟後端給的 version.json 比，不同就是部署了新版（lib/state/client_update.dart）。
 number=${TAP_CODE_CLIENT_BUILD:-$(git rev-list --count --first-parent HEAD -- . 2>/dev/null || echo 0)}
-repo=${TAP_CODE_REPO:-tapaixx/tapcode}
+repo=${TAP_CODE_REPO:-tapaixx/Tap-Code}
 client_channel=${TAP_CODE_CLIENT_CHANNEL:-}
 # 網頁只打包固定的 WOFF2；原生保留原本的字型與選擇，不暫改共用的 pubspec 或鎖定檔。
 python3 tool/fonts/web_profile.py "$app_root" "$app_root/build/web-project"

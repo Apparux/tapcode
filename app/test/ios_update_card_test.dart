@@ -41,7 +41,7 @@ http.StreamedResponse _resp(http.BaseRequest request, String body, {int status =
     http.StreamedResponse(Stream.value(utf8.encode(body)), status, request: request);
 
 ClientRelease _ipaRelease(String version, int build, {String channel = 'preview', String? repo}) {
-  final r = repo ?? (channel == 'dev' ? 'example/tap-code' : 'tapaixx/tapcode');
+  final r = repo ?? (channel == 'dev' ? 'example/tap-code' : 'tapaixx/Tap-Code');
   final name = 'Tap-Code-$version-ios-unsigned.ipa';
   return ClientRelease(
     platform: 'ios',
@@ -126,27 +126,27 @@ Future<void> _pumpIosAbout(
 void main() {
   group('ios_update_source 與 clientReleasePageUrl 邏輯', () {
     test('來源網址依頻道分檔，SideStore 與 AltStore 兩個協定皆正確進行 URI 編碼', () {
-      const stableUrl = 'https://raw.githubusercontent.com/tapaixx/tapcode/main/ios-source.json';
-      const previewUrl = 'https://raw.githubusercontent.com/tapaixx/tapcode/main/ios-source-preview.json';
+      const stableUrl = 'https://raw.githubusercontent.com/tapaixx/Tap-Code/main/ios-source.json';
+      const previewUrl = 'https://raw.githubusercontent.com/tapaixx/Tap-Code/main/ios-source-preview.json';
       expect(iosSigningSourceUrlForChannel('stable'), stableUrl);
       expect(iosSigningSourceUrlForChannel('preview'), previewUrl);
       expect(iosSigningSourceUrlForChannel('dev'), isNull);
 
       expect(
         iosSigningSourceSubscribeUrl(IosSigningTool.sideStore, stableUrl),
-        'sidestore://source?url=https%3A%2F%2Fraw.githubusercontent.com%2Ftapaixx%2Ftapcode%2Fmain%2Fios-source.json',
+        'sidestore://source?url=https%3A%2F%2Fraw.githubusercontent.com%2Ftapaixx%2FTap-Code%2Fmain%2Fios-source.json',
       );
       expect(
         iosSigningSourceSubscribeUrl(IosSigningTool.altStore, stableUrl),
-        'altstore://source?url=https%3A%2F%2Fraw.githubusercontent.com%2Ftapaixx%2Ftapcode%2Fmain%2Fios-source.json',
+        'altstore://source?url=https%3A%2F%2Fraw.githubusercontent.com%2Ftapaixx%2FTap-Code%2Fmain%2Fios-source.json',
       );
       expect(
         iosSigningSourceSubscribeUrl(IosSigningTool.sideStore, previewUrl),
-        'sidestore://source?url=https%3A%2F%2Fraw.githubusercontent.com%2Ftapaixx%2Ftapcode%2Fmain%2Fios-source-preview.json',
+        'sidestore://source?url=https%3A%2F%2Fraw.githubusercontent.com%2Ftapaixx%2FTap-Code%2Fmain%2Fios-source-preview.json',
       );
       expect(
         iosSigningSourceSubscribeUrl(IosSigningTool.altStore, previewUrl),
-        'altstore://source?url=https%3A%2F%2Fraw.githubusercontent.com%2Ftapaixx%2Ftapcode%2Fmain%2Fios-source-preview.json',
+        'altstore://source?url=https%3A%2F%2Fraw.githubusercontent.com%2Ftapaixx%2FTap-Code%2Fmain%2Fios-source-preview.json',
       );
     });
 
@@ -195,8 +195,8 @@ void main() {
       expect(await probeIosSigningSource(channel: 'preview'), IosSigningSourceProbeResult.available);
       expect(await probeIosSigningSource(channel: 'dev'), IosSigningSourceProbeResult.notFound);
       expect(requested.map((u) => '$u'), [
-        'https://raw.githubusercontent.com/tapaixx/tapcode/main/ios-source.json',
-        'https://raw.githubusercontent.com/tapaixx/tapcode/main/ios-source-preview.json',
+        'https://raw.githubusercontent.com/tapaixx/Tap-Code/main/ios-source.json',
+        'https://raw.githubusercontent.com/tapaixx/Tap-Code/main/ios-source-preview.json',
       ]);
 
       debugIosSigningSourceHttpClientFactory = () =>
@@ -224,7 +224,7 @@ void main() {
           release: _ipaRelease('pre-0.2.1', 440, channel: 'preview'),
           ownVersion: 'pre-0.1.9',
         ),
-        'https://github.com/tapaixx/tapcode/releases/tag/app-pre-0.2.1',
+        'https://github.com/tapaixx/Tap-Code/releases/tag/app-pre-0.2.1',
       );
       expect(
         clientReleasePageUrl(
@@ -242,35 +242,35 @@ void main() {
             version: '0.2',
             channel: 'stable',
             name: 'Tap-Code-0.2-ios-unsigned.ipa',
-            url: 'https://github.com/tapaixx/tapcode/releases/download/app-0.2/Tap-Code-0.2-ios-unsigned.ipa',
-            page: 'https://github.com/tapaixx/tapcode/releases/tag/core-0.2',
+            url: 'https://github.com/tapaixx/Tap-Code/releases/download/app-0.2/Tap-Code-0.2-ios-unsigned.ipa',
+            page: 'https://github.com/tapaixx/Tap-Code/releases/tag/core-0.2',
           ),
           ownVersion: '0.1',
         ),
-        'https://github.com/tapaixx/tapcode/releases/tag/app-0.2',
+        'https://github.com/tapaixx/Tap-Code/releases/tag/app-0.2',
       );
       expect(
         clientReleasePageUrl(
           candidate: _ipaRelease('0.2', 440, channel: 'stable'),
           ownVersion: '0.2',
         ),
-        'https://github.com/tapaixx/tapcode/releases/tag/app-0.2',
+        'https://github.com/tapaixx/Tap-Code/releases/tag/app-0.2',
       );
       expect(
         clientReleasePageUrl(ownVersion: 'pre-0.1.9', snapHasError: true, devRepo: 'example/tap-code'),
-        'https://github.com/tapaixx/tapcode/releases/tag/app-pre-0.1.9',
+        'https://github.com/tapaixx/Tap-Code/releases/tag/app-pre-0.1.9',
       );
       expect(
         clientReleasePageUrl(ownVersion: '0.2', snapHasError: true, devRepo: 'example/tap-code'),
-        'https://github.com/tapaixx/tapcode/releases/tag/app-0.2',
+        'https://github.com/tapaixx/Tap-Code/releases/tag/app-0.2',
       );
       expect(
         clientReleasePageUrl(ownVersion: 'dev-0.2.1', snapHasError: true, devRepo: 'example/tap-code'),
         'https://github.com/example/tap-code/releases/tag/app-dev-0.2.1',
       );
-      expect(clientReleasePageUrl(ownVersion: ''), 'https://github.com/tapaixx/tapcode/releases');
-      expect(clientReleasePageUrl(ownVersion: '0.1.0'), 'https://github.com/tapaixx/tapcode/releases');
-      expect(clientReleasePageUrl(ownVersion: 'pre-0.1.9-local.1'), 'https://github.com/tapaixx/tapcode/releases');
+      expect(clientReleasePageUrl(ownVersion: ''), 'https://github.com/tapaixx/Tap-Code/releases');
+      expect(clientReleasePageUrl(ownVersion: '0.1.0'), 'https://github.com/tapaixx/Tap-Code/releases');
+      expect(clientReleasePageUrl(ownVersion: 'pre-0.1.9-local.1'), 'https://github.com/tapaixx/Tap-Code/releases');
     });
   });
 
@@ -533,7 +533,7 @@ void main() {
       expect(rec.urls.map((u) => '$u'), [current.url]);
 
       await tapText(tester, '前往发布页面');
-      expect(rec.urls.last.toString(), 'https://github.com/tapaixx/tapcode/releases/tag/app-pre-0.2.1');
+      expect(rec.urls.last.toString(), 'https://github.com/tapaixx/Tap-Code/releases/tag/app-pre-0.2.1');
 
       await tester.pumpWidget(const SizedBox());
       servers.dispose();
@@ -549,7 +549,7 @@ void main() {
       await _pumpIosAbout(tester, prefs: prefs, servers: servers);
 
       await tapText(tester, '前往发布页面');
-      expect(rec.urls.last.toString(), 'https://github.com/tapaixx/tapcode/releases/tag/app-pre-0.1.9');
+      expect(rec.urls.last.toString(), 'https://github.com/tapaixx/Tap-Code/releases/tag/app-pre-0.1.9');
 
       final completer = Completer<({List<dynamic> releases, Map<String, Map<String, dynamic>> metaByVersion})>();
       DirectClientUpdater.debugSetFetcher(({required channel, required repo, token}) => completer.future);
@@ -563,7 +563,7 @@ void main() {
       expect(find.text('正在检查最新版本…'), findsOneWidget);
 
       const ipaUrl =
-          'https://github.com/tapaixx/tapcode/releases/download/app-pre-0.2.1/Tap-Code-pre-0.2.1-ios-unsigned.ipa';
+          'https://github.com/tapaixx/Tap-Code/releases/download/app-pre-0.2.1/Tap-Code-pre-0.2.1-ios-unsigned.ipa';
       completer.complete((
         releases: [
           {
@@ -571,7 +571,7 @@ void main() {
             'tag_name': 'app-pre-0.2.1',
             'draft': false,
             'prerelease': true,
-            'html_url': 'https://github.com/tapaixx/tapcode/releases/tag/app-pre-0.2.1',
+            'html_url': 'https://github.com/tapaixx/Tap-Code/releases/tag/app-pre-0.2.1',
             'body': '',
             'assets': [
               {
@@ -627,7 +627,7 @@ void main() {
 
       await _pumpIosAbout(tester, prefs: prefs, servers: servers);
       await tapText(tester, '前往发布页面');
-      expect(urls.map((u) => '$u'), ['https://github.com/tapaixx/tapcode/releases/tag/app-0.2']);
+      expect(urls.map((u) => '$u'), ['https://github.com/tapaixx/Tap-Code/releases/tag/app-0.2']);
 
       await tester.pumpWidget(const SizedBox());
       servers.dispose();

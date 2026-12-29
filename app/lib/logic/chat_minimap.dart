@@ -120,6 +120,7 @@ MiniShape miniShape(Item item, MiniMetrics m, {bool open = false}) {
     }(),
     ErrorItem(:final text) || NoticeItem(:final text) => prose(text, pad: 14),
     CommandItem() => rows(1, 0.2),
+    FabricatedItem(:final text) => open ? prose(text, pad: 40) : rows(1, 0.5),
     TurnItem() => MiniShape(34 * m.px, const []),
     CompactItem() || PauseItem() || FallbackItem() => rows(1, 0.3),
   };

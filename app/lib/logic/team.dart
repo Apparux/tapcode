@@ -105,11 +105,13 @@ class TeamMemberLatestReview {
     required this.createdAt,
     this.reviewerName,
     this.reviewerSessionId,
+    this.commentOmitted = false,
   });
 
   factory TeamMemberLatestReview.fromJson(Map<String, dynamic> json) => TeamMemberLatestReview(
     score: _int(json['score']),
     comment: _as<String>(json['comment']) ?? '',
+    commentOmitted: json['commentOmitted'] == true,
     createdAt: _int(json['createdAt']),
     reviewerName: _as<String>(json['reviewerName']),
     reviewerSessionId: _as<String>(json['reviewerSessionId']),
@@ -117,6 +119,9 @@ class TeamMemberLatestReview {
 
   final int score;
   final String comment;
+
+  /// 精簡摘要沒有帶評語（[comment] 是空的不代表沒寫）：要顯示時讀 `GET /teams/{id}/reviews`。
+  final bool commentOmitted;
   final int createdAt;
   final String? reviewerName;
   final String? reviewerSessionId;
@@ -126,12 +131,13 @@ class TeamMemberLatestReview {
       other is TeamMemberLatestReview &&
       other.score == score &&
       other.comment == comment &&
+      other.commentOmitted == commentOmitted &&
       other.createdAt == createdAt &&
       other.reviewerName == reviewerName &&
       other.reviewerSessionId == reviewerSessionId;
 
   @override
-  int get hashCode => Object.hash(score, comment, createdAt, reviewerName, reviewerSessionId);
+  int get hashCode => Object.hash(score, comment, commentOmitted, createdAt, reviewerName, reviewerSessionId);
 }
 
 /// 單筆歷次評價（對應 `GET /teams/{id}/reviews`）。
@@ -1160,6 +1166,9 @@ class TeamMember {
     this.reportsActivity = false,
     this.rolePrompt,
     this.hasRolePrompt = false,
+    this.rolePromptOmitted = false,
+    this.rolePromptRev,
+    this.rolePromptLine,
     this.latestReview,
     this.averageScore,
     this.reviewCount = 0,
@@ -1212,7 +1221,10 @@ class TeamMember {
     quota: json['quota'] is Map ? TeamMemberQuota.fromJson((json['quota'] as Map).cast<String, dynamic>()) : null,
     reportsActivity: json.containsKey('activity'),
     rolePrompt: _as<String>(json['rolePrompt']),
-    hasRolePrompt: json.containsKey('rolePrompt'),
+    hasRolePrompt: json.containsKey('rolePrompt') || json['rolePromptOmitted'] == true,
+    rolePromptOmitted: json['rolePromptOmitted'] == true,
+    rolePromptRev: _as<String>(json['rolePromptRev']),
+    rolePromptLine: _as<String>(json['rolePromptPreview']) ?? rolePromptPreview(_as<String>(json['rolePrompt'])),
     latestReview: json['latestReview'] is Map
         ? TeamMemberLatestReview.fromJson((json['latestReview'] as Map).cast<String, dynamic>())
         : null,
@@ -1284,8 +1296,17 @@ class TeamMember {
   /// 成員的角色說明（沒有設定時是 null）：第一次收到團隊的消息或任務時附上，修改後隨下一則送達。
   final String? rolePrompt;
 
-  /// 摘要帶著 `rolePrompt` 這一欄（值可以是 null）：後端能維護角色說明；舊的後端沒有，頁面不放編輯入口。
+  /// 摘要帶著 `rolePrompt` 這一欄（值可以是 null），或標明省略：後端能維護角色說明；舊的後端沒有，頁面不放編輯入口。
   final bool hasRolePrompt;
+
+  /// 精簡摘要沒有帶角色說明全文：[rolePrompt] 是 null 不代表沒有設定，編輯前要先讀 `GET /teams/{id}/members/{sid}`。
+  final bool rolePromptOmitted;
+
+  /// 省略全文時的內容指紋（沒有設定時是 null）：跟讀到全文時的不同，就是別處改過。
+  final String? rolePromptRev;
+
+  /// 角色說明的第一行（成員列的預覽；沒有設定時是 null）。
+  final String? rolePromptLine;
 
   /// 最近一次統籌評價（舊後端或尚未評價為 null）。
   final TeamMemberLatestReview? latestReview;
@@ -1398,6 +1419,9 @@ class TeamMember {
       other.reportsActivity == reportsActivity &&
       other.rolePrompt == rolePrompt &&
       other.hasRolePrompt == hasRolePrompt &&
+      other.rolePromptOmitted == rolePromptOmitted &&
+      other.rolePromptRev == rolePromptRev &&
+      other.rolePromptLine == rolePromptLine &&
       other.latestReview == latestReview &&
       other.averageScore == averageScore &&
       other.reviewCount == reviewCount &&
@@ -1440,6 +1464,7 @@ class TeamMember {
       reportsActivity,
       rolePrompt,
       hasRolePrompt,
+      Object.hash(rolePromptOmitted, rolePromptRev, rolePromptLine),
       latestReview,
       averageScore,
       reviewCount,
@@ -1538,6 +1563,7 @@ class TeamStats {
     this.verifyRunning = 0,
     this.verifyQueued = 0,
     this.pendingItems,
+    this.attentionCount,
   });
 
   factory TeamStats.fromJson(Map<String, dynamic> json) => TeamStats(
@@ -1551,6 +1577,7 @@ class TeamStats {
     verifyRunning: _int(json['verifyRunning']),
     verifyQueued: _int(json['verifyQueued']),
     pendingItems: json['pendingItems'] is num ? (json['pendingItems'] as num).toInt() : null,
+    attentionCount: json['attentionCount'] is num ? (json['attentionCount'] as num).toInt() : null,
   );
 
   final int totalTasks;
@@ -1572,6 +1599,9 @@ class TeamStats {
   /// 後端照 [teamPendingCount] 同一條規則算好的「待处理」：需要使用者或統籌採取行動的事，同一件只算一次。舊的後端沒有，是 null。
   final int? pendingItems;
 
+  /// 全團隊去重後的待處理總數：`pendingItems` 加上開放需求中 `pendingItems` 未計入的流程關卡與共同等待。舊的後端沒有，是 null。
+  final int? attentionCount;
+
   int get alertCount => waitingApprovals + blockedTasks;
   bool get allDone => totalTasks > 0 && doneTasks == totalTasks;
 
@@ -1587,7 +1617,8 @@ class TeamStats {
       other.unmergedBranches == unmergedBranches &&
       other.verifyRunning == verifyRunning &&
       other.verifyQueued == verifyQueued &&
-      other.pendingItems == pendingItems;
+      other.pendingItems == pendingItems &&
+      other.attentionCount == attentionCount;
 
   @override
   int get hashCode => Object.hash(
@@ -1601,7 +1632,32 @@ class TeamStats {
     verifyRunning,
     verifyQueued,
     pendingItems,
+    attentionCount,
   );
+}
+
+/// 團隊摘要攜帶的需求簡表（對應後端 `TeamSummary.requirements`）。
+class TeamSummaryRequirement {
+  const TeamSummaryRequirement({required this.id, required this.title, required this.status});
+
+  factory TeamSummaryRequirement.fromJson(Map<String, dynamic> json) => TeamSummaryRequirement(
+    id: _as<String>(json['id']) ?? '',
+    title: _as<String>(json['title']) ?? '',
+    status: _as<String>(json['status']) ?? 'open',
+  );
+
+  final String id;
+  final String title;
+  final String status;
+
+  bool get open => status == 'open';
+
+  @override
+  bool operator ==(Object other) =>
+      other is TeamSummaryRequirement && other.id == id && other.title == title && other.status == status;
+
+  @override
+  int get hashCode => Object.hash(id, title, status);
 }
 
 class TeamSummary {
@@ -1632,7 +1688,11 @@ class TeamSummary {
     this.leaderHandoffDraft,
     this.lastLeaderTermId,
     this.reviewableLeaders = const [],
+    this.requirements = const [],
+    this.hasRequirementsField = false,
     this.batches = const [],
+    this.flowPendingCount,
+    this.attentionCount,
   });
 
   factory TeamSummary.fromJson(Map<String, dynamic> json, {String? server}) => TeamSummary(
@@ -1684,10 +1744,25 @@ class TeamSummary {
       for (final item in json['reviewableLeaders'] as List? ?? const [])
         if (item is Map) TeamReviewableLeader.fromJson(item.cast<String, dynamic>()),
     ],
+    requirements: [
+      for (final item in json['requirements'] as List? ?? const [])
+        if (item is Map) TeamSummaryRequirement.fromJson(item.cast<String, dynamic>()),
+    ],
+    hasRequirementsField: json.containsKey('requirements'),
     batches: [
       for (final item in json['batches'] as List? ?? const [])
         if (item is Map) TeamBatch.fromJson(item.cast<String, dynamic>()),
     ],
+    flowPendingCount: json['flowPendingCount'] is num
+        ? (json['flowPendingCount'] as num).toInt()
+        : (json['stats'] is Map && (json['stats'] as Map)['flowPendingCount'] is num)
+        ? ((json['stats'] as Map)['flowPendingCount'] as num).toInt()
+        : null,
+    attentionCount: json['attentionCount'] is num
+        ? (json['attentionCount'] as num).toInt()
+        : (json['stats'] is Map && (json['stats'] as Map)['attentionCount'] is num)
+        ? ((json['stats'] as Map)['attentionCount'] as num).toInt()
+        : null,
   );
 
   final String id;
@@ -1747,11 +1822,25 @@ class TeamSummary {
   /// 可由普通成員單獨評價的統籌席位清單（原統籌、當值或已卸任的臨時統籌；舊後端為空）。
   final List<TeamReviewableLeader> reviewableLeaders;
 
+  /// 統籌登記的需求摘要（團隊清單只帶開放需求；團隊詳情帶全部需求）。
+  final List<TeamSummaryRequirement> requirements;
+  final bool hasRequirementsField;
+
   /// 統籌登記的批次：推送的摘要只帶未結束的（running、integrating）；讀團隊詳情時後端換成全部（含已合入、已取消），
   /// 所以用到的地方一律照 [openBatches] 只看未結束的。舊的後端沒有這個欄位，是空的。
   final List<TeamBatch> batches;
 
-  /// 未結束的批次（進行中、整合中）。
+  /// 開放需求內需使用者處理的去重待決數（供「需求」頁籤角標使用）。
+  final int? flowPendingCount;
+
+  /// 全團隊去重後的待處理總數（含需求內關卡與需求外審批／統籌等待／看守阻擋）。
+  final int? attentionCount;
+
+  List<TeamSummaryRequirement> get openRequirements => [
+    for (final req in requirements)
+      if (req.open) req,
+  ];
+
   List<TeamBatch> get openBatches => [
     for (final batch in batches)
       if (batch.open) batch,
@@ -1866,9 +1955,17 @@ class TeamSummary {
     return taskAlerts + ((watchdog?.isLeaderUnavailable ?? false) ? 1 : 0);
   }
 
-  /// 只有摘要時的「待处理」數：後端算好了就用；沒有時依後端是否宣告 `teamWatchdog` 自行估算（舊後端只計審批與暫停）。
-  int alertCountFor({required bool watchdogEnabled}) =>
-      stats.pendingItems ?? (watchdogEnabled ? summaryAlertCount : stats.alertCount);
+  /// 只有摘要時的「待处理」數：支援需求流程圖時優先取全團隊去重總數 `attentionCount`；連上尚無該欄位的舊內核時取
+  /// `flowPendingCount` 與原有算法的較大值，確保需求外的審批與統籌等待不會因 `flowPendingCount` 為 0 而漏算。
+  int alertCountFor({required bool watchdogEnabled, bool preferFlowPending = false}) {
+    final legacy = stats.pendingItems ?? (watchdogEnabled ? summaryAlertCount : stats.alertCount);
+    if (preferFlowPending) {
+      final resolvedAttention = attentionCount ?? stats.attentionCount;
+      if (resolvedAttention != null) return resolvedAttention;
+      if (flowPendingCount != null) return math.max(flowPendingCount!, legacy);
+    }
+    return legacy;
+  }
 
   TeamMember? memberBySession(String sessionId) {
     for (final member in members) {
@@ -1906,7 +2003,11 @@ class TeamSummary {
           leaderHandoffDraft: leaderHandoffDraft,
           lastLeaderTermId: lastLeaderTermId,
           reviewableLeaders: reviewableLeaders,
+          requirements: requirements,
+          hasRequirementsField: hasRequirementsField,
           batches: batches,
+          flowPendingCount: flowPendingCount,
+          attentionCount: attentionCount,
         );
 
   @override
@@ -1937,8 +2038,12 @@ class TeamSummary {
       other.leaderHandoffDraft == leaderHandoffDraft &&
       other.lastLeaderTermId == lastLeaderTermId &&
       _sameReviewableLeaders(other.reviewableLeaders, reviewableLeaders) &&
+      _sameRequirements(other.requirements, requirements) &&
+      other.hasRequirementsField == hasRequirementsField &&
       _sameBatches(other.batches, batches) &&
-      _sameMembers(other.members, members);
+      _sameMembers(other.members, members) &&
+      other.flowPendingCount == flowPendingCount &&
+      other.attentionCount == attentionCount;
 
   @override
   int get hashCode => Object.hash(
@@ -1963,8 +2068,20 @@ class TeamSummary {
       leaderHandoffDraft,
       lastLeaderTermId,
       Object.hashAll(reviewableLeaders),
+      Object.hashAll(requirements),
+      hasRequirementsField,
+      flowPendingCount,
+      attentionCount,
     ),
   );
+}
+
+bool _sameRequirements(List<TeamSummaryRequirement> a, List<TeamSummaryRequirement> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
 }
 
 bool _sameBatches(List<TeamBatch> a, List<TeamBatch> b) {
@@ -2133,6 +2250,7 @@ class TeamTask {
     this.requirementId,
     this.batchId,
     this.reworkOf,
+    this.effectiveRequirementId,
     this.waitReason,
     this.latestProgress,
     this.handoff,
@@ -2159,6 +2277,7 @@ class TeamTask {
     requirementId: _as<String>(json['requirementId']),
     batchId: _as<String>(json['batchId']),
     reworkOf: _as<String>(json['reworkOf']),
+    effectiveRequirementId: _as<String>(json['effectiveRequirementId']),
     waitReason: _as<String>(json['waitReason']),
     latestProgress: TeamTaskProgress.fromJson(json['latestProgress']),
     handoff: TeamTaskHandoff.fromJson(json['handoff']),
@@ -2191,6 +2310,9 @@ class TeamTask {
   /// 這是哪一項的返工（來源任務的編號，例如「T12」）；不是返工時是 null。
   final String? reworkOf;
 
+  /// 實際屬於哪個需求：自己標的、所屬批次的，或沿返工來源找到的。後端算好帶上（精簡詳情才有）；返工來源多半已結束、不在手上。
+  final String? effectiveRequirementId;
+
   /// 留在佇列的原因：後端寫的整段原因（以「等待资源：」或「启动失败：」開頭）；沒有時是 null。
   final String? waitReason;
 
@@ -2199,6 +2321,41 @@ class TeamTask {
 
   /// 團隊規則設有 `heartbeat.handoffPath` 時的交接檔摘要；無交接檔或未啟用時為 null。
   final TeamTaskHandoff? handoff;
+
+  /// 已完成或已取消。
+  bool get ended => status == 'done' || status == 'cancelled';
+
+  /// 照後端的精簡對照 [ref] 更新：對照只有編號、名稱、狀態、負責人與時間，其餘沿用手上的（所屬批次、返工來源、驗收輪數）。
+  /// 對照的任務都已結束，看守異常、等待原因與交接檔不再適用。
+  TeamTask updatedBy(TeamTask ref) => TeamTask(
+    id: ref.id,
+    teamId: teamId,
+    code: ref.code,
+    title: ref.title,
+    status: ref.status,
+    createdAt: ref.createdAt,
+    updatedAt: ref.updatedAt,
+    assigneeSessionId: ref.assigneeSessionId,
+    deliveredAt: ref.deliveredAt,
+    finishedAt: ref.finishedAt,
+    worktreeBranch: worktreeBranch,
+    noticeRounds: noticeRounds,
+    requirementId: requirementId,
+    batchId: batchId,
+    reworkOf: reworkOf,
+    effectiveRequirementId: effectiveRequirementId,
+    latestProgress: latestProgress,
+  );
+
+  /// 跟對照 [ref] 相同，不必換新的一份。
+  bool matches(TeamTask ref) =>
+      ref.code == code &&
+      ref.title == title &&
+      ref.status == status &&
+      ref.assigneeSessionId == assigneeSessionId &&
+      ref.updatedAt == updatedAt &&
+      ref.deliveredAt == deliveredAt &&
+      ref.finishedAt == finishedAt;
 }
 
 class TeamEvent {
@@ -2634,14 +2791,13 @@ class TeamDetail {
     required this.events,
     this.hasOlder = false,
     this.hasMore = false,
+    this.slim,
   });
 
   factory TeamDetail.fromJson(Map<String, dynamic> json, {String? server}) => TeamDetail(
     summary: TeamSummary.fromJson(json, server: server),
-    tasks: [
-      for (final item in json['tasks'] as List? ?? const [])
-        if (item is Map) TeamTask.fromJson(item.cast<String, dynamic>()),
-    ],
+    tasks: _taskList(json['tasks']),
+    slim: json['slim'] == true ? TeamSlimTasks.fromJson(json) : null,
     events: [
       for (final item in json['events'] as List? ?? const [])
         if (item is Map) TeamEvent.fromJson(item.cast<String, dynamic>()),
@@ -2659,6 +2815,112 @@ class TeamDetail {
 
   /// 增量讀取拿滿一頁、後面還有：接著從這一頁最後一筆往後讀。
   final bool hasMore;
+
+  /// 精簡的詳情（請求帶 `slim=1`，後端看得懂時）：[tasks] 只有未結束的，還可能只有變動的那幾項。null 是舊的執行內核給的全部任務。
+  final TeamSlimTasks? slim;
+}
+
+List<TeamTask> _taskList(Object? raw) => [
+  for (final item in raw as List? ?? const [])
+    if (item is Map) TeamTask.fromJson(item.cast<String, dynamic>()),
+];
+
+/// 精簡詳情裡跟任務有關的欄位（server/src/teams/detail.rs）。
+class TeamSlimTasks {
+  const TeamSlimTasks({
+    required this.delta,
+    required this.rev,
+    required this.ids,
+    required this.refs,
+    required this.done,
+    required this.cancelled,
+    required this.batches,
+  });
+
+  factory TeamSlimTasks.fromJson(Map<String, dynamic> json) {
+    final ended = json['endedCounts'] is Map ? json['endedCounts'] as Map : const {};
+    return TeamSlimTasks(
+      delta: json['tasksDelta'] == true,
+      rev: _as<String>(json['tasksRev']) ?? '',
+      ids: [
+        for (final id in json['taskIds'] as List? ?? const [])
+          if (id is String) id,
+      ],
+      refs: _taskList(json['taskRefs']),
+      done: _int(ended['done']),
+      cancelled: _int(ended['cancelled']),
+      batches: {
+        if (json['batchTasks'] case final Map raw)
+          for (final MapEntry(:key, :value) in raw.entries)
+            if (value is Map) '$key': (done: _int(value['done']), total: _int(value['total'])),
+      },
+    );
+  }
+
+  /// `tasks` 只含跟標記不同的；false 時是全部未結束的，整份取代。
+  final bool delta;
+
+  /// 這一份的版本標記，下次原樣帶回，不解讀。
+  final String rev;
+
+  /// 未結束任務的完整清單（由舊到新）：手上有、這裡沒有的就是已結束。
+  final List<String> ids;
+
+  /// 已結束任務的對照（這一頁事件提到的、剛結束的）：只有編號、名稱、狀態、負責人與時間。
+  final List<TeamTask> refs;
+
+  /// 已完成、已取消的任務總數。
+  final int done;
+  final int cancelled;
+
+  /// 開著的批次的進度（不含已取消）。
+  final Map<String, ({int done, int total})> batches;
+}
+
+/// 時間線的一頁（請求帶 `eventsOnly=1`）；舊的執行內核照舊回整份詳情，多的欄位不看。
+class TeamEventPage {
+  const TeamEventPage({required this.events, required this.refs, required this.hasOlder, required this.hasMore});
+
+  factory TeamEventPage.fromJson(Map<String, dynamic> json) => TeamEventPage(
+    events: [
+      for (final item in json['events'] as List? ?? const [])
+        if (item is Map) TeamEvent.fromJson(item.cast<String, dynamic>()),
+    ],
+    refs: _taskList(json['taskRefs']),
+    hasOlder: json['hasOlder'] == true,
+    hasMore: json['hasMore'] == true,
+  );
+
+  final List<TeamEvent> events;
+  final List<TeamTask> refs;
+  final bool hasOlder;
+  final bool hasMore;
+}
+
+/// 已結束任務的一頁（`GET /teams/{id}/tasks`，由新到舊）。
+class TeamTaskPage {
+  const TeamTaskPage({required this.tasks, required this.batches, required this.total, this.next});
+
+  factory TeamTaskPage.fromJson(Map<String, dynamic> json) => TeamTaskPage(
+    tasks: _taskList(json['tasks']),
+    batches: [
+      for (final item in json['batches'] as List? ?? const [])
+        if (item is Map) TeamBatch.fromJson(item.cast<String, dynamic>()),
+    ],
+    total: _int(json['total']),
+    next: _as<String>(json['next']),
+  );
+
+  final List<TeamTask> tasks;
+
+  /// 這一頁任務所屬的批次。
+  final List<TeamBatch> batches;
+
+  /// 符合條件的總數（不只這一頁）。
+  final int total;
+
+  /// 下一頁的位置；沒有下一頁是 null。
+  final String? next;
 }
 
 /// 後端一次給的時間線筆數（server/src/teams.rs 的 `EVENT_PAGE`）：舊的後端不回 `hasMore`，增量讀取拿滿這麼多筆也接著讀。
@@ -2735,30 +2997,22 @@ bool taskCancellable(String status) =>
 
 final _codeNumber = RegExp(r'(\d+)\D*$');
 
-/// 任務照從新到舊排，方便優先看到近期任務：`createdAt` 大的在前，時間相同時編號（`T12` 的
-/// 12）大的在前，編號沒有數字時照字串倒排。後端與 `team status` 照舊由舊到新，只有頁面這樣排。
-List<TeamTask> teamTasksNewestFirst(Iterable<TeamTask> tasks) {
-  int? number(TeamTask task) => int.tryParse(_codeNumber.firstMatch(task.code)?.group(1) ?? '');
-  return [...tasks]..sort((a, b) {
-    final time = b.createdAt.compareTo(a.createdAt);
-    if (time != 0) return time;
-    final (x, y) = (number(a), number(b));
-    if (x != null && y != null && x != y) return y.compareTo(x);
-    return b.code.compareTo(a.code);
-  });
+int? _taskNumber(TeamTask task) => int.tryParse(_codeNumber.firstMatch(task.code)?.group(1) ?? '');
+
+/// 任務的先後：`createdAt` 小的在前，時間相同時編號（`T12` 的 12）小的在前，編號沒有數字時照字串排。
+int compareTeamTasks(TeamTask a, TeamTask b) {
+  final time = a.createdAt.compareTo(b.createdAt);
+  if (time != 0) return time;
+  final (x, y) = (_taskNumber(a), _taskNumber(b));
+  if (x != null && y != null && x != y) return x.compareTo(y);
+  return a.code.compareTo(b.code);
 }
 
-/// 頁頂「任务 x/y」與檢查器標題的完成數與總數：不算已取消的（後端的 `stats.totalTasks` 也不算）。
-({int done, int total}) teamTaskProgress(List<TeamTask> tasks) {
-  var done = 0;
-  var total = 0;
-  for (final task in tasks) {
-    if (task.status == 'cancelled') continue;
-    total++;
-    if (task.status == 'done') done++;
-  }
-  return (done: done, total: total);
-}
+/// 任務照從新到舊排，方便優先看到近期任務。後端與 `team status` 照舊由舊到新，只有頁面這樣排。
+List<TeamTask> teamTasksNewestFirst(Iterable<TeamTask> tasks) => [...tasks]..sort((a, b) => compareTeamTasks(b, a));
+
+/// 頁頂「任务 x/y」與檢查器標題的完成數與總數（不算已取消的）：一律取後端算好的，手上的任務不含尚未讀到的已結束任務。
+({int done, int total}) teamTaskProgress(TeamStats stats) => (done: stats.doneTasks, total: stats.totalTasks);
 
 /// 這台後端有沒有「不再处理」（`POST /teams/{id}/tasks/{task_id}/cancel`）：`/info` 的 capabilities 帶 `teamTaskCancel`，
 /// 或手上已有已取消的任務、`task_cancelled` 事件。舊的後端沒有這個接口，按鈕不出現。
@@ -3966,6 +4220,27 @@ String teamSummaryText(TeamSummary team, {bool watchdogEnabled = false}) {
       _ => '统筹未运行',
     };
     return '$label · $active';
+  }
+  if (st.allDone) return '全部完成 · ${st.totalTasks} 项任务';
+  if (st.totalTasks > 0) return '$active · 任务 ${st.doneTasks}/${st.totalTasks}';
+  if (teamActiveCount(team) > 0) return '${roster.length} 名成员 · $active';
+  if (roster.isNotEmpty && roster.every((m) => m.isStandby)) {
+    return '${roster.length} 名成员 · 待启动';
+  }
+  final sleeping = roster.where((m) => m.isSleeping).length;
+  if (sleeping > 0) {
+    return '${roster.length} 名成员 · $sleeping 休眠中';
+  }
+  return '${roster.length} 名成员 · 待命';
+}
+
+/// 支援需求流程圖時的側欄團隊卡片第二行中性摘要（不再重複標示琥珀待批或受阻字樣，待處理統一由側欄頂部篩選、頁籤角標與需求軌呈現）。
+String teamNeutralSummaryText(TeamSummary team, {int? openRequirements}) {
+  final st = team.stats;
+  final roster = team.activeMembers;
+  final active = '${teamActiveCount(team)}/${roster.length} 活跃';
+  if (openRequirements != null && openRequirements > 0) {
+    return '$openRequirements 项需求进行中 · $active';
   }
   if (st.allDone) return '全部完成 · ${st.totalTasks} 项任务';
   if (st.totalTasks > 0) return '$active · 任务 ${st.doneTasks}/${st.totalTasks}';

@@ -18,7 +18,7 @@ use std::{
 
 const BUILTIN_JSON: &str = include_str!("../model-manifest.json");
 const DEFAULT_URL: &str =
-    "https://raw.githubusercontent.com/tapaixx/tapcode/main/model-manifest.json";
+    "https://raw.githubusercontent.com/tapaixx/Tap-Code/main/model-manifest.json";
 const LIMIT: usize = 2 * 1024 * 1024;
 const SYNC_INTERVAL_MS: u64 = 6 * 3_600_000;
 const RETRY_COOLDOWN: Duration = Duration::from_secs(300);
@@ -276,7 +276,7 @@ fn canonical_manifest_source(url: &str) -> String {
 
 fn source_label(url: &str) -> String {
     if url == DEFAULT_URL {
-        "GitHub（tapaixx/tapcode）".into()
+        "GitHub（tapaixx/Tap-Code）".into()
     } else {
         crate::agents::probe::host(url)
     }
@@ -638,7 +638,7 @@ mod tests {
                 format!("  https://raw.githubusercontent.com/{alias}/main/model-manifest.json  ");
             let normalized = canonical_manifest_source(&url);
             assert_eq!(normalized, DEFAULT_URL);
-            assert_eq!(source_label(&normalized), "GitHub（tapaixx/tapcode）");
+            assert_eq!(source_label(&normalized), "GitHub（tapaixx/Tap-Code）");
         }
 
         let dev_repo = format!("tapaixx/{}-{}", "Tap-Code", "dev");

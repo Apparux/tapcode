@@ -802,12 +802,15 @@ fn shared_waits_project_cross_requirement_direct_potential_and_step_transitions(
             option_id: "o1".into(),
             label: "方案一".into(),
             via: "page".into(),
+            comment: None,
+            member_id: None,
         }),
         revision: if state == "open" { 1 } else { 2 },
         created_at,
         updated_at: created_at,
         resolved_at: (state != "open").then_some(created_at + 1000),
         resolved_by: (state != "open").then(|| "page".into()),
+        gate_json: None,
         targets: targets.iter().map(|s| (*s).to_string()).collect(),
     };
 

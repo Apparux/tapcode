@@ -515,7 +515,7 @@ fn assign_plan_follows_the_step_and_the_previous_round() {
         stage: stage.map(Into::into),
         stage_name: name.map(Into::into),
         step: step.map(Into::into),
-        review_of: None,
+        ..Default::default()
     };
 
     // 沒給任何階段與步驟：什麼都不寫。
@@ -592,8 +592,25 @@ fn assign_plan_follows_the_step_and_the_previous_round() {
             .stage,
         Some((Some("develop".into()), None))
     );
-    // 上一輪沒記階段：返工也不記。
-    assert!(resolve(PlanHints::default(), Some("T02"))
+    // 上一輪屬於需求 R1 但沒記階段：新返工任務必須補階段；無需求歸屬的舊任務返工則不強制。
+    let err = resolve(PlanHints::default(), Some("T02")).unwrap_err();
+    let flow_err = err
+        .downcast_ref::<DispatchFlowError>()
+        .expect("應回傳 DispatchFlowError");
+    assert_eq!(flow_err.code, "stage_required");
+    assert!(
+        flow_err.message.contains("需求 R1 的新任务缺少阶段")
+            && flow_err.message.contains("--rework-of T02"),
+        "{}",
+        flow_err.message
+    );
+    conn.execute(
+        "INSERT INTO team_tasks (id, team_id, code, title, status, created_at, updated_at)
+         VALUES ('id-unowned', 't1', 'T05', '无需求旧任务', 'done', 5, 5)",
+        [],
+    )
+    .unwrap();
+    assert!(resolve(PlanHints::default(), Some("T05"))
         .unwrap()
         .is_empty());
     drop(conn);
@@ -883,7 +900,7 @@ fn plan_messages_for_the_page_leave_out_command_options() {
             stage: stage.map(Into::into),
             stage_name: name.map(Into::into),
             step: step.map(Into::into),
-            review_of: None,
+            ..Default::default()
         };
         let mut requirement = None;
         format!(
@@ -1582,4 +1599,1160 @@ fn waiting_on_parses_all_five_values_and_rejects_unknown() {
         .to_string();
     assert!(page.contains("无法识别等待对象") && !page.contains("--"));
     assert_eq!(stored_waiting_on("unknown"), None);
+}
+
+#[test]
+fn next_hint_after_dependencies_and_inheritance_precedence() {
+    let (store, team, leader, _) = setup();
+    // 準備 R1 的步驟 S1（verify），並把 T01 標成 done（在 R1），T03 在 R2 且 done，T02 在 R1 但仍 pending。
+    step(
+        &store,
+        &team,
+        &leader,
+        json!({"action": "add", "requirement": "R1", "stage": "verify", "name": "回归验证"}),
+    )
+    .unwrap();
+    {
+        let conn = store.0.lock().unwrap();
+        conn.execute(
+            "INSERT INTO team_batches (team_id, id, requirement_id, title, status, started_at, updated_at)
+             VALUES ('t1', 'B1', 'R1', '第一批', 'running', 1, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE team_tasks SET status = 'done', finished_at = 50, stage = 'develop', stage_name = '初版' WHERE team_id = 't1' AND id = 'x1'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO team_tasks (id, team_id, code, title, status, created_at, updated_at, finished_at, requirement_id)
+             VALUES ('x3', 't1', 'T03', '跨需求已完成', 'done', 1, 60, 60, 'R2')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO team_tasks (id, team_id, code, title, status, created_at, updated_at, requirement_id)
+             VALUES ('x4', 't1', 'T04', '新任务落盘目标', 'pending', 1, 1, 'R1')",
+            [],
+        )
+        .unwrap();
+    }
+
+    // 1. next_hint 校驗：>80 字、換行拒絕；team task set 空字串可清除。
+    assert!(parse_next_hint(Some(&"字".repeat(81)), false)
+        .unwrap_err()
+        .to_string()
+        .contains("最多 80 字"));
+    assert!(parse_next_hint(Some("第一行\n第二行"), false)
+        .unwrap_err()
+        .to_string()
+        .contains("不能包含换行"));
+
+    // 2. 階段繼承優先序：明示 --stage > --step > --review-of > --rework-of。
+    {
+        let conn = store.0.lock().unwrap();
+        // rework-of 繼承 T01 的 develop + 原名「初版」。
+        let mut req_id = None;
+        let p_rework = resolve_task_plan(
+            &conn,
+            "t1",
+            &PlanHints::default(),
+            &mut req_id,
+            Some("T01"),
+            None,
+            Caller::Command,
+        )
+        .unwrap();
+        assert_eq!(
+            p_rework.stage,
+            Some((Some("develop".into()), Some("初版".into())))
+        );
+
+        // 同時帶 rework-of 與明示 --stage deliver：明示優先。
+        let mut req_id = None;
+        let p_explicit = resolve_task_plan(
+            &conn,
+            "t1",
+            &PlanHints {
+                stage: Some("交付".into()),
+                ..Default::default()
+            },
+            &mut req_id,
+            Some("T01"),
+            None,
+            Caller::Command,
+        )
+        .unwrap();
+        assert_eq!(p_explicit.stage, Some((Some("deliver".into()), None)));
+
+        // --after 校驗：未歸屬需求、跨需求（T03 在 R2）、未完成（T02 在 R1 但 pending）皆拒絕；同需求已 done（T01，且新任務只經 batch B1 繼承 R1）通過！
+        let mut no_req = None;
+        assert!(resolve_task_plan(
+            &conn,
+            "t1",
+            &PlanHints {
+                after: vec!["T01".into()],
+                ..Default::default()
+            },
+            &mut no_req,
+            None,
+            None,
+            Caller::Command,
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("--after"));
+
+        let mut r1 = Some("R1".into());
+        assert!(resolve_task_plan(
+            &conn,
+            "t1",
+            &PlanHints {
+                after: vec!["T03".into()],
+                ..Default::default()
+            },
+            &mut r1,
+            None,
+            None,
+            Caller::Command,
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("不属于需求 R1"));
+
+        let mut r1 = Some("R1".into());
+        assert!(resolve_task_plan(
+            &conn,
+            "t1",
+            &PlanHints {
+                after: vec!["T02".into()],
+                ..Default::default()
+            },
+            &mut r1,
+            None,
+            None,
+            Caller::Command,
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("尚未完成"));
+
+        let mut via_batch = None;
+        let mut ok_plan = resolve_task_plan(
+            &conn,
+            "t1",
+            &PlanHints {
+                stage: Some("develop".into()),
+                next: Some("审查：核对接口".into()),
+                after: vec!["t1".into(), "task:T01".into()],
+                batch_id: Some("B1".into()),
+                ..Default::default()
+            },
+            &mut via_batch,
+            None,
+            None,
+            Caller::Command,
+        )
+        .unwrap();
+        assert_eq!(ok_plan.after, vec!["T01"]);
+        assert_eq!(ok_plan.next_hint, Some(Some("审查：核对接口".into())));
+        ok_plan.assigned_model = Some("GPT-5.4".into());
+        ok_plan.actor = Some("s-lead".into());
+        // 連續套用兩次驗證依賴冪等不重複新增。
+        apply_task_plan(&conn, "t1", "x4", "T04", &ok_plan, 100).unwrap();
+        apply_task_plan(&conn, "t1", "x4", "T04", &ok_plan, 100).unwrap();
+        let deps = read_dependencies(&conn, "t1", false).unwrap();
+        assert_eq!(deps.len(), 1);
+        assert_eq!(deps[0].before_ref, "task:T01");
+        assert_eq!(deps[0].after_ref, "task:T04");
+        assert_eq!(deps[0].when_cond, "done");
+        let (stored_next, stored_model): (Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT next_hint, assigned_model FROM team_tasks WHERE id = 'x4'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(stored_next.as_deref(), Some("审查：核对接口"));
+        assert_eq!(stored_model.as_deref(), Some("GPT-5.4"));
+    }
+
+    // 3. team task set --next 更新與空字串清除。
+    let updated = dashboard::ipc_task(
+        &store,
+        &team,
+        &leader,
+        &json!({"action": "set", "task": "T04", "next": "交付：准备合入"}),
+    )
+    .unwrap();
+    assert_eq!(updated["task"]["next"], "交付：准备合入");
+    let cleared = dashboard::ipc_task(
+        &store,
+        &team,
+        &leader,
+        &json!({"action": "set", "task": "T04", "next": ""}),
+    )
+    .unwrap();
+    assert_eq!(cleared["task"]["next"], Value::Null);
+}
+
+#[test]
+fn mandatory_stage_errors_legacy_wait_fingerprint_and_plan_file_validation() {
+    use sha2::{Digest, Sha256};
+
+    let (store, team, leader, _) = setup();
+    step(
+        &store,
+        &team,
+        &leader,
+        json!({"action": "add", "requirement": "R1", "stage": "verify", "name": "验证步骤"}),
+    )
+    .unwrap();
+    ipc_batch(
+        &store,
+        &team,
+        &leader,
+        &json!({"action": "open", "title": "第一批", "requirement": "R1"}),
+    )
+    .unwrap();
+    set_task_stage(&store, "T01", Some("develop"), None);
+
+    {
+        let conn = store.0.lock().unwrap();
+        // 1. CLI 缺少階段：帶實際需求號、不捏造 T 編號。
+        let mut req_id = Some("r1".into());
+        let cli_err = resolve_task_plan(
+            &conn,
+            "t1",
+            &PlanHints::default(),
+            &mut req_id,
+            None,
+            None,
+            Caller::Command,
+        )
+        .unwrap_err();
+        let cli_flow = cli_err.downcast_ref::<DispatchFlowError>().unwrap();
+        assert_eq!(cli_flow.status, StatusCode::BAD_REQUEST);
+        assert_eq!(cli_flow.code, "stage_required");
+        assert_eq!(
+            cli_flow.message,
+            "需求 R1 的新任务缺少阶段。请保留原参数并加 --stage 开发 后重试。可选：方案、开发、审查、整合验证、交付、其他。审查用 --review-of <被审任务>，返工用 --rework-of <原任务>；原任务没有阶段时请同时加 --stage 开发。"
+        );
+
+        // 2. HTTP Page 缺少階段（含只經批次繼承需求）：400 stage_required，不含命令列旗標，提示更新客戶端或請統籌代派。
+        let mut no_direct_req = None;
+        let page_err = resolve_task_plan(
+            &conn,
+            "t1",
+            &PlanHints {
+                batch_id: Some("B1".into()),
+                ..Default::default()
+            },
+            &mut no_direct_req,
+            None,
+            None,
+            Caller::Page,
+        )
+        .unwrap_err();
+        let page_flow = page_err.downcast_ref::<DispatchFlowError>().unwrap();
+        assert_eq!(page_flow.status, StatusCode::BAD_REQUEST);
+        assert_eq!(page_flow.code, "stage_required");
+        assert!(
+            !page_flow.message.contains("--stage"),
+            "{}",
+            page_flow.message
+        );
+        assert!(
+            page_flow.message.contains("需求 R1")
+                && page_flow.message.contains("更新客户端")
+                && page_flow.message.contains("统筹"),
+            "{}",
+            page_flow.message
+        );
+
+        // 3. 透過 --step、--review-of、有階段的 --rework-of、續派或無需求任務皆合法通過。
+        let mut r_step = None;
+        assert_eq!(
+            resolve_task_plan(
+                &conn,
+                "t1",
+                &PlanHints {
+                    step: Some("S1".into()),
+                    ..Default::default()
+                },
+                &mut r_step,
+                None,
+                None,
+                Caller::Command,
+            )
+            .unwrap()
+            .stage,
+            Some((Some("verify".into()), None))
+        );
+        let mut r_rev = None;
+        assert_eq!(
+            resolve_task_plan(
+                &conn,
+                "t1",
+                &PlanHints {
+                    review_of: Some("T01".into()),
+                    ..Default::default()
+                },
+                &mut r_rev,
+                None,
+                None,
+                Caller::Command,
+            )
+            .unwrap()
+            .stage,
+            Some((Some("review".into()), None))
+        );
+        assert_eq!(r_rev.as_deref(), Some("R1"));
+
+        let mut r_resume = Some("R1".into());
+        assert!(resolve_task_plan(
+            &conn,
+            "t1",
+            &PlanHints::default(),
+            &mut r_resume,
+            None,
+            Some("x2"),
+            Caller::Command,
+        )
+        .unwrap()
+        .is_empty());
+
+        let mut r_none = None;
+        assert!(resolve_task_plan(
+            &conn,
+            "t1",
+            &PlanHints::default(),
+            &mut r_none,
+            None,
+            None,
+            Caller::Command,
+        )
+        .unwrap()
+        .is_empty());
+    }
+
+    // 4. 普通等待未帶 comment / memberId 時冪等指紋與舊版逐字一致；帶新欄位時正規化納入指紋。
+    let expected_legacy = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&json!(["D15", "o1", 1_u64])).unwrap())
+    );
+    assert_eq!(
+        expected_legacy,
+        "dc79773a4e243d78e996181c9bb2665bafeaf251e078ee9ac6af70b6c7770456"
+    );
+    assert_eq!(
+        flow_waits::wait_request_fingerprint("D15", "O1", 1, None, None).unwrap(),
+        expected_legacy
+    );
+    assert_eq!(
+        flow_waits::wait_request_fingerprint("D15", "o1", 1, Some("   "), Some("")).unwrap(),
+        expected_legacy
+    );
+    let with_comment =
+        flow_waits::wait_request_fingerprint("D15", "o2", 1, Some(" 请补充跨页示例 "), None)
+            .unwrap();
+    assert_eq!(
+        with_comment,
+        flow_waits::wait_request_fingerprint("D15", "O2", 1, Some("请补充跨页示例"), Some("  "))
+            .unwrap()
+    );
+    assert_ne!(
+        with_comment,
+        flow_waits::wait_request_fingerprint("D15", "o2", 1, None, None).unwrap()
+    );
+    let with_member =
+        flow_waits::wait_request_fingerprint("D16", "o2", 1, None, Some(" m2 ")).unwrap();
+    assert_ne!(
+        with_member,
+        flow_waits::wait_request_fingerprint("D16", "o2", 1, None, Some("m3")).unwrap()
+    );
+
+    // 5. CLI 方案檔案讀取：普通 UTF-8 檔、上限 128 KiB、非空、路徑顯示名稱安全化。
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(flow_waits::read_cli_plan_markdown_file(tmp.path())
+        .unwrap_err()
+        .to_string()
+        .contains("普通文件"));
+    let empty_md = tmp.path().join("empty.md");
+    std::fs::write(&empty_md, "   \n\t ").unwrap();
+    assert!(flow_waits::read_cli_plan_markdown_file(&empty_md)
+        .unwrap_err()
+        .to_string()
+        .contains("不能为空"));
+    let non_utf8 = tmp.path().join("bad.md");
+    std::fs::write(&non_utf8, [0xff_u8, 0xfe, 0xfd]).unwrap();
+    assert!(flow_waits::read_cli_plan_markdown_file(&non_utf8)
+        .unwrap_err()
+        .to_string()
+        .contains("UTF-8"));
+    let over_128k = tmp.path().join("huge.md");
+    std::fs::write(&over_128k, "a".repeat(128 * 1024 + 1)).unwrap();
+    assert!(flow_waits::read_cli_plan_markdown_file(&over_128k)
+        .unwrap_err()
+        .to_string()
+        .contains("128 KiB"));
+    let exact_128k = tmp.path().join("exact-plan.md");
+    std::fs::write(&exact_128k, "b".repeat(128 * 1024)).unwrap();
+    let (disp_name, body) = flow_waits::read_cli_plan_markdown_file(&exact_128k).unwrap();
+    assert_eq!(disp_name, "exact-plan.md");
+    assert_eq!(body.len(), 128 * 1024);
+}
+
+#[test]
+fn plan_gate_lifecycle_release_snapshot_and_continuation_enforcement() {
+    let (store, mut team, leader, dev) = setup();
+    ipc_requirement(
+        &store,
+        &team,
+        &leader,
+        &json!({"action": "set", "id": "R2", "status": "open"}),
+    )
+    .unwrap();
+    let members = vec![leader.clone(), dev.clone()];
+    set_task_stage(&store, "T01", Some("plan"), None);
+    set_task_stage(&store, "T02", Some("develop"), None);
+    store
+        .0
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE team_tasks SET requirement_id = 'R2' WHERE team_id = 't1' AND id = 'x2'",
+            [],
+        )
+        .unwrap();
+
+    // 1. 自願開啟 R1 方案關卡：同內容重送回原 D1，不同內容在開放期間拒絕，普通 wait 命令禁止繞過。
+    let open1 = flow_waits::ipc_gate(
+        &store,
+        &team,
+        &leader,
+        &json!({
+            "action": "open",
+            "requirement": "R1",
+            "title": "流程图方案 v1",
+            "name": "docs/flow-v1.md",
+            "markdown": "# 方案 v1\n\n采用现有共同等待。"
+        }),
+        None,
+    )
+    .unwrap();
+    assert_eq!(open1["wait"]["waitId"], "D1");
+    assert_eq!(open1["repeated"], false);
+    let dup = flow_waits::ipc_gate(
+        &store,
+        &team,
+        &leader,
+        &json!({
+            "action": "open",
+            "requirement": "R1",
+            "title": "流程图方案 v1",
+            "name": "docs/flow-v1.md",
+            "markdown": "# 方案 v1\n\n采用现有共同等待。"
+        }),
+        None,
+    )
+    .unwrap();
+    assert_eq!(dup["wait"]["waitId"], "D1");
+    assert_eq!(dup["repeated"], true);
+    assert!(flow_waits::ipc_gate(
+        &store,
+        &team,
+        &leader,
+        &json!({
+            "action": "open",
+            "requirement": "R1",
+            "title": "流程图方案 v2",
+            "name": "docs/flow-v2.md",
+            "markdown": "# 方案 v2"
+        }),
+        None,
+    )
+    .unwrap_err()
+    .to_string()
+    .contains("已有待确认的方案关卡 D1"));
+    assert!(flow_waits::ipc_wait(
+        &store,
+        &team,
+        &leader,
+        &json!({"action": "cancel", "id": "D1"}),
+    )
+    .unwrap_err()
+    .to_string()
+    .contains("team gate cancel"));
+    assert!(flow_waits::ipc_wait(
+        &store,
+        &team,
+        &leader,
+        &json!({"action": "resolve", "id": "D1", "option": "o1"}),
+    )
+    .unwrap_err()
+    .to_string()
+    .contains("team gate resolve"));
+
+    let plan_for = |stage: Option<&str>| TaskPlan {
+        stage: stage.map(|s| (Some(s.to_string()), None)),
+        ..Default::default()
+    };
+
+    // 2. D1 開放期間：R1 新 develop 被擋（409 plan_approval_required），R1 的 plan/review 與 R2 的 develop 照常；
+    //    續派 T01 不改階段放行，續派 T01 明改為 develop 被擋，續派 T02（develop）改掛 R1 也被擋。
+    {
+        let conn = store.0.lock().unwrap();
+        let blocked = check_dispatch_gates(
+            &conn,
+            &team,
+            &plan_for(Some("develop")),
+            Some("R1"),
+            None,
+            None,
+            None,
+            &dev.session_id,
+            &members,
+            Caller::Command,
+        )
+        .unwrap_err();
+        assert_eq!(
+            blocked.downcast_ref::<DispatchFlowError>().unwrap().code,
+            "plan_approval_required"
+        );
+        check_dispatch_gates(
+            &conn,
+            &team,
+            &plan_for(Some("plan")),
+            Some("R1"),
+            None,
+            None,
+            None,
+            &dev.session_id,
+            &members,
+            Caller::Command,
+        )
+        .unwrap();
+        check_dispatch_gates(
+            &conn,
+            &team,
+            &plan_for(Some("develop")),
+            Some("R2"),
+            None,
+            None,
+            None,
+            &dev.session_id,
+            &members,
+            Caller::Command,
+        )
+        .unwrap();
+        check_dispatch_gates(
+            &conn,
+            &team,
+            &plan_for(None),
+            None,
+            None,
+            None,
+            Some("x1"),
+            &dev.session_id,
+            &members,
+            Caller::Command,
+        )
+        .unwrap();
+        assert_eq!(
+            check_dispatch_gates(
+                &conn,
+                &team,
+                &plan_for(Some("develop")),
+                None,
+                None,
+                None,
+                Some("x1"),
+                &dev.session_id,
+                &members,
+                Caller::Command,
+            )
+            .unwrap_err()
+            .downcast_ref::<DispatchFlowError>()
+            .unwrap()
+            .code,
+            "plan_approval_required"
+        );
+        assert_eq!(
+            check_dispatch_gates(
+                &conn,
+                &team,
+                &plan_for(None),
+                Some("R1"),
+                None,
+                None,
+                Some("x2"),
+                &dev.session_id,
+                &members,
+                Caller::Command,
+            )
+            .unwrap_err()
+            .downcast_ref::<DispatchFlowError>()
+            .unwrap()
+            .code,
+            "plan_approval_required"
+        );
+    }
+
+    // 3. o2 退回必填意見且退回後仍擋；重開 D2 後普通取消仍擋；重開 D3 後 cancel --release 解除自願限制。
+    assert!(flow_waits::ipc_gate(
+        &store,
+        &team,
+        &leader,
+        &json!({"action": "resolve", "id": "D1", "revision": 1, "option": "o2"}),
+        None,
+    )
+    .unwrap_err()
+    .to_string()
+    .contains("修改意见"));
+    flow_waits::ipc_gate(
+        &store,
+        &team,
+        &leader,
+        &json!({"action": "resolve", "id": "D1", "revision": 1, "option": "o2", "comment": "补充异常分支"}),
+        None,
+    )
+    .unwrap();
+    assert!(check_dispatch_gates(
+        &store.0.lock().unwrap(),
+        &team,
+        &plan_for(Some("develop")),
+        Some("R1"),
+        None,
+        None,
+        None,
+        &dev.session_id,
+        &members,
+        Caller::Command,
+    )
+    .is_err());
+
+    flow_waits::ipc_gate(
+        &store,
+        &team,
+        &leader,
+        &json!({
+            "action": "open",
+            "requirement": "R1",
+            "title": "流程图方案 v2",
+            "name": "docs/flow-v2.md",
+            "markdown": "# 方案 v2"
+        }),
+        None,
+    )
+    .unwrap();
+    flow_waits::ipc_gate(
+        &store,
+        &team,
+        &leader,
+        &json!({"action": "cancel", "id": "D2"}),
+        None,
+    )
+    .unwrap();
+    assert!(check_dispatch_gates(
+        &store.0.lock().unwrap(),
+        &team,
+        &plan_for(Some("develop")),
+        Some("R1"),
+        None,
+        None,
+        None,
+        &dev.session_id,
+        &members,
+        Caller::Command,
+    )
+    .is_err());
+
+    flow_waits::ipc_gate(
+        &store,
+        &team,
+        &leader,
+        &json!({
+            "action": "open",
+            "requirement": "R1",
+            "title": "流程图方案 v3",
+            "name": "docs/flow-v3.md",
+            "markdown": "# 方案 v3"
+        }),
+        None,
+    )
+    .unwrap();
+    flow_waits::ipc_gate(
+        &store,
+        &team,
+        &leader,
+        &json!({"action": "cancel", "id": "D3", "release": true}),
+        None,
+    )
+    .unwrap();
+    check_dispatch_gates(
+        &store.0.lock().unwrap(),
+        &team,
+        &plan_for(Some("develop")),
+        Some("R1"),
+        None,
+        None,
+        None,
+        &dev.session_id,
+        &members,
+        Caller::Command,
+    )
+    .unwrap();
+
+    // 4. 啟用 require_plan_approval 後：既有需求 R2（plan_required=false）不追溯封鎖；新建需求 R3 自動帶快照且禁止 --release，o1 批准後放行。
+    team.require_plan_approval = true;
+    store
+        .0
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE teams SET require_plan_approval = 1 WHERE id = 't1'",
+            [],
+        )
+        .unwrap();
+    ipc_requirement(
+        &store,
+        &team,
+        &leader,
+        &json!({"action": "add", "title": "启用必审后的新需求"}),
+    )
+    .unwrap();
+    check_dispatch_gates(
+        &store.0.lock().unwrap(),
+        &team,
+        &plan_for(Some("develop")),
+        Some("R2"),
+        None,
+        None,
+        None,
+        &dev.session_id,
+        &members,
+        Caller::Command,
+    )
+    .unwrap();
+    assert_eq!(
+        check_dispatch_gates(
+            &store.0.lock().unwrap(),
+            &team,
+            &plan_for(Some("develop")),
+            Some("R3"),
+            None,
+            None,
+            None,
+            &dev.session_id,
+            &members,
+            Caller::Command,
+        )
+        .unwrap_err()
+        .downcast_ref::<DispatchFlowError>()
+        .unwrap()
+        .code,
+        "plan_approval_required"
+    );
+    flow_waits::ipc_gate(
+        &store,
+        &team,
+        &leader,
+        &json!({
+            "action": "open",
+            "requirement": "R3",
+            "title": "R3 必审方案",
+            "name": "plan-r3.md",
+            "markdown": "# R3 方案"
+        }),
+        None,
+    )
+    .unwrap();
+    assert!(flow_waits::ipc_gate(
+        &store,
+        &team,
+        &leader,
+        &json!({"action": "cancel", "id": "D4", "release": true}),
+        None,
+    )
+    .unwrap_err()
+    .to_string()
+    .contains("不能用 --release"));
+    flow_waits::ipc_gate(
+        &store,
+        &team,
+        &leader,
+        &json!({"action": "resolve", "id": "D4", "revision": 1, "option": "o1"}),
+        None,
+    )
+    .unwrap();
+    check_dispatch_gates(
+        &store.0.lock().unwrap(),
+        &team,
+        &plan_for(Some("develop")),
+        Some("R3"),
+        None,
+        None,
+        None,
+        &dev.session_id,
+        &members,
+        Caller::Command,
+    )
+    .unwrap();
+}
+
+#[test]
+fn consecutive_rework_gate_one_time_authorization_standby_handoff_and_missed_commit() {
+    let (store, team, leader, dev) = setup();
+    let mut dev2 = sample_member("t1", "pending:dev2", "后备开发", "member", false, 2);
+    insert_member(&store, &dev2).unwrap();
+
+    let add_chain_task = |id: &str, code: &str, assignee: &str, rework_of: Option<&str>| {
+        let mut t = sample_task("t1", id, assignee, "done");
+        t.code = code.into();
+        t.created_at = 100;
+        t.updated_at = 100;
+        t.requirement_id = Some("R1".into());
+        t.rework_of = rework_of.map(Into::into);
+        insert_task(&store, &t).unwrap();
+        set_task_stage(&store, code, Some("develop"), None);
+    };
+    add_chain_task("c1", "T11", "dev", None);
+    add_chain_task("c2", "T12", "dev", Some("T11"));
+    // 分叉支線 c2b 不得與主線相加；同輪重複驗收不加次；審查任務本身不加次。
+    add_chain_task("c2b", "T12B", "dev", Some("T11"));
+    let mut rev_task = sample_task("t1", "rv-task", "lead", "done");
+    rev_task.code = "T90".into();
+    rev_task.created_at = 100;
+    rev_task.updated_at = 100;
+    rev_task.requirement_id = Some("R1".into());
+    insert_task(&store, &rev_task).unwrap();
+    store
+        .0
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE team_tasks SET stage = 'review', review_of = 'T12' WHERE team_id = 't1' AND id = 'rv-task'",
+            [],
+        )
+        .unwrap();
+
+    let record_rev = |task_code: &str, verdict: &str, reason: &str, at: u64| {
+        dashboard::ipc_review_result(
+            &store,
+            &team,
+            &leader,
+            &json!({
+                "task": task_code,
+                "must": if verdict == "rework" { 1 } else { 0 },
+                "should": 0,
+                "optional": 0,
+                "verdict": verdict,
+                "reason": reason,
+                "at": at,
+            }),
+        )
+        .unwrap()
+    };
+
+    record_rev("T11", "rework", "缺少边界检查", 1_000);
+    record_rev("T12", "rework", "并发锁顺序有误", 2_000);
+    record_rev("T12", "rework", "同轮更新补充说明", 2_100);
+    record_rev("T12B", "rework", "支线退回不累加主线", 2_200);
+    record_rev("T90", "rework", "审查任务自身不计入", 2_300);
+    assert!(
+        flow_waits::read_waits(&store.0.lock().unwrap(), "t1")
+            .unwrap()
+            .is_empty(),
+        "主線僅連續 2 輪退回，不應提前開關卡"
+    );
+
+    // 第 3 輪連續退回：同交易自動開返工關卡 D1；更正為 pass 時自動取消 D1 並重置計數。
+    add_chain_task("c3", "T13", "dev", Some("T12"));
+    record_rev("T13", "rework", "迁移幂等未覆盖", 3_000);
+    let waits = flow_waits::read_waits(&store.0.lock().unwrap(), "t1").unwrap();
+    assert_eq!(waits.len(), 1);
+    assert_eq!(waits[0].id, "D1");
+    assert_eq!(waits[0].state, "open");
+
+    record_rev("T13", "pass", "复核通过", 3_500);
+    let waits_after_pass = flow_waits::read_waits(&store.0.lock().unwrap(), "t1").unwrap();
+    assert_eq!(waits_after_pass[0].state, "cancelled");
+    let dev_plan = TaskPlan {
+        stage: Some((Some("develop".into()), None)),
+        ..Default::default()
+    };
+    let members_now = vec![leader.clone(), dev.clone(), dev2.clone()];
+    check_dispatch_gates(
+        &store.0.lock().unwrap(),
+        &team,
+        &dev_plan,
+        Some("R1"),
+        None,
+        Some("T13"),
+        None,
+        "dev",
+        &members_now,
+        Caller::Command,
+    )
+    .unwrap();
+
+    // 重新建立一條滿 3 次退回的鏈 T21 -> T22 -> T23 -> 自動開 D2。
+    add_chain_task("k1", "T21", "dev", None);
+    add_chain_task("k2", "T22", "dev", Some("T21"));
+    add_chain_task("k3", "T23", "dev", Some("T22"));
+    record_rev("T21", "rework", "第一次退回", 4_000);
+    record_rev("T22", "rework", "第二次退回", 5_000);
+    record_rev("T23", "rework", "第三次退回", 6_000);
+    let waits = flow_waits::read_waits(&store.0.lock().unwrap(), "t1").unwrap();
+    assert_eq!(waits.last().unwrap().id, "D2");
+    assert_eq!(waits.last().unwrap().state, "open");
+    assert_eq!(
+        check_dispatch_gates(
+            &store.0.lock().unwrap(),
+            &team,
+            &dev_plan,
+            Some("R1"),
+            None,
+            Some("T23"),
+            None,
+            "dev",
+            &members_now,
+            Caller::Command,
+        )
+        .unwrap_err()
+        .downcast_ref::<DispatchFlowError>()
+        .unwrap()
+        .code,
+        "rework_gate_open"
+    );
+
+    // 1. 選 o1「再试一次」：僅准原成員 dev 派一次直接返工子任務，且子任務取消後不退還授權。
+    flow_waits::ipc_gate(
+        &store,
+        &team,
+        &leader,
+        &json!({"action": "resolve", "id": "D2", "revision": 1, "option": "o1"}),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        check_dispatch_gates(
+            &store.0.lock().unwrap(),
+            &team,
+            &dev_plan,
+            Some("R1"),
+            None,
+            Some("T23"),
+            None,
+            &dev2.session_id,
+            &members_now,
+            Caller::Command,
+        )
+        .unwrap_err()
+        .downcast_ref::<DispatchFlowError>()
+        .unwrap()
+        .code,
+        "rework_assignee_mismatch"
+    );
+    check_dispatch_gates(
+        &store.0.lock().unwrap(),
+        &team,
+        &dev_plan,
+        Some("R1"),
+        None,
+        Some("T23"),
+        None,
+        "dev",
+        &members_now,
+        Caller::Command,
+    )
+    .unwrap();
+    let mut cancelled_child = sample_task("t1", "k4-cancel", "dev", "cancelled");
+    cancelled_child.code = "T24".into();
+    cancelled_child.requirement_id = Some("R1".into());
+    cancelled_child.rework_of = Some("T23".into());
+    insert_task(&store, &cancelled_child).unwrap();
+    assert_eq!(
+        check_dispatch_gates(
+            &store.0.lock().unwrap(),
+            &team,
+            &dev_plan,
+            Some("R1"),
+            None,
+            Some("T23"),
+            None,
+            "dev",
+            &members_now,
+            Caller::Command,
+        )
+        .unwrap_err()
+        .downcast_ref::<DispatchFlowError>()
+        .unwrap()
+        .code,
+        "rework_authorization_used"
+    );
+
+    // 2. 重開 D3 並選 o2「换人做」指定待命成員 pending:dev2：喚醒替換 session_id 後授權跟著更新；休假則回 rework_candidate_invalid。
+    let reopened = flow_waits::ipc_gate(
+        &store,
+        &team,
+        &leader,
+        &json!({"action": "open", "task": "T23"}),
+        None,
+    )
+    .unwrap();
+    assert_eq!(reopened["wait"]["waitId"], "D3");
+    assert!(flow_waits::ipc_gate(
+        &store,
+        &team,
+        &leader,
+        &json!({"action": "resolve", "id": "D3", "revision": 1, "option": "o2", "member": "dev"}),
+        None,
+    )
+    .unwrap_err()
+    .to_string()
+    .contains("原负责成员"));
+    flow_waits::ipc_gate(
+        &store,
+        &team,
+        &leader,
+        &json!({"action": "resolve", "id": "D3", "revision": 1, "option": "o2", "member": "后备开发"}),
+        None,
+    )
+    .unwrap();
+    {
+        let mut conn = store.0.lock().unwrap();
+        let tx = conn.transaction().unwrap();
+        tx.execute(
+            "UPDATE team_members SET session_id = 'real-dev2' WHERE team_id = 't1' AND session_id = 'pending:dev2'",
+            [],
+        )
+        .unwrap();
+        replace_session(&tx, "t1", "pending:dev2", "real-dev2").unwrap();
+        tx.commit().unwrap();
+    }
+    dev2.session_id = "real-dev2".into();
+    dev2.vacation_since = Some(7_000);
+    let members_vac = vec![leader.clone(), dev.clone(), dev2.clone()];
+    assert_eq!(
+        check_dispatch_gates(
+            &store.0.lock().unwrap(),
+            &team,
+            &dev_plan,
+            Some("R1"),
+            None,
+            Some("T23"),
+            None,
+            "real-dev2",
+            &members_vac,
+            Caller::Command,
+        )
+        .unwrap_err()
+        .downcast_ref::<DispatchFlowError>()
+        .unwrap()
+        .code,
+        "rework_candidate_invalid"
+    );
+    dev2.vacation_since = None;
+    let members_woken = vec![leader.clone(), dev.clone(), dev2.clone()];
+    check_dispatch_gates(
+        &store.0.lock().unwrap(),
+        &team,
+        &dev_plan,
+        Some("R1"),
+        None,
+        Some("T23"),
+        None,
+        "real-dev2",
+        &members_woken,
+        Caller::Command,
+    )
+    .unwrap();
+
+    // 派發 T25 後再退回第 4 次：立即自動開啟 D4；選 o3「先停下」後該鏈封鎖（rework_paused），其他需求正常。
+    add_chain_task("k5", "T25", "real-dev2", Some("T23"));
+    record_rev("T25", "rework", "第四次退回", 8_000);
+    let waits = flow_waits::read_waits(&store.0.lock().unwrap(), "t1").unwrap();
+    assert_eq!(waits.last().unwrap().id, "D4");
+    assert_eq!(waits.last().unwrap().state, "open");
+    flow_waits::ipc_gate(
+        &store,
+        &team,
+        &leader,
+        &json!({"action": "resolve", "id": "D4", "revision": 1, "option": "o3"}),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        check_dispatch_gates(
+            &store.0.lock().unwrap(),
+            &team,
+            &dev_plan,
+            Some("R1"),
+            None,
+            Some("T25"),
+            None,
+            "real-dev2",
+            &members_woken,
+            Caller::Command,
+        )
+        .unwrap_err()
+        .downcast_ref::<DispatchFlowError>()
+        .unwrap()
+        .code,
+        "rework_paused"
+    );
+
+    // 3. 漏建補檢：直接寫入 3 筆退回審查而不經 ipc_review_result，派返工前 commit_missed_rework_gate_if_needed 獨立提交 D5，回傳 409 後 D5 仍保留在資料庫。
+    add_chain_task("m1", "T31", "dev", None);
+    add_chain_task("m2", "T32", "dev", Some("T31"));
+    add_chain_task("m3", "T33", "dev", Some("T32"));
+    {
+        let conn = store.0.lock().unwrap();
+        for (rid, tid, at) in [
+            ("mr1", "m1", 9_100),
+            ("mr2", "m2", 9_200),
+            ("mr3", "m3", 9_300),
+        ] {
+            conn.execute(
+                "INSERT INTO team_task_reviews (id, team_id, task_id, reviewer_session_id, must_count, should_count, optional_count, verdict, created_at)
+                 VALUES (?1, 't1', ?2, 'lead', 1, 0, 0, 'rework', ?3)",
+                params![rid, tid, at],
+            )
+            .unwrap();
+        }
+    }
+    let committed = commit_missed_rework_gate_if_needed(
+        &mut store.0.lock().unwrap(),
+        &team,
+        Some("T33"),
+        None,
+        Some("lead"),
+    )
+    .unwrap();
+    assert!(committed, "漏建的返工關卡應先在獨立交易提交");
+    assert_eq!(
+        check_dispatch_gates(
+            &store.0.lock().unwrap(),
+            &team,
+            &dev_plan,
+            Some("R1"),
+            None,
+            Some("T33"),
+            None,
+            "dev",
+            &members_woken,
+            Caller::Command,
+        )
+        .unwrap_err()
+        .downcast_ref::<DispatchFlowError>()
+        .unwrap()
+        .code,
+        "rework_gate_open"
+    );
+    let waits_final = flow_waits::read_waits(&store.0.lock().unwrap(), "t1").unwrap();
+    assert_eq!(waits_final.last().unwrap().id, "D5");
+    assert_eq!(waits_final.last().unwrap().state, "open");
 }

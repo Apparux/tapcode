@@ -45,6 +45,7 @@
 | 名称 | 来源 | 许可协议 | 仓库内路径 |
 | --- | --- | --- | --- |
 | claude-theme 配色移植 | https://github.com/mundizzle/claude-theme（Copyright (c) 2025 Mundi Morgado） | MIT | `themes/default/claude/theme.json`、`LICENSE`、`README.md` |
+| OpenUI Lang 1.0 规范参考与一致性测试样本 | https://github.com/thesysdev/openui（Copyright (c) 2011-2024 Thesys Inc.） | MIT | `plugins/default/ui-cards/`、`app/lib/plugins/ui_cards/`、`app/test/fixtures/openui_1_0/`（各目录内 `LICENSE`） |
 | 其余默认主题、自定义主题与扩展示例 | 本项目编写（其中 `kinetic-constructivism`、`parallax-sections` 等参考公开设计风格示例，代码与 SVG 素材为本项目创作） | MIT（各目录内 `LICENSE`） | `themes/default/{apple-style,harness,kinetic-constructivism,liquid-glass,notion-style,stripe-style}/`、`themes/custom/parallax-sections/`、`docs/extensions/examples/` |
 
 ### 5. 各 CLI 与供应商图标及品牌素材

@@ -37,10 +37,12 @@ mod companion;
 pub mod directory;
 /// 重新連接：Agent 設定改了之後，用新的設定接著同一段對話重開 CLI。
 pub mod reconnect;
+mod ui_cards;
 
 /// CLI 狀態以外的細節（定義在紀錄外掛的介面，見 harness/）。
 pub use crate::harness::CliDetail;
 pub use checks::{agent_jobs_revision, parsers_revision};
+pub use ui_cards::{CardAgent, PLUGIN as CARDS_PLUGIN};
 
 /// 空下來這麼久以內又接著工作，算同一截（會話欄的「工作中 · X」不從頭算，空著的這幾秒也算進去）。
 const STREAK_GAP: u64 = 15_000;
@@ -386,15 +388,24 @@ impl QuestionFileStamp {
         Some(Self(path, m.len(), m.modified().ok()?))
     }
 }
+
+/// 畫面上的提問還對不上會話紀錄時，第 `done` 次重查之後要等多久再查一次；`None` 是不再定時重查，
+/// 等終端有新輸出才重新開始。紀錄通常在一秒內寫好：前 5 秒查得密，之後放慢，約一分鐘後停止，
+/// 避免紀錄一直無法判斷時（例如同一則回覆有兩個提問）整段等待期間都在讀檔。
+fn record_recheck_wait(done: u32) -> Option<std::time::Duration> {
+    match done {
+        0..=24 => Some(std::time::Duration::from_millis(200)),
+        25..=35 => Some(std::time::Duration::from_secs(5)),
+        _ => None,
+    }
+}
+
 #[derive(Default)]
 struct QuestionCache {
     status: Option<(QuestionFileStamp, Value)>,
-    // 只快取紀錄所增加的欄位；游標、勾選與輸入模式仍以最新終端畫面為準。
-    record: Option<(
-        QuestionFileStamp,
-        String,
-        Option<(String, Vec<crate::approvals::Question>)>,
-    )>,
+    // 快取會話紀錄檔尾最後一筆完整的步驟 JSON（路徑、長度與修改時間未變時不重複讀檔）；
+    // 每次仍依最新終端畫面的可見選項、游標與收合範圍逐項核對並補齊。
+    record: Option<(QuestionFileStamp, Option<Value>)>,
     #[cfg(test)]
     reads: usize,
 }
@@ -571,6 +582,8 @@ pub struct Manager {
     ended: Arc<Mutex<HashMap<String, std::time::Instant>>>,
     /// 已保存的主會話目錄快照快取（以 `(sessions_catalog_revision, data_version)` 為鍵），省去每次 `list()` 全掃 6 張表與反序列化。
     stored_catalog_cache: std::sync::RwLock<Option<((u64, i64), Arc<Vec<(String, Value)>>)>>,
+    /// 「互动式卡片」插件是否在作用（見 ui_cards.rs）；插件由 `AppState` 持有，建好之後才接上。
+    ui_cards_active: std::sync::OnceLock<Box<dyn Fn() -> bool + Send + Sync>>,
 }
 
 /// 要更新對話主題的會話（見 `Manager::topic_targets`）。
@@ -935,6 +948,7 @@ impl Manager {
             holder: None,
             ended: Arc::new(Mutex::new(HashMap::new())),
             stored_catalog_cache: std::sync::RwLock::new(None),
+            ui_cards_active: std::sync::OnceLock::new(),
         }
     }
 
@@ -1846,6 +1860,50 @@ impl Manager {
             .into_iter()
             .find(|project| project.id == info.project_id)
             .map(|project| crate::winpath::strip_verbatim_path(PathBuf::from(project.path))))
+    }
+
+    /// 會話對應的專案根目錄（私密寫入 `.env` 用）：忽略使用者切換到子資料夾的 `info.directory`。
+    /// 若會話帶有工作樹記錄，工作樹已標記移除或目錄不存在時一律回報 `WorktreeMissing`，絕不退回原專案目錄。
+    pub fn secret_env_session(&self, id: &str) -> Result<crate::secret_env::SessionLookup> {
+        if Uuid::parse_str(id).is_err() {
+            return Ok(crate::secret_env::SessionLookup::NotFound);
+        }
+        let (info, running) = match self.live.lock().unwrap().get(id) {
+            Some(runtime) => {
+                let info = runtime.info.lock().unwrap().clone();
+                let is_running = info.status == "running";
+                (info, is_running)
+            }
+            None => match self.store.session(id) {
+                Ok(info) => (info, false),
+                Err(_) => return Ok(crate::secret_env::SessionLookup::NotFound),
+            },
+        };
+        let base_project = self
+            .store
+            .projects()?
+            .into_iter()
+            .find(|project| project.id == info.project_id)
+            .map(|project| crate::winpath::strip_verbatim_path(PathBuf::from(project.path)));
+        if let Some(worktree) = &info.worktree {
+            if !worktree.live() || !worktree.exists() {
+                return Ok(crate::secret_env::SessionLookup::WorktreeMissing);
+            }
+            let wt_root = crate::winpath::strip_verbatim_path(worktree.dir());
+            return Ok(crate::secret_env::SessionLookup::Found {
+                work_root: wt_root,
+                base_project,
+                running,
+            });
+        }
+        match base_project {
+            Some(root) => Ok(crate::secret_env::SessionLookup::Found {
+                work_root: root,
+                base_project: None,
+                running,
+            }),
+            None => Ok(crate::secret_env::SessionLookup::NotFound),
+        }
     }
 
     /// 「这台机器」那一頁的程序歸屬：執行中的會話各自的 CLI（終端會話是它的殼層），會話裡另外開的終端
@@ -3608,6 +3666,14 @@ impl Manager {
             if self.agent_task_tools(&request.agent) == Some(true) {
                 cli.apply_task_tools(&mut launch_args, &mut env);
             }
+            self.apply_ui_cards(
+                cli,
+                &id,
+                &mut launch_args,
+                &env,
+                &cwd,
+                executable.as_ref().and_then(reconnect::Program::version),
+            );
         }
         let launched_profile_dir = active_profile_launch
             .as_ref()
@@ -5045,20 +5111,32 @@ impl Pump {
                     let (lock, cv) = &*sig_bg;
                     // 上一次推給頁面的等待區域（指紋、代數）：只在 CLI 等你時比較，原文或代數變了就推送，退路卡片跟著更新。
                     let mut wait_shown: Option<(String, u64)> = None;
+                    // 提問還對不上會話紀錄時，下一次重查要等多久；已重查幾次（有新輸出就重新計數）。
+                    let mut recheck_wait: Option<std::time::Duration> = None;
+                    let mut rechecks = 0u32;
                     loop {
-                        {
+                        let fresh = {
                             let mut st = lock.lock().unwrap();
                             while !st.0 && !st.1 {
-                                st = cv.wait(st).unwrap();
+                                if let Some(wait) = recheck_wait {
+                                    let (next_st, timeout) = cv.wait_timeout(st, wait).unwrap();
+                                    st = next_st;
+                                    if timeout.timed_out() {
+                                        break;
+                                    }
+                                } else {
+                                    st = cv.wait(st).unwrap();
+                                }
                             }
                             if st.1 {
                                 break;
                             }
-                            st.0 = false;
-                        }
-                        // 短暫合併同一批終端重畫幀，降低無效重放。
-                        std::thread::sleep(std::time::Duration::from_millis(120));
-                        {
+                            std::mem::take(&mut st.0)
+                        };
+                        if fresh {
+                            rechecks = 0;
+                            // 短暫合併同一批終端重畫幀，降低無效重放。
+                            std::thread::sleep(std::time::Duration::from_millis(120));
                             let mut st = lock.lock().unwrap();
                             if st.1 {
                                 break;
@@ -5068,23 +5146,32 @@ impl Pump {
                         let at = now();
                         let prompt = rt_bg.screen_prompt();
                         let has_prompt = prompt.is_some();
+                        let needs_record_recheck = match &prompt {
+                            Some(p) => p.is_question && !p.write_in_mode && !p.record_backed,
+                            None => rt_bg.has_pending_unmatched_question(),
+                        };
+                        recheck_wait = (needs_record_recheck && rt_bg.uses_question_record())
+                            .then(|| record_recheck_wait(rechecks))
+                            .flatten();
+                        rechecks += u32::from(recheck_wait.is_some());
                         let mut changed =
                             crate::approvals::sync_screen_approval(&store_bg, &rt_bg, prompt, at);
+                        let waiting_screen = has_prompt || rt_bg.has_waiting_screen_panel();
+                        if waiting_screen {
+                            let mut detail = rt_bg.cli_extra.lock().unwrap().detail;
+                            detail.wait_grace_since = None;
+                            if rt_bg.observe_cli(CliState::Waiting, detail, at) {
+                                changed = true;
+                            }
+                        }
                         let wait = rt_bg.screen_wait_shown();
-                        if wait.is_some() && !has_prompt {
+                        if wait.is_some() && !has_prompt && recheck_wait.is_none() {
                             rt_bg.note_unreadable_screen();
                         }
                         if wait != wait_shown {
                             wait_shown = wait;
                             changed = true;
                             let _ = rt_bg.events.send(Event::Screen);
-                        }
-                        if has_prompt {
-                            let mut detail = rt_bg.cli_extra.lock().unwrap().detail;
-                            detail.wait_grace_since = None;
-                            if rt_bg.observe_cli(CliState::Waiting, detail, at) {
-                                changed = true;
-                            }
                         }
                         if changed {
                             changed_bg.notify_waiters();
@@ -7170,25 +7257,25 @@ impl Runtime {
         Ok(())
     }
 
-    /// 透過外掛解析當下終端畫面中的原生審批或提問提示；不走終端審批的 CLI 一律傳回 None。
-    pub fn screen_prompt(&self) -> Option<crate::approvals::ScreenPrompt> {
-        let mut card = self.screen_prompt_snapshot().0?;
-        if !card.is_question
-            || card.write_in_mode
-            || !card
-                .questions
-                .first()
-                .is_some_and(|q| q.header.contains('/'))
-        {
-            return Some(card);
+    /// 透過外掛解析當下終端畫面中的原生審批或提問提示（含與會話紀錄核對補齊），連同輸出序號。
+    fn resolved_screen_prompt(&self) -> (Option<crate::approvals::ScreenPrompt>, u64) {
+        let (card_opt, seq) = self.screen_prompt_snapshot();
+        let Some(mut card) = card_opt else {
+            return (None, seq);
+        };
+        if !card.is_question || card.write_in_mode {
+            return (Some(card), seq);
         }
         let Some((native, dir)) = &self.screen_record_source else {
-            return Some(card);
+            return (Some(card), seq);
         };
         let info = self.info.lock().unwrap().clone();
         let Some(h) = native.harness(&info.agent) else {
-            return Some(card);
+            return (Some(card), seq);
         };
+        if !h.uses_question_record() {
+            return (Some(card), seq);
+        }
         let mut cache = self.question_cache.lock().unwrap();
         let status = Uuid::parse_str(&info.id)
             .ok()
@@ -7208,30 +7295,57 @@ impl Runtime {
             .and_then(QuestionFileStamp::of);
         let Some(stamp) = stamp else {
             cache.record = None;
-            return Some(card);
-        };
-        if let Some((old, fp, extra)) = &cache.record {
-            if *old == stamp && fp == &card.fingerprint {
-                if let Some((fp, questions)) = extra {
-                    card.fingerprint = fp.clone();
-                    card.questions = questions.clone();
-                    card.skippable = false;
-                }
-                return Some(card);
+            if !h.resolve_question_card(None, &mut card) {
+                return (None, seq);
             }
+            return (Some(card), seq);
+        };
+        if !cache.record.as_ref().is_some_and(|(old, _)| *old == stamp) {
+            let tail = h.read_question_record_tail(&stamp.0);
+            #[cfg(test)]
+            {
+                cache.reads += 1;
+            }
+            cache.record = Some((stamp, tail));
         }
-        let fp = card.fingerprint.clone();
-        h.extend_question_card(&stamp.0, &mut card);
-        #[cfg(test)]
-        {
-            cache.reads += 1;
+        let record = cache.record.as_ref().and_then(|(_, v)| v.as_ref());
+        if !h.resolve_question_card(record, &mut card) {
+            return (None, seq);
         }
-        cache.record = Some((
-            stamp,
-            fp,
-            (card.questions.len() > 1).then(|| (card.fingerprint.clone(), card.questions.clone())),
-        ));
-        Some(card)
+        (Some(card), seq)
+    }
+
+    /// 透過外掛解析當下終端畫面中的原生審批或提問提示；不走終端審批的 CLI 一律傳回 None。
+    pub fn screen_prompt(&self) -> Option<crate::approvals::ScreenPrompt> {
+        self.resolved_screen_prompt().0
+    }
+
+    fn has_pending_unmatched_question(&self) -> bool {
+        self.screen_prompt_snapshot()
+            .0
+            .is_some_and(|card| card.is_question && !card.write_in_mode)
+    }
+
+    fn uses_question_record(&self) -> bool {
+        let Some((native, _)) = &self.screen_record_source else {
+            return false;
+        };
+        let agent = self.info.lock().unwrap().agent.clone();
+        native
+            .harness(&agent)
+            .is_some_and(|h| h.uses_question_record())
+    }
+
+    fn has_waiting_screen_panel(&self) -> bool {
+        let agent = self.info.lock().unwrap().agent.clone();
+        let Some(cli) = Kind::of(&agent).cli() else {
+            return false;
+        };
+        if !cli.uses_screen_approvals() {
+            return false;
+        }
+        self.screen_wait()
+            .is_some_and(|wait| wait.choices.is_some() || cli.has_waiting_screen(&wait.lines))
     }
 
     /// 測試輔助：調整送鍵後等畫面離開上限與送鍵前安靜時間。
@@ -7331,7 +7445,23 @@ impl Runtime {
             .screen_prompt()
             .filter(|p| p.fingerprint == expected_fp)
             .ok_or_else(|| AnswerError::Stale("终端提示已变化，请刷新后重试".into()))?;
-        let group = initial_prompt.questions.len() > 1;
+        let mut group = initial_prompt.questions.len() > 1;
+        if group && request.decision == crate::approvals::Decision::Answer {
+            if let Some(ans) = request.answers {
+                let has_first = initial_prompt
+                    .questions
+                    .first()
+                    .is_some_and(|q| ans.contains_key(&q.question));
+                let has_later = initial_prompt
+                    .questions
+                    .iter()
+                    .skip(1)
+                    .any(|q| ans.contains_key(&q.question));
+                if has_first && !has_later {
+                    group = false;
+                }
+            }
+        }
         if group && request.decision != crate::approvals::Decision::Answer {
             return Err(AnswerError::Invalid(
                 "请一次回答全部题目，或在终端中操作".into(),
@@ -7341,12 +7471,12 @@ impl Runtime {
         let count = if group { sequence.len() } else { 1 };
         // 整份請求持有同一把輸入鎖。每次依當下游標與勾選狀態重新規劃這一題的按鍵。
         for index in 0..count {
-            let raw = self
-                .screen_prompt_snapshot()
+            let cur = self
+                .resolved_screen_prompt()
                 .0
                 .ok_or_else(|| AnswerError::Stale("终端提示已关闭".into()))?;
-            if (group && !raw.matches_screen_question(&sequence[index]))
-                || (!group && raw.fingerprint != expected_fp)
+            if (group && !cur.matches_screen_question(&sequence[index]))
+                || (!group && cur.fingerprint != expected_fp)
             {
                 return Err(AnswerError::Stale(
                     "终端题目或选项已变化，已停止作答".into(),
@@ -7355,7 +7485,7 @@ impl Runtime {
             self.drive_screen_panel(
                 approval_id,
                 expected_fp,
-                raw,
+                cur,
                 request,
                 keys,
                 if group { sequence.last() } else { None },
@@ -7435,14 +7565,42 @@ impl Runtime {
                 Ok(())
             };
 
-        // 移動游標時容忍重畫半幀（None），僅在畫面切到不同指紋時中止。
+        let same_question_text = |a: &str, b: &str| -> bool {
+            let mut ai = a.chars().filter(|c| !c.is_whitespace());
+            let mut bi = b.chars().filter(|c| !c.is_whitespace());
+            loop {
+                match (ai.next(), bi.next()) {
+                    (Some(ca), Some(cb)) if ca == cb => {}
+                    (None, None) => return true,
+                    _ => return false,
+                }
+            }
+        };
+
+        let prev_header = initial_prompt
+            .questions
+            .first()
+            .map(|q| q.header.clone())
+            .unwrap_or_default();
+        let prev_question = initial_prompt
+            .questions
+            .first()
+            .map(|q| q.question.clone())
+            .unwrap_or_default();
+
+        // 移動游標時容忍重畫半幀（None），僅在畫面切到不同指紋時中止；每步皆核對游標停在實際可見的對應編號上。
         let move_cursor = |mut prompt: ScreenPrompt,
                            target: usize,
                            sent_flag: &mut bool|
          -> std::result::Result<ScreenPrompt, AnswerError> {
             let max_steps = prompt.options.len().saturating_add(2);
             for _ in 0..max_steps {
-                if prompt.cursor == target {
+                if prompt.cursor == target
+                    && prompt
+                        .options
+                        .get(target)
+                        .is_some_and(|o| o.visible && o.selected && o.number == target + 1)
+                {
                     return Ok(prompt);
                 }
                 let prev = prompt.cursor;
@@ -7451,11 +7609,14 @@ impl Runtime {
                 } else {
                     keys.prev_option
                 };
-                let current = self.screen_prompt_snapshot().0;
-                if !current
-                    .as_ref()
-                    .is_some_and(|p| p.fingerprint == expected_fp && p.cursor == prev)
-                {
+                let current = self.resolved_screen_prompt().0;
+                if !current.as_ref().is_some_and(|p| {
+                    p.fingerprint == expected_fp
+                        && p.cursor == prev
+                        && p.options
+                            .get(prev)
+                            .is_some_and(|o| o.visible && o.selected && o.number == prev + 1)
+                }) {
                     return Err(abort_err(
                         *sent_flag,
                         current.as_ref(),
@@ -7476,9 +7637,13 @@ impl Runtime {
                 let mut moved = false;
                 while now().saturating_sub(start) < 1_200 {
                     std::thread::sleep(std::time::Duration::from_millis(25));
-                    match self.screen_prompt_snapshot().0 {
+                    match self.resolved_screen_prompt().0 {
                         Some(next) if next.fingerprint == expected_fp => {
-                            if next.cursor != prev {
+                            if next.cursor != prev
+                                && next.options.get(next.cursor).is_some_and(|o| {
+                                    o.visible && o.selected && o.number == next.cursor + 1
+                                })
+                            {
                                 prompt = next;
                                 moved = true;
                                 break;
@@ -7491,18 +7656,39 @@ impl Runtime {
                                 "移动光标期间终端提示已变化",
                             ));
                         }
-                        // 局部重畫半幀暫時無游標：繼續輪詢，不立刻誤判失敗。
-                        None => {}
+                        None => {
+                            // 僅在畫面已明確切成非提問或不同題目時立即中止；同題逐行重畫半幀（如 ↑/↓ N more 尚未刷完）繼續輪詢。
+                            if let Some(raw) = self.screen_prompt_snapshot().0 {
+                                let switched_away = !raw.is_question
+                                    || raw.questions.first().is_none_or(|q| {
+                                        (!q.header.is_empty() && q.header != prev_header)
+                                            || (!raw.incomplete_screen
+                                                && !same_question_text(&q.question, &prev_question))
+                                    });
+                                if switched_away {
+                                    return Err(abort_err(
+                                        *sent_flag,
+                                        Some(&raw),
+                                        "移动光标期间终端提示已变化",
+                                    ));
+                                }
+                            }
+                        }
                     }
                 }
                 if !moved {
                     break;
                 }
             }
-            let (final_opt, _) = self.screen_prompt_snapshot();
+            let (final_opt, _) = self.resolved_screen_prompt();
             match final_opt {
                 Some(verified)
-                    if verified.fingerprint == expected_fp && verified.cursor == target =>
+                    if verified.fingerprint == expected_fp
+                        && verified.cursor == target
+                        && verified
+                            .options
+                            .get(target)
+                            .is_some_and(|o| o.visible && o.selected && o.number == target + 1) =>
                 {
                     Ok(verified)
                 }
@@ -7520,7 +7706,7 @@ impl Runtime {
                                      what: &str|
          -> std::result::Result<ScreenPrompt, AnswerError> {
             for _attempt in 0..4 {
-                let (snap_opt, snap_seq) = self.screen_prompt_snapshot();
+                let (snap_opt, snap_seq) = self.resolved_screen_prompt();
                 let Some(snap) = snap_opt else {
                     return Err(abort_err(sent_flag, None, what));
                 };
@@ -7548,7 +7734,7 @@ impl Runtime {
                     return Ok(snap);
                 }
             }
-            let (last_opt, _) = self.screen_prompt_snapshot();
+            let (last_opt, _) = self.resolved_screen_prompt();
             Err(abort_err(
                 sent_flag,
                 last_opt.as_ref(),
@@ -7562,7 +7748,7 @@ impl Runtime {
                                   check_mode: &dyn Fn(&ScreenPrompt) -> bool,
                                   mode_label: &str|
          -> std::result::Result<(), AnswerError> {
-            let (before, before_seq) = self.screen_prompt_snapshot();
+            let (before, before_seq) = self.resolved_screen_prompt();
             if !before.as_ref().is_some_and(check_mode) {
                 return Err(abort_err(
                     *sent_flag,
@@ -7586,14 +7772,14 @@ impl Runtime {
                 }
             }
             if !echoed {
-                let (cur, _) = self.screen_prompt_snapshot();
+                let (cur, _) = self.resolved_screen_prompt();
                 return Err(abort_err(
                     *sent_flag,
                     cur.as_ref(),
                     &format!("已输入文本但未收到{mode_label}回显"),
                 ));
             }
-            let (cur, _) = self.screen_prompt_snapshot();
+            let (cur, _) = self.resolved_screen_prompt();
             if !cur.as_ref().is_some_and(check_mode) {
                 return Err(abort_err(
                     *sent_flag,
@@ -7614,8 +7800,9 @@ impl Runtime {
                 self.write(final_key)
                     .map_err(|_| AnswerError::Uncertain("提交当前题失败，请在终端确认".into()))?;
                 let start = now();
+                let mut mismatch_since: Option<u64> = None;
                 while now().saturating_sub(start) < leave_timeout_ms {
-                    if let Some(p) = self.screen_prompt_snapshot().0 {
+                    if let Some(p) = self.resolved_screen_prompt().0 {
                         if p.matches_screen_question(next) {
                             return Ok(());
                         }
@@ -7623,6 +7810,29 @@ impl Runtime {
                             return Err(AnswerError::Stale(
                                 "下一题与原请求不符，已停止作答".into(),
                             ));
+                        }
+                        mismatch_since = None;
+                    } else if let Some(raw) = self.screen_prompt_snapshot().0 {
+                        if !raw.is_question {
+                            return Err(AnswerError::Stale(
+                                "下一题与原请求不符，已停止作答".into(),
+                            ));
+                        }
+                        let moved_header = !raw.write_in_mode
+                            && raw
+                                .questions
+                                .first()
+                                .is_some_and(|q| !q.header.is_empty() && q.header != prev_header);
+                        if moved_header {
+                            // 完整未收合畫面已與紀錄矛盾時立即停止；收合畫面容忍極短暫的逐行重畫半幀（120ms）。
+                            let since = *mismatch_since.get_or_insert_with(now);
+                            if !raw.incomplete_screen || now().saturating_sub(since) >= 120 {
+                                return Err(AnswerError::Stale(
+                                    "下一题与原请求不符，已停止作答".into(),
+                                ));
+                            }
+                        } else {
+                            mismatch_since = None;
                         }
                     }
                     std::thread::sleep(std::time::Duration::from_millis(25));
@@ -7667,7 +7877,7 @@ impl Runtime {
             let start = now();
             let mut absent_since = None;
             loop {
-                let (cur, _) = self.screen_prompt_snapshot();
+                let (cur, _) = self.resolved_screen_prompt();
                 let left = match &cur {
                     None if last_question.is_some() => {
                         now().saturating_sub(*absent_since.get_or_insert_with(now))
@@ -7680,8 +7890,9 @@ impl Runtime {
                             && p.fingerprint != active_fp
                             && !last_question.is_some_and(|q| {
                                 p.is_question
-                                    && p.questions.first().is_some_and(|cur| {
-                                        cur.header == q.header && cur.question == q.question
+                                    && p.questions.first().is_some_and(|cur_q| {
+                                        cur_q.header == q.header
+                                            && same_question_text(&cur_q.question, &q.question)
                                     })
                             })
                     }
@@ -7733,7 +7944,14 @@ impl Runtime {
                 let _ = move_cursor(initial_prompt, target, &mut sent_any_key)?;
                 let _ = wait_quiet_and_verify(
                     sent_any_key,
-                    &|p| p.fingerprint == expected_fp && !p.amend_mode && p.cursor == target,
+                    &|p| {
+                        p.fingerprint == expected_fp
+                            && !p.amend_mode
+                            && p.cursor == target
+                            && p.options
+                                .get(target)
+                                .is_some_and(|o| o.visible && o.selected && o.number == target + 1)
+                    },
                     "提交前未能确认光标停在目标选项",
                 )?;
                 commit_final_key(keys.submit, expected_fp, &mut sent_any_key)
@@ -7760,7 +7978,7 @@ impl Runtime {
                     let mut amend_entered = false;
                     while now().saturating_sub(start) < 1_200 {
                         std::thread::sleep(std::time::Duration::from_millis(30));
-                        match self.screen_prompt_snapshot().0 {
+                        match self.resolved_screen_prompt().0 {
                             Some(p) if p.fingerprint == expected_fp && p.amend_mode => {
                                 amend_entered = true;
                                 break;
@@ -7776,7 +7994,7 @@ impl Runtime {
                         }
                     }
                     if !amend_entered {
-                        let (cur, _) = self.screen_prompt_snapshot();
+                        let (cur, _) = self.resolved_screen_prompt();
                         return Err(abort_err(
                             sent_any_key,
                             cur.as_ref(),
@@ -7821,7 +8039,13 @@ impl Runtime {
                 let _ = move_cursor(initial_prompt, target, &mut sent_any_key)?;
                 let _ = wait_quiet_and_verify(
                     sent_any_key,
-                    &|p| p.fingerprint == expected_fp && p.cursor == target,
+                    &|p| {
+                        p.fingerprint == expected_fp
+                            && p.cursor == target
+                            && p.options
+                                .get(target)
+                                .is_some_and(|o| o.visible && o.selected && o.number == target + 1)
+                    },
                     "进入自定义回答前未能确认光标位置",
                 )?;
                 send_bytes(keys.submit, &mut sent_any_key)?;
@@ -7829,10 +8053,11 @@ impl Runtime {
                 let mut write_in_fp = None;
                 while now().saturating_sub(start) < 1_200 {
                     std::thread::sleep(std::time::Duration::from_millis(30));
-                    if let Some(p) = self.screen_prompt_snapshot().0 {
+                    if let Some(p) = self.resolved_screen_prompt().0 {
                         if p.write_in_mode {
                             let matched_q = p.questions.first().is_some_and(|q| {
-                                q.header == expected_header && q.question == expected_question
+                                q.header == expected_header
+                                    && same_question_text(&q.question, &expected_question)
                             });
                             if matched_q {
                                 write_in_fp = Some(p.fingerprint);
@@ -7853,7 +8078,7 @@ impl Runtime {
                     }
                 }
                 let Some(wi_fp) = write_in_fp else {
-                    let (cur, _) = self.screen_prompt_snapshot();
+                    let (cur, _) = self.resolved_screen_prompt();
                     return Err(abort_err(
                         sent_any_key,
                         cur.as_ref(),
@@ -7882,14 +8107,23 @@ impl Runtime {
                 let mut current = initial_prompt;
                 for (idx, want) in toggles {
                     current = move_cursor(current, idx, &mut sent_any_key)?;
+                    if current.options.get(idx).and_then(|opt| opt.checked) == Some(want)
+                        && current.options.get(idx).is_some_and(|opt| opt.visible)
+                    {
+                        continue;
+                    }
                     send_bytes(keys.toggle, &mut sent_any_key)?;
                     let start = now();
                     let mut toggled = false;
                     while now().saturating_sub(start) < 1_000 {
                         std::thread::sleep(std::time::Duration::from_millis(25));
-                        match self.screen_prompt_snapshot().0 {
+                        match self.resolved_screen_prompt().0 {
                             Some(next) if next.fingerprint == expected_fp => {
-                                if next.options.get(idx).and_then(|opt| opt.checked) == Some(want) {
+                                if next
+                                    .options
+                                    .get(idx)
+                                    .is_some_and(|opt| opt.visible && opt.checked == Some(want))
+                                {
                                     current = next;
                                     toggled = true;
                                     break;
@@ -7902,11 +8136,30 @@ impl Runtime {
                                     "多选勾选期间终端提示已变化",
                                 ));
                             }
-                            None => {}
+                            None => {
+                                if let Some(raw) = self.screen_prompt_snapshot().0 {
+                                    let switched_away = !raw.is_question
+                                        || raw.questions.first().is_none_or(|q| {
+                                            (!q.header.is_empty() && q.header != prev_header)
+                                                || (!raw.incomplete_screen
+                                                    && !same_question_text(
+                                                        &q.question,
+                                                        &prev_question,
+                                                    ))
+                                        });
+                                    if switched_away {
+                                        return Err(abort_err(
+                                            sent_any_key,
+                                            Some(&raw),
+                                            "多选勾选期间终端提示已变化",
+                                        ));
+                                    }
+                                }
+                            }
                         }
                     }
                     if !toggled {
-                        let (cur, _) = self.screen_prompt_snapshot();
+                        let (cur, _) = self.resolved_screen_prompt();
                         return Err(abort_err(
                             sent_any_key,
                             cur.as_ref(),
@@ -7914,15 +8167,20 @@ impl Runtime {
                         ));
                     }
                 }
-                // 送 Enter 提交前，將游標移至非 Write-in 選項，並驗證全部核取方塊狀態皆與預期相符。
+                // 送 Enter 提交前，將游標移至非 Write-in 選項，並驗證畫面內可見的核取方塊狀態與預期相符。
                 let _ = move_cursor(current, submit_cursor, &mut sent_any_key)?;
                 let _ = wait_quiet_and_verify(
                     sent_any_key,
                     &|p| {
                         p.fingerprint == expected_fp
                             && p.cursor == submit_cursor
+                            && p.options.get(submit_cursor).is_some_and(|o| {
+                                o.visible && o.selected && o.number == submit_cursor + 1
+                            })
                             && expected_checked.iter().all(|(idx, want)| {
-                                p.options.get(*idx).and_then(|opt| opt.checked) == Some(*want)
+                                p.options
+                                    .get(*idx)
+                                    .is_some_and(|opt| !opt.visible || opt.checked == Some(*want))
                             })
                     },
                     "提交多选前未能确认全部勾选状态与光标位置一致",
@@ -10701,7 +10959,16 @@ mod tests {
             let runtime = agy_live(&fixture, &captured, 424_310);
             runtime.set_screen_drive_timings_for_test(300, 0);
             draw(&runtime, start, false, false, false, false);
-            assert_eq!(runtime.screen_prompt().unwrap().questions.len(), 1);
+            let pre_record = runtime
+                .screen_prompt()
+                .expect("完整未收合畫面在紀錄寫入前應立即依畫面建卡");
+            assert_eq!(pre_record.questions.len(), 1);
+            assert!(!pre_record.record_backed);
+            crate::approvals::sync_screen_approval(&fixture.store, &runtime, Some(pre_record), 1);
+            let pre_card = crate::approvals::first(&runtime).unwrap();
+            let pre_id = pre_card.id.clone();
+            let pre_fp = pre_card.screen_fingerprint.clone();
+
             let folder = fixture
                 .manager
                 .native
@@ -10714,6 +10981,17 @@ mod tests {
             let path = folder.join("transcript.jsonl");
             let row = json!({"type":"PLANNER_RESPONSE","source":"MODEL","step_index":7,"tool_calls":[{"name":"ask_question","args":{"questions":qs.to_string()}}]});
             fs::write(&path, format!("{row}\n")).unwrap();
+            let upgraded = runtime.screen_prompt().unwrap();
+            assert!(upgraded.record_backed);
+            assert_eq!(upgraded.questions.len(), 4 - start);
+            crate::approvals::sync_screen_approval(&fixture.store, &runtime, Some(upgraded), 1);
+            let upgraded_card = crate::approvals::first(&runtime).unwrap();
+            assert_eq!(upgraded_card.id, pre_id, "紀錄補齊後必須保留同一張卡片編號");
+            assert_eq!(
+                upgraded_card.screen_fingerprint, pre_fp,
+                "紀錄補齊後必須保留前端表單指紋以免清掉使用者已選內容"
+            );
+
             draw(&runtime, start, false, false, true, false);
             let writing = runtime.screen_prompt().unwrap();
             assert!(
@@ -10731,6 +11009,7 @@ mod tests {
             assert_eq!(prompt.questions[0].header, format!("{start}/3"));
             crate::approvals::sync_screen_approval(&fixture.store, &runtime, Some(prompt), 1);
             let card = crate::approvals::first(&runtime).unwrap();
+            assert_eq!(card.id, pre_id);
             let card_id = card.id.clone();
             let state = Mutex::new((start, false, false));
             let store = fixture.store.clone();
@@ -10785,9 +11064,9 @@ mod tests {
                     "{res:?}"
                 );
                 assert_eq!(*sent.lock().unwrap(), vec![b"\r".to_vec()]);
-                assert_eq!(
-                    crate::approvals::first(&runtime).unwrap().questions[0].options[0].label,
-                    "unexpected"
+                assert!(
+                    runtime.screen_prompt().is_none(),
+                    "畫面選項與紀錄不符時不得建立新的可作答卡片"
                 );
             } else if timeout {
                 assert!(matches!(
@@ -10812,7 +11091,11 @@ mod tests {
             )
             .unwrap();
             draw(&runtime, 1, false, false, false, false);
-            assert_eq!(runtime.screen_prompt().unwrap().questions.len(), 1);
+            assert_eq!(
+                runtime.screen_prompt().unwrap().questions.len(),
+                1,
+                "紀錄檔尾已有作答結果時不得沿用舊紀錄，完整畫面退回單題卡片"
+            );
         }
     }
 
@@ -15286,6 +15569,221 @@ mod tests {
         assert_eq!(listed(&fixture, &first.id)["topic"], "性能优化讨论");
         fixture.store.set_session_pin(&first.id, Some(777)).unwrap();
         assert_eq!(listed(&fixture, &first.id)["pinnedAt"], 777);
+    }
+
+    #[test]
+    fn question_record_rechecks_slow_down_and_stop() {
+        let waits: Vec<_> = (0..100).map_while(record_recheck_wait).collect();
+        // 前 5 秒查得密，紀錄一寫好就補齊卡片。
+        let quick: std::time::Duration = waits.iter().take(25).sum();
+        assert_eq!(quick, std::time::Duration::from_secs(5));
+        // 一直對不上時約一分鐘後停止，不會整段等待期間都在讀檔。
+        let total: std::time::Duration = waits.iter().sum();
+        assert_eq!(total, std::time::Duration::from_secs(60));
+        assert!(waits.windows(2).all(|pair| pair[0] <= pair[1]));
+        assert_eq!(record_recheck_wait(u32::MAX), None);
+    }
+
+    #[test]
+    fn agy_collapsed_long_question_blocks_steer_and_queue_when_unmatched_and_drives_offscreen_options(
+    ) {
+        let mut fixture = fixture();
+        fixture.manager.native = Arc::new(
+            Native::new(
+                fixture._directory.path().join("claude"),
+                fixture._directory.path().join("codex"),
+            )
+            .with_agy_dir(fixture._directory.path().join("agy")),
+        );
+        let captured = Captured::default();
+        let runtime = agy_live(&fixture, &captured, 424_410);
+        *runtime.size.lock().unwrap() = (48, 22);
+        runtime.set_screen_drive_timings_for_test(400, 0);
+
+        let runtime_id = runtime.info.lock().unwrap().id.clone();
+        let sl_dir = fixture.manager.statusline_dir().unwrap();
+        fs::create_dir_all(&sl_dir).unwrap();
+        let ts = now();
+        fs::write(
+            sl_dir.join(format!("{runtime_id}.json")),
+            json!({
+                "product": "antigravity",
+                "at": ts,
+                "agent_state": "tool_use",
+                "conversation_id": BOUND,
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let long_init = include_bytes!("harness/agy/testdata/1.6.4-question-zh-long.bin");
+        let long_scrolled =
+            include_bytes!("harness/agy/testdata/1.6.4-question-zh-long-scrolled.bin");
+        append_screen_bytes(&runtime, long_init);
+
+        // 1. 紀錄尚未寫好（或核對不符）時：不建可作答卡片、退路選項亦為 None，但狀態必為 Waiting，
+        //    插入當前回合（409 閘門）被擋下且佇列中的排隊訊息不會被送出。
+        assert!(runtime.screen_prompt().is_none());
+        assert!(runtime.screen_wait().unwrap().choices.is_none());
+        let (cli_st, _) = fixture.manager.cli_view(&runtime);
+        assert_eq!(cli_st, CliState::Waiting);
+        runtime.observe_cli(cli_st, Default::default(), ts);
+        assert_eq!(
+            crate::queue::input_state(&fixture.manager, &runtime),
+            CliState::Waiting
+        );
+        let steered = runtime
+            .submit_if("插入当前回合的消息", || {
+                crate::queue::input_state(&fixture.manager, &runtime) != CliState::Waiting
+            })
+            .unwrap();
+        assert!(!steered, "讀不出卡片的提問面板下插入當前回合必須被拒絕");
+        runtime
+            .queue
+            .lock()
+            .unwrap()
+            .push("排队的后续消息", ts)
+            .unwrap();
+        for step in 1..=5 {
+            assert!(
+                runtime
+                    .queue
+                    .lock()
+                    .unwrap()
+                    .next(cli_st, ts + step * 1_000)
+                    .is_none(),
+                "Waiting 期間佇列訊息必須留在佇列中不得送出"
+            );
+        }
+        assert!(captured.0.lock().unwrap().is_empty());
+
+        // 2. 寫入相符的 transcript_full.jsonl：立即補齊全部 5 個長選項並保持捲動前後指紋不變，
+        //    從卡片選擇畫面外的第 5 項可逐步捲動核對編號並提交。
+        let expected_q = "请确认这次改版的整体方案，下面几项都会影响后续排期，请选择其中一项：";
+        let suffix = "采用服务端渲染并在首屏内联关键样式，其余资源按需加载，同时保留旧版接口两个版本以便回退（推荐，改动最小，风险可控，预计影响三个页面）";
+        let full_opts: Vec<String> = ["一", "二", "三", "四", "五"]
+            .iter()
+            .map(|c| format!("方案{c}：{suffix}"))
+            .collect();
+        let folder = fixture
+            .manager
+            .native
+            .agy_dir
+            .join("brain")
+            .join(BOUND)
+            .join(".system_generated/logs");
+        fs::create_dir_all(&folder).unwrap();
+        let row = json!({
+            "type": "PLANNER_RESPONSE",
+            "source": "MODEL",
+            "step_index": 21,
+            "tool_calls": [{
+                "name": "ask_question",
+                "args": {"questions": [{"question": expected_q, "options": full_opts}]}
+            }]
+        });
+        fs::write(folder.join("transcript_full.jsonl"), format!("{row}\n")).unwrap();
+
+        let prompt = runtime.screen_prompt().expect("紀錄就緒後應建出完整提問卡");
+        assert_eq!(prompt.questions[0].options.len(), 5);
+        assert_eq!(prompt.options.len(), 6);
+        let init_fp = prompt.fingerprint.clone();
+        assert!(crate::approvals::sync_screen_approval(
+            &fixture.store,
+            &runtime,
+            Some(prompt),
+            10_000,
+        ));
+        let card = crate::approvals::first(&runtime).unwrap();
+
+        let full_opts_cb = full_opts.clone();
+        let cur_num = Arc::new(AtomicUsize::new(1));
+        let cur_cb = Arc::clone(&cur_num);
+        let sent = install_reactive(&runtime, move |bytes, rt| {
+            if bytes == b"\x1b[B" {
+                let next_num = cur_cb.fetch_add(1, Ordering::Relaxed) + 1;
+                if next_num == 4 {
+                    // 第 4 項直接使用 1.6.4 實錄的捲動畫面，驗證實錄捲動幀指紋一致！
+                    append_screen_bytes(rt, b"\x1b[2J\x1b[H");
+                    append_screen_bytes(rt, long_scrolled);
+                } else {
+                    let above = next_num - 1;
+                    let below = 6 - next_num;
+                    let label = &full_opts_cb[next_num - 1];
+                    let frame = format!(
+                        "\x1b[2J\x1b[HQuestion\r\n────────────────────────────────────────────────\r\n\
+                         Question 1/1:\r\n{expected_q}\r\n  ↑ {above} more\r\n> {next_num}.\r\n{label}\r\n  ↓ {below} more\r\n  ↑/↓ Navigate · enter Select · esc Skip\r\n"
+                    );
+                    append_screen_bytes(rt, frame.as_bytes());
+                }
+            } else if bytes == b"\r" {
+                append_screen_bytes(rt, b"\x1b[2J\x1b[H");
+                append_screen_bytes(
+                    rt,
+                    include_bytes!("harness/agy/testdata/1.5.26-confirm-command-done.bin"),
+                );
+            }
+        });
+
+        let mut answers = serde_json::Map::new();
+        answers.insert(expected_q.into(), json!(full_opts[4]));
+        crate::approvals::answer_with_options(
+            &fixture.store,
+            &runtime,
+            &card.id,
+            crate::approvals::Decision::Answer,
+            None,
+            Some(&answers),
+            None,
+        )
+        .expect("選擇收合在畫面外的第 5 個長選項應捲動核對後成功作答");
+        assert_eq!(
+            sent.lock().unwrap().as_slice(),
+            &[
+                b"\x1b[B".to_vec(),
+                b"\x1b[B".to_vec(),
+                b"\x1b[B".to_vec(),
+                b"\x1b[B".to_vec(),
+                b"\r".to_vec(),
+            ]
+        );
+        assert!(crate::approvals::first(&runtime).is_none());
+
+        // 3. 若移動途中游標停在錯誤編號（例如畫面卡在第 4 項不動），必須中止回 Uncertain 且絕不送出最後的 Enter。
+        append_screen_bytes(&runtime, b"\x1b[2J\x1b[H");
+        append_screen_bytes(&runtime, long_scrolled);
+        let scrolled_prompt = runtime.screen_prompt().unwrap();
+        assert_eq!(scrolled_prompt.fingerprint, init_fp);
+        assert_eq!(scrolled_prompt.cursor, 3);
+        let _ = crate::approvals::sync_screen_approval(&fixture.store, &runtime, None, 11_000);
+        assert!(crate::approvals::sync_screen_approval(
+            &fixture.store,
+            &runtime,
+            Some(scrolled_prompt),
+            12_000,
+        ));
+        let card2 = crate::approvals::first(&runtime).unwrap();
+        let sent_stuck = install_reactive(&runtime, |_bytes, _rt| {
+            // 故意不移動游標，保持停在第 4 項。
+        });
+        let stuck_err = crate::approvals::answer_with_options(
+            &fixture.store,
+            &runtime,
+            &card2.id,
+            crate::approvals::Decision::Answer,
+            None,
+            Some(&answers),
+            None,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            stuck_err,
+            crate::approvals::AnswerError::Uncertain(_)
+        ));
+        assert!(
+            !sent_stuck.lock().unwrap().iter().any(|b| b == b"\r"),
+            "游標編號核對不上時絕不可送出最後的 Enter"
+        );
     }
 }
 

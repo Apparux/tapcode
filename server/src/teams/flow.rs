@@ -6,7 +6,9 @@
 //! - 不寫入任何資料。沒有記錄的階段、依賴、共同等待與交付一律標成未記錄（見 [`FlowCapabilities`]），
 //!   不從文字、標題或時間先後推斷。統筹記下的階段、計畫步驟與依賴（`flow_records.rs`）由 [`plan`] 投影。
 
+pub(super) mod diagram;
 mod plan;
+pub(crate) use diagram::{diagram_pending_summary, invalidate_diagram_cache, DiagramCache};
 pub(super) use plan::{FlowDependency, StepNode};
 
 use super::dashboard::{TeamBatch, TeamRequirement};
@@ -3651,12 +3653,13 @@ fn flow_members(state: &AppState, team: &TeamRecord) -> Result<Vec<FlowMember>> 
         .collect())
 }
 
-/// 查詢參數只有 `ended`。第一步不看輸入權，不收 `page`、`ownerKey`（帶了也不用）：它們是不公開的識別碼，放在網址會留在反向代理
-/// 的存取紀錄裡，經「服务器」中轉時也不會改寫。
+/// 查詢參數：`view` 省略時維持原 schema 1 快照；`view=diagram` 回傳按需求讀取的流程圖視圖。
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct FlowQuery {
-    ended: Option<usize>,
+    pub(super) view: Option<String>,
+    pub(super) requirement: Option<String>,
+    pub(super) ended: Option<usize>,
 }
 
 fn build_flow(state: &AppState, team_id: &str, query: &FlowQuery) -> Result<Option<FlowSnapshot>> {
@@ -3688,16 +3691,24 @@ fn build_flow(state: &AppState, team_id: &str, query: &FlowQuery) -> Result<Opti
 }
 
 /// `GET /teams/{id}/flow`：權限與 `GET /teams/{id}` 相同（經 `auth::guard`）。
+/// 不帶 `view` 時維持既有 `FlowSnapshot` 逐字不變；`view=diagram` 回傳流程圖 DTO。
 pub(super) async fn flow(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     query: std::result::Result<Query<FlowQuery>, QueryRejection>,
-) -> ApiResult<Json<FlowSnapshot>> {
+) -> ApiResult<axum::response::Response> {
+    use axum::response::IntoResponse;
     let Query(query) = query.map_err(|_| ApiError::bad("查询参数无效"))?;
-    let snapshot = blocking(move || build_flow(&state, &id, &query))
-        .await?
-        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "团队不存在".into()))?;
-    Ok(Json(snapshot))
+    match query.view.as_deref() {
+        None => {
+            let snapshot = blocking(move || build_flow(&state, &id, &query))
+                .await?
+                .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "团队不存在".into()))?;
+            Ok(Json(snapshot).into_response())
+        }
+        Some("diagram") => diagram::flow_diagram(state, id, query).await,
+        Some(_) => Err(ApiError::bad("查询参数无效")),
+    }
 }
 
 #[cfg(test)]

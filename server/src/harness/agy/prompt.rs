@@ -5,14 +5,12 @@
 //! 畫面結構（分類列、分隔線、內容區、編號選項區、底部提示列）辨識已錄製的權限確認與提問面板，
 //! 計算標準化穩定指紋，並在送出任何按鍵前產出已驗證的按鍵計畫交由核心執行。
 
-use crate::{
-    approvals::{
-        AnswerError, Choice, Decision, DetailKind, Question, ScreenActionPlan, ScreenActionRequest,
-        ScreenKeyBindings, ScreenOption, ScreenOptionRole, ScreenPrompt, ScreenRawKey,
-        ScreenRegion,
-    },
-    startup::Screen,
+use crate::approvals::{
+    AnswerError, Choice, Decision, DetailKind, Question, ScreenActionPlan, ScreenActionRequest,
+    ScreenKeyBindings, ScreenOption, ScreenOptionRole, ScreenPrompt, ScreenRawKey, ScreenRegion,
 };
+#[cfg(test)]
+use crate::startup::Screen;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -52,6 +50,7 @@ pub(crate) fn parse(output: &[u8], rows: usize, cols: usize) -> Option<ScreenPro
 /// 從已還原的終端畫面行陣列解析審批或提問面板。
 /// 優先以結構化的編號面板（含一般選單與 Amend 輸入列）解析，找不到才檢查嚴格的 Write-in 結構，
 /// 避免命令內文夾帶 `Your answer:`／`enter Submit` 偽裝成自由輸入框。
+#[cfg(test)]
 pub(crate) fn parse_lines(lines: &[String]) -> Option<ScreenPrompt> {
     if is_excluded_panel(lines) {
         return None;
@@ -238,33 +237,98 @@ pub(super) fn is_working_status_screen(lines: &[String]) -> bool {
 
 /// 排除啟動引導、資料夾信任、設定錯誤、模型切換與權限編輯器；只檢視面板結構與底部按鈕列，
 /// 不因命令內文夾帶 `[Next]`／`[Done]` 等字樣而誤關。
+/// 1.6.4 確認信任資料夾後不清屏，直接於下方印出主會話第 0 欄盒線；若下方已有主會話盒線或新面板標頭，
+/// 上方殘留的啟動／彈窗文字屬於歷史捲動內容，不排除當前底部面板。
 pub(super) fn is_excluded_panel(lines: &[String]) -> bool {
+    let last_col0_rule = lines.iter().rposition(|line| {
+        is_col0_box_rule_segment(line) && line.trim_end().chars().count() >= PANEL_RULE_MIN_LEN
+    });
+    let last_known_panel_rule = lines.iter().enumerate().rev().find_map(|(idx, line)| {
+        if split_inline_category_rule_col0(line).is_some() {
+            return Some(idx);
+        }
+        (parse_col0_category(line).is_some()
+            && lines[idx + 1..]
+                .iter()
+                .find(|next| !next.trim().is_empty())
+                .is_some_and(|next| is_col0_box_rule_segment(next)))
+        .then_some(idx)
+    });
     let tail_start = lines.len().saturating_sub(24);
     let mut non_empty_tail = Vec::new();
-    for line in &lines[tail_start..] {
+    for (offset, line) in lines[tail_start..].iter().enumerate() {
+        let idx = tail_start + offset;
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
         let lower = trimmed.to_ascii_lowercase();
-        if lower == "switch model"
-            || lower == "permission config editor"
-            || trimmed.starts_with("Choose your color scheme:")
+        let is_startup_only = trimmed.starts_with("Choose your color scheme:")
             || trimmed == "Terms of Service & Data Use"
-            || trimmed == "Do you trust the contents of this project?"
-            || trimmed.starts_with("Settings Error")
-        {
+            || trimmed == "Do you trust the contents of this project?";
+        if is_startup_only && last_col0_rule.is_none_or(|rule_idx| rule_idx <= idx) {
             return true;
         }
-        non_empty_tail.push(trimmed);
+        let is_modal = lower == "switch model"
+            || lower == "permission config editor"
+            || trimmed.starts_with("Settings Error");
+        if is_modal && last_known_panel_rule.is_none_or(|panel_idx| panel_idx <= idx) {
+            return true;
+        }
+        non_empty_tail.push((idx, trimmed));
     }
-    // 僅當底部獨立按鈕列本身為 `[Next]`／`[Previous] [Done]` 時排除（首次啟動精靈）。
-    for line in non_empty_tail.iter().rev().take(4) {
+    // 僅當底部獨立按鈕列本身為 `[Next]`／`[Previous] [Done]` 且下方無主會話盒線時排除（首次啟動精靈）。
+    for &(idx, line) in non_empty_tail.iter().rev().take(4) {
+        if last_col0_rule.is_some_and(|rule_idx| rule_idx > idx) {
+            continue;
+        }
         let tokens: Vec<&str> = line.split_whitespace().collect();
         if !tokens.is_empty()
             && tokens
                 .iter()
                 .all(|tok| matches!(*tok, "[Next]" | "[Previous]" | "[Done]"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// 畫面最下方是否具備明確的等待面板正向特徵（底部面板提示列，或狀態列帶 `needs you` 且非主輸入框）：
+/// 供 `state()` 在讀不出結構化選項或紀錄尚未寫完時回報 `Waiting`，不單憑「不是主輸入框」判斷以避免重畫半幀閃動。
+pub(super) fn has_waiting_panel_signal(lines: &[String]) -> bool {
+    if is_excluded_panel(lines) || is_main_input_box(lines) {
+        return false;
+    }
+    let non_empty_bottom: Vec<&str> = lines
+        .iter()
+        .rev()
+        .map(|line| line.trim())
+        .filter(|line| !line.is_empty())
+        .take(8)
+        .collect();
+    if non_empty_bottom
+        .iter()
+        .take(3)
+        .any(|line| line.to_ascii_lowercase().contains("needs you"))
+    {
+        return true;
+    }
+    let mut checked = 0usize;
+    for &text in &non_empty_bottom {
+        if is_rule_line(text) || is_status_bar_line(text) {
+            continue;
+        }
+        checked += 1;
+        if checked > 4 {
+            break;
+        }
+        let lower = text.to_ascii_lowercase();
+        if is_prompt_hint(text)
+            || is_write_in_hint(text)
+            || lower.contains("ctrl+g")
+            || lower.contains("enter confirm")
+            || lower.contains("enter write-in")
         {
             return true;
         }
@@ -436,12 +500,12 @@ fn extract_reason_and_req_idx(non_empty_header: &[&str]) -> (Option<usize>, Opti
     (None, None)
 }
 
-/// 嚴格第 0 欄的 `Question N/M: <題目>` 標頭。
-fn parse_col0_question_header(line: &str) -> Option<(String, String)> {
+/// 嚴格第 0 欄的 `Question N/M:` 標頭（題目文字可於同一列或換至後續列）。
+fn parse_col0_question_header_prefix(line: &str) -> Option<(String, String)> {
     if !starts_at_col0(line) {
         return None;
     }
-    parse_question_header(line.trim_end())
+    parse_question_header_prefix(line.trim_end())
 }
 
 /// 嚴格第 0 欄的已錄製確認問句。
@@ -526,7 +590,7 @@ fn is_col0_panel_structure_line(line: &str) -> bool {
         || split_inline_category_rule_col0(line).is_some()
         || is_col0_requesting_permission(line)
         || is_col0_any_approval_question(line)
-        || parse_col0_question_header(line).is_some()
+        || parse_col0_question_header_prefix(line).is_some()
 }
 
 /// 面板頂部解析結果：在選項區與上一個第 0 欄對話上界之間必須恰好存在唯一一組面板頂部結構。
@@ -888,97 +952,426 @@ fn is_prompt_hint(text: &str) -> bool {
         || lower.contains("space toggle")
         || lower.contains("tab amend")
         || lower.contains("f full diff")
+        || lower.contains("enter write-in")
         || (lower.contains("enter select") && lower.contains("esc skip"))
+        || (lower.contains("enter submit") && lower.contains("esc skip"))
 }
 
-/// 只採信檔尾最後一筆完整的原生步驟；任何較晚的結果、其他呼叫或半行都退回單題。
-pub(super) fn extend_from_record(path: &std::path::Path, card: &mut ScreenPrompt) -> Option<()> {
+/// 自會話紀錄檔尾（最多往回讀 256 KiB）尋找當前尚未作答的唯一 `ask_question` 工具呼叫：
+/// - 要求最後一行已完整寫出換行（半行視為尚未寫完）；
+/// - 支援同一筆 `PLANNER_RESPONSE` 同時包含其他工具呼叫（例如 `[update_steps, ask_question]` 或相反順序），
+///   只要該筆恰好有 1 個 `ask_question` 且依 FIFO 工具結果數（`GENERIC`）尚未輪到其完成即傳回；
+/// - 同一筆含 2 個以上 `ask_question`、已寫入該 `ask_question` 的 `GENERIC` 結果，或已被更新的 `USER_INPUT`／
+///   `PLANNER_RESPONSE` 覆蓋時一律傳回 `None`。
+pub(super) fn read_active_ask_question_row(path: &std::path::Path) -> Option<Value> {
     use std::io::{Read, Seek, SeekFrom};
-    if card.write_in_mode {
-        return None;
-    }
-    let current = card.questions.first()?;
-    let (index, total) = current.header.split_once('/')?;
-    let index = index.parse::<usize>().ok()?;
-    let total = total.parse::<usize>().ok()?;
-    if total < 2 || !(1..total).contains(&index) {
-        return None;
-    }
     let mut file = std::fs::File::open(path).ok()?;
     let end = file.metadata().ok()?.len();
-    let start = end.saturating_sub(128 * 1024);
+    if end == 0 {
+        return None;
+    }
+    let start = end.saturating_sub(256 * 1024);
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut tail = Vec::new();
     file.take(end - start).read_to_end(&mut tail).ok()?;
-    let mut lines = tail.strip_suffix(b"\n")?.rsplitn(2, |b| *b == b'\n');
-    let last = lines.next()?;
-    let rest = lines.next().is_some();
-    if start != 0 && !rest {
-        return None;
+    let body = tail.strip_suffix(b"\n")?;
+    let mut raw_lines: Vec<&[u8]> = body.split(|&b| b == b'\n').collect();
+    if start != 0 {
+        // 截斷起點的第一段可能只是半行，丟棄不讀。
+        if raw_lines.len() < 2 {
+            return None;
+        }
+        raw_lines.remove(0);
     }
-    let row: Value = serde_json::from_slice(last).ok()?;
-    if row["type"] != "PLANNER_RESPONSE" || row["source"] != "MODEL" {
+    let mut generics_after = 0usize;
+    for raw in raw_lines.into_iter().rev() {
+        if raw.is_empty() {
+            continue;
+        }
+        let val: Value = serde_json::from_slice(raw).ok()?;
+        match val["type"].as_str()? {
+            "GENERIC" => {
+                generics_after += 1;
+            }
+            "SYSTEM_MESSAGE" | "CHECKPOINT" => {}
+            "USER_INPUT" | "ERROR_MESSAGE" => return None,
+            "PLANNER_RESPONSE" => {
+                if val["source"] != "MODEL" || val["status"] == "IN_PROGRESS" {
+                    return None;
+                }
+                let calls = val["tool_calls"].as_array()?;
+                let mut found: Option<(usize, &Value)> = None;
+                for (idx, call) in calls.iter().enumerate() {
+                    if call["name"] == "ask_question" {
+                        if found.is_some() {
+                            // 同一筆含兩個以上 ask_question：無法判斷對應哪一個。
+                            return None;
+                        }
+                        found = Some((idx, call));
+                    }
+                }
+                let (ask_idx, ask_call) = found?;
+                // agy 按 tool_calls 陣列順序執行並寫入 GENERIC 結果：generics_after > ask_idx 代表此 ask_question 已完成。
+                if generics_after > ask_idx || generics_after >= calls.len() {
+                    return None;
+                }
+                return Some(serde_json::json!({
+                    "step_index": val["step_index"],
+                    "call": ask_call,
+                }));
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn md_fp_norm(text: &str) -> String {
+    text.chars()
+        .filter(|ch| !ch.is_whitespace() && !matches!(ch, '*' | '`' | '_'))
+        .collect()
+}
+
+fn screen_text_matches_record(screen: &str, record: &str) -> bool {
+    fp_norm(screen) == fp_norm(record)
+        || (!md_fp_norm(record).is_empty() && md_fp_norm(screen) == md_fp_norm(record))
+}
+
+/// 計算提問卡片的穩定指紋（僅依當前題號、標準化題目、多選旗標與各選項編號／內容，不隨選單捲動或紀錄補齊前後改變）。
+fn compute_question_fingerprint(
+    header: &str,
+    question: &str,
+    multi_select: bool,
+    options: &[ScreenOption],
+) -> String {
+    let norm_q = md_fp_norm(question);
+    let mut parts: Vec<String> = vec![
+        "question".into(),
+        header.into(),
+        norm_q,
+        multi_select.to_string(),
+    ];
+    for opt in options {
+        let label_key = if opt.write_in {
+            "write-in".to_string()
+        } else {
+            md_fp_norm(&opt.label)
+        };
+        parts.push(format!("{}:{}:{}", opt.number, opt.write_in, label_key));
+    }
+    let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
+    compute_fingerprint(&refs)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecordResolve {
+    /// 已與紀錄核對相符並補齊。
+    Completed,
+    /// 紀錄尚未寫完、找不到紀錄或同一筆含多個 `ask_question` 而無法判斷（完整畫面仍可先出卡，收合或截題畫面不出卡）。
+    Unavailable,
+    /// 紀錄中的題號、題目或可見選項與當下終端畫面明顯矛盾（不論是否收合皆不出卡）。
+    Contradicted,
+}
+
+/// 以會話紀錄檔尾尚未作答的 `ask_question` 核對並補齊當前終端提問卡：
+/// - 畫面已完整讀出（題目可讀、選項 `1..=M` 連續、無 `↑/↓ N more`）時，若紀錄尚未寫好、找不到或無法判斷，
+///   保留畫面內容立即建卡，待紀錄就緒後再原地補齊（保留同卡 ID 與指紋）；
+/// - 選項被收合或題目頂端捲出讀不出時，必須由紀錄核對補齊，否則回傳 `false`（維持 `Waiting` 與「在终端中处理」）；
+/// - 紀錄與畫面明顯矛盾（題號、多選旗標或可見選項／題目不符）時一律回傳 `false` 不建卡。
+pub(super) fn resolve_from_record_row(row: Option<&Value>, card: &mut ScreenPrompt) -> bool {
+    if !card.is_question || card.write_in_mode {
+        return true;
+    }
+    let Some(row) = row else {
+        return !card.incomplete_screen;
+    };
+    match resolve_question_from_row(row, card) {
+        RecordResolve::Completed => true,
+        RecordResolve::Unavailable => !card.incomplete_screen,
+        RecordResolve::Contradicted => false,
+    }
+}
+
+fn extract_sole_ask_call(row: &Value) -> Option<&Value> {
+    if let Some(call) = row.get("call") {
+        return (call["name"] == "ask_question").then_some(call);
+    }
+    if row["type"] != "PLANNER_RESPONSE"
+        || row["source"] != "MODEL"
+        || row["status"] == "IN_PROGRESS"
+    {
         return None;
     }
     let calls = row["tool_calls"].as_array()?;
-    if calls.len() != 1 || calls[0]["name"] != "ask_question" {
+    let mut ask = None;
+    for call in calls {
+        if call["name"] == "ask_question" {
+            if ask.is_some() {
+                return None;
+            }
+            ask = Some(call);
+        }
+    }
+    ask
+}
+
+fn question_matches_card(
+    card: &ScreenPrompt,
+    current_q_text: &str,
+    target_q: &Question,
+) -> Option<bool> {
+    if card.multi_select != target_q.multi_select {
         return None;
     }
-    let args = super::parse::argument(&calls[0]["args"]["questions"]);
-    let qs = args.as_array()?;
-    if qs.len() != total {
+    if card.incomplete_screen && card.questions.first().is_some_and(|q| q.header.is_empty()) {
+        // 頂端 `Question i/N:` 捲出畫面時，畫面上殘留的題目尾段必須與紀錄題目尾段相符。
+        if !current_q_text.is_empty() {
+            let screen_tail = md_fp_norm(current_q_text);
+            let record_full = md_fp_norm(&target_q.question);
+            if !screen_tail.is_empty() && !record_full.ends_with(&screen_tail) {
+                return None;
+            }
+        }
+    } else if !screen_text_matches_record(current_q_text, &target_q.question) {
         return None;
     }
-    let mut names = std::collections::HashSet::new();
-    let mut questions = Vec::new();
-    for (n, item) in qs.iter().enumerate().skip(index - 1) {
-        let question = normalize_ws(item["question"].as_str()?);
-        if question.is_empty() || !names.insert(question.clone()) {
+    let (collapsed_above, collapsed_below) = card.collapsed_counts;
+    let is_collapsed = collapsed_above > 0 || collapsed_below > 0;
+    let first_num = card.options.first()?.number;
+    let last_num = card.options.last()?.number;
+    if first_num != collapsed_above + 1 {
+        return None;
+    }
+    let k = target_q.options.len();
+    let has_write_in = if !is_collapsed {
+        let last_wi = card.options.last().is_some_and(|opt| opt.write_in);
+        if last_wi && last_num == k + 1 {
+            true
+        } else if !last_wi && last_num == k {
+            false
+        } else {
             return None;
         }
+    } else if collapsed_below > 0 {
+        if last_num + collapsed_below == k + 1 {
+            true
+        } else if last_num + collapsed_below == k {
+            false
+        } else {
+            return None;
+        }
+    } else {
+        // collapsed_above > 0 && collapsed_below == 0：
+        // 已捲到底端，或矮視窗（如 48×22 長題目僅剩 2 列選單高度）被 `↑ N more`＋當前單一選項佔滿而裁掉下方 `↓ M more`。
+        let last_wi = card.options.last().is_some_and(|opt| opt.write_in);
+        if last_wi && last_num == k + 1 {
+            true
+        } else if !last_wi && last_num == k {
+            // 若僅剩單一可見非 Write-in 選項（例如第 k 項），agy 的 ask_question 底下仍必有第 k+1 項 Write-in... 被高度裁掉。
+            card.options.len() == 1
+        } else if !last_wi && card.options.len() == 1 && last_num < k {
+            true
+        } else {
+            return None;
+        }
+    };
+    let total_menu_items = k + usize::from(has_write_in);
+    if collapsed_below > 0 && last_num + collapsed_below != total_menu_items {
+        return None;
+    }
+    if !is_collapsed && last_num != total_menu_items {
+        return None;
+    }
+    for opt in &card.options {
+        if opt.write_in {
+            if !has_write_in || opt.number != k + 1 {
+                return None;
+            }
+        } else {
+            if opt.number == 0 || opt.number > k {
+                return None;
+            }
+            if !screen_text_matches_record(&opt.label, &target_q.options[opt.number - 1].label) {
+                return None;
+            }
+        }
+    }
+    let selected_num = card.options.get(card.cursor)?.number;
+    if selected_num == 0 || selected_num > total_menu_items {
+        return None;
+    }
+    Some(has_write_in)
+}
+
+fn resolve_question_from_row(row: &Value, card: &mut ScreenPrompt) -> RecordResolve {
+    let Some(ask_call) = extract_sole_ask_call(row) else {
+        return RecordResolve::Unavailable;
+    };
+    let Some(current) = card.questions.first() else {
+        return RecordResolve::Contradicted;
+    };
+    let args = super::parse::argument(&ask_call["args"]["questions"]);
+    let Some(qs) = args.as_array() else {
+        return RecordResolve::Unavailable;
+    };
+    if qs.is_empty() {
+        return RecordResolve::Contradicted;
+    }
+
+    let mut parsed_all: Vec<Question> = Vec::with_capacity(qs.len());
+    let total = qs.len();
+    for (n, item) in qs.iter().enumerate() {
+        let Some(raw_q) = item["question"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return RecordResolve::Unavailable;
+        };
         let mut options = Vec::new();
         let mut labels = std::collections::HashSet::new();
         if let Some(list) = item.get("options") {
-            for label in list.as_array()? {
-                let label = normalize_ws(label.as_str()?);
-                if label.is_empty()
-                    || !labels.insert(normalize_choice(&label))
-                    || is_recorded_approval_option_label(&label)
-                {
-                    return None;
+            let Some(arr) = list.as_array() else {
+                return RecordResolve::Unavailable;
+            };
+            for label in arr {
+                let Some(raw_opt) = label.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                    return RecordResolve::Unavailable;
+                };
+                if is_recorded_approval_option_label(raw_opt) {
+                    return RecordResolve::Contradicted;
+                }
+                if !labels.insert(normalize_choice(raw_opt)) {
+                    return RecordResolve::Unavailable;
                 }
                 options.push(Choice {
-                    label: label.into(),
+                    label: raw_opt.to_string(),
                     description: None,
                 });
             }
         }
-        if options.len() > 12 {
-            return None;
+        if options.is_empty() || options.len() > 64 {
+            return RecordResolve::Unavailable;
         }
-        questions.push(Question {
+        let Some(multi_select) = item
+            .get("is_multi_select")
+            .map_or(Some(false), Value::as_bool)
+        else {
+            return RecordResolve::Unavailable;
+        };
+        parsed_all.push(Question {
             other: Some(true),
             header: format!("{}/{total}", n + 1),
-            question: question.into(),
+            question: raw_q.to_string(),
             options,
-            multi_select: item
-                .get("is_multi_select")
-                .map_or(Some(false), Value::as_bool)?,
+            multi_select,
         });
     }
-    if !card.matches_screen_question(&questions[0]) {
-        return None;
+
+    let (index, has_write_in) = if !current.header.is_empty() {
+        let Some((index_str, total_str)) = current.header.split_once('/') else {
+            return RecordResolve::Contradicted;
+        };
+        let (Ok(idx), Ok(hdr_total)) = (index_str.parse::<usize>(), total_str.parse::<usize>())
+        else {
+            return RecordResolve::Contradicted;
+        };
+        if hdr_total != total || idx == 0 || idx > total {
+            return RecordResolve::Contradicted;
+        }
+        let Some(hw) = question_matches_card(card, &current.question, &parsed_all[idx - 1]) else {
+            return RecordResolve::Contradicted;
+        };
+        (idx, hw)
+    } else {
+        // 題號列捲出畫面：必須恰好唯一匹配紀錄中的某一道題目，否則不建卡。
+        let mut matches = Vec::new();
+        for (i, q_item) in parsed_all.iter().enumerate() {
+            if let Some(hw) = question_matches_card(card, &current.question, q_item) {
+                matches.push((i + 1, hw));
+            }
+        }
+        if matches.len() != 1 {
+            return RecordResolve::Contradicted;
+        }
+        matches[0]
+    };
+
+    let mut questions: Vec<Question> = parsed_all.into_iter().skip(index - 1).collect();
+    // 多題合併時回答鍵為題目原文；若有後續題目與前題撞名則只保留當前題，逐題作答而不退回錯誤。
+    let mut seen_names = std::collections::HashSet::new();
+    let unique_names = questions
+        .iter()
+        .all(|q| seen_names.insert(normalize_ws(&q.question)));
+    if !unique_names {
+        questions.truncate(1);
     }
-    let encoded = serde_json::to_string(&questions).ok()?;
-    let step = row["step_index"].as_u64()?.to_string();
-    card.fingerprint = compute_fingerprint(&[&card.fingerprint, &step, &encoded]);
-    card.skippable = false;
+
+    let k = questions[0].options.len();
+    let total_menu_items = k + usize::from(has_write_in);
+    let selected_num = card.options[card.cursor].number;
+    let old_options = std::mem::take(&mut card.options);
+    let mut full_options = Vec::with_capacity(total_menu_items);
+    for n in 1..=k {
+        let vis = old_options.iter().find(|o| !o.write_in && o.number == n);
+        full_options.push(ScreenOption {
+            index: n - 1,
+            number: n,
+            label: questions[0].options[n - 1].label.clone(),
+            selected: n == selected_num,
+            checked: if card.multi_select {
+                vis.and_then(|o| o.checked).or(Some(false))
+            } else {
+                None
+            },
+            write_in: false,
+            role: None,
+            persist: false,
+            prefix_unclear: false,
+            visible: vis.is_some(),
+        });
+    }
+    questions[0].other = Some(has_write_in);
+    if has_write_in {
+        let vis_wi = old_options.iter().find(|o| o.write_in);
+        full_options.push(ScreenOption {
+            index: k,
+            number: k + 1,
+            label: vis_wi
+                .map(|o| o.label.clone())
+                .unwrap_or_else(|| "Write-in...".into()),
+            selected: selected_num == k + 1,
+            checked: None,
+            write_in: true,
+            role: None,
+            persist: false,
+            prefix_unclear: false,
+            visible: vis_wi.is_some(),
+        });
+    }
+
+    card.fingerprint = compute_question_fingerprint(
+        &questions[0].header,
+        &questions[0].question,
+        card.multi_select,
+        &full_options,
+    );
+    card.summary = questions[0].question.clone();
+    card.options = full_options;
+    card.cursor = selected_num - 1;
+    card.skippable = if total > 1 {
+        false
+    } else {
+        card.skippable || has_write_in
+    };
     card.questions = questions;
-    Some(())
+    card.record_backed = true;
+    card.incomplete_screen = false;
+    RecordResolve::Completed
 }
 
-/// 解析 `Question N/M: <題目>`，傳回 `(header, question)`。
-fn parse_question_header(text: &str) -> Option<(String, String)> {
+/// 解析 `Question N/M: [題目首行]`，允許冒號後為空（長題目換到下一列起頭）。
+fn parse_question_header_prefix(text: &str) -> Option<(String, String)> {
     let trimmed = text.trim();
     let rest = trimmed
         .strip_prefix("Question ")
@@ -989,16 +1382,174 @@ fn parse_question_header(text: &str) -> Option<(String, String)> {
         && total.chars().all(|c| c.is_ascii_digit())
         && !cur.is_empty()
         && !total.is_empty()
+        && cur.parse::<usize>().ok().is_some_and(|n| n >= 1)
+        && total.parse::<usize>().ok().is_some_and(|n| n >= 1)
     {
-        let q = q_part.trim();
-        if !q.is_empty() {
-            return Some((format!("{cur}/{total}"), normalize_ws(q)));
-        }
+        return Some((format!("{cur}/{total}"), normalize_ws(q_part)));
     }
     None
 }
 
-/// 解析編號選項行：`^\s*(?:([>›❯])\s*)?(\d{1,2})\.\s+(\S.*)$`。
+fn is_cjk_ideograph_or_kana(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{2E80}'..='\u{2FFF}'
+            | '\u{3040}'..='\u{30FF}'
+            | '\u{3100}'..='\u{31FF}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{AC00}'..='\u{D7AF}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{20000}'..='\u{2FA1F}'
+    )
+}
+
+fn is_cjk_or_fullwidth_punct(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{3000}'..='\u{303F}'
+            | '\u{FE10}'..='\u{FE6F}'
+            | '\u{FF01}'..='\u{FF60}'
+            | '\u{FFE0}'..='\u{FFEE}'
+            | '—'
+            | '…'
+            | '·'
+    )
+}
+
+/// 折行拼接：中文／日韓字之間與全形標點相鄰處直接相接，不插入 ASCII 空白；英文單詞之間維持單一空白。
+fn join_wrapped_pair(acc: &mut String, next: &str) {
+    let part = normalize_ws(next);
+    if part.is_empty() {
+        return;
+    }
+    if let (Some(left), Some(right)) = (acc.chars().last(), part.chars().next()) {
+        let direct = (is_cjk_ideograph_or_kana(left) && is_cjk_ideograph_or_kana(right))
+            || is_cjk_or_fullwidth_punct(left)
+            || is_cjk_or_fullwidth_punct(right);
+        if !direct {
+            acc.push(' ');
+        }
+    }
+    acc.push_str(&part);
+}
+
+fn join_wrapped_lines(parts: &[String]) -> String {
+    let mut out = String::new();
+    for part in parts {
+        join_wrapped_pair(&mut out, part);
+    }
+    out
+}
+
+fn is_markdown_list_item_line(trimmed: &str) -> bool {
+    if trimmed.starts_with("- ") || trimmed.starts_with("* ") || trimmed.starts_with("• ") {
+        return true;
+    }
+    let digits = trimmed.chars().take_while(|c| c.is_ascii_digit()).count();
+    digits > 0 && digits <= 2 && trimmed[digits..].starts_with(". ")
+}
+
+/// 合併多列題目文字：保留段落空行（`\n\n`）與條列換行（`\n`），段落內折行按中西文規則相接。
+fn join_question_body_lines(inline_first: &str, rest: &[String]) -> String {
+    let mut paragraphs: Vec<String> = Vec::new();
+    let mut current = normalize_ws(inline_first);
+    let mut saw_blank = false;
+    for raw in rest {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            if !current.is_empty() {
+                saw_blank = true;
+            }
+            continue;
+        }
+        if saw_blank {
+            paragraphs.push(std::mem::take(&mut current));
+            saw_blank = false;
+        }
+        if current.is_empty() {
+            current = normalize_ws(trimmed);
+        } else if is_markdown_list_item_line(trimmed) {
+            current.push('\n');
+            current.push_str(&normalize_ws(trimmed));
+        } else {
+            join_wrapped_pair(&mut current, trimmed);
+        }
+    }
+    if !current.is_empty() {
+        paragraphs.push(current);
+    }
+    paragraphs.join("\n\n")
+}
+
+/// 從 `Question` 面板的標頭區擷取 `(header, question_text)`：支援 `Question i/N:` 單獨一列與多段題目。
+fn parse_col0_question_header_block(header_lines: &[String]) -> Option<(String, String)> {
+    for line in header_lines {
+        if is_col0_requesting_permission(line) || is_col0_any_approval_question(line) {
+            return None;
+        }
+        if let Some(cat) = parse_col0_category(line) {
+            if APPROVAL_CATEGORIES.contains(&cat.to_ascii_lowercase().as_str()) {
+                return None;
+            }
+        }
+    }
+    let first_idx = header_lines.iter().position(|l| !l.trim().is_empty())?;
+    let first_line = &header_lines[first_idx];
+    if !starts_at_col0(first_line) {
+        return None;
+    }
+    if let Some((hdr, inline_q)) = parse_col0_question_header_prefix(first_line) {
+        let q_text = join_question_body_lines(&inline_q, &header_lines[first_idx + 1..]);
+        if q_text.is_empty() {
+            return None;
+        }
+        return Some((hdr, q_text));
+    }
+    let lower_first = first_line.trim().to_ascii_lowercase();
+    if lower_first.starts_with("question ") && lower_first.contains(':') {
+        return None;
+    }
+    let q_text = join_question_body_lines("", &header_lines[first_idx..]);
+    (!q_text.is_empty()).then_some((String::new(), q_text))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum MoreDir {
+    Above,
+    Below,
+}
+
+/// 解析 1.6.4 提問選單超出畫面高度時的收合提示列：`  ↓ 2 more` 或 `  ↑ 3 more`。
+pub(super) fn parse_more_indicator(line: &str) -> Option<(MoreDir, usize)> {
+    let leading = line.chars().take_while(|c| *c == ' ').count();
+    if leading > 4 || line.get(..leading).is_none_or(|p| p.len() != leading) {
+        return None;
+    }
+    let rest = line[leading..].trim_end();
+    let (dir, after_arrow) = if let Some(r) = rest.strip_prefix('↑') {
+        (MoreDir::Above, r)
+    } else if let Some(r) = rest.strip_prefix('↓') {
+        (MoreDir::Below, r)
+    } else {
+        return None;
+    };
+    if !after_arrow.starts_with(' ') {
+        return None;
+    }
+    let (num_str, tail) = after_arrow.trim_start().split_once(' ')?;
+    if !tail.trim().eq_ignore_ascii_case("more")
+        || num_str.is_empty()
+        || num_str.len() > 2
+        || !num_str.chars().all(|c| c.is_ascii_digit())
+    {
+        return None;
+    }
+    let count = num_str.parse::<usize>().ok().filter(|&n| n >= 1)?;
+    Some((dir, count))
+}
+
+/// 解析編號選項行：`^\s*(?:([>›❯])\s*)?(\d{1,2})\.(?:\s*(.*))?$`（1.6.4 長選項會讓編號或 `1. [ ]` 單獨成行）。
 fn parse_numbered_row(line: &str) -> Option<(bool, usize, String)> {
     let mut s = line.trim_start();
     let selected = if let Some(rest) = s
@@ -1023,14 +1574,11 @@ fn parse_numbered_row(line: &str) -> Option<(bool, usize, String)> {
         return None;
     }
     let after = &s[dot + 1..];
-    if !after.starts_with(char::is_whitespace) {
+    if !after.is_empty() && !after.starts_with(char::is_whitespace) {
         return None;
     }
     let body = after.trim();
-    if body.is_empty() {
-        return None;
-    }
-    let number = num_str.parse::<usize>().ok()?;
+    let number = num_str.parse::<usize>().ok().filter(|&n| n >= 1)?;
     Some((selected, number, body.to_string()))
 }
 
@@ -1050,8 +1598,24 @@ fn is_amend_input_line(line: &str) -> bool {
             || trimmed.starts_with("❯ "))
 }
 
+fn parse_checkbox_parts(parts: &[String]) -> (Option<bool>, String) {
+    if let Some(first) = parts.first() {
+        if first == "[ ]" {
+            return (Some(false), join_wrapped_lines(&parts[1..]));
+        }
+        if first == "[x]" || first == "[X]" {
+            return (Some(true), join_wrapped_lines(&parts[1..]));
+        }
+    }
+    parse_checkbox(&join_wrapped_lines(parts))
+}
+
 fn parse_checkbox(label: &str) -> (Option<bool>, String) {
-    if let Some(rest) = label.strip_prefix("[ ] ") {
+    if label == "[ ]" {
+        (Some(false), String::new())
+    } else if label == "[x]" || label == "[X]" {
+        (Some(true), String::new())
+    } else if let Some(rest) = label.strip_prefix("[ ] ") {
         (Some(false), rest.trim().to_string())
     } else if let Some(rest) = label
         .strip_prefix("[x] ")
@@ -1261,7 +1825,7 @@ fn parse_write_in(lines: &[String]) -> Option<ScreenPrompt> {
     let skippable = lines[hint_idx].to_ascii_lowercase().contains("esc skip");
 
     // 2. 在提示列上方找 `Your answer:`（僅接受 0..=2 格 ASCII 空白，排除 3 格命令縮排與全形空白）。
-    let search_from = hint_idx.saturating_sub(10);
+    let search_from = hint_idx.saturating_sub(12);
     let mut answer_idx = None;
     for idx in (search_from..hint_idx).rev() {
         let raw = &lines[idx];
@@ -1282,34 +1846,106 @@ fn parse_write_in(lines: &[String]) -> Option<ScreenPrompt> {
     }
     let answer_idx = answer_idx?;
 
-    // 3. 驗證 `Your answer:` 上方恰好存在唯一第 0 欄 `Question`＋盒線頂部且無第 0 欄權限結構。
-    let top = collect_panel_top(lines, answer_idx)?;
-    if !top.category.eq_ignore_ascii_case("question") {
-        return None;
+    // 若 `Your answer:` 正上方保留了選中的 `> N. Write-in...` 與前序選項／`↑ N more`，先將該選單區段剝離，
+    // 避免將選單列混入多段題目文字。
+    let mut menu_block_start = answer_idx;
+    if let Some((wi_row, wi_num)) = (0..answer_idx)
+        .rev()
+        .find(|&i| !lines[i].trim().is_empty())
+        .and_then(|i| {
+            let (sel, num, body) = parse_numbered_row(&lines[i])?;
+            (sel && is_write_in_label(&body)).then_some((i, num))
+        })
+    {
+        menu_block_start = wi_row;
+        let mut expected = wi_num;
+        let mut scan = wi_row;
+        while expected > 1 && scan > 0 {
+            let mut found_row = None;
+            let mut gap = 0usize;
+            for probe in (0..scan).rev() {
+                let line = &lines[probe];
+                let trimmed = line.trim();
+                if is_col0_box_rule_segment(line)
+                    || split_inline_category_rule_col0(line).is_some()
+                    || is_col0_upper_boundary(line)
+                    || parse_col0_question_header_prefix(line).is_some()
+                {
+                    break;
+                }
+                if let Some((MoreDir::Above, n)) = parse_more_indicator(line) {
+                    if n + 1 == expected {
+                        menu_block_start = probe;
+                        expected = 1;
+                    }
+                    break;
+                }
+                if trimmed.is_empty() {
+                    gap += 1;
+                    if gap > 24 {
+                        break;
+                    }
+                    continue;
+                }
+                if let Some((_, num, _)) = parse_numbered_row(line) {
+                    if num == expected - 1 {
+                        found_row = Some(probe);
+                    }
+                    break;
+                }
+                gap += 1;
+                if gap > 24 {
+                    break;
+                }
+            }
+            let Some(prev_row) = found_row else {
+                break;
+            };
+            menu_block_start = prev_row;
+            expected -= 1;
+            scan = prev_row;
+        }
+        if expected > 1 {
+            for probe in (menu_block_start.saturating_sub(3)..menu_block_start).rev() {
+                if lines[probe].trim().is_empty() {
+                    continue;
+                }
+                if let Some((MoreDir::Above, n)) = parse_more_indicator(&lines[probe]) {
+                    if n + 1 == expected {
+                        menu_block_start = probe;
+                    }
+                }
+                break;
+            }
+        }
     }
-    let mut header = String::new();
-    let mut question_text = String::new();
-    for line in &lines[top.header_start..answer_idx] {
-        let text = line.trim();
-        if text.is_empty() {
-            continue;
-        }
-        if is_col0_requesting_permission(line) || is_col0_any_approval_question(line) {
-            return None;
-        }
-        if let Some(cat) = parse_col0_category(line) {
-            if APPROVAL_CATEGORIES.contains(&cat.to_ascii_lowercase().as_str()) {
+
+    // 3. 驗證上方存在唯一第 0 欄 `Question`＋盒線頂部且無第 0 欄權限結構；
+    //    小視窗（如 48×22）長題目進入 Write-in 時，`Question`＋盒線可能剛好捲出第 0 列，
+    //    此時僅在螢幕頂端即為第 0 欄 `Question i/N:` 且 `Your answer:` 上方有 `> N. Write-in...` 時放行。
+    let header_start = match collect_panel_top(lines, menu_block_start) {
+        Some(top) => {
+            if !top.category.eq_ignore_ascii_case("question") {
                 return None;
             }
+            top.header_start
         }
-        if question_text.is_empty() {
-            if let Some((h, q)) = parse_col0_question_header(line) {
-                header = h;
-                question_text = q;
+        None if menu_block_start < answer_idx => {
+            let first_non_empty = lines[..menu_block_start]
+                .iter()
+                .position(|l| !l.trim().is_empty())?;
+            if first_non_empty > 2
+                || parse_col0_question_header_prefix(&lines[first_non_empty]).is_none()
+            {
+                return None;
             }
+            first_non_empty
         }
-    }
-    if question_text.is_empty() {
+        None => return None,
+    };
+    let (header, question_text) =
+        parse_col0_question_header_block(&lines[header_start..menu_block_start])?;
+    if header.is_empty() || question_text.is_empty() {
         return None;
     }
 
@@ -1341,10 +1977,13 @@ fn parse_write_in(lines: &[String]) -> Option<ScreenPrompt> {
         command_warning: None,
         truncated: false,
         sandbox_bypass: false,
+        collapsed_counts: (0, 0),
+        record_backed: false,
+        incomplete_screen: false,
     })
 }
 
-/// 解析 `agy` 編號權限審批與提問面板（含一般選單與結構化 Amend 輸入列）。
+/// 解析 `agy` 編號權限審批與提問面板（含一般選單、收合提問選單與結構化 Amend 輸入列）。
 fn parse_numbered_prompt(lines: &[String], for_card: bool) -> Option<ScreenPrompt> {
     // 1. 自底部尋找最後一個有效提示列（略過純分隔線與常駐狀態列）。
     let mut hint_idx = None;
@@ -1359,7 +1998,13 @@ fn parse_numbered_prompt(lines: &[String], for_card: bool) -> Option<ScreenPromp
         if checked > 6 {
             break;
         }
-        if is_prompt_hint(text) {
+        let lower_tail = text.to_ascii_lowercase();
+        let looks_wrapped_hint_tail = text.starts_with("· ")
+            || lower_tail.contains("esc skip")
+            || lower_tail.contains("enter submit")
+            || lower_tail.contains("enter select")
+            || lower_tail.contains("enter write-in");
+        if is_prompt_hint(text) || looks_wrapped_hint_tail {
             if !is_nav_hint(text) && !is_amend_submit_hint(text) {
                 for above in (idx.saturating_sub(3)..idx).rev() {
                     let up = lines[above].trim();
@@ -1368,16 +2013,18 @@ fn parse_numbered_prompt(lines: &[String], for_card: bool) -> Option<ScreenPromp
                     }
                     if is_nav_hint(up) {
                         hint_idx = Some(above);
-                        hint = up.to_string();
+                        hint = format!("{up} {text}");
                     }
                     break;
                 }
             }
-            if hint_idx.is_none() {
+            if hint_idx.is_none() && is_prompt_hint(text) {
                 hint_idx = Some(idx);
                 hint = text.to_string();
             }
-            break;
+            if hint_idx.is_some() {
+                break;
+            }
         }
         // 第一個非空有效行既不是選單提示列也不是 Write-in 列時，不深挖上方歷史內容。
         break;
@@ -1389,28 +2036,46 @@ fn parse_numbered_prompt(lines: &[String], for_card: bool) -> Option<ScreenPromp
     }
     let is_amend_hint = is_amend_submit_hint(&hint);
 
-    // 2. 在提示列上方尋找最後一個編號選項（若為 Amend 模式，期間必須存在縮排 `>` 輸入符行）。
+    // 2. 在提示列上方尋找最後一個編號選項（1.6.4 長選項可折成多列，下方可附 `↓ N more`；Amend 模式須含縮排 `>` 輸入符行）。
     let mut last_num_idx = None;
     let mut saw_amend_input = false;
+    let mut collapsed_below = 0usize;
     let mut gap = 0usize;
     for idx in (0..hint_idx).rev() {
-        let trimmed = lines[idx].trim();
+        let line = &lines[idx];
+        let trimmed = line.trim();
         if trimmed.is_empty() || is_rule_line(trimmed) {
-            if gap > 0 && !saw_amend_input {
+            if gap > 0 && !saw_amend_input && collapsed_below == 0 {
                 break;
             }
             continue;
         }
-        if is_amend_hint && is_amend_input_line(&lines[idx]) {
+        if is_col0_box_rule_segment(line)
+            || split_inline_category_rule_col0(line).is_some()
+            || is_col0_upper_boundary(line)
+            || parse_col0_category(line).is_some()
+            || is_col0_requesting_permission(line)
+            || is_col0_any_approval_question(line)
+            || parse_col0_question_header_prefix(line).is_some()
+        {
+            break;
+        }
+        if !is_amend_hint && collapsed_below == 0 && gap == 0 {
+            if let Some((MoreDir::Below, n)) = parse_more_indicator(line) {
+                collapsed_below = n;
+                continue;
+            }
+        }
+        if is_amend_hint && is_amend_input_line(line) {
             saw_amend_input = true;
             continue;
         }
-        if parse_numbered_row(&lines[idx]).is_some() {
+        if parse_numbered_row(line).is_some() {
             last_num_idx = Some(idx);
             break;
         }
         gap += 1;
-        if gap > 6 {
+        if gap > 24 {
             break;
         }
     }
@@ -1419,10 +2084,12 @@ fn parse_numbered_prompt(lines: &[String], for_card: bool) -> Option<ScreenPromp
         return None;
     }
 
-    // 3. 向上收集嚴格遞減的連續編號（N, N-1, ..., 1）。
+    // 3. 向上收集嚴格遞減的連續編號（收合提問選單頂端可停在 `↑ N more` 且首個可見編號為 N + 1）。
     let mut item_rows = vec![last_num_idx];
     let (_, mut expected, _) = parse_numbered_row(&lines[last_num_idx])?;
     let mut scan = last_num_idx;
+    let mut collapsed_above = 0usize;
+    let mut above_more_idx = None;
     while expected > 1 && scan > 0 {
         let mut found = None;
         let mut item_gap = 0usize;
@@ -1432,12 +2099,23 @@ fn parse_numbered_prompt(lines: &[String], for_card: bool) -> Option<ScreenPromp
             if is_col0_box_rule_segment(line)
                 || split_inline_category_rule_col0(line).is_some()
                 || is_col0_upper_boundary(line)
+                || parse_col0_category(line).is_some()
+                || is_col0_requesting_permission(line)
+                || is_col0_any_approval_question(line)
+                || parse_col0_question_header_prefix(line).is_some()
             {
+                break;
+            }
+            if let Some((MoreDir::Above, n)) = parse_more_indicator(line) {
+                if n + 1 == expected {
+                    collapsed_above = n;
+                    above_more_idx = Some(probe);
+                }
                 break;
             }
             if trimmed.is_empty() {
                 item_gap += 1;
-                if item_gap > 5 {
+                if item_gap > 24 {
                     break;
                 }
                 continue;
@@ -1448,12 +2126,8 @@ fn parse_numbered_prompt(lines: &[String], for_card: bool) -> Option<ScreenPromp
                 }
                 break;
             }
-            let lower = trimmed.to_ascii_lowercase();
-            if trimmed.ends_with('?') || lower.starts_with("requesting permission") {
-                break;
-            }
             item_gap += 1;
-            if item_gap > 5 {
+            if item_gap > 24 {
                 break;
             }
         }
@@ -1464,19 +2138,27 @@ fn parse_numbered_prompt(lines: &[String], for_card: bool) -> Option<ScreenPromp
         expected -= 1;
         scan = row;
     }
-    if expected != 1 || item_rows.len() < 2 {
+    let is_collapsed = collapsed_above > 0 || collapsed_below > 0;
+    if expected != collapsed_above + 1 || (!is_collapsed && item_rows.len() < 2) {
         return None;
     }
 
-    // 4. 組裝每個選項（合併窄終端折行續行，但排除 Amend 輸入符行）。
+    // 4. 組裝每個選項（合併窄終端折行續行，排除 Amend 輸入符行與 `↓ N more` 收合列）。
     let mut options = Vec::with_capacity(item_rows.len());
     for (idx, &row) in item_rows.iter().enumerate() {
         let next_boundary = item_rows.get(idx + 1).copied().unwrap_or(hint_idx);
         let (selected, number, first_part) = parse_numbered_row(&lines[row])?;
-        let mut parts = vec![first_part];
+        let mut parts = Vec::new();
+        if !first_part.is_empty() {
+            parts.push(first_part);
+        }
         for cont in lines.iter().take(next_boundary).skip(row + 1) {
             let trimmed = cont.trim();
-            if trimmed.is_empty() || is_rule_line(trimmed) || is_amend_input_line(cont) {
+            if trimmed.is_empty()
+                || is_rule_line(trimmed)
+                || is_amend_input_line(cont)
+                || parse_more_indicator(cont).is_some()
+            {
                 break;
             }
             if is_nav_hint(trimmed) || is_amend_submit_hint(trimmed) || is_status_bar_line(trimmed)
@@ -1485,8 +2167,10 @@ fn parse_numbered_prompt(lines: &[String], for_card: bool) -> Option<ScreenPromp
             }
             parts.push(trimmed.to_string());
         }
-        let joined = normalize_ws(&parts.join(" "));
-        let (checked, label) = parse_checkbox(&joined);
+        let (checked, label) = parse_checkbox_parts(&parts);
+        if label.is_empty() {
+            return None;
+        }
         let write_in = is_write_in_label(&label);
         let (role, persist) = if write_in {
             (None, false)
@@ -1507,6 +2191,7 @@ fn parse_numbered_prompt(lines: &[String], for_card: bool) -> Option<ScreenPromp
             role,
             persist,
             prefix_unclear,
+            visible: true,
         });
     }
 
@@ -1521,9 +2206,10 @@ fn parse_numbered_prompt(lines: &[String], for_card: bool) -> Option<ScreenPromp
     }
     let cursor = selected_indices[0];
 
-    // 5. 在選項與上一個第 0 欄對話上界之間定位唯一的第 0 欄面板頂部（分類＋盒線）。
-    let first_row = item_rows[0];
+    // 5. 在選項（或頂端 `↑ N more`）與上一個第 0 欄對話上界之間定位唯一的第 0 欄面板頂部（分類＋盒線）。
+    let first_row = above_more_idx.unwrap_or(item_rows[0]);
     let mut clipped_command = false;
+    let mut top_clipped_question = false;
     let top = match collect_panel_top(lines, first_row) {
         Some(t) if !t.category.is_empty() => t,
         other => {
@@ -1581,7 +2267,54 @@ fn parse_numbered_prompt(lines: &[String], for_card: bool) -> Option<ScreenPromp
                     upper_boundary_idx: None,
                 }
             } else {
-                other?
+                // 極長題目在矮終端（如 48×22）可能把 `Question` 分類列甚至 `Question i/N:` 捲出第 0 列：
+                // 僅在上方無任何對話上界／權限結構且選單具備提問專屬特徵時標為 `top_clipped_question`
+                //（後續必經原生紀錄核對補齊才允許出卡，不會僅憑畫面文字建卡）。
+                let header_start = match &other {
+                    Some(t) if t.category.is_empty() => Some(t.header_start),
+                    None => Some(0),
+                    _ => None,
+                };
+                let has_approval_hint = is_amend_hint
+                    || hint_lower.contains("tab amend")
+                    || hint_lower.contains("ctrl+g")
+                    || hint_lower.contains("f full diff");
+                let has_question_trait = is_collapsed
+                    || options
+                        .iter()
+                        .any(|opt| opt.write_in || opt.checked.is_some())
+                    || hint_lower.contains("esc skip")
+                    || hint_lower.contains("space toggle")
+                    || lines[..first_row]
+                        .iter()
+                        .any(|l| parse_col0_question_header_prefix(l).is_some());
+                let clean_above = header_start.is_some_and(|hs| {
+                    lines[hs..first_row].iter().all(|l| {
+                        !is_col0_upper_boundary(l)
+                            && !is_col0_panel_structure_line(l)
+                            && !is_col0_requesting_permission(l)
+                            && !is_col0_any_approval_question(l)
+                    })
+                });
+                if let Some(hs) = header_start.filter(|_| {
+                    !has_approval_hint
+                        && has_question_trait
+                        && clean_above
+                        && !options
+                            .iter()
+                            .any(|opt| is_recorded_approval_option_label(&opt.label))
+                }) {
+                    top_clipped_question = true;
+                    PanelTop {
+                        category: "Question".into(),
+                        header_start: hs,
+                        top_line_idx: 0,
+                        window_start: 0,
+                        upper_boundary_idx: None,
+                    }
+                } else {
+                    other?
+                }
             }
         }
     };
@@ -1628,8 +2361,8 @@ fn parse_numbered_prompt(lines: &[String], for_card: bool) -> Option<ScreenPromp
     let has_approval_structure =
         is_recorded_approval_cat || req_idx.is_some() || looks_edit || looks_file_access;
 
-    // 若同時出現權限結構特徵與提問選項特徵（例如 [ ] 或 Write-in），視為結構衝突直接退回終端。
-    if has_approval_structure && (multi_select || has_write_in_option) {
+    // 若同時出現權限結構特徵與提問選項特徵（例如 [ ]、Write-in 或 `↑/↓ N more` 收合），視為結構衝突直接退回終端。
+    if has_approval_structure && (multi_select || has_write_in_option || is_collapsed) {
         return None;
     }
 
@@ -1650,27 +2383,15 @@ fn parse_numbered_prompt(lines: &[String], for_card: bool) -> Option<ScreenPromp
         if lower_cat != "question" {
             return None;
         }
-        let first_question_header = non_empty_header
-            .first()
-            .and_then(|line| parse_col0_question_header(line));
-
-        let (q_header, q_text) = match first_question_header {
-            Some((h, q)) => (h, q),
-            None => {
-                // 僅在分類明確為第 0 欄 Question 且首行也從第 0 欄起始時取首行作題目。
-                let fallback = non_empty_header
-                    .first()
-                    .copied()
-                    .filter(|line| starts_at_col0(line))
-                    .map(str::trim)
-                    .unwrap_or_default()
-                    .to_string();
-                if fallback.is_empty() {
-                    return None;
-                }
-                (String::new(), fallback)
+        let (q_header, q_text) = match parse_col0_question_header_block(header_lines) {
+            Some(pair) => pair,
+            None if top_clipped_question => {
+                (String::new(), join_question_body_lines("", header_lines))
             }
+            None => return None,
         };
+        let incomplete_screen =
+            is_collapsed || top_clipped_question || q_header.is_empty() || q_text.is_empty();
         let choices: Vec<Choice> = options
             .iter()
             .filter(|opt| !opt.write_in)
@@ -1679,23 +2400,7 @@ fn parse_numbered_prompt(lines: &[String], for_card: bool) -> Option<ScreenPromp
                 description: None,
             })
             .collect();
-        let norm_q = fp_norm(&q_text);
-        let mut fp_parts: Vec<String> = vec![
-            "question".into(),
-            q_header.clone(),
-            norm_q,
-            multi_select.to_string(),
-        ];
-        for opt in &options {
-            fp_parts.push(format!(
-                "{}:{}:{}",
-                opt.number,
-                opt.write_in,
-                fp_norm(&opt.label)
-            ));
-        }
-        let fp_refs: Vec<&str> = fp_parts.iter().map(String::as_str).collect();
-        let fingerprint = compute_fingerprint(&fp_refs);
+        let fingerprint = compute_question_fingerprint(&q_header, &q_text, multi_select, &options);
         return Some(ScreenPrompt {
             fingerprint,
             tool: "ask_question".into(),
@@ -1705,7 +2410,7 @@ fn parse_numbered_prompt(lines: &[String], for_card: bool) -> Option<ScreenPromp
             fields: Vec::new(),
             session_rule: None,
             questions: vec![Question {
-                other: Some(has_write_in_option),
+                other: Some(has_write_in_option || collapsed_below > 0),
                 question: q_text,
                 header: q_header,
                 multi_select,
@@ -1722,6 +2427,9 @@ fn parse_numbered_prompt(lines: &[String], for_card: bool) -> Option<ScreenPromp
             command_warning: None,
             truncated: false,
             sandbox_bypass: false,
+            collapsed_counts: (collapsed_above, collapsed_below),
+            record_backed: false,
+            incomplete_screen,
         });
     }
 
@@ -2050,6 +2758,9 @@ fn parse_numbered_prompt(lines: &[String], for_card: bool) -> Option<ScreenPromp
         command_warning,
         truncated,
         sandbox_bypass,
+        collapsed_counts: (0, 0),
+        record_backed: false,
+        incomplete_screen: false,
     })
 }
 
@@ -2201,6 +2912,15 @@ pub(crate) fn plan_action(
                 .ok_or_else(|| AnswerError::Invalid("未能识别当前题目".into()))?;
             let raw_answer = map
                 .get(&question.question)
+                .or_else(|| {
+                    let target = md_fp_norm(&question.question);
+                    map.iter()
+                        .find(|(k, _)| {
+                            fp_norm(k) == fp_norm(&question.question)
+                                || (!target.is_empty() && md_fp_norm(k) == target)
+                        })
+                        .map(|(_, v)| v)
+                })
                 .ok_or_else(|| AnswerError::Invalid(format!("还没回答：{}", question.question)))?;
 
             if prompt.write_in_mode {
@@ -2234,11 +2954,13 @@ pub(crate) fn plan_action(
                     return Err(AnswerError::Invalid("回答不能为空".into()));
                 }
                 let wanted = normalize_choice(&chosen);
-                if let Some(opt) = prompt
-                    .options
-                    .iter()
-                    .find(|opt| !opt.write_in && normalize_choice(&opt.label) == wanted)
-                {
+                let wanted_md = md_fp_norm(&chosen).to_ascii_lowercase();
+                if let Some(opt) = prompt.options.iter().find(|opt| {
+                    !opt.write_in
+                        && (normalize_choice(&opt.label) == wanted
+                            || (!wanted_md.is_empty()
+                                && md_fp_norm(&opt.label).to_ascii_lowercase() == wanted_md))
+                }) {
                     return Ok(ScreenActionPlan::SelectOption { target: opt.index });
                 }
                 let write_in = prompt
@@ -2279,8 +3001,13 @@ pub(crate) fn plan_action(
             let mut custom_parts = Vec::new();
             for label in &selected_labels {
                 let norm = normalize_choice(label);
+                let norm_md = md_fp_norm(label).to_ascii_lowercase();
                 if let Some(opt) = prompt.options.iter().find(|opt| {
-                    !opt.write_in && opt.checked.is_some() && normalize_choice(&opt.label) == norm
+                    !opt.write_in
+                        && opt.checked.is_some()
+                        && (normalize_choice(&opt.label) == norm
+                            || (!norm_md.is_empty()
+                                && md_fp_norm(&opt.label).to_ascii_lowercase() == norm_md))
                 }) {
                     if !wanted_indices.contains(&opt.index) {
                         wanted_indices.push(opt.index);
@@ -4544,5 +5271,284 @@ mod card_tests {
         assert!(!region.text, "帶背景工作列的主輸入框應識別為主輸入框");
         assert!(region.choices.is_none());
         assert!(!is_idle_screen(&region.lines));
+    }
+
+    #[test]
+    fn parses_164_long_wrapped_collapsed_question_and_completes_from_record_with_invariant_fingerprint(
+    ) {
+        let init_lines = screen_lines(
+            include_bytes!("testdata/1.6.4-question-zh-long.bin"),
+            22,
+            48,
+        );
+        let scrolled_lines = screen_lines(
+            include_bytes!("testdata/1.6.4-question-zh-long-scrolled.bin"),
+            22,
+            48,
+        );
+        assert!(has_waiting_panel_signal(&init_lines));
+        assert!(has_waiting_panel_signal(&scrolled_lines));
+        // 收合或未經紀錄核對的提問面板不得由退路選項卡列出半截按鈕，應退回在終端中處理。
+        assert!(wait_region(&init_lines).unwrap().choices.is_none());
+        assert!(wait_region(&scrolled_lines).unwrap().choices.is_none());
+
+        let expected_q = "请确认这次改版的整体方案，下面几项都会影响后续排期，请选择其中一项：";
+        let suffix = "采用服务端渲染并在首屏内联关键样式，其余资源按需加载，同时保留旧版接口两个版本以便回退（推荐，改动最小，风险可控，预计影响三个页面）";
+        let full_opts: Vec<String> = ["一", "二", "三", "四", "五"]
+            .iter()
+            .map(|c| format!("方案{c}：{suffix}"))
+            .collect();
+
+        let mut init_card = card(&init_lines, 48).expect("應解析出 48×22 初始收合提問面板");
+        assert_eq!(init_card.questions[0].header, "1/1");
+        assert_eq!(init_card.questions[0].question, expected_q);
+        assert_eq!(init_card.collapsed_counts, (0, 5));
+        assert_eq!(init_card.options.len(), 1);
+        assert_eq!(init_card.options[0].number, 1);
+        assert_eq!(init_card.options[0].label, full_opts[0]);
+
+        let mut scrolled_card =
+            card(&scrolled_lines, 48).expect("應解析出 48×22 向下捲動後收合提問面板");
+        assert_eq!(scrolled_card.questions[0].header, "1/1");
+        assert_eq!(scrolled_card.questions[0].question, expected_q);
+        assert_eq!(scrolled_card.collapsed_counts, (3, 2));
+        assert_eq!(scrolled_card.options.len(), 1);
+        assert_eq!(scrolled_card.options[0].number, 4);
+        assert_eq!(scrolled_card.options[0].label, full_opts[3]);
+
+        // 收合面板：無紀錄、同一筆含兩個以上 ask_question 或與紀錄矛盾時拒絕建卡；
+        // 但同一筆含 update_steps + 唯一 ask_question（不論順序，甚至 update_steps 已寫入 GENERIC 結果）則正常建卡！
+        assert!(!resolve_from_record_row(None, &mut init_card.clone()));
+        let two_asks = serde_json::json!({
+            "type": "PLANNER_RESPONSE",
+            "source": "MODEL",
+            "step_index": 9,
+            "tool_calls": [
+                {"name": "ask_question", "args": {"questions": [{"question": expected_q, "options": full_opts}]}},
+                {"name": "ask_question", "args": {"questions": [{"question": "第二笔？", "options": ["A", "B"]}]}}
+            ]
+        });
+        assert!(!resolve_from_record_row(
+            Some(&two_asks),
+            &mut init_card.clone()
+        ));
+        let with_steps = serde_json::json!({
+            "type": "PLANNER_RESPONSE",
+            "source": "MODEL",
+            "step_index": 9,
+            "tool_calls": [
+                {"name": "update_steps", "args": {"steps": []}},
+                {"name": "ask_question", "args": {"questions": [{"question": expected_q, "options": full_opts}]}}
+            ]
+        });
+        assert!(resolve_from_record_row(
+            Some(&with_steps),
+            &mut init_card.clone()
+        ));
+        let mut wrong_opts = full_opts.clone();
+        wrong_opts[0] = "完全不同的方案文本".into();
+        let mismatch_row = serde_json::json!({
+            "type": "PLANNER_RESPONSE",
+            "source": "MODEL",
+            "step_index": 9,
+            "tool_calls": [
+                {"name": "ask_question", "args": {"questions": [{"question": expected_q, "options": wrong_opts}]}}
+            ]
+        });
+        assert!(!resolve_from_record_row(
+            Some(&mismatch_row),
+            &mut init_card.clone()
+        ));
+
+        // 驗證檔案掃描：update_steps 在前且其 GENERIC 結果已在檔尾時，仍能往前找到未作答的 ask_question；
+        // 一旦 ask_question 自己的 GENERIC 結果也寫入，立即不再沿用。
+        let dir = tempfile::tempdir().unwrap();
+        let rec_path = dir.path().join("transcript_full.jsonl");
+        let step_ok = serde_json::json!({"type": "GENERIC", "step_index": 10, "content": "OK"});
+        std::fs::write(&rec_path, format!("{with_steps}\n{step_ok}\n")).unwrap();
+        let active = read_active_ask_question_row(&rec_path)
+            .expect("應跨過 update_steps 的結果找到未作答的 ask_question");
+        assert!(resolve_from_record_row(
+            Some(&active),
+            &mut init_card.clone()
+        ));
+        let ask_done =
+            serde_json::json!({"type": "GENERIC", "step_index": 11, "content": "A1: 方案一"});
+        std::fs::write(&rec_path, format!("{with_steps}\n{step_ok}\n{ask_done}\n")).unwrap();
+        assert!(read_active_ask_question_row(&rec_path).is_none());
+
+        // 完整未收合畫面：紀錄未寫好或無法判斷時仍先以畫面建卡，紀錄寫好後補齊且指紋完全不變；若與紀錄矛盾仍拒絕建卡。
+        let complete_lines: Vec<String> = [
+            "Question",
+            "────────────────────────────────────────────────",
+            "Question 1/2: 请选择环境？",
+            "> 1. 测试",
+            "  2. 正式",
+            "  3. Write-in...",
+            "  ↑/↓ Navigate · enter Select · esc Skip",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let complete_card = card(&complete_lines, 48).expect("應解析完整未收合面板");
+        assert!(!complete_card.incomplete_screen);
+        let mut pre_record = complete_card.clone();
+        assert!(resolve_from_record_row(None, &mut pre_record));
+        assert!(!pre_record.record_backed);
+        let fp_pre = pre_record.fingerprint.clone();
+        let two_q_row = serde_json::json!({
+            "type": "PLANNER_RESPONSE",
+            "source": "MODEL",
+            "step_index": 12,
+            "tool_calls": [{
+                "name": "ask_question",
+                "args": {"questions": [
+                    {"question": "请选择环境？", "options": ["测试", "正式"]},
+                    {"question": "是否通知？", "options": ["是", "否"]}
+                ]}
+            }]
+        });
+        let mut post_record = complete_card.clone();
+        assert!(resolve_from_record_row(Some(&two_q_row), &mut post_record));
+        assert!(post_record.record_backed);
+        assert_eq!(post_record.questions.len(), 2);
+        assert_eq!(
+            post_record.fingerprint, fp_pre,
+            "補齊前後同一題指紋必須一致"
+        );
+        assert!(!resolve_from_record_row(
+            Some(&mismatch_row),
+            &mut complete_card.clone()
+        ));
+
+        // 紀錄相符時：補齊全部 5 個選項＋Write-in，且捲動前後卡片指紋完全不變。
+        let valid_row = serde_json::json!({
+            "type": "PLANNER_RESPONSE",
+            "source": "MODEL",
+            "step_index": 9,
+            "tool_calls": [
+                {"name": "ask_question", "args": {"questions": [{"question": expected_q, "options": full_opts}]}}
+            ]
+        });
+        assert!(resolve_from_record_row(Some(&valid_row), &mut init_card));
+        assert!(resolve_from_record_row(
+            Some(&valid_row),
+            &mut scrolled_card
+        ));
+        assert_eq!(init_card.fingerprint, scrolled_card.fingerprint);
+        assert_eq!(init_card.questions[0].options.len(), 5);
+        assert_eq!(init_card.options.len(), 6);
+        assert!(init_card.options[5].write_in);
+        assert_eq!(init_card.cursor, 0);
+        assert!(init_card.options[0].visible && !init_card.options[3].visible);
+        assert_eq!(scrolled_card.cursor, 3);
+        assert!(!scrolled_card.options[0].visible && scrolled_card.options[3].visible);
+
+        // 多選編號加核取框單獨成行（`> 1. [ ]`）與小視窗頂端捲出的長題目 Write-in 亦須正確解析。
+        let multi_wrapped: Vec<String> = [
+            "Question",
+            "────────────────────────────────────────────────",
+            "Question 1/1:",
+            "请选择需要启用的检查项：",
+            "  ↑ 1 more",
+            "> 2. [x]",
+            "静态分析与公开源码扫描（合并前必跑）",
+            "  ↓ 2 more",
+            "  ↑/↓ Navigate · space Toggle · enter Submit",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let mw = card(&multi_wrapped, 48).expect("應解析編號與核取框單獨一行的多選收合面板");
+        assert!(mw.multi_select);
+        assert_eq!(mw.collapsed_counts, (1, 2));
+        assert_eq!(mw.options[0].number, 2);
+        assert_eq!(mw.options[0].checked, Some(true));
+        assert_eq!(mw.options[0].label, "静态分析与公开源码扫描（合并前必跑）");
+
+        let clipped_wi: Vec<String> = [
+            "",
+            "Question 1/1:",
+            "首先说明背景：页面首屏脚本体积过大。",
+            "",
+            "- 选项一改动接口",
+            "- 选项二只改页面",
+            "",
+            "请选择做法？",
+            "> 3. Write-in...",
+            "  Your answer:",
+            "  自定义灰度方案",
+            "  enter Submit · esc Back",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let wi = card(&clipped_wi, 48).expect("應解析頂部分類捲出畫面的長題目 Write-in");
+        assert!(wi.write_in_mode);
+        assert_eq!(wi.questions[0].header, "1/1");
+        assert_eq!(
+            wi.questions[0].question,
+            "首先说明背景：页面首屏脚本体积过大。\n\n- 选项一改动接口\n- 选项二只改页面\n\n请选择做法？"
+        );
+
+        // 1.6.4 實錄：48×22 長題目僅剩 2 列選單高度時，下移至第 2／3 項會由 `↑ N more`＋當前項佔滿高度並省去下方 `↓ M more`，
+        // 核對紀錄後仍須保留第 4 項 Write-in... 且與初始幀（`> 1.`＋`↓ 3 more`）指紋完全一致。
+        let tall_q_init: Vec<String> = [
+            "Question",
+            "────────────────────────────────────────────────",
+            "Question 1/1:",
+            "请选择要采用的做法？",
+            "> 1. 改动接口",
+            "  ↓ 3 more",
+            "  ↑/↓ Navigate · enter Select · esc Skip",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let tall_q_down1: Vec<String> = [
+            "Question",
+            "────────────────────────────────────────────────",
+            "Question 1/1:",
+            "请选择要采用的做法？",
+            "  ↑ 1 more",
+            "> 2. 只改页面",
+            "  ↑/↓ Navigate · enter Select · esc Skip",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let tall_q_down2: Vec<String> = [
+            "Question",
+            "────────────────────────────────────────────────",
+            "Question 1/1:",
+            "请选择要采用的做法？",
+            "  ↑ 2 more",
+            "> 3. 两者都改",
+            "  ↑/↓ Navigate · enter Select · esc Skip",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let tall_row = serde_json::json!({
+            "type": "PLANNER_RESPONSE",
+            "source": "MODEL",
+            "step_index": 15,
+            "tool_calls": [{
+                "name": "ask_question",
+                "args": {"questions": [{"question": "请选择要采用的做法？", "options": ["改动接口", "只改页面", "两者都改"]}]}
+            }]
+        });
+        let mut c0 = card(&tall_q_init, 48).unwrap();
+        let mut c1 = card(&tall_q_down1, 48).unwrap();
+        let mut c2 = card(&tall_q_down2, 48).unwrap();
+        assert!(resolve_from_record_row(Some(&tall_row), &mut c0));
+        assert!(resolve_from_record_row(Some(&tall_row), &mut c1));
+        assert!(resolve_from_record_row(Some(&tall_row), &mut c2));
+        assert_eq!(c0.fingerprint, c1.fingerprint);
+        assert_eq!(c1.fingerprint, c2.fingerprint);
+        assert_eq!(c1.options.len(), 4);
+        assert!(c1.options[3].write_in);
+        assert_eq!(c1.cursor, 1);
+        assert_eq!(c2.cursor, 2);
     }
 }

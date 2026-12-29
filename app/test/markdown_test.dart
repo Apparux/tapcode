@@ -102,6 +102,52 @@ Widget reply(String text, {ValueChanged<String>? onFile, ValueChanged<String>? o
       ),
     );
 
+/// 390 寬的手機上回覆的正文寬度（左右各留 22）。
+const narrow = 346.0;
+
+/// 表格的字是正文的 0.92 倍，一個中文字就是這麼寬。
+const cellEm = 14 * 0.92;
+
+/// 一格的左右內距。
+const cellPad = 22.0;
+
+/// 正文 [width] 寬的回覆；[size] 是對話字級，[scale] 是系統的文字縮放。
+Widget replyAt(double width, String text, {double size = 14, double scale = 1, ValueChanged<String>? onFile}) =>
+    SingleChildScrollView(
+      child: Align(
+        alignment: Alignment.topLeft,
+        child: SizedBox(
+          width: width,
+          child: Builder(
+            builder: (context) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(scale)),
+              child: MarkdownView(text, fontSize: size, onFile: onFile),
+            ),
+          ),
+        ),
+      ),
+    );
+
+/// 畫面上那張表格每一欄的寬度（含內距）。
+List<double> columnsOf(WidgetTester tester) => [
+  for (final width in tester.widget<Table>(find.byType(Table)).columnWidths!.values) (width as FixedColumnWidth).value,
+];
+
+/// 左右捲動的那一層（表格放得下時沒有）。
+Finder get sideways =>
+    find.byWidgetPredicate((widget) => widget is SingleChildScrollView && widget.scrollDirection == Axis.horizontal);
+
+/// [text] 在畫面上折成幾行。
+int linesOf(WidgetTester tester, String text) {
+  final finder = find.byWidgetPredicate((widget) => widget is RichText && widget.text.toPlainText().contains(text));
+  final paragraph = tester.renderObject<RenderParagraph>(finder.first);
+  final at = paragraph.text.toPlainText().indexOf(text);
+  return {
+    for (final box in paragraph.getBoxesForSelection(TextSelection(baseOffset: at, extentOffset: at + text.length)))
+      box.bottom.round(),
+  }.length;
+}
+
 /// 畫面上含有這段字、可以點的字段的點擊。
 TapGestureRecognizer? recognizerFor(WidgetTester tester, String text) {
   for (final rich in tester.widgetList<RichText>(find.byType(RichText))) {
@@ -419,6 +465,127 @@ void main() {
     expect(tester.getSize(find.byType(Table)).width, greaterThan(378));
   });
 
+  group('表格的欄寬', () {
+    const brief = '| 项目 | 状态 | 负责 |\n|---|---|---|\n| 登录 | 完成 | 小林 |';
+    const labelled =
+        '| 项目 | 说明 |\n|---|---|\n'
+        '| 登录页面 | 去掉名字前后的空格，并在输入有误时直接在输入框下方提示原因，不再弹出对话框 |\n'
+        '| 错误信息 | 统一为完整的句子，写明发生的问题与下一步可以执行的操作 |';
+    const long = '这一格写了比较长的说明文字，用来确认每一行不会只剩两三个字';
+    const four = '| 方案 | 优点 | 缺点 | 适用情况 |\n|---|---|---|---|\n| $long | $long | $long | $long |';
+
+    testWidgets('全部放得下時照內容的寬度，不撐滿', (tester) async {
+      await phone(tester);
+      await tester.pumpWidget(wrap(replyAt(narrow, brief), Brightness.light));
+      expect(sideways, findsNothing);
+      expect(columnsOf(tester), everyElement(closeTo(2 * cellEm + cellPad, 0.5)));
+    });
+
+    testWidgets('短標籤加長說明：剛好排滿一屏，標籤不折行，不必左右滑', (tester) async {
+      await phone(tester);
+      await tester.pumpWidget(wrap(replyAt(narrow, labelled), Brightness.light));
+      expect(sideways, findsNothing);
+      expect(tester.getSize(find.byType(Table)).width, closeTo(narrow - 2, 0.01));
+      expect(linesOf(tester, '登录页面'), 1);
+      expect(columnsOf(tester).last, greaterThan(16 * cellEm));
+    });
+
+    testWidgets('四欄長內容：表格自己左右捲動，每一欄都是舒適的寬度，頁面不被撐寬；全選拷貝照格子與列分開', (tester) async {
+      await phone(tester);
+      SelectedContent? selected;
+      await tester.pumpWidget(
+        wrap(
+          SelectionArea(onSelectionChanged: (content) => selected = content, child: replyAt(narrow, four)),
+          Brightness.light,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(sideways, findsOneWidget);
+      expect(tester.getSize(sideways).width, closeTo(narrow, 0.01));
+      expect(columnsOf(tester), everyElement(closeTo(14 * cellEm + cellPad, 0.01)));
+      tester.state<SelectableRegionState>(find.byType(SelectableRegion)).selectAll(SelectionChangedCause.keyboard);
+      await tester.pump();
+      expect(selected?.plainText, '方案\t优点\t缺点\t适用情况\n$long\t$long\t$long\t$long');
+    });
+
+    testWidgets('短的欄不佔用可讀的寬度：編號、狀態照內容，剩下的給說明', (tester) async {
+      await phone(tester);
+      const text = '| # | 状态 | 说明 |\n|---|---|---|\n| 1 | 完成 | $long |\n| 2 | 等待 | $long |';
+      await tester.pumpWidget(wrap(replyAt(narrow, text), Brightness.light));
+      expect(sideways, findsNothing);
+      expect(columnsOf(tester)[1], closeTo(2 * cellEm + cellPad, 0.5));
+      expect(linesOf(tester, '状态'), 1);
+    });
+
+    testWidgets('英文單字與短的行內程式碼不從中間斷開；太長的一段才斷，說明仍有可讀的寬度', (tester) async {
+      await phone(tester);
+      const text =
+          '| 名称 | 说明 |\n|---|---|\n'
+          '| `server/src/main.rs` | 负责 internationalization 的部分，$long |\n'
+          '| `npm run build` | $long |';
+      await tester.pumpWidget(wrap(replyAt(narrow, text), Brightness.light));
+      expect(sideways, findsNothing);
+      for (final whole in ['server/src/main.rs', 'npm run build', 'internationalization']) {
+        expect(linesOf(tester, whole), 1, reason: whole);
+      }
+
+      // 超過舒適的寬度：路徑在斜線處折行，沒有斜線的從中間斷開，都不把說明擠到畫面外。
+      for (final path in ['packages/editor/src/commands/format/heading.ts', 'a' * 80]) {
+        await tester.pumpWidget(wrap(replyAt(narrow, '| 名称 | 说明 |\n|---|---|\n| `$path` | $long |'), Brightness.light));
+        expect(sideways, findsNothing, reason: path);
+        expect(linesOf(tester, path), greaterThan(1), reason: path);
+        expect(columnsOf(tester).last, greaterThanOrEqualTo(8 * cellEm + cellPad), reason: path);
+      }
+    });
+
+    testWidgets('寬度跟著字級走：對話字級或系統的文字放大後，每一行的字數不變', (tester) async {
+      await phone(tester);
+      for (final (size, scale) in [(20.0, 1.0), (14.0, 1.4)]) {
+        final em = size * scale * 0.92;
+        await tester.pumpWidget(wrap(replyAt(narrow, labelled, size: size, scale: scale), Brightness.light));
+        expect(sideways, findsNothing, reason: '$size × $scale');
+        expect(linesOf(tester, '登录页面'), 1);
+        expect(columnsOf(tester).last, greaterThan(8 * em));
+        await tester.pumpWidget(wrap(replyAt(narrow, four, size: size, scale: scale), Brightness.light));
+        expect(sideways, findsOneWidget);
+        expect(columnsOf(tester), everyElement(closeTo(14 * em + cellPad, 0.01)));
+      }
+      // 字很大時一欄也不比畫面寬。
+      await tester.pumpWidget(wrap(replyAt(narrow, four, size: 28), Brightness.light));
+      expect(columnsOf(tester), everyElement(closeTo(narrow - 2, 0.01)));
+    });
+
+    testWidgets('輸出途中表格只會變寬，開始左右捲動後不會再變回排滿一屏', (tester) async {
+      await phone(tester);
+      var width = 0.0;
+      var scrolled = false;
+      for (var end = four.indexOf('| $long') + 2; end <= four.length; end += 3) {
+        await tester.pumpWidget(wrap(replyAt(narrow, four.substring(0, end)), Brightness.light));
+        final now = columnsOf(tester).fold(0.0, (sum, width) => sum + width);
+        expect(now, greaterThanOrEqualTo(width - 0.01), reason: four.substring(0, end));
+        final scrolls = sideways.evaluate().isNotEmpty;
+        expect(scrolls || !scrolled, isTrue, reason: four.substring(0, end));
+        width = now;
+        scrolled = scrolls;
+      }
+      expect(scrolled, isTrue);
+    });
+
+    testWidgets('讀不到的圖不會被欄寬截掉', (tester) async {
+      await phone(tester);
+      const text = '| 名称 | 截图 |\n|---|---|\n| $long | ![登录页面在手机上输入有误时的提示画面](a.png) |';
+      await tester.pumpWidget(wrap(replyAt(narrow, text), Brightness.light));
+      expect(linesOf(tester, '登录页面在手机上输入有误时的提示画面'), 1);
+    });
+
+    testWidgets('畫成圖片時不捲動：每一欄一起縮到放得下', (tester) async {
+      await phone(tester);
+      await tester.pumpWidget(wrap(FitMarkdownTables(child: replyAt(narrow, four)), Brightness.light));
+      expect(sideways, findsNothing);
+      expect(tester.getSize(find.byType(Table)).width, closeTo(narrow - 2, 0.01));
+    });
+  });
+
   testWidgets('回覆裡的圖片畫成拿不到圖時的樣子：說明文字，沒有說明時是檔名', (tester) async {
     await tester.pumpWidget(wrap(reply('看 ![截圖](docs/shot.png) 與 ![](a/b/flow.png)'), Brightness.light));
     expect(find.text('截圖'), findsOneWidget);
@@ -498,5 +665,27 @@ void main() {
     await tester.pumpAndSettle();
     final singleWidth = tester.getSize(find.byType(Table)).width;
     expect(brokenWidth, lessThan(singleWidth));
+  });
+
+  testWidgets('既有 excerpt（wrap: true）在「兩行文字加一張高圖」時仍完整顯示且不出現展開按鈕', (tester) async {
+    await phone(tester);
+    const md = '第一行文字\n\n第二行文字\n\n![圖表](chart.png)';
+    await tester.pumpWidget(
+      wrap(
+        MarkdownView(
+          md,
+          richPreview: true,
+          richImage: (req) => const SizedBox(key: ValueKey('tall-excerpt-image'), width: 220, height: 180),
+          excerpt: (characters: 2000, lines: 6, open: false, wrap: true, toggle: const Text('展开'), fade: null),
+        ),
+        Brightness.light,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('展开'), findsNothing, reason: '文字行數不到 lines、後接高圖時不應出現展開按鈕');
+    final imgRect = tester.getRect(find.byKey(const ValueKey('tall-excerpt-image')));
+    final mdRect = tester.getRect(find.byType(MarkdownView));
+    expect(mdRect.bottom, greaterThanOrEqualTo(imgRect.bottom - 0.5), reason: '高圖必須完整顯示，不可在末行文字處截斷');
   });
 }

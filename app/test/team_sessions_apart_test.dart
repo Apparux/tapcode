@@ -1690,14 +1690,14 @@ void main() {
       expect(patchCalls, 1);
       expect(lastSavedPrompt, '统筹在别处更新后的说明（补充测试要求）');
 
-      // 1f) 即使表單未收到 didUpdateWidget，保存前透過 readLatestRolePrompt 偵測到遠端已變也絕不覆寫。
+      // 1f) 即使表單未收到 didUpdateWidget，保存前透過 loadLatest 偵測到遠端已變也絕不覆寫。
       var externalLatest = '基线说明';
       var directSaveCalls = 0;
       await tester.pumpWidget(
         _sidebarApp(
           TeamMemberRolePromptEditor(
             member: TeamSummary.fromJson(makeTeamJson('基线说明')).members.first,
-            readLatestRolePrompt: () => externalLatest,
+            loadLatest: () async => externalLatest,
             onSave: (_) async => directSaveCalls++,
           ),
           brightness: Brightness.light,
@@ -2321,7 +2321,7 @@ class _DelayedTeamsApi extends PagesApi {
 
   @override
   Future<T> get<T>(String path, {Duration wait = Api.timeout}) async {
-    if (path == '/teams') {
+    if (Uri.parse(path).path == '/teams') {
       await teamsReady;
       return {
         'teams': [
@@ -2351,7 +2351,7 @@ class _ThrowingTeamsApi extends PagesApi {
 
   @override
   Future<T> get<T>(String path, {Duration wait = Api.timeout}) async {
-    if (path == '/teams') throw failure;
+    if (Uri.parse(path).path == '/teams') throw failure;
     return super.get<T>(path, wait: wait);
   }
 }
@@ -2364,7 +2364,7 @@ class _CustomDelayedTeamsApi extends PagesApi {
 
   @override
   Future<T> get<T>(String path, {Duration wait = Api.timeout}) async {
-    if (path == '/teams') {
+    if (Uri.parse(path).path == '/teams') {
       await teamsReady;
       return teamsPayload as T;
     }

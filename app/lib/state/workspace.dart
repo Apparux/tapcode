@@ -987,7 +987,7 @@ class ServerSpace extends ChangeNotifier {
   /// 讀取該伺服器上的團隊清單（舊後端尚未支援 `/teams`、格式異常或暫時失敗時一律回傳 null，絕不影響會話清單）。
   Future<List<TeamSummary>?> _fetchTeams() async {
     try {
-      final dynamic body = await api.get<Object?>('/teams');
+      final dynamic body = await api.get<Object?>('/teams?slim=1');
       if (body is! Map) return null;
       final list = body['teams'];
       if (list is! List) return const [];

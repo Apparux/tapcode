@@ -1685,7 +1685,7 @@ void main() {
     final fake = _api();
     final base = fake.answer!;
     fake.answer = (method, path) => switch ((method, path)) {
-      ('GET', '/teams/team_1') => {..._detail(), 'tasks': const <Object>[], 'events': const <Object>[]},
+      ('GET', '/teams/team_1?slim=1') => {..._detail(), 'tasks': const <Object>[], 'events': const <Object>[]},
       ('GET', '/sessions/s_lead/transcript') => {
         'parser': 1,
         'available': true,
@@ -1833,7 +1833,7 @@ void main() {
         '接下来：\n- 检查结果';
 
     fake.answer = (method, path) => switch ((method, path)) {
-      ('GET', '/teams/team_1') => {
+      ('GET', '/teams/team_1?slim=1') => {
         ..._detail(),
         'events': [
           ...(_detail()['events']! as List),

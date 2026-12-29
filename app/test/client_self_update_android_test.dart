@@ -26,11 +26,11 @@ import 'test_now.dart';
 import 'text_cache_reset.dart' show clearTextCaches;
 
 const _apkName = 'Tap-Code-pre-0.1.4-android-arm64.apk';
-const _apkUrl = 'https://github.com/tapaixx/tapcode/releases/download/app-pre-0.1.4/$_apkName';
+const _apkUrl = 'https://github.com/tapaixx/Tap-Code/releases/download/app-pre-0.1.4/$_apkName';
 const _apkShaUrl = '$_apkUrl.sha256';
 const _ipaName = 'Tap-Code-pre-0.1.4-ios-unsigned.ipa';
-const _ipaUrl = 'https://github.com/tapaixx/tapcode/releases/download/app-pre-0.1.4/$_ipaName';
-const _releasePage = 'https://github.com/tapaixx/tapcode/releases/tag/app-pre-0.1.4';
+const _ipaUrl = 'https://github.com/tapaixx/Tap-Code/releases/download/app-pre-0.1.4/$_ipaName';
+const _releasePage = 'https://github.com/tapaixx/Tap-Code/releases/tag/app-pre-0.1.4';
 const _apkSize = 23068672; // 22.0 MB
 
 /// 真實 Android 發佈結構：只有 `.apk` 與 `.apk.sha256`，不含 `.sig`。

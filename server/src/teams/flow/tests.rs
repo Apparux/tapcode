@@ -25,6 +25,7 @@ pub(super) fn requirement(id: &str, status: &str) -> TeamRequirement {
         created_at: 1_000,
         updated_at: 1_000,
         finished_at: (status != "open").then_some(2_000),
+        plan_required: false,
     }
 }
 

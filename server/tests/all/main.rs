@@ -54,6 +54,7 @@ mod prices;
 mod remove_project;
 mod replay;
 mod screen_input;
+mod secret_env;
 mod servers;
 mod service_restart;
 mod shell_history;
@@ -68,6 +69,7 @@ mod team_flow;
 mod team_timeline;
 mod teams;
 mod transcript_rounds;
+mod ui_cards;
 // 「全部更新」：假的部署腳本用 flock，只在 Linux 測。
 #[cfg(target_os = "linux")]
 mod update_all;

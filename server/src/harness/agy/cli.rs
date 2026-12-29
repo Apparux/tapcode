@@ -10,7 +10,10 @@ use crate::{
         probe::Target,
         Profile,
     },
-    harness::cli::{given, kept_args, Cli, Verdict},
+    harness::{
+        cli::{given, kept_args, Cli, Verdict},
+        ui_cards::{self, UiCards},
+    },
     models::Model,
     native::{session_uuid, Native},
     sessions::reconnect::Last,
@@ -21,6 +24,9 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 pub struct Antigravity;
+
+/// 這一版起，附加的資料夾不會被當成工作目錄（更舊的會排在使用者的專案前面，對話記到錯的專案）。
+const EXTRA_DIR_SINCE: &str = "1.5.32";
 
 pub(super) const MODES: [&str; 4] = ["manual", "accept-edits", "auto", "plan"];
 const VALUED: [&str; 18] = [
@@ -334,6 +340,10 @@ impl Cli for Antigravity {
 
     fn uses_screen_approvals(&self) -> bool {
         true
+    }
+
+    fn has_waiting_screen(&self, lines: &[String]) -> bool {
+        super::prompt::has_waiting_panel_signal(lines)
     }
 
     fn screen_prompt_from_lines(
@@ -681,6 +691,29 @@ impl Cli for Antigravity {
         *args = kept;
     }
 
+    fn ui_cards(&self) -> Option<UiCards> {
+        Some(UiCards {
+            since: EXTRA_DIR_SINCE,
+            note: Some("说明所在的文件夹会列入 Antigravity 对话的工作区"),
+            files: vec![(".agents/skills/ui-cards/SKILL.md", ui_cards::skill())],
+        })
+    }
+
+    // 附加資料夾裡的技能會自動載入清單。放在使用者自己的 `--add-dir` 之後、`--` 之前。
+    fn apply_ui_cards(&self, args: &mut Vec<String>, folder: &Path) {
+        let end = args
+            .iter()
+            .position(|arg| arg == "--")
+            .unwrap_or(args.len());
+        args.splice(
+            end..end,
+            [
+                "--add-dir".to_string(),
+                folder.to_string_lossy().into_owned(),
+            ],
+        );
+    }
+
     fn hooks(&self) -> &'static [Hook] {
         super::statusline::HOOKS
     }
@@ -902,6 +935,35 @@ mod tests {
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).into()).collect()
+    }
+
+    #[test]
+    fn ui_cards_add_a_folder_after_the_users_and_before_the_prompt() {
+        let folder = Path::new("/data/agent-guides/ui-cards/agy");
+        let ours = ["--add-dir", "/data/agent-guides/ui-cards/agy"];
+        let mut plain = args(&["--add-dir", "/work/shared", "--settings", "{}"]);
+        Antigravity.apply_ui_cards(&mut plain, folder);
+        assert_eq!(
+            plain,
+            args(&[
+                "--add-dir",
+                "/work/shared",
+                "--settings",
+                "{}",
+                ours[0],
+                ours[1]
+            ])
+        );
+        let mut prompt = args(&["--conversation", ID, "--", "--add-dir"]);
+        Antigravity.apply_ui_cards(&mut prompt, folder);
+        assert_eq!(
+            prompt,
+            args(&["--conversation", ID, ours[0], ours[1], "--", "--add-dir"])
+        );
+        let cards = Antigravity.ui_cards().unwrap();
+        assert_eq!(cards.since, "1.5.32");
+        assert_eq!(cards.files.len(), 1);
+        assert_eq!(cards.files[0].0, ".agents/skills/ui-cards/SKILL.md");
     }
 
     fn native() -> (tempfile::TempDir, Native) {

@@ -15,7 +15,7 @@ import 'host_native.dart' if (dart.library.js_interop) 'host_web.dart' as platfo
 import 'lang_convert/folding.dart';
 
 /// App 裡有 Dart 版的插件。
-const dartPlugins = {'code-highlight', 'diagrams', 'lang-convert', 'cpa-quota'};
+const dartPlugins = {'code-highlight', 'diagrams', 'lang-convert', 'cpa-quota', 'ui-cards'};
 
 /// 「账号池额度 (CPA)」預設插件是否處於啟用狀態（未開啟時對一般使用者零打擾）。
 final cpaQuotaPlugin = ValueNotifier<bool>(false);
@@ -24,9 +24,15 @@ final cpaQuotaPlugin = ValueNotifier<bool>(false);
 void applyPlugins(bool Function(String id) active) {
   final highlight = active('code-highlight');
   final math = active('diagrams');
+  final uiCards = active('ui-cards');
   final current = markdownPlugins.value;
-  if ((current.highlight != null) != highlight || (current.math != null) != math) {
-    markdownPlugins.value = platform_plugins.buildPlatformMarkdownPlugins(highlight: highlight, math: math);
+  final hasUiCards = current.blocks.containsKey('openui');
+  if ((current.highlight != null) != highlight || (current.math != null) != math || hasUiCards != uiCards) {
+    markdownPlugins.value = platform_plugins.buildPlatformMarkdownPlugins(
+      highlight: highlight,
+      math: math,
+      uiCards: uiCards,
+    );
   }
   searchFolding.set(active('lang-convert') ? loadZhFolding : null);
   final cpa = active('cpa-quota');

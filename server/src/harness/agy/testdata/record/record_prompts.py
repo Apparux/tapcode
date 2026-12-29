@@ -430,6 +430,15 @@ def _post_question_zh_multi(session: PtySession, buffers: dict[str, bytearray]) 
     buffers["question-zh-multi-checked"] = checked
 
 
+def _post_question_zh_long(session: PtySession, buffers: dict[str, bytearray]) -> None:
+    scrolled = bytearray(buffers["primary"])
+    for _ in range(3):
+        session.send(b"\x1b[B")
+        session.drain(scrolled, 0.3)
+    session.drain(scrolled, 0.5)
+    buffers["question-zh-long-scrolled"] = scrolled
+
+
 def inspect_expanded(session, buffers):
     name = next(k for k in ("narrow60", "narrow45", "collapsed", "controls", "title-reset") if ("show command " + k).encode() in buffers["primary"])
     expanded = bytearray(buffers["primary"])
@@ -681,6 +690,29 @@ def build_scenarios() -> dict[str, Scenario]:
             wait_markers=("Question 1/1:", "Write-in"),
             outputs=("question-zh-writein.bin",),
             post_actions=_post_question_writein,
+        ),
+        Scenario(
+            name="question-zh-long",
+            description="48×22 窄小視窗下的長中文題目與長選項收合提問選單及向下捲動畫面",
+            user_prompt="start zh long test",
+            tool_name="ask_question",
+            build_tool_args=lambda _: {
+                "questions": [
+                    {
+                        "question": "请确认这次改版的整体方案，下面几项都会影响后续排期，请选择其中一项：",
+                        "is_multi_select": False,
+                        "options": [
+                            f"方案{label}：采用服务端渲染并在首屏内联关键样式，其余资源按需加载，同时保留旧版接口两个版本以便回退（推荐，改动最小，风险可控，预计影响三个页面）"
+                            for label in "一二三四五"
+                        ],
+                    }
+                ]
+            },
+            wait_markers=("Question 1/1:", "more"),
+            outputs=("question-zh-long.bin", "question-zh-long-scrolled.bin"),
+            post_actions=_post_question_zh_long,
+            size=(22, 48),
+            settings={"toolPermission": "always-proceed"},
         ),
         Scenario(
             name="statusline-confirm",

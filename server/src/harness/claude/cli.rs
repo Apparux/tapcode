@@ -16,7 +16,10 @@ use crate::{
     approvals::{Decision, REASON_CHARS},
     cmdline::{Server, Shell},
     commands::{self, Command},
-    harness::cli::{given, kept_args, Cli, Verdict},
+    harness::{
+        cli::{given, kept_args, Cli, Verdict},
+        ui_cards::{self, UiCards},
+    },
     models::Model,
     native::Native,
     sessions::reconnect::Last,
@@ -72,6 +75,8 @@ fn statusline_command(server: &Server, session: &str) -> Option<String> {
 const EXEC_FORM_SINCE: &str = "2.1.139";
 /// 提問前的說明要它在顯示回覆時交來原文（MessageDisplay，2.1.152 起）。
 const MESSAGE_DISPLAY_SINCE: &str = "2.1.152";
+/// 這一版起 `--plugin-dir` 一次只收一個路徑；更舊的會把後面的參數一起當成路徑。
+const PLUGIN_DIR_SINCE: &str = "2.1.76";
 /// `--effort` 收的值（不支援的等級 CLI 自己退到比它低的那一級）。
 pub const EFFORTS: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "ultracode"];
 /// 開始時可以帶的審批模式（`manual` 是明確帶 `default`，每次先問你）。
@@ -481,6 +486,33 @@ impl Cli for Claude {
         }
     }
 
+    // 只含一份技能的插件，只對這個會話生效。`--plugin-dir` 可以重複，跟使用者自己的並存。
+    fn ui_cards(&self) -> Option<UiCards> {
+        Some(UiCards {
+            since: PLUGIN_DIR_SINCE,
+            note: None,
+            files: vec![
+                (
+                    ".claude-plugin/plugin.json",
+                    "{\n  \"name\": \"tap-code\",\n  \"version\": \"1.0.0\",\n  \"description\": \"Tap-Code\"\n}\n"
+                        .into(),
+                ),
+                ("skills/ui-cards/SKILL.md", ui_cards::skill()),
+            ],
+        })
+    }
+
+    // 放最前面：`--` 之後的會被當成提示詞。
+    fn apply_ui_cards(&self, args: &mut Vec<String>, folder: &Path) {
+        args.splice(
+            0..0,
+            [
+                "--plugin-dir".to_string(),
+                folder.to_string_lossy().into_owned(),
+            ],
+        );
+    }
+
     fn configure_terminal(
         &self,
         args: &mut Vec<String>,
@@ -814,6 +846,35 @@ impl Cli for Claude {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ui_cards_add_one_more_plugin_folder() {
+        let folder = Path::new("/data/agent-guides/ui-cards/claude");
+        let ours = ["--plugin-dir", "/data/agent-guides/ui-cards/claude"];
+        let user = [
+            "--plugin-dir",
+            "/home/me/plugin",
+            "--resume",
+            "id-1",
+            "--",
+            "问题",
+        ];
+        let mut args: Vec<String> = user.map(String::from).to_vec();
+        Claude.apply_ui_cards(&mut args, folder);
+        // 接在最前面，使用者自己的插件與其餘參數逐字不變。
+        assert_eq!(args[..2], ours);
+        assert_eq!(args[2..], user);
+        let cards = Claude.ui_cards().unwrap();
+        assert_eq!(cards.since, "2.1.76");
+        let paths: Vec<_> = cards.files.iter().map(|(path, _)| *path).collect();
+        assert_eq!(
+            paths,
+            [".claude-plugin/plugin.json", "skills/ui-cards/SKILL.md"]
+        );
+        let plugin: Value = serde_json::from_str(&cards.files[0].1).unwrap();
+        assert_eq!(plugin["name"], "tap-code");
+        assert!(cards.files[1].1.starts_with("---\nname: ui-cards\n"));
+    }
 
     #[test]
     fn detaching_and_hook_skipping_flags_are_rejected_in_startup_args() {

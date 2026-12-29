@@ -37,10 +37,20 @@ import '../../ui/form.dart' show cssPx;
 /// 輸入卡工具列左側的輕量可點收件人晶片（`发给 统筹 ▾` / `发给 @后端开发 ×`）：
 /// 不另增輸入卡高度；點擊主體可切換收件人，點擊 `×` 可清除開頭 `@成员` 切回統籌。
 class TeamTargetBadge extends StatelessWidget {
-  const TeamTargetBadge({super.key, required this.member, required this.mentioned, this.onPick, this.onClear});
+  const TeamTargetBadge({
+    super.key,
+    required this.member,
+    required this.mentioned,
+    this.associatedRequirementId,
+    this.onPick,
+    this.onClear,
+  });
 
   final TeamMember member;
   final bool mentioned;
+
+  /// 在「需求」分頁發給統籌時預設附帶的當前需求編號（例如 `R14`）；切為全局統籌或 `@成员` 時為 null。
+  final String? associatedRequirementId;
 
   /// 點擊收件人晶片主體以開啟收件人選單（以按鈕在 Overlay 中的矩形為錨點）。
   final ValueChanged<Rect>? onPick;
@@ -55,17 +65,22 @@ class TeamTargetBadge extends StatelessWidget {
     final touch = UiScale.touchOf(context);
     final interactive = onPick != null;
     final showClear = mentioned && !member.isLeadershipSeat && onClear != null;
+    final hasReqScope =
+        !mentioned && member.isLeadershipSeat && associatedRequirementId != null && associatedRequirementId!.isNotEmpty;
+    final highlightBrand = mentioned || hasReqScope;
     final label = mentioned && !member.isLeadershipSeat
         ? '发给 @${member.displayName}'
+        : hasReqScope
+        ? '${teamTargetBadgeText(member, mentioned: false)} · ${touch ? associatedRequirementId! : '关联 ${associatedRequirementId!}'}'
         : teamTargetBadgeText(member, mentioned: mentioned);
 
     final Widget baseChip = Container(
-      constraints: BoxConstraints(maxWidth: 168 * k, minHeight: 22 * k),
+      constraints: BoxConstraints(maxWidth: (hasReqScope ? 216 : 168) * k, minHeight: 22 * k),
       padding: EdgeInsets.symmetric(horizontal: (interactive ? 7 : 4) * k, vertical: 2 * k),
       decoration: interactive
           ? BoxDecoration(
-              color: mentioned ? mix(c.brand, 0.10, c.bg) : mix(c.muted, 0.72, c.bg),
-              border: Border.all(color: mentioned ? mix(c.brand, 0.32, c.border) : c.border, width: k),
+              color: highlightBrand ? mix(c.brand, 0.10, c.bg) : mix(c.muted, 0.72, c.bg),
+              border: Border.all(color: highlightBrand ? mix(c.brand, 0.32, c.border) : c.border, width: k),
               borderRadius: BorderRadius.circular(TapSizes.radiusPill),
             )
           : null,
@@ -82,8 +97,8 @@ class TeamTargetBadge extends StatelessWidget {
               style: TapText.sans(
                 11.4,
                 height: 16.0,
-                weight: mentioned ? FontWeight.w600 : FontWeight.w500,
-                color: mentioned ? c.brand : c.fg2,
+                weight: highlightBrand ? FontWeight.w600 : FontWeight.w500,
+                color: highlightBrand ? c.brand : c.fg2,
               ),
             ),
           ),
@@ -101,7 +116,7 @@ class TeamTargetBadge extends StatelessWidget {
               ),
             ),
           if (interactive && !showClear)
-            TapIconView(TapIcon.chevronDown, size: 11 * k, color: mentioned ? c.brand : c.mutedFg),
+            TapIconView(TapIcon.chevronDown, size: 11 * k, color: highlightBrand ? c.brand : c.mutedFg),
         ],
       ),
     );

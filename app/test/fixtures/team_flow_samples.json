@@ -1,0 +1,2222 @@
+{
+  "a": {
+    "schema": 1,
+    "teamId": "demo",
+    "revision": 114,
+    "asOf": 1800002040000,
+    "pendingCount": 1,
+    "members": [
+      {
+        "id": "m0",
+        "name": "统筹",
+        "agent": "claude",
+        "model": "Opus 5.5"
+      },
+      {
+        "id": "m1",
+        "name": "后端开发",
+        "agent": "codex",
+        "model": "GPT-5.4"
+      },
+      {
+        "id": "m2",
+        "name": "前端开发",
+        "agent": "claude",
+        "model": "Opus 5.5"
+      },
+      {
+        "id": "m3",
+        "name": "界面设计",
+        "agent": "agy",
+        "model": "Gemini 3 Pro"
+      },
+      {
+        "id": "m4",
+        "name": "测试工程师",
+        "agent": "claude",
+        "model": "Sonnet 4.5"
+      },
+      {
+        "id": "m5",
+        "name": "文档编辑",
+        "agent": "agy",
+        "model": "Gemini 3 Pro"
+      },
+      {
+        "id": "m6",
+        "name": "移动端开发",
+        "agent": "claude",
+        "model": "Opus 5.5"
+      }
+    ],
+    "requirements": [
+      {
+        "id": "R15",
+        "title": "阅读批注导出 PDF",
+        "status": "open",
+        "createdAt": 1799996400000,
+        "updatedAt": 1800001980000,
+        "pendingWaitIds": [
+          "D15"
+        ],
+        "quotaResetsAt": null,
+        "quotaCount": 0,
+        "activeCount": 0,
+        "doneCount": 1,
+        "taskCount": 1,
+        "summary": "方案确认",
+        "finishedAt": null
+      },
+      {
+        "id": "R14",
+        "title": "夜间阅读与护眼配色",
+        "status": "open",
+        "createdAt": 1800000000000,
+        "updatedAt": 1800002040000,
+        "pendingWaitIds": [],
+        "quotaResetsAt": null,
+        "quotaCount": 0,
+        "activeCount": 2,
+        "doneCount": 1,
+        "taskCount": 3,
+        "summary": "同时进行 2 项",
+        "finishedAt": null
+      },
+      {
+        "id": "R16",
+        "title": "年度阅读时长报告",
+        "status": "open",
+        "createdAt": 1799996400000,
+        "updatedAt": 1800001920000,
+        "pendingWaitIds": [],
+        "quotaResetsAt": 1800014400000,
+        "quotaCount": 1,
+        "activeCount": 0,
+        "doneCount": 7,
+        "taskCount": 8,
+        "summary": "等待额度恢复",
+        "finishedAt": null
+      },
+      {
+        "id": "R17",
+        "title": "EPUB 目录层级解析",
+        "status": "open",
+        "createdAt": 1799996400000,
+        "updatedAt": 1800001800000,
+        "pendingWaitIds": [],
+        "quotaResetsAt": null,
+        "quotaCount": 0,
+        "activeCount": 1,
+        "doneCount": 0,
+        "taskCount": 1,
+        "summary": "开发中",
+        "finishedAt": null
+      },
+      {
+        "id": "R19",
+        "title": "全端阅读同步与全文检索",
+        "status": "open",
+        "createdAt": 1799996400000,
+        "updatedAt": 1800001740000,
+        "pendingWaitIds": [],
+        "quotaResetsAt": null,
+        "quotaCount": 0,
+        "activeCount": 1,
+        "doneCount": 0,
+        "taskCount": 1,
+        "summary": "开发中",
+        "finishedAt": null
+      },
+      {
+        "id": "R20",
+        "title": "离线词典与双语查词",
+        "status": "open",
+        "createdAt": 1799996400000,
+        "updatedAt": 1800001680000,
+        "pendingWaitIds": [],
+        "quotaResetsAt": 1800014400000,
+        "quotaCount": 1,
+        "activeCount": 0,
+        "doneCount": 0,
+        "taskCount": 1,
+        "summary": "等待额度恢复",
+        "finishedAt": null
+      },
+      {
+        "id": "R18",
+        "title": "书摘长图分享卡",
+        "status": "open",
+        "createdAt": 1799996400000,
+        "updatedAt": 1800001620000,
+        "pendingWaitIds": [],
+        "quotaResetsAt": null,
+        "quotaCount": 0,
+        "activeCount": 1,
+        "doneCount": 0,
+        "taskCount": 1,
+        "summary": "开发中",
+        "finishedAt": null
+      },
+      {
+        "id": "R21",
+        "title": "开发者选项与容量清理",
+        "status": "open",
+        "createdAt": 1799996400000,
+        "updatedAt": 1800001560000,
+        "pendingWaitIds": [],
+        "quotaResetsAt": null,
+        "quotaCount": 0,
+        "activeCount": 1,
+        "doneCount": 0,
+        "taskCount": 1,
+        "summary": "开发中",
+        "finishedAt": null
+      }
+    ],
+    "ended": {
+      "total": 12,
+      "items": []
+    },
+    "selected": {
+      "id": "R14",
+      "original": "为阅读页增加夜间阅读与护眼配色。",
+      "next": "审查：合并前核对与视觉校对",
+      "nodes": [
+        {
+          "id": "task:T1",
+          "kind": "task",
+          "title": "拟定配色与切换方案",
+          "stage": "plan",
+          "state": "done",
+          "ownerId": "m3",
+          "startedAt": 1800000060000,
+          "endedAt": 1800000600000,
+          "result": "已交付配色方案",
+          "taskCode": "T1",
+          "batchId": null,
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": null,
+          "quota": null,
+          "changes": null,
+          "model": "Gemini 3 Pro"
+        },
+        {
+          "id": "wait:D14",
+          "kind": "wait",
+          "title": "方案确认",
+          "stage": "plan",
+          "state": "resolved",
+          "ownerId": null,
+          "startedAt": 1800000600000,
+          "endedAt": 1800000720000,
+          "result": null,
+          "waitId": "D14",
+          "revision": 2,
+          "gateType": "plan",
+          "resolution": {
+            "optionId": "o1",
+            "label": "批准方案",
+            "via": "page"
+          },
+          "options": [
+            {
+              "id": "o1",
+              "label": "批准方案"
+            },
+            {
+              "id": "o2",
+              "label": "附意见退回"
+            }
+          ],
+          "document": null,
+          "returns": [],
+          "candidateIds": [],
+          "target": null
+        },
+        {
+          "id": "task:T2",
+          "kind": "task",
+          "title": "主题令牌与样式实现",
+          "stage": "develop",
+          "state": "running",
+          "ownerId": "m1",
+          "startedAt": 1800001200000,
+          "endedAt": null,
+          "result": null,
+          "taskCode": "T2",
+          "batchId": null,
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": null,
+          "quota": null,
+          "changes": null,
+          "model": "GPT-5.4"
+        },
+        {
+          "id": "task:T3",
+          "kind": "task",
+          "title": "切换与阅读页适配",
+          "stage": "develop",
+          "state": "running",
+          "ownerId": "m2",
+          "startedAt": 1800001380000,
+          "endedAt": null,
+          "result": null,
+          "taskCode": "T3",
+          "batchId": null,
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": null,
+          "quota": null,
+          "changes": null,
+          "model": "Opus 5.5"
+        }
+      ],
+      "rows": [
+        [
+          "task:T1"
+        ],
+        [
+          "wait:D14"
+        ],
+        [
+          "task:T2",
+          "task:T3"
+        ]
+      ],
+      "edges": [],
+      "details": {
+        "task:T3": {
+          "instruction": "按配色方案实现阅读页切换。",
+          "currentAction": "运行 npm test -- reader-anchor",
+          "events": [
+            {
+              "at": 1800001380000,
+              "text": "已接手任务"
+            }
+          ],
+          "files": []
+        }
+      }
+    }
+  },
+  "b": {
+    "schema": 1,
+    "teamId": "demo",
+    "revision": 115,
+    "asOf": 1800001020000,
+    "pendingCount": 1,
+    "members": [
+      {
+        "id": "m0",
+        "name": "统筹",
+        "agent": "claude",
+        "model": "Opus 5.5"
+      },
+      {
+        "id": "m1",
+        "name": "后端开发",
+        "agent": "codex",
+        "model": "GPT-5.4"
+      },
+      {
+        "id": "m2",
+        "name": "前端开发",
+        "agent": "claude",
+        "model": "Opus 5.5"
+      },
+      {
+        "id": "m3",
+        "name": "界面设计",
+        "agent": "agy",
+        "model": "Gemini 3 Pro"
+      },
+      {
+        "id": "m4",
+        "name": "测试工程师",
+        "agent": "claude",
+        "model": "Sonnet 4.5"
+      },
+      {
+        "id": "m5",
+        "name": "文档编辑",
+        "agent": "agy",
+        "model": "Gemini 3 Pro"
+      },
+      {
+        "id": "m6",
+        "name": "移动端开发",
+        "agent": "claude",
+        "model": "Opus 5.5"
+      }
+    ],
+    "requirements": [
+      {
+        "id": "R15",
+        "title": "阅读批注导出 PDF",
+        "status": "open",
+        "createdAt": 1800000000000,
+        "updatedAt": 1800001020000,
+        "pendingWaitIds": [
+          "D15"
+        ],
+        "quotaResetsAt": null,
+        "quotaCount": 0,
+        "activeCount": 0,
+        "doneCount": 1,
+        "taskCount": 1,
+        "summary": "方案确认",
+        "finishedAt": null
+      },
+      {
+        "id": "R16",
+        "title": "年度阅读时长报告",
+        "status": "open",
+        "createdAt": 1799996400000,
+        "updatedAt": 1800000900000,
+        "pendingWaitIds": [],
+        "quotaResetsAt": 1800014400000,
+        "quotaCount": 1,
+        "activeCount": 0,
+        "doneCount": 7,
+        "taskCount": 8,
+        "summary": "等待额度恢复",
+        "finishedAt": null
+      },
+      {
+        "id": "R14",
+        "title": "夜间阅读与护眼配色",
+        "status": "open",
+        "createdAt": 1799996400000,
+        "updatedAt": 1800000840000,
+        "pendingWaitIds": [],
+        "quotaResetsAt": null,
+        "quotaCount": 0,
+        "activeCount": 2,
+        "doneCount": 1,
+        "taskCount": 3,
+        "summary": "同时进行 2 项",
+        "finishedAt": null
+      },
+      {
+        "id": "R17",
+        "title": "EPUB 目录层级解析",
+        "status": "open",
+        "createdAt": 1799996400000,
+        "updatedAt": 1800000780000,
+        "pendingWaitIds": [],
+        "quotaResetsAt": null,
+        "quotaCount": 0,
+        "activeCount": 1,
+        "doneCount": 0,
+        "taskCount": 1,
+        "summary": "开发中",
+        "finishedAt": null
+      },
+      {
+        "id": "R19",
+        "title": "全端阅读同步与全文检索",
+        "status": "open",
+        "createdAt": 1799996400000,
+        "updatedAt": 1800000720000,
+        "pendingWaitIds": [],
+        "quotaResetsAt": null,
+        "quotaCount": 0,
+        "activeCount": 1,
+        "doneCount": 0,
+        "taskCount": 1,
+        "summary": "开发中",
+        "finishedAt": null
+      },
+      {
+        "id": "R20",
+        "title": "离线词典与双语查词",
+        "status": "open",
+        "createdAt": 1799996400000,
+        "updatedAt": 1800000660000,
+        "pendingWaitIds": [],
+        "quotaResetsAt": 1800014400000,
+        "quotaCount": 1,
+        "activeCount": 0,
+        "doneCount": 0,
+        "taskCount": 1,
+        "summary": "等待额度恢复",
+        "finishedAt": null
+      },
+      {
+        "id": "R18",
+        "title": "书摘长图分享卡",
+        "status": "open",
+        "createdAt": 1799996400000,
+        "updatedAt": 1800000600000,
+        "pendingWaitIds": [],
+        "quotaResetsAt": null,
+        "quotaCount": 0,
+        "activeCount": 1,
+        "doneCount": 0,
+        "taskCount": 1,
+        "summary": "开发中",
+        "finishedAt": null
+      },
+      {
+        "id": "R21",
+        "title": "开发者选项与容量清理",
+        "status": "open",
+        "createdAt": 1799996400000,
+        "updatedAt": 1800000540000,
+        "pendingWaitIds": [],
+        "quotaResetsAt": null,
+        "quotaCount": 0,
+        "activeCount": 1,
+        "doneCount": 0,
+        "taskCount": 1,
+        "summary": "开发中",
+        "finishedAt": null
+      }
+    ],
+    "ended": {
+      "total": 12,
+      "items": []
+    },
+    "selected": {
+      "id": "R15",
+      "original": "将标注和摘录按章节导出为 PDF。",
+      "next": "开发：批注导出 PDF 功能",
+      "nodes": [
+        {
+          "id": "task:T4",
+          "kind": "task",
+          "title": "拟定 PDF 格式与章节目录方案",
+          "stage": "plan",
+          "state": "done",
+          "ownerId": "m5",
+          "startedAt": 1800000000000,
+          "endedAt": 1800000720000,
+          "result": "文档已交付",
+          "taskCode": "T4",
+          "batchId": null,
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": null,
+          "quota": null,
+          "changes": null,
+          "model": "Gemini 3 Pro"
+        },
+        {
+          "id": "wait:D15",
+          "kind": "wait",
+          "title": "PDF 版式与章节目录",
+          "stage": "plan",
+          "state": "open",
+          "ownerId": null,
+          "startedAt": 1800000720000,
+          "endedAt": null,
+          "result": null,
+          "waitId": "D15",
+          "revision": 1,
+          "gateType": "plan",
+          "resolution": null,
+          "options": [
+            {
+              "id": "o1",
+              "label": "批准方案"
+            },
+            {
+              "id": "o2",
+              "label": "附意见退回"
+            }
+          ],
+          "document": {
+            "name": "design/pdf-export.md",
+            "markdown": "## 1. 导出范围\n按章节导出标注和摘录。\n## 2. 版式\nA4 纵向，每章另起一页。\n## 3. 验收\n核对中文字体、跨页和空章节。"
+          },
+          "returns": [],
+          "candidateIds": [],
+          "target": null
+        }
+      ],
+      "rows": [
+        [
+          "task:T4"
+        ],
+        [
+          "wait:D15"
+        ]
+      ],
+      "edges": [],
+      "details": {}
+    }
+  },
+  "c": {
+    "schema": 1,
+    "teamId": "demo",
+    "revision": 116,
+    "asOf": 1800004020000,
+    "pendingCount": 2,
+    "members": [
+      {
+        "id": "m0",
+        "name": "统筹",
+        "agent": "claude",
+        "model": "Opus 5.5"
+      },
+      {
+        "id": "m1",
+        "name": "后端开发",
+        "agent": "codex",
+        "model": "GPT-5.4"
+      },
+      {
+        "id": "m2",
+        "name": "前端开发",
+        "agent": "claude",
+        "model": "Opus 5.5"
+      },
+      {
+        "id": "m3",
+        "name": "界面设计",
+        "agent": "agy",
+        "model": "Gemini 3 Pro"
+      },
+      {
+        "id": "m4",
+        "name": "测试工程师",
+        "agent": "claude",
+        "model": "Sonnet 4.5"
+      },
+      {
+        "id": "m5",
+        "name": "文档编辑",
+        "agent": "agy",
+        "model": "Gemini 3 Pro"
+      },
+      {
+        "id": "m6",
+        "name": "移动端开发",
+        "agent": "claude",
+        "model": "Opus 5.5"
+      }
+    ],
+    "requirements": [
+      {
+        "id": "R16",
+        "title": "年度阅读时长报告",
+        "status": "open",
+        "createdAt": 1800000000000,
+        "updatedAt": 1800004020000,
+        "pendingWaitIds": [
+          "D16"
+        ],
+        "quotaResetsAt": 1800014400000,
+        "quotaCount": 1,
+        "activeCount": 0,
+        "doneCount": 7,
+        "taskCount": 8,
+        "summary": "退回第 3 次",
+        "finishedAt": null
+      },
+      {
+        "id": "R15",
+        "title": "阅读批注导出 PDF",
+        "status": "open",
+        "createdAt": 1799996400000,
+        "updatedAt": 1800003960000,
+        "pendingWaitIds": [
+          "D15"
+        ],
+        "quotaResetsAt": null,
+        "quotaCount": 0,
+        "activeCount": 0,
+        "doneCount": 1,
+        "taskCount": 1,
+        "summary": "方案确认",
+        "finishedAt": null
+      },
+      {
+        "id": "R14",
+        "title": "夜间阅读与护眼配色",
+        "status": "open",
+        "createdAt": 1799996400000,
+        "updatedAt": 1800003840000,
+        "pendingWaitIds": [],
+        "quotaResetsAt": null,
+        "quotaCount": 0,
+        "activeCount": 2,
+        "doneCount": 1,
+        "taskCount": 3,
+        "summary": "同时进行 2 项",
+        "finishedAt": null
+      },
+      {
+        "id": "R17",
+        "title": "EPUB 目录层级解析",
+        "status": "open",
+        "createdAt": 1799996400000,
+        "updatedAt": 1800003780000,
+        "pendingWaitIds": [],
+        "quotaResetsAt": null,
+        "quotaCount": 0,
+        "activeCount": 1,
+        "doneCount": 0,
+        "taskCount": 1,
+        "summary": "开发中",
+        "finishedAt": null
+      },
+      {
+        "id": "R19",
+        "title": "全端阅读同步与全文检索",
+        "status": "open",
+        "createdAt": 1799996400000,
+        "updatedAt": 1800003720000,
+        "pendingWaitIds": [],
+        "quotaResetsAt": null,
+        "quotaCount": 0,
+        "activeCount": 1,
+        "doneCount": 0,
+        "taskCount": 1,
+        "summary": "开发中",
+        "finishedAt": null
+      },
+      {
+        "id": "R20",
+        "title": "离线词典与双语查词",
+        "status": "open",
+        "createdAt": 1799996400000,
+        "updatedAt": 1800003660000,
+        "pendingWaitIds": [],
+        "quotaResetsAt": 1800014400000,
+        "quotaCount": 1,
+        "activeCount": 0,
+        "doneCount": 0,
+        "taskCount": 1,
+        "summary": "等待额度恢复",
+        "finishedAt": null
+      },
+      {
+        "id": "R18",
+        "title": "书摘长图分享卡",
+        "status": "open",
+        "createdAt": 1799996400000,
+        "updatedAt": 1800003600000,
+        "pendingWaitIds": [],
+        "quotaResetsAt": null,
+        "quotaCount": 0,
+        "activeCount": 1,
+        "doneCount": 0,
+        "taskCount": 1,
+        "summary": "开发中",
+        "finishedAt": null
+      },
+      {
+        "id": "R21",
+        "title": "开发者选项与容量清理",
+        "status": "open",
+        "createdAt": 1799996400000,
+        "updatedAt": 1800003540000,
+        "pendingWaitIds": [],
+        "quotaResetsAt": null,
+        "quotaCount": 0,
+        "activeCount": 1,
+        "doneCount": 0,
+        "taskCount": 1,
+        "summary": "开发中",
+        "finishedAt": null
+      }
+    ],
+    "ended": {
+      "total": 12,
+      "items": []
+    },
+    "selected": {
+      "id": "R16",
+      "original": "按本地日期汇总年度阅读时长。",
+      "next": null,
+      "nodes": [
+        {
+          "id": "task:T5",
+          "kind": "task",
+          "title": "统计口径与报告版式方案",
+          "stage": "plan",
+          "state": "done",
+          "ownerId": "m3",
+          "startedAt": 1800000000000,
+          "endedAt": 1800000480000,
+          "result": "已交付统计口径与报告版式方案",
+          "taskCode": "T5",
+          "batchId": null,
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": null,
+          "quota": null,
+          "changes": null,
+          "model": "Gemini 3 Pro"
+        },
+        {
+          "id": "wait:D6",
+          "kind": "wait",
+          "title": "方案确认",
+          "stage": "plan",
+          "state": "resolved",
+          "ownerId": null,
+          "startedAt": 1800000480000,
+          "endedAt": 1800000600000,
+          "result": null,
+          "waitId": "D6",
+          "revision": 2,
+          "gateType": "plan",
+          "resolution": {
+            "optionId": "o1",
+            "label": "批准方案",
+            "via": "page"
+          },
+          "options": [
+            {
+              "id": "o1",
+              "label": "批准方案"
+            },
+            {
+              "id": "o2",
+              "label": "附意见退回"
+            }
+          ],
+          "document": null,
+          "returns": [],
+          "candidateIds": [],
+          "target": null
+        },
+        {
+          "id": "task:T6",
+          "kind": "task",
+          "title": "月度分布与分享长图",
+          "stage": "develop",
+          "state": "quota",
+          "ownerId": "m2",
+          "startedAt": 1800000660000,
+          "endedAt": null,
+          "result": null,
+          "taskCode": "T6",
+          "batchId": null,
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": null,
+          "quota": {
+            "exhausted": true,
+            "resetsAt": 1800014400000
+          },
+          "changes": null,
+          "model": "Opus 5.5"
+        },
+        {
+          "id": "task:T7",
+          "kind": "task",
+          "title": "跨时区时长聚合接口",
+          "stage": "develop",
+          "state": "done",
+          "ownerId": "m1",
+          "startedAt": 1800000600000,
+          "endedAt": 1800001320000,
+          "result": "已交付跨时区时长聚合接口",
+          "taskCode": "T7",
+          "batchId": "B3",
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": null,
+          "quota": null,
+          "changes": null,
+          "model": "GPT-5.4"
+        },
+        {
+          "id": "task:T8",
+          "kind": "task",
+          "title": "跨时区与跨日边界核对",
+          "stage": "review",
+          "state": "done",
+          "ownerId": "m4",
+          "startedAt": 1800001320000,
+          "endedAt": 1800001560000,
+          "result": "已交付跨时区与跨日边界核对",
+          "taskCode": "T8",
+          "batchId": null,
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": "task:T7",
+          "quota": null,
+          "changes": null,
+          "model": "Sonnet 4.5"
+        },
+        {
+          "id": "review:20",
+          "kind": "review",
+          "title": "验收",
+          "stage": "review",
+          "state": "rework",
+          "ownerId": "m4",
+          "startedAt": 1800001560000,
+          "endedAt": 1800001560000,
+          "result": null,
+          "of": "task:T7",
+          "counts": {
+            "must": 3,
+            "should": 0,
+            "optional": 0
+          },
+          "reason": "跨零点记录未按本地时区切分。"
+        },
+        {
+          "id": "task:T9",
+          "kind": "task",
+          "title": "跨时区时长聚合接口",
+          "stage": "develop",
+          "state": "done",
+          "ownerId": "m1",
+          "startedAt": 1800001560000,
+          "endedAt": 1800002520000,
+          "result": "已交付跨时区时长聚合接口",
+          "taskCode": "T9",
+          "batchId": "B3",
+          "round": 2,
+          "reworkOf": "task:T7",
+          "reviewOf": null,
+          "quota": null,
+          "changes": null,
+          "model": "GPT-5.4"
+        },
+        {
+          "id": "task:T10",
+          "kind": "task",
+          "title": "跨时区与跨日边界核对",
+          "stage": "review",
+          "state": "done",
+          "ownerId": "m4",
+          "startedAt": 1800002520000,
+          "endedAt": 1800002580000,
+          "result": "已交付跨时区与跨日边界核对",
+          "taskCode": "T10",
+          "batchId": null,
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": "task:T9",
+          "quota": null,
+          "changes": null,
+          "model": "Sonnet 4.5"
+        },
+        {
+          "id": "review:21",
+          "kind": "review",
+          "title": "验收",
+          "stage": "review",
+          "state": "rework",
+          "ownerId": "m4",
+          "startedAt": 1800002580000,
+          "endedAt": 1800002580000,
+          "result": null,
+          "of": "task:T9",
+          "counts": {
+            "must": 2,
+            "should": 0,
+            "optional": 0
+          },
+          "reason": "夏令时切换日重复累加。"
+        },
+        {
+          "id": "task:T11",
+          "kind": "task",
+          "title": "跨时区时长聚合接口",
+          "stage": "develop",
+          "state": "done",
+          "ownerId": "m1",
+          "startedAt": 1800002580000,
+          "endedAt": 1800003360000,
+          "result": "已交付跨时区时长聚合接口",
+          "taskCode": "T11",
+          "batchId": "B3",
+          "round": 3,
+          "reworkOf": "task:T9",
+          "reviewOf": null,
+          "quota": null,
+          "changes": {
+            "added": 114,
+            "removed": 38
+          },
+          "model": "GPT-5.4"
+        },
+        {
+          "id": "task:T12",
+          "kind": "task",
+          "title": "跨时区与跨日边界核对",
+          "stage": "review",
+          "state": "done",
+          "ownerId": "m4",
+          "startedAt": 1800003360000,
+          "endedAt": 1800003720000,
+          "result": "已交付跨时区与跨日边界核对",
+          "taskCode": "T12",
+          "batchId": null,
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": "task:T11",
+          "quota": null,
+          "changes": null,
+          "model": "Sonnet 4.5"
+        },
+        {
+          "id": "review:22",
+          "kind": "review",
+          "title": "验收",
+          "stage": "review",
+          "state": "rework",
+          "ownerId": "m4",
+          "startedAt": 1800003720000,
+          "endedAt": 1800003720000,
+          "result": null,
+          "of": "task:T11",
+          "counts": {
+            "must": 1,
+            "should": 0,
+            "optional": 0
+          },
+          "reason": "离线补传缺少时区偏移字段。"
+        },
+        {
+          "id": "wait:D16",
+          "kind": "wait",
+          "title": "同一任务已连续退回 3 次",
+          "stage": "review",
+          "state": "open",
+          "ownerId": null,
+          "startedAt": 1800003720000,
+          "endedAt": null,
+          "result": null,
+          "waitId": "D16",
+          "revision": 1,
+          "gateType": "rework",
+          "resolution": null,
+          "options": [
+            {
+              "id": "o1",
+              "label": "再试一次"
+            },
+            {
+              "id": "o2",
+              "label": "换人做"
+            },
+            {
+              "id": "o3",
+              "label": "先停下"
+            }
+          ],
+          "document": null,
+          "returns": [
+            "review:20",
+            "review:21",
+            "review:22"
+          ],
+          "candidateIds": [
+            "m2",
+            "m4",
+            "m6"
+          ],
+          "target": "task:T11"
+        }
+      ],
+      "rows": [
+        [
+          "task:T5"
+        ],
+        [
+          "wait:D6"
+        ],
+        [
+          "task:T6",
+          "task:T7"
+        ],
+        [
+          "task:T8"
+        ],
+        [
+          "review:20"
+        ],
+        [
+          "task:T9"
+        ],
+        [
+          "task:T10"
+        ],
+        [
+          "review:21"
+        ],
+        [
+          "task:T11"
+        ],
+        [
+          "task:T12"
+        ],
+        [
+          "review:22"
+        ],
+        [
+          "wait:D16"
+        ]
+      ],
+      "edges": [
+        {
+          "kind": "return",
+          "source": "review:20",
+          "target": "task:T7"
+        },
+        {
+          "kind": "return",
+          "source": "review:21",
+          "target": "task:T9"
+        },
+        {
+          "kind": "return",
+          "source": "review:22",
+          "target": "task:T11"
+        }
+      ],
+      "details": {
+        "review:22": {
+          "instruction": "离线模式下缓存的阅读片段补传时未携带时区偏移，导致东八区凌晨记录落入前一日。",
+          "currentAction": null,
+          "events": [
+            {
+              "at": 1800003720000,
+              "text": "退回：离线补传缺少时区偏移字段。"
+            }
+          ],
+          "files": [
+            {
+              "path": "src/stats/timezone_agg.rs",
+              "added": 92,
+              "removed": 31
+            },
+            {
+              "path": "src/stats/offline_sync.rs",
+              "added": 22,
+              "removed": 7
+            }
+          ]
+        }
+      }
+    }
+  },
+  "d": {
+    "schema": 1,
+    "teamId": "demo",
+    "revision": 119,
+    "asOf": 1800006480000,
+    "pendingCount": 1,
+    "members": [
+      {
+        "id": "m0",
+        "name": "统筹",
+        "agent": "claude",
+        "model": "Opus 5.5"
+      },
+      {
+        "id": "m1",
+        "name": "后端开发",
+        "agent": "codex",
+        "model": "GPT-5.4"
+      },
+      {
+        "id": "m2",
+        "name": "前端开发",
+        "agent": "claude",
+        "model": "Opus 5.5"
+      },
+      {
+        "id": "m3",
+        "name": "界面设计",
+        "agent": "agy",
+        "model": "Gemini 3 Pro"
+      },
+      {
+        "id": "m4",
+        "name": "测试工程师",
+        "agent": "claude",
+        "model": "Sonnet 4.5"
+      },
+      {
+        "id": "m5",
+        "name": "文档编辑",
+        "agent": "agy",
+        "model": "Gemini 3 Pro"
+      },
+      {
+        "id": "m6",
+        "name": "移动端开发",
+        "agent": "claude",
+        "model": "Opus 5.5"
+      }
+    ],
+    "requirements": [
+      {
+        "id": "R15",
+        "title": "阅读批注导出 PDF",
+        "status": "open",
+        "createdAt": 1799996400000,
+        "updatedAt": 1800006420000,
+        "pendingWaitIds": [
+          "D15"
+        ],
+        "quotaResetsAt": null,
+        "quotaCount": 0,
+        "activeCount": 0,
+        "doneCount": 1,
+        "taskCount": 1,
+        "summary": "方案确认",
+        "finishedAt": null
+      },
+      {
+        "id": "R19",
+        "title": "全端阅读同步与全文检索",
+        "status": "open",
+        "createdAt": 1800000000000,
+        "updatedAt": 1800006480000,
+        "pendingWaitIds": [],
+        "quotaResetsAt": null,
+        "quotaCount": 0,
+        "activeCount": 10,
+        "doneCount": 14,
+        "taskCount": 24,
+        "summary": "同时进行 10 项",
+        "finishedAt": null
+      },
+      {
+        "id": "R16",
+        "title": "年度阅读时长报告",
+        "status": "open",
+        "createdAt": 1799996400000,
+        "updatedAt": 1800006360000,
+        "pendingWaitIds": [],
+        "quotaResetsAt": 1800014400000,
+        "quotaCount": 1,
+        "activeCount": 0,
+        "doneCount": 7,
+        "taskCount": 8,
+        "summary": "等待额度恢复",
+        "finishedAt": null
+      },
+      {
+        "id": "R14",
+        "title": "夜间阅读与护眼配色",
+        "status": "open",
+        "createdAt": 1799996400000,
+        "updatedAt": 1800006300000,
+        "pendingWaitIds": [],
+        "quotaResetsAt": null,
+        "quotaCount": 0,
+        "activeCount": 2,
+        "doneCount": 1,
+        "taskCount": 3,
+        "summary": "同时进行 2 项",
+        "finishedAt": null
+      },
+      {
+        "id": "R17",
+        "title": "EPUB 目录层级解析",
+        "status": "open",
+        "createdAt": 1799996400000,
+        "updatedAt": 1800006240000,
+        "pendingWaitIds": [],
+        "quotaResetsAt": null,
+        "quotaCount": 0,
+        "activeCount": 1,
+        "doneCount": 0,
+        "taskCount": 1,
+        "summary": "开发中",
+        "finishedAt": null
+      },
+      {
+        "id": "R20",
+        "title": "离线词典与双语查词",
+        "status": "open",
+        "createdAt": 1799996400000,
+        "updatedAt": 1800006120000,
+        "pendingWaitIds": [],
+        "quotaResetsAt": 1800014400000,
+        "quotaCount": 1,
+        "activeCount": 0,
+        "doneCount": 0,
+        "taskCount": 1,
+        "summary": "等待额度恢复",
+        "finishedAt": null
+      },
+      {
+        "id": "R18",
+        "title": "书摘长图分享卡",
+        "status": "open",
+        "createdAt": 1799996400000,
+        "updatedAt": 1800006060000,
+        "pendingWaitIds": [],
+        "quotaResetsAt": null,
+        "quotaCount": 0,
+        "activeCount": 1,
+        "doneCount": 0,
+        "taskCount": 1,
+        "summary": "开发中",
+        "finishedAt": null
+      },
+      {
+        "id": "R21",
+        "title": "开发者选项与容量清理",
+        "status": "open",
+        "createdAt": 1799996400000,
+        "updatedAt": 1800006000000,
+        "pendingWaitIds": [],
+        "quotaResetsAt": null,
+        "quotaCount": 0,
+        "activeCount": 1,
+        "doneCount": 0,
+        "taskCount": 1,
+        "summary": "开发中",
+        "finishedAt": null
+      }
+    ],
+    "ended": {
+      "total": 12,
+      "items": []
+    },
+    "selected": {
+      "id": "R19",
+      "original": "全端同步阅读进度并支持全文检索。",
+      "next": null,
+      "nodes": [
+        {
+          "id": "task:T30",
+          "kind": "task",
+          "title": "第 1 项同步工作",
+          "stage": "plan",
+          "state": "done",
+          "ownerId": "m1",
+          "startedAt": 1800000000000,
+          "endedAt": 1800000120000,
+          "result": "已交付",
+          "taskCode": "T30",
+          "batchId": "B1",
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": null,
+          "quota": null,
+          "changes": null,
+          "model": "GPT-5.4"
+        },
+        {
+          "id": "task:T31",
+          "kind": "task",
+          "title": "第 2 项同步工作",
+          "stage": "develop",
+          "state": "done",
+          "ownerId": "m2",
+          "startedAt": 1800000120000,
+          "endedAt": 1800000240000,
+          "result": "已交付",
+          "taskCode": "T31",
+          "batchId": "B1",
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": null,
+          "quota": null,
+          "changes": null,
+          "model": "Opus 5.5"
+        },
+        {
+          "id": "task:T32",
+          "kind": "task",
+          "title": "第 3 项同步工作",
+          "stage": "develop",
+          "state": "done",
+          "ownerId": "m3",
+          "startedAt": 1800000240000,
+          "endedAt": 1800000360000,
+          "result": "已交付",
+          "taskCode": "T32",
+          "batchId": "B1",
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": null,
+          "quota": null,
+          "changes": null,
+          "model": "Gemini 3 Pro"
+        },
+        {
+          "id": "task:T33",
+          "kind": "task",
+          "title": "第 4 项同步工作",
+          "stage": "develop",
+          "state": "done",
+          "ownerId": "m4",
+          "startedAt": 1800000360000,
+          "endedAt": 1800000480000,
+          "result": "已交付",
+          "taskCode": "T33",
+          "batchId": "B1",
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": null,
+          "quota": null,
+          "changes": null,
+          "model": "Sonnet 4.5"
+        },
+        {
+          "id": "task:T34",
+          "kind": "task",
+          "title": "第 5 项同步工作",
+          "stage": "develop",
+          "state": "done",
+          "ownerId": "m5",
+          "startedAt": 1800000480000,
+          "endedAt": 1800000600000,
+          "result": "已交付",
+          "taskCode": "T34",
+          "batchId": "B1",
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": null,
+          "quota": null,
+          "changes": null,
+          "model": "Gemini 3 Pro"
+        },
+        {
+          "id": "task:T35",
+          "kind": "task",
+          "title": "第 6 项同步工作",
+          "stage": "develop",
+          "state": "done",
+          "ownerId": "m6",
+          "startedAt": 1800000600000,
+          "endedAt": 1800000720000,
+          "result": "已交付",
+          "taskCode": "T35",
+          "batchId": "B1",
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": null,
+          "quota": null,
+          "changes": null,
+          "model": "Opus 5.5"
+        },
+        {
+          "id": "task:T36",
+          "kind": "task",
+          "title": "第 7 项同步工作",
+          "stage": "develop",
+          "state": "done",
+          "ownerId": "m1",
+          "startedAt": 1800000720000,
+          "endedAt": 1800000840000,
+          "result": "已交付",
+          "taskCode": "T36",
+          "batchId": "B1",
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": null,
+          "quota": null,
+          "changes": null,
+          "model": "GPT-5.4"
+        },
+        {
+          "id": "task:T37",
+          "kind": "task",
+          "title": "第 8 项同步工作",
+          "stage": "develop",
+          "state": "done",
+          "ownerId": "m2",
+          "startedAt": 1800000840000,
+          "endedAt": 1800000960000,
+          "result": "已交付",
+          "taskCode": "T37",
+          "batchId": "B1",
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": null,
+          "quota": null,
+          "changes": null,
+          "model": "Opus 5.5"
+        },
+        {
+          "id": "task:T38",
+          "kind": "task",
+          "title": "第 9 项同步工作",
+          "stage": "develop",
+          "state": "done",
+          "ownerId": "m3",
+          "startedAt": 1800000960000,
+          "endedAt": 1800001080000,
+          "result": "已交付",
+          "taskCode": "T38",
+          "batchId": "B1",
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": null,
+          "quota": null,
+          "changes": null,
+          "model": "Gemini 3 Pro"
+        },
+        {
+          "id": "task:T39",
+          "kind": "task",
+          "title": "第 10 项同步工作",
+          "stage": "develop",
+          "state": "done",
+          "ownerId": "m4",
+          "startedAt": 1800001080000,
+          "endedAt": 1800001200000,
+          "result": "已交付",
+          "taskCode": "T39",
+          "batchId": "B1",
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": null,
+          "quota": null,
+          "changes": null,
+          "model": "Sonnet 4.5"
+        },
+        {
+          "id": "task:T40",
+          "kind": "task",
+          "title": "第 11 项同步工作",
+          "stage": "develop",
+          "state": "done",
+          "ownerId": "m5",
+          "startedAt": 1800001200000,
+          "endedAt": 1800001320000,
+          "result": "已交付",
+          "taskCode": "T40",
+          "batchId": "B1",
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": null,
+          "quota": null,
+          "changes": null,
+          "model": "Gemini 3 Pro"
+        },
+        {
+          "id": "task:T41",
+          "kind": "task",
+          "title": "第 12 项同步工作",
+          "stage": "develop",
+          "state": "done",
+          "ownerId": "m6",
+          "startedAt": 1800001320000,
+          "endedAt": 1800001440000,
+          "result": "已交付",
+          "taskCode": "T41",
+          "batchId": "B1",
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": null,
+          "quota": null,
+          "changes": null,
+          "model": "Opus 5.5"
+        },
+        {
+          "id": "task:T42",
+          "kind": "task",
+          "title": "第 13 项同步工作",
+          "stage": "develop",
+          "state": "done",
+          "ownerId": "m1",
+          "startedAt": 1800001440000,
+          "endedAt": 1800001560000,
+          "result": "已交付",
+          "taskCode": "T42",
+          "batchId": "B1",
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": null,
+          "quota": null,
+          "changes": null,
+          "model": "GPT-5.4"
+        },
+        {
+          "id": "task:T43",
+          "kind": "task",
+          "title": "第 14 项同步工作",
+          "stage": "develop",
+          "state": "done",
+          "ownerId": "m2",
+          "startedAt": 1800001560000,
+          "endedAt": 1800001680000,
+          "result": "已交付",
+          "taskCode": "T43",
+          "batchId": "B1",
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": null,
+          "quota": null,
+          "changes": null,
+          "model": "Opus 5.5"
+        },
+        {
+          "id": "verify:B1:job1",
+          "kind": "verify",
+          "title": "整合验证",
+          "stage": "verify",
+          "state": "done",
+          "ownerId": null,
+          "startedAt": 1800001680000,
+          "endedAt": 1800001920000,
+          "result": null,
+          "batchId": "B1",
+          "jobId": "job1"
+        },
+        {
+          "id": "merge:B1",
+          "kind": "merge",
+          "title": "第 1 批合入",
+          "stage": "deliver",
+          "state": "done",
+          "ownerId": null,
+          "startedAt": 1800001980000,
+          "endedAt": 1800001980000,
+          "result": null,
+          "batchId": "B1",
+          "mergedCommit": "abc1234"
+        },
+        {
+          "id": "task:T50",
+          "kind": "task",
+          "title": "检索索引",
+          "stage": "develop",
+          "state": "running",
+          "ownerId": "m1",
+          "startedAt": 1800002040000,
+          "endedAt": null,
+          "result": null,
+          "taskCode": "T50",
+          "batchId": "B2",
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": null,
+          "quota": null,
+          "changes": null,
+          "model": "GPT-5.4"
+        },
+        {
+          "id": "task:T51",
+          "kind": "task",
+          "title": "全文检索接口",
+          "stage": "develop",
+          "state": "running",
+          "ownerId": "m2",
+          "startedAt": 1800002100000,
+          "endedAt": null,
+          "result": null,
+          "taskCode": "T51",
+          "batchId": "B2",
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": null,
+          "quota": null,
+          "changes": null,
+          "model": "Opus 5.5"
+        },
+        {
+          "id": "task:T52",
+          "kind": "task",
+          "title": "同步冲突处理",
+          "stage": "develop",
+          "state": "running",
+          "ownerId": "m3",
+          "startedAt": 1800002160000,
+          "endedAt": null,
+          "result": null,
+          "taskCode": "T52",
+          "batchId": "B2",
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": null,
+          "quota": null,
+          "changes": null,
+          "model": "Gemini 3 Pro"
+        },
+        {
+          "id": "task:T53",
+          "kind": "task",
+          "title": "离线缓存",
+          "stage": "develop",
+          "state": "running",
+          "ownerId": "m4",
+          "startedAt": 1800002220000,
+          "endedAt": null,
+          "result": null,
+          "taskCode": "T53",
+          "batchId": "B2",
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": null,
+          "quota": null,
+          "changes": null,
+          "model": "Sonnet 4.5"
+        },
+        {
+          "id": "task:T54",
+          "kind": "task",
+          "title": "iOS 适配",
+          "stage": "develop",
+          "state": "running",
+          "ownerId": "m5",
+          "startedAt": 1800002280000,
+          "endedAt": null,
+          "result": null,
+          "taskCode": "T54",
+          "batchId": "B2",
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": null,
+          "quota": null,
+          "changes": null,
+          "model": "Gemini 3 Pro"
+        },
+        {
+          "id": "task:T55",
+          "kind": "task",
+          "title": "Android 适配",
+          "stage": "develop",
+          "state": "running",
+          "ownerId": "m6",
+          "startedAt": 1800002340000,
+          "endedAt": null,
+          "result": null,
+          "taskCode": "T55",
+          "batchId": "B2",
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": null,
+          "quota": null,
+          "changes": null,
+          "model": "Opus 5.5"
+        },
+        {
+          "id": "task:T56",
+          "kind": "task",
+          "title": "跨端进度",
+          "stage": "develop",
+          "state": "running",
+          "ownerId": "m1",
+          "startedAt": 1800002400000,
+          "endedAt": null,
+          "result": null,
+          "taskCode": "T56",
+          "batchId": "B2",
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": null,
+          "quota": null,
+          "changes": null,
+          "model": "GPT-5.4"
+        },
+        {
+          "id": "task:T57",
+          "kind": "task",
+          "title": "目录搜索",
+          "stage": "develop",
+          "state": "running",
+          "ownerId": "m2",
+          "startedAt": 1800002460000,
+          "endedAt": null,
+          "result": null,
+          "taskCode": "T57",
+          "batchId": "B2",
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": null,
+          "quota": null,
+          "changes": null,
+          "model": "Opus 5.5"
+        },
+        {
+          "id": "task:T58",
+          "kind": "task",
+          "title": "书签同步",
+          "stage": "develop",
+          "state": "running",
+          "ownerId": "m3",
+          "startedAt": 1800002520000,
+          "endedAt": null,
+          "result": null,
+          "taskCode": "T58",
+          "batchId": "B2",
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": null,
+          "quota": null,
+          "changes": null,
+          "model": "Gemini 3 Pro"
+        },
+        {
+          "id": "task:T59",
+          "kind": "task",
+          "title": "结果排序",
+          "stage": "develop",
+          "state": "running",
+          "ownerId": "m4",
+          "startedAt": 1800002580000,
+          "endedAt": null,
+          "result": null,
+          "taskCode": "T59",
+          "batchId": "B2",
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": null,
+          "quota": null,
+          "changes": null,
+          "model": "Sonnet 4.5"
+        },
+        {
+          "id": "step:S1",
+          "kind": "step",
+          "title": "第 2 批审查",
+          "stage": "review",
+          "state": "planned",
+          "ownerId": null,
+          "startedAt": null,
+          "endedAt": null,
+          "result": null
+        },
+        {
+          "id": "step:S2",
+          "kind": "step",
+          "title": "全量整合验证",
+          "stage": "verify",
+          "state": "planned",
+          "ownerId": null,
+          "startedAt": null,
+          "endedAt": null,
+          "result": null
+        },
+        {
+          "id": "step:S3",
+          "kind": "step",
+          "title": "合入",
+          "stage": "deliver",
+          "state": "planned",
+          "ownerId": null,
+          "startedAt": null,
+          "endedAt": null,
+          "result": null
+        }
+      ],
+      "rows": [
+        [
+          "task:T30"
+        ],
+        [
+          "task:T31"
+        ],
+        [
+          "task:T32"
+        ],
+        [
+          "task:T33"
+        ],
+        [
+          "task:T34"
+        ],
+        [
+          "task:T35"
+        ],
+        [
+          "task:T36"
+        ],
+        [
+          "task:T37"
+        ],
+        [
+          "task:T38"
+        ],
+        [
+          "task:T39"
+        ],
+        [
+          "task:T40"
+        ],
+        [
+          "task:T41"
+        ],
+        [
+          "task:T42"
+        ],
+        [
+          "task:T43"
+        ],
+        [
+          "verify:B1:job1"
+        ],
+        [
+          "merge:B1"
+        ],
+        [
+          "task:T50",
+          "task:T51",
+          "task:T52",
+          "task:T53",
+          "task:T54",
+          "task:T55",
+          "task:T56",
+          "task:T57",
+          "task:T58",
+          "task:T59"
+        ],
+        [
+          "step:S1"
+        ],
+        [
+          "step:S2"
+        ],
+        [
+          "step:S3"
+        ]
+      ],
+      "edges": [],
+      "details": {}
+    }
+  },
+  "e": {
+    "schema": 1,
+    "teamId": "demo",
+    "revision": 117,
+    "asOf": 1800003120000,
+    "pendingCount": 2,
+    "members": [
+      {
+        "id": "m0",
+        "name": "统筹",
+        "agent": "claude",
+        "model": "Opus 5.5"
+      },
+      {
+        "id": "m1",
+        "name": "后端开发",
+        "agent": "codex",
+        "model": "GPT-5.4"
+      },
+      {
+        "id": "m2",
+        "name": "前端开发",
+        "agent": "claude",
+        "model": "Opus 5.5"
+      },
+      {
+        "id": "m3",
+        "name": "界面设计",
+        "agent": "agy",
+        "model": "Gemini 3 Pro"
+      },
+      {
+        "id": "m4",
+        "name": "测试工程师",
+        "agent": "claude",
+        "model": "Sonnet 4.5"
+      },
+      {
+        "id": "m5",
+        "name": "文档编辑",
+        "agent": "agy",
+        "model": "Gemini 3 Pro"
+      },
+      {
+        "id": "m6",
+        "name": "移动端开发",
+        "agent": "claude",
+        "model": "Opus 5.5"
+      }
+    ],
+    "requirements": [
+      {
+        "id": "R15",
+        "title": "阅读批注导出 PDF",
+        "status": "open",
+        "createdAt": 1799996400000,
+        "updatedAt": 1800003060000,
+        "pendingWaitIds": [
+          "D15"
+        ],
+        "quotaResetsAt": null,
+        "quotaCount": 0,
+        "activeCount": 0,
+        "doneCount": 1,
+        "taskCount": 1,
+        "summary": "方案确认",
+        "finishedAt": null
+      },
+      {
+        "id": "R16",
+        "title": "年度阅读时长报告",
+        "status": "open",
+        "createdAt": 1799996400000,
+        "updatedAt": 1800003000000,
+        "pendingWaitIds": [
+          "D16"
+        ],
+        "quotaResetsAt": 1800014400000,
+        "quotaCount": 1,
+        "activeCount": 0,
+        "doneCount": 7,
+        "taskCount": 8,
+        "summary": "退回第 3 次",
+        "finishedAt": null
+      },
+      {
+        "id": "R17",
+        "title": "EPUB 目录层级解析",
+        "status": "open",
+        "createdAt": 1800000000000,
+        "updatedAt": 1800003120000,
+        "pendingWaitIds": [],
+        "quotaResetsAt": null,
+        "quotaCount": 0,
+        "activeCount": 1,
+        "doneCount": 3,
+        "taskCount": 4,
+        "summary": "复审中",
+        "finishedAt": null
+      },
+      {
+        "id": "R14",
+        "title": "夜间阅读与护眼配色",
+        "status": "open",
+        "createdAt": 1799996400000,
+        "updatedAt": 1800002940000,
+        "pendingWaitIds": [],
+        "quotaResetsAt": null,
+        "quotaCount": 0,
+        "activeCount": 2,
+        "doneCount": 1,
+        "taskCount": 3,
+        "summary": "同时进行 2 项",
+        "finishedAt": null
+      },
+      {
+        "id": "R19",
+        "title": "全端阅读同步与全文检索",
+        "status": "open",
+        "createdAt": 1799996400000,
+        "updatedAt": 1800002820000,
+        "pendingWaitIds": [],
+        "quotaResetsAt": null,
+        "quotaCount": 0,
+        "activeCount": 1,
+        "doneCount": 0,
+        "taskCount": 1,
+        "summary": "开发中",
+        "finishedAt": null
+      },
+      {
+        "id": "R20",
+        "title": "离线词典与双语查词",
+        "status": "open",
+        "createdAt": 1799996400000,
+        "updatedAt": 1800002760000,
+        "pendingWaitIds": [],
+        "quotaResetsAt": 1800014400000,
+        "quotaCount": 1,
+        "activeCount": 0,
+        "doneCount": 0,
+        "taskCount": 1,
+        "summary": "等待额度恢复",
+        "finishedAt": null
+      },
+      {
+        "id": "R18",
+        "title": "书摘长图分享卡",
+        "status": "open",
+        "createdAt": 1799996400000,
+        "updatedAt": 1800002700000,
+        "pendingWaitIds": [],
+        "quotaResetsAt": null,
+        "quotaCount": 0,
+        "activeCount": 1,
+        "doneCount": 0,
+        "taskCount": 1,
+        "summary": "开发中",
+        "finishedAt": null
+      },
+      {
+        "id": "R21",
+        "title": "开发者选项与容量清理",
+        "status": "open",
+        "createdAt": 1799996400000,
+        "updatedAt": 1800002640000,
+        "pendingWaitIds": [],
+        "quotaResetsAt": null,
+        "quotaCount": 0,
+        "activeCount": 1,
+        "doneCount": 0,
+        "taskCount": 1,
+        "summary": "开发中",
+        "finishedAt": null
+      }
+    ],
+    "ended": {
+      "total": 12,
+      "items": []
+    },
+    "selected": {
+      "id": "R17",
+      "original": "修复三级以上 EPUB 目录章节跳转。",
+      "next": "验证：样本书集回归验证",
+      "nodes": [
+        {
+          "id": "task:T70",
+          "kind": "task",
+          "title": "目录解析方案",
+          "stage": "plan",
+          "state": "done",
+          "ownerId": "m2",
+          "startedAt": 1800000000000,
+          "endedAt": 1800000420000,
+          "result": "已交付目录解析方案",
+          "taskCode": "T70",
+          "batchId": null,
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": null,
+          "quota": null,
+          "changes": null,
+          "model": "Opus 5.5"
+        },
+        {
+          "id": "wait:D17",
+          "kind": "wait",
+          "title": "方案确认",
+          "stage": "plan",
+          "state": "resolved",
+          "ownerId": null,
+          "startedAt": 1800000420000,
+          "endedAt": 1800000600000,
+          "result": null,
+          "waitId": "D17",
+          "revision": 2,
+          "gateType": "plan",
+          "resolution": {
+            "optionId": "o1",
+            "label": "批准方案",
+            "via": "page"
+          },
+          "options": [
+            {
+              "id": "o1",
+              "label": "批准方案"
+            },
+            {
+              "id": "o2",
+              "label": "附意见退回"
+            }
+          ],
+          "document": null,
+          "returns": [],
+          "candidateIds": [],
+          "target": null
+        },
+        {
+          "id": "task:T71",
+          "kind": "task",
+          "title": "多级目录解析",
+          "stage": "develop",
+          "state": "done",
+          "ownerId": "m6",
+          "startedAt": 1800000600000,
+          "endedAt": 1800001560000,
+          "result": "已交付多级目录解析",
+          "taskCode": "T71",
+          "batchId": null,
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": null,
+          "quota": null,
+          "changes": null,
+          "model": "Opus 5.5"
+        },
+        {
+          "id": "review:30",
+          "kind": "review",
+          "title": "验收",
+          "stage": "review",
+          "state": "rework",
+          "ownerId": "m4",
+          "startedAt": 1800001620000,
+          "endedAt": 1800001620000,
+          "result": null,
+          "of": "task:T71",
+          "reason": "三级目录跳转偏移。",
+          "counts": {
+            "must": 1,
+            "should": 0,
+            "optional": 0
+          }
+        },
+        {
+          "id": "task:T72",
+          "kind": "task",
+          "title": "多级目录修正",
+          "stage": "develop",
+          "state": "done",
+          "ownerId": "m6",
+          "startedAt": 1800001680000,
+          "endedAt": 1800002520000,
+          "result": "已交付多级目录修正",
+          "taskCode": "T72",
+          "batchId": null,
+          "round": 2,
+          "reworkOf": "task:T71",
+          "reviewOf": null,
+          "quota": null,
+          "changes": null,
+          "model": "Opus 5.5"
+        },
+        {
+          "id": "task:T73",
+          "kind": "task",
+          "title": "嵌套目录边界复审",
+          "stage": "review",
+          "state": "running",
+          "ownerId": "m4",
+          "startedAt": 1800002580000,
+          "endedAt": null,
+          "result": null,
+          "taskCode": "T73",
+          "batchId": null,
+          "round": 1,
+          "reworkOf": null,
+          "reviewOf": "task:T72",
+          "quota": null,
+          "changes": null,
+          "model": "Sonnet 4.5"
+        }
+      ],
+      "rows": [
+        [
+          "task:T70"
+        ],
+        [
+          "wait:D17"
+        ],
+        [
+          "task:T71"
+        ],
+        [
+          "review:30"
+        ],
+        [
+          "task:T72"
+        ],
+        [
+          "task:T73"
+        ]
+      ],
+      "edges": [
+        {
+          "kind": "return",
+          "source": "review:30",
+          "target": "task:T71"
+        }
+      ],
+      "details": {}
+    }
+  }
+}

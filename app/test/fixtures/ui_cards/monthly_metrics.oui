@@ -1,0 +1,12 @@
+root = Card([header, kpis, tabs])
+header = CardHeader("近八个月服务运行指标", "月度汇总 · 数据来自本地统计表")
+kpis = Stack([k1, k2, k3], "row", "m", "start", "start", true)
+k1 = MetricIndicatorWithStrikethrough("99.94%", "本月可用率", "99.81%", { direction: "up", value: 0.13 })
+k2 = MetricIndicatorInline("38 ms", "P95 响应延迟", { direction: "down", value: 18 })
+k3 = MetricIndicatorInline("12.8 万", "累计处理请求", { direction: "up", value: 24 })
+
+months = ["5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"]
+tabs = Tabs([tabLatency, tabThroughput, tabShare])
+tabLatency = TabItem("latency", "响应延迟 (ms)", [LineChart(months, [Series("P95 延迟", [62, 58, 54, 49, 46, 42, 40, 38]), Series("P50 延迟", [21, 20, 19, 18, 17, 16, 15, 14])], "linear", "月份", "毫秒 (ms)")])
+tabThroughput = TabItem("throughput", "月请求量 (万)", [BarChart(months, [Series("请求量", [6.4, 7.1, 7.8, 8.6, 9.5, 10.4, 11.6, 12.8])], "grouped", "月份", "万次")])
+tabShare = TabItem("share", "渠道占比", [PieChart(["桌面客户端", "网页端", "手机端"], [58, 27, 15], "donut")])

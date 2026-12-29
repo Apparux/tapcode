@@ -8,7 +8,7 @@
 
 > 执行内核发布包采用纯执行内核格式（`tap-code-kernel-*`），不再附带网页客户端、默认插件或默认主题；新版部署工具与更新器同时兼容纯执行内核包与历史过渡版本（`tap-code-core-*`）。
 
-面向用户的完整安装流程与命令参考见公开发布仓库的说明（<https://github.com/tapaixx/tapcode>）；本文补充权限、代理、停机、卸载、迁移与故障排查的细节。
+面向用户的完整安装流程与命令参考见公开发布仓库的说明（<https://github.com/tapaixx/Tap-Code>）；本文补充权限、代理、停机、卸载、迁移与故障排查的细节。
 
 > 2026-12-09 起移除独立服务管理器（Manager，`127.0.0.1:3199/manage/`）及其安装方式。旧部署的迁移见[从旧的服务管理器迁移](#从旧的服务管理器迁移)。
 
@@ -28,7 +28,7 @@
 需要 Linux x64、systemd、curl、tar、sha256sum 与 python3（安装与卸载脚本用它检查参数、安装包与路径；macOS 见「在 macOS 上运行」）；Claude Code、Codex 要先以运行 Tap-Code 的那个用户装好并登录。从发布包安装不需要 git、Node.js 与 Rust：
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/tapaixx/tapcode/main/install.sh
+curl -fsSLO https://raw.githubusercontent.com/tapaixx/Tap-Code/main/install.sh
 less install.sh                              # 查看脚本
 bash install.sh --preview                    # 普通用户：systemd 用户服务
 sudo bash install.sh --preview --system      # 系统服务：root 且须明确加 --system
@@ -95,10 +95,10 @@ Windows x64 直接以当前用户安装原生执行内核，无需管理员权�
 
 ```powershell
 $env:TAP_CODE_CHANNEL = 'preview'
-irm https://raw.githubusercontent.com/tapaixx/tapcode/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/tapaixx/Tap-Code/main/install.ps1 | iex
 ```
 
-正式版发布后可省略 `$env:TAP_CODE_CHANNEL`。也可先下载 `install.ps1` 后传入 `-Preview`、`-Name`、`-Listen`、`-Origin`、`-NoStart`、`-NoPath` 等参数运行；全部选项与退出码见公开仓库说明（<https://github.com/tapaixx/tapcode>）。
+正式版发布后可省略 `$env:TAP_CODE_CHANNEL`。也可先下载 `install.ps1` 后传入 `-Preview`、`-Name`、`-Listen`、`-Origin`、`-NoStart`、`-NoPath` 等参数运行；全部选项与退出码见公开仓库说明（<https://github.com/tapaixx/Tap-Code>）。
 
 | 内容 | 路径（当前用户，默认实例 `tap-code`） |
 | --- | --- |
@@ -175,7 +175,7 @@ iPhone 与 Android 不提供本机维护；Linux 的执行内核由它自己提�
 - `Tap-Code-<ver>-windows-x64-unsigned.zip`：Windows 便携版，解压后直接运行，不能在客户端内自动更新。
 - `Tap-Code-<ver>-web.tar.gz`：网页客户端更新包（供执行内核单独更新网页，无需用户手动下载）。
 
-客户端任一平台的内容指纹变化时发布一版预览版，五个平台全部构建。只改默认插件、主题或预览标注脚本时内部构建号不变，原生客户端不提示新版。正式版五项产物齐全后才转正。附件标签写有内部构建号「<文件名> (build N)」（`N` 为 `git rev-list --count --first-parent HEAD -- app`，持续递增用于新版本提示比较），对外版本号为 `pre-aa.bb.cc`／`aa.bb`，`--build-name` 为对应三段数字（`aa.bb.cc`／`aa.bb.0`）。公开下载与平台安装包对照位于 <https://github.com/tapaixx/tapcode> 及 <https://github.com/tapaixx/tapcode/releases>。
+客户端任一平台的内容指纹变化时发布一版预览版，五个平台全部构建。只改默认插件、主题或预览标注脚本时内部构建号不变，原生客户端不提示新版。正式版五项产物齐全后才转正。附件标签写有内部构建号「<文件名> (build N)」（`N` 为 `git rev-list --count --first-parent HEAD -- app`，持续递增用于新版本提示比较），对外版本号为 `pre-aa.bb.cc`／`aa.bb`，`--build-name` 为对应三段数字（`aa.bb.cc`／`aa.bb.0`）。公开下载与平台安装包对照位于 <https://github.com/tapaixx/Tap-Code> 及 <https://github.com/tapaixx/Tap-Code/releases>。
 
 客户端直连检查更新：iOS、Android、macOS 与 Windows 客户端直接向 GitHub Releases API 查询客户端版本线（`app-*`）各平台最新可用附件与构建号，不经由所连接的执行内核中转。客户端的更新频道与「客户端开发环境」（私有仓库名称保存在本地偏好设置，访问令牌加密保存在系统凭据库）独立保存在本机客户端；即使尚未登录任何执行内核、执行内核离线或版本不兼容，仍可从登录页、离线重连提示卡、版本不兼容提示页或「设置 → 版本与更新」直接检查、切换频道并下载或自动更新客户端。Linux 网页客户端由本机执行内核的独立网页更新器（`/api/v1/system/web-update*`）按 `minCoreLevel` 接口兼容等级检查并热切换更新。
 
@@ -195,7 +195,7 @@ Mac 版第一次打开：
 
 更新 iPhone 版：提供两种方式：
 
-- **订阅来源（推荐，SideStore／AltStore）**：在 SideStore 或 AltStore 中添加公开仓库的订阅源后，有新版本时可直接在签名工具内点击更新，由工具自动下载并重新签名。正式版来源为 `https://raw.githubusercontent.com/tapaixx/tapcode/main/ios-source.json`（尚未发布正式版前暂不生成），预览版来源为 `https://raw.githubusercontent.com/tapaixx/tapcode/main/ios-source-preview.json`。
+- **订阅来源（推荐，SideStore／AltStore）**：在 SideStore 或 AltStore 中添加公开仓库的订阅源后，有新版本时可直接在签名工具内点击更新，由工具自动下载并重新签名。正式版来源为 `https://raw.githubusercontent.com/tapaixx/Tap-Code/main/ios-source.json`（尚未发布正式版前暂不生成），预览版来源为 `https://raw.githubusercontent.com/tapaixx/Tap-Code/main/ios-source-preview.json`。
   - **重要说明（包名与数据保留）**：SideStore 与 AltStore 重新签名时会将原始标识符 `com.tap-code.ios` 改写为 `com.tap-code.ios.<你的 Team ID>`。如果此前已通过同一 Apple ID 的 SideStore 或 AltStore 安装，通过订阅源更新会直接覆盖原应用，已保存的服务器与设置均保留；如果此前是通过 Xcode、其他签名工具或不同 Apple ID 安装，新安装的应用会与旧应用在主屏幕并存，两者数据沙盒隔离，已保存的服务器与设置不会自动迁移，需要在新应用中重新登录或扫码配对，确认无误后再卸载旧应用（卸载应用不影响服务器上的执行内核）。
 - **手动下载安装包**：有新版本时，在「设置 → 版本与更新」点击「下载」获取新的 `Tap-Code-<ver>-ios-unsigned.ipa`（也可在电脑上从发布页面下载），使用原有签名方式与证书重新签名后覆盖安装，已保存的服务器与设置保留。
 
@@ -298,7 +298,7 @@ tap.example.com, tap-5173.example.com {
 
 ## 更新
 
-发布版本放在 GitHub Releases（<https://github.com/tapaixx/tapcode/releases>），分为**执行内核**（`core`）与**客户端**（`app`）两条独立版本线；执行机器只下载，不编译：
+发布版本放在 GitHub Releases（<https://github.com/tapaixx/Tap-Code/releases>），分为**执行内核**（`core`）与**客户端**（`app`）两条独立版本线；执行机器只下载，不编译：
 
 - **正式版**：标签为 `core-aa.bb` 或 `app-aa.bb`（例如 `core-0.1`、`app-0.1`），`Latest` 指向执行内核正式版。
 - **预览版**：标签为 `core-pre-aa.bb.cc`／`app-pre-aa.bb.cc`（每版一个独立 tag 与 Release）。
@@ -397,7 +397,7 @@ tap-code uninstall       # 先列计划，确认后移除服务与程序，保�
 `uninstall.sh`（公开发布仓库）与 `tap-code uninstall` 使用同一套流程：辨认实例 → 列出计划 → 确认 → 在部署锁内重新核对 → 执行。
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/tapaixx/tapcode/main/uninstall.sh
+curl -fsSLO https://raw.githubusercontent.com/tapaixx/Tap-Code/main/uninstall.sh
 less uninstall.sh                                              # 查看脚本
 bash uninstall.sh --dry-run                                    # 只列计划
 bash uninstall.sh                                              # 保留数据

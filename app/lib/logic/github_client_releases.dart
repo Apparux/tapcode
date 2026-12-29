@@ -1,5 +1,5 @@
 // 原生用戶端直連 GitHub Releases 的純 Dart 解析器（對齊 server/src/update.rs 與 server/src/update/releases.rs）：
-// - 正式版與預覽版固定查詢公開倉 `tapaixx/tapcode`；開發版查詢本機設定的私有倉 `owner/repo`。
+// - 正式版與預覽版固定查詢公開倉 `tapaixx/Tap-Code`；開發版查詢本機設定的私有倉 `owner/repo`。
 // - 解析 `app-<ver>` 標籤（`app-aa.bb`、`app-pre-aa.bb.cc`、`app-dev-aa.bb.cc`），排除草稿與 `-local.N`，
 //   依 `(major, minor, pre)` 由新到舊排序，挑出各平台最新安裝包與最多 5 個較舊相容候選。
 // - 要求對應 `.sha256` 附件與附件 `label` 中的 `(build N)`，記錄可選 `.sig` 簽章檔、`apiUrl` 與 `Tap-Code-<ver>-release.json`。

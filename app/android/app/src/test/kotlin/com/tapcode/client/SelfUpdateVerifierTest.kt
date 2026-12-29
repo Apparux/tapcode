@@ -20,8 +20,8 @@ class SelfUpdateVerifierTest {
 
     @Test
     fun `only HTTPS URLs without embedded credentials are accepted and HTTP downgrade redirect is rejected`() {
-        assertTrue(SelfUpdateVerifier.isSecureUpdateUrl("https://github.com/tapaixx/tapcode/releases/download/app-0.2/Tap-Code-0.2-android-arm64.apk"))
-        assertFalse(SelfUpdateVerifier.isSecureUpdateUrl("http://github.com/tapaixx/tapcode/a.apk"))
+        assertTrue(SelfUpdateVerifier.isSecureUpdateUrl("https://github.com/tapaixx/Tap-Code/releases/download/app-0.2/Tap-Code-0.2-android-arm64.apk"))
+        assertFalse(SelfUpdateVerifier.isSecureUpdateUrl("http://github.com/tapaixx/Tap-Code/a.apk"))
         assertFalse(SelfUpdateVerifier.isSecureUpdateUrl("https://token:secret@github.com/example/tap-code/a.apk"))
         assertFalse(SelfUpdateVerifier.isSecureUpdateUrl("file:///data/local/tmp/a.apk"))
         assertTrue(SelfUpdateVerifier.isSecureUpdateUrl("http://127.0.0.1:8080/a.apk", allowLoopbackHttp = true))
@@ -161,8 +161,8 @@ class SelfUpdateVerifierTest {
             ownBuild = 500L,
             name = "Tap-Code-0.1-android-arm64.apk",
             size = 20_000_000L,
-            url = "https://github.com/tapaixx/tapcode/releases/download/app-0.1/Tap-Code-0.1-android-arm64.apk",
-            sha256Url = "https://github.com/tapaixx/tapcode/releases/download/app-0.1/Tap-Code-0.1-android-arm64.apk.sha256",
+            url = "https://github.com/tapaixx/Tap-Code/releases/download/app-0.1/Tap-Code-0.1-android-arm64.apk",
+            sha256Url = "https://github.com/tapaixx/Tap-Code/releases/download/app-0.1/Tap-Code-0.1-android-arm64.apk.sha256",
             allowChannelSwitch = true,
         )
         assertTrue(preDownloadDowngrade is SelfUpdateVerifier.VerificationOutcome.Failed)

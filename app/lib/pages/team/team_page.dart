@@ -1150,9 +1150,7 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
     final nowMs = clock.now().millisecondsSinceEpoch;
     final leaderBanner = canWatchdog ? leaderWatchdogBannerInfo(summary.watchdog, now: nowMs) : null;
     final leaderMember = summary.connectedLeaderMember;
-    final progress = _controller.loaded
-        ? teamTaskProgress(_controller.tasks)
-        : (done: summary.stats.doneTasks, total: summary.stats.totalTasks);
+    final progress = teamTaskProgress(summary.stats);
     final canCancel = teamCancelSupported(widget.space.capabilities, _controller.tasks, _controller.events);
     // 時間線頂端「加载更早的动态」那一項（有更早的事件時）。
     final older = _controller.hasOlder ? 1 : 0;

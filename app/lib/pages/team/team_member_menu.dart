@@ -551,7 +551,7 @@ Future<void> _showMemberRolePromptSheet(
       return TeamMemberRolePromptEditor(
         member: current,
         sheetLayout: true,
-        readLatestRolePrompt: () => (controller.summary?.memberBySession(member.sessionId) ?? current).rolePrompt,
+        loadLatest: () => controller.loadRolePrompt(current.sessionId),
         fieldAddons: fieldAddonsFor(api: controller.space.api, agent: ''),
         onSave: (text) => controller.updateRolePrompt(current.sessionId, text),
         onCancel: () {

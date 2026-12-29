@@ -123,7 +123,7 @@ pub fn guidance_router(state: Arc<AppState>) -> Router {
 struct GuidanceMounted(bool);
 
 fn build_with_guidance(state: Arc<AppState>, site: Option<Site>, guidance: bool) -> Router {
-    state.hosted_web.bind_state(&state);
+    state.bind();
     let protected = Router::new()
         .route(
             "/info",
@@ -193,6 +193,8 @@ fn build_with_guidance(state: Arc<AppState>, site: Option<Site>, guidance: bool)
         .route("/agents/{id}/effort", put(set_agent_effort))
         .route("/agents/{id}/no-tui", put(set_agent_no_tui))
         .route("/agents/{id}/task-tools", put(set_agent_task_tools))
+        .route("/ui-cards/agents", get(ui_card_agents))
+        .route("/ui-cards/agents/{id}", put(set_ui_card_agent))
         .route("/agents/{id}/hooks", get(agent_hooks))
         .route("/agents/{id}/hooks/{hook}", put(set_agent_hook))
         .route(
@@ -377,6 +379,10 @@ fn build_with_guidance(state: Arc<AppState>, site: Option<Site>, guidance: bool)
             get(file_open)
                 .put(file_save)
                 .layer(DefaultBodyLimit::max(3 * crate::edit::MAX_BYTES as usize)),
+        )
+        .route(
+            "/sessions/{id}/secret-env",
+            get(crate::secret_env::http_query).post(crate::secret_env::http_write),
         )
         .route("/history", get(history))
         .route("/usage", get(usage_report))
@@ -747,6 +753,8 @@ fn info_capabilities(guidance: bool) -> Value {
     // 流程頁的只讀投影（`GET /teams/{id}/flow`）與團隊時間線（`GET /teams/{id}/timeline`）：整數是協議版本，
     // 與快照的 `schema` 相同；舊的後端沒有這一欄，頁面照它顯示提示或隱藏切換。
     capabilities["teamFlow"] = Value::from(1);
+    capabilities["teamFlowDiagram"] = Value::from(1);
+    capabilities["teamFlowGates"] = Value::from(1);
     capabilities["teamTimeline"] = Value::from(1);
     capabilities["queueSource"] = Value::Bool(true);
     capabilities["teamLeaderControl"] = Value::Bool(true);
@@ -792,6 +800,9 @@ fn info_capabilities(guidance: bool) -> Value {
     capabilities["agentAutoMode"] = Value::Bool(true);
     capabilities["messageOrigin"] = Value::Bool(true);
     capabilities["messageSections"] = Value::Bool(true);
+    // 設定每種 CLI 要不要主動輸出互動式卡片（`/ui-cards/agents`）：舊的後端沒有，頁面照它決定顯示不顯示那一組開關。
+    capabilities["uiCardsAgents"] = Value::Bool(true);
+    capabilities["secretEnv"] = Value::Bool(crate::secret_env::available());
     capabilities
 }
 
@@ -1650,6 +1661,29 @@ async fn set_agent_task_tools(
     Json(request): Json<SwitchRequest>,
 ) -> ApiResult<Json<Agent>> {
     tokio::task::spawn_blocking(move || state.sessions.set_task_tools(&id, request.enabled))
+        .await
+        .map_err(ApiError::bad)?
+        .map(Json)
+        .map_err(ApiError::bad)
+}
+/// 设置 → 插件 → 互动式卡片：哪些 CLI 主動輸出卡片（每種一個開關，做不到時帶原因）。
+async fn ui_card_agents(
+    State(state): State<Arc<AppState>>,
+) -> ApiResult<Json<Vec<crate::sessions::CardAgent>>> {
+    tokio::task::spawn_blocking(move || state.sessions.ui_card_agents())
+        .await
+        .map_err(ApiError::bad)?
+        .map(Json)
+        .map_err(ApiError::bad)
+}
+
+/// 開關一種 CLI 的互動式卡片，傳回改好的整份清單。
+async fn set_ui_card_agent(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(request): Json<SwitchRequest>,
+) -> ApiResult<Json<Vec<crate::sessions::CardAgent>>> {
+    tokio::task::spawn_blocking(move || state.sessions.set_ui_cards(&id, request.enabled))
         .await
         .map_err(ApiError::bad)?
         .map(Json)
@@ -4200,7 +4234,7 @@ fn input_control_conflict(denial: crate::sessions::LeaderControlDenial) -> Respo
 
 /// 經 HTTP 寫進 CLI 的請求照會話的輸入權核對（見 `Runtime::verify_http_input`）：別台握著輸入權時回 409
 /// `input_control_required`，跟審批與退路卡片按鍵同一個代碼。經中轉來的請求另照中轉帶的原裝置識別核對。
-fn require_input(
+pub(crate) fn require_input(
     runtime: &Runtime,
     credential: &Credential,
     headers: &HeaderMap,

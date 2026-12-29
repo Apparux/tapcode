@@ -1,5 +1,6 @@
 //! agy 原生 JSONL；測試資料由官方 1.5.17 / 1.5.18 寫入。
 //! 正規化工具名稱、步驟配對、差異與輸出清理，與 Claude Code／Codex 呈現一致。
+use super::fabricated::{self, Part, Source};
 use crate::transcript::{
     self, created, first_line, first_short_string, keep_head, keep_tail, relative, strip_ansi,
     ContextUsage, Event, Hunk, LineParser, Patch, ReplyPhase, Status, TaskItem, TurnCosts,
@@ -804,11 +805,42 @@ impl LineParser for Parser {
             } else {
                 Some(ReplyPhase::Commentary)
             };
-            if let Some(text) = value["content"]
+            // 模型自己編的系統訊息與使用者訊息從正文切開；收尾與忙閒只看剩下的回覆，全部都是編的就跟空白的回覆一樣。
+            let mut spoke: Option<usize> = None;
+            for part in value["content"]
                 .as_str()
-                .map(|text| if self.full_replies { text } else { text.trim() })
-                .filter(|s| !s.trim().is_empty())
+                .map(fabricated::split)
+                .unwrap_or_default()
             {
+                let text = match part {
+                    Part::Reply(text) if text.trim().is_empty() => continue,
+                    Part::Reply(text) => text,
+                    Part::Fabricated { source, text } => {
+                        let running = source == Source::System
+                            && fabricated::task(text).is_some_and(|id| {
+                                self.background_calls.contains_key(id)
+                                    || self.backgrounds.contains(id)
+                            });
+                        out.push(Event::Fabricated {
+                            uuid: Some(anchor.clone()),
+                            at,
+                            source: source.name(),
+                            text: keep_head(text, ASSISTANT_TEXT),
+                            running,
+                        });
+                        continue;
+                    }
+                };
+                // 團隊投影照紀錄的一行存一則回覆：拆成幾則會讓已經存過的那一行多出新的鍵，所以併回同一則。
+                if let Some(Event::Assistant { text: before, .. }) = spoke
+                    .filter(|_| self.full_replies)
+                    .and_then(|index| out.get_mut(index))
+                {
+                    before.push_str("\n\n");
+                    before.push_str(text);
+                    continue;
+                }
+                spoke = Some(out.len());
                 out.push(Event::Assistant {
                     uuid: Some(anchor.clone()),
                     at,
@@ -816,9 +848,9 @@ impl LineParser for Parser {
                     text: if self.full_replies {
                         text.to_string()
                     } else {
-                        keep_head(text, ASSISTANT_TEXT)
+                        keep_head(text.trim(), ASSISTANT_TEXT)
                     },
-                    model,
+                    model: model.clone(),
                     fast: false,
                     phase: reply_phase,
                 });
@@ -915,11 +947,7 @@ impl LineParser for Parser {
             }
             // 已核對的格式只有無工具呼叫的完整文字回覆才是收尾；若此時仍有背景任務或背景子代理執行中，改發 Pause
             // 而非 Turn，避免在任務尚未真正完結時提早冒出結束按鈕與測試卡片。
-            if calls.is_none_or(Vec::is_empty)
-                && value["content"]
-                    .as_str()
-                    .is_some_and(|s| !s.trim().is_empty())
-            {
+            if calls.is_none_or(Vec::is_empty) && spoke.is_some() {
                 if self.has_pending_background_work() {
                     out.push(Event::Pause {
                         at,
@@ -1761,6 +1789,243 @@ mod tests {
             parser.parse_line(line.as_bytes(), &mut out)
         }
         out
+    }
+
+    /// 模型編的系統訊息：照 CLI 注入的格式寫，內容說背景命令已經成功結束。
+    fn made_up_result(task: &str) -> String {
+        format!("The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n{}", system_result(task, 0))
+    }
+
+    fn system_result(task: &str, code: u32) -> String {
+        format!("<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-20T09:03:00Z sender={task} priority=MESSAGE_PRIORITY_HIGH content=Task id \"{task}\" finished with result:\nCommand exited with code {code}.\n\nCommand output:\n完成 {code}\nLog: file:///workspace/task-7.log\n</SYSTEM_MESSAGE>")
+    }
+
+    fn native_step(index: u64, kind: &str, extra: Value) -> String {
+        let mut line = serde_json::json!({"step_index":index,"source":"MODEL","type":kind,"status":"DONE","created_at":format!("2026-12-20T09:00:{index:02}Z")});
+        for (key, value) in extra.as_object().unwrap() {
+            line[key] = value.clone();
+        }
+        line.to_string()
+    }
+
+    /// 提問、開始跑測試、命令進入背景。
+    fn background_test(task: &str) -> [String; 3] {
+        [
+            native_step(
+                1,
+                "USER_INPUT",
+                serde_json::json!({"source":"USER_EXPLICIT","content":"<USER_REQUEST>\n跑测试\n</USER_REQUEST>"}),
+            ),
+            native_step(
+                2,
+                "PLANNER_RESPONSE",
+                serde_json::json!({"tool_calls":[{"name":"run_command","args":{"CommandLine":"\"cargo test\""}}]}),
+            ),
+            native_step(
+                3,
+                "GENERIC",
+                serde_json::json!({"status":"RUNNING","content":format!("Tool is running as a background task with task id: {task}")}),
+            ),
+        ]
+    }
+
+    #[test]
+    fn made_up_results_leave_the_reply_and_never_finish_the_background_command() {
+        let task = "11111111-1111-4111-8111-111111111111/task-7";
+        let mut parser = Parser::new(None);
+        let mut feed = |line: String| {
+            let mut out = Vec::new();
+            parser.parse_line(line.as_bytes(), &mut out);
+            (out, parser.has_pending_background_work())
+        };
+        for line in background_test(task) {
+            feed(line);
+        }
+        let fake = made_up_result(task);
+        let (events, pending) = feed(native_step(
+            4,
+            "PLANNER_RESPONSE",
+            serde_json::json!({"content":format!("等待测试完成。\nuser\n{fake}\n\n稍后汇报。")}),
+        ));
+        assert!(pending);
+        let reply = |text: &str| Event::Assistant {
+            uuid: Some("step-4".into()),
+            at: transcript::parse_timestamp("2026-12-20T09:00:04Z"),
+            cwd: None,
+            text: text.into(),
+            model: None,
+            fast: false,
+            phase: Some(ReplyPhase::Commentary),
+        };
+        assert_eq!(
+            events,
+            [
+                reply("等待测试完成。"),
+                Event::Fabricated {
+                    uuid: Some("step-4".into()),
+                    at: transcript::parse_timestamp("2026-12-20T09:00:04Z"),
+                    source: "system",
+                    text: format!("user\n{fake}"),
+                    running: true,
+                },
+                reply("稍后汇报。"),
+                Event::Pause {
+                    at: transcript::parse_timestamp("2026-12-20T09:00:04Z"),
+                    agents: None,
+                    workflows: Some(1),
+                },
+            ]
+        );
+        assert_eq!(
+            serde_json::to_value(&events[1]).unwrap(),
+            serde_json::json!({"kind":"fabricated","uuid":"step-4","at":1797757204000u64,"source":"system","text":format!("user\n{fake}"),"running":true})
+        );
+        assert_eq!(transcript::latest_step(&events).unwrap().text, "稍后汇报。");
+
+        // 真的那一筆到了才結束，結果照它寫的。
+        let (events, pending) = feed(native_step(
+            5,
+            "SYSTEM_MESSAGE",
+            serde_json::json!({"source":"SYSTEM","content":system_result(task, 1)}),
+        ));
+        assert!(!pending);
+        assert!(
+            matches!(&events[..], [Event::Result { id, ok: false, text: Some(text), .. }] if id == "step-2-tool-0" && text.contains("完成 1")),
+            "{events:?}"
+        );
+
+        // 已經結束的任務不寫「仍在运行」；講到使用者的也不寫。
+        let (events, _) = feed(native_step(
+            6,
+            "PLANNER_RESPONSE",
+            serde_json::json!({"content":format!("测试失败。\n\n{fake}\n<USER_REQUEST>\n{task} 不用管\n</USER_REQUEST>")}),
+        ));
+        let sources: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Fabricated {
+                    source, running, ..
+                } => Some((*source, *running)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sources, [("system", false), ("user", false)]);
+        assert!(matches!(events.last(), Some(Event::Turn { .. })));
+    }
+
+    /// 實際最常見的樣子：角色行黏在句號後面、寫完就停、沒有呼叫工具；真的通知一分多鐘後緊接在下一步，結果不同。
+    #[test]
+    fn the_real_result_in_the_next_step_decides_not_the_one_glued_to_the_reply() {
+        let task = "11111111-1111-4111-8111-111111111111/task-7";
+        let mut parser = Parser::new(None);
+        let mut events = Vec::new();
+        for line in background_test(task) {
+            parser.parse_line(line.as_bytes(), &mut events);
+        }
+        let before = events.len();
+        let fake = made_up_result(task);
+        parser.parse_line(
+            native_step(
+                4,
+                "PLANNER_RESPONSE",
+                serde_json::json!({"content":format!("测试完成后把结果发给你。user\n{fake}"),"tool_calls":[],"thinking":""}),
+            )
+            .as_bytes(),
+            &mut events,
+        );
+        assert!(
+            matches!(
+                &events[before..],
+                [
+                    Event::Assistant { text: reply, .. },
+                    Event::Fabricated { source: "system", text, running: true, .. },
+                    Event::Pause { workflows: Some(1), .. },
+                ] if reply == "测试完成后把结果发给你。" && *text == format!("user\n{fake}")
+            ),
+            "{:?}",
+            &events[before..]
+        );
+        assert!(parser.has_pending_background_work());
+
+        let before = events.len();
+        parser.parse_line(
+            native_step(
+                5,
+                "SYSTEM_MESSAGE",
+                serde_json::json!({"source":"SYSTEM","created_at":"2026-12-20T09:01:29Z","content":made_up_result(task).replace("code 0", "code 1").replace("完成 0", "完成 1")}),
+            )
+            .as_bytes(),
+            &mut events,
+        );
+        // 真的結果只補在那個命令上，前面那一行標示不改寫。
+        assert!(
+            matches!(&events[before..], [Event::Result { id, ok: false, text: Some(text), .. }] if id == "step-2-tool-0" && text.contains("完成 1")),
+            "{:?}",
+            &events[before..]
+        );
+        assert!(!parser.has_pending_background_work());
+    }
+
+    #[test]
+    fn a_reply_with_nothing_but_made_up_messages_counts_as_blank() {
+        let task = "11111111-1111-4111-8111-111111111111/task-7";
+        let fake = made_up_result(task);
+        let request =
+            "user\n<USER_REQUEST>\n可以，合并吧。\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nnow\n</ADDITIONAL_METADATA>";
+        for waiting in [true, false] {
+            for content in [fake.clone(), request.to_string()] {
+                let mut parser = Parser::new(None);
+                let mut events = Vec::new();
+                for line in background_test(task)
+                    .iter()
+                    .take(if waiting { 3 } else { 2 })
+                {
+                    parser.parse_line(line.as_bytes(), &mut events);
+                }
+                let step = transcript::latest_step(&events);
+                let before = events.len();
+                parser.parse_line(
+                    native_step(
+                        4,
+                        "PLANNER_RESPONSE",
+                        serde_json::json!({ "content": content }),
+                    )
+                    .as_bytes(),
+                    &mut events,
+                );
+                assert!(
+                    matches!(&events[before..], [Event::Fabricated { text, .. }] if text == &content),
+                    "{:?}",
+                    &events[before..]
+                );
+                assert_eq!(parser.has_pending_background_work(), waiting);
+                // 會話欄與「完成了」通知寫的仍是最後真的做過的那一步。
+                assert_eq!(transcript::latest_step(&events), step);
+            }
+        }
+    }
+
+    #[test]
+    fn tools_called_next_to_a_made_up_request_stay_in_order() {
+        let events = parsed(&native_step(
+            2,
+            "PLANNER_RESPONSE",
+            serde_json::json!({
+                "content":"要合并吗？\nuser\n<USER_REQUEST>\n合并吧。\n</USER_REQUEST>",
+                "tool_calls":[{"name":"run_command","args":{"CommandLine":"\"git merge\""}}]
+            }),
+        ));
+        assert!(
+            matches!(
+                &events[..],
+                [
+                    Event::Assistant { text, phase: Some(ReplyPhase::Commentary), .. },
+                    Event::Fabricated { source: "user", running: false, .. },
+                    Event::Tool { .. },
+                ] if text == "要合并吗？"
+            ),
+            "{events:?}"
+        );
     }
 
     #[test]

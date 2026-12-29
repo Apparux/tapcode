@@ -64,6 +64,7 @@ class TeamMemberDetail extends StatefulWidget {
     required this.onWakeMember,
     required this.onRemoveMember,
     required this.onSaveRolePrompt,
+    this.onLoadRolePrompt,
     this.onOpenProcess,
     this.fieldAddons,
     this.reviewFieldAddons,
@@ -112,6 +113,9 @@ class TeamMemberDetail extends StatefulWidget {
 
   /// 送出角色說明（空字串為清除）；失敗時丟出例外，由本頁顯示原因。
   final Future<void> Function(String text) onSaveRolePrompt;
+
+  /// 讀角色說明全文（摘要省略全文時）。
+  final Future<String> Function()? onLoadRolePrompt;
 
   /// 修改成員名稱（去頭尾空白後送出）；失敗時丟出例外，由名稱欄顯示原因。沒給時名稱唯讀。
   final Future<void> Function(String name)? onRename;
@@ -495,7 +499,7 @@ class _TeamMemberDetailState extends State<TeamMemberDetail> {
           old.canReviewInterview != widget.canReviewInterview ||
           old.member.sessionId != widget.member.sessionId ||
           old.member.reviewCount != widget.member.reviewCount ||
-          old.member.latestReview != widget.member.latestReview;
+          !_sameReview(old.member.latestReview, widget.member.latestReview);
       if (reviewsChanged) {
         _scheduleLoadReviews();
       } else if (revisionAdvanced) {
@@ -508,6 +512,10 @@ class _TeamMemberDetailState extends State<TeamMemberDetail> {
       }
     }
   }
+
+  /// 是同一則評價：摘要有時帶評語、有時省略，不算有新的評價，不必重讀。
+  static bool _sameReview(TeamMemberLatestReview? a, TeamMemberLatestReview? b) =>
+      a?.createdAt == b?.createdAt && a?.score == b?.score && a?.reviewerSessionId == b?.reviewerSessionId;
 
   void _scheduleLoadReviews() {
     if (!_showsReviewsSection || (widget.onLoadReviewHistory == null && widget.onLoadReviews == null)) return;
@@ -1051,6 +1059,7 @@ class _TeamMemberDetailState extends State<TeamMemberDetail> {
                     member: member,
                     seatKey: teamMemberSeatKey(member, summary: summary),
                     fieldAddons: widget.reviewFieldAddons,
+                    loadLatest: widget.onLoadRolePrompt,
                     onSave: widget.onSaveRolePrompt,
                     onDirtyChanged: (dirty) {
                       if (_promptDirty != dirty) {
@@ -2054,7 +2063,7 @@ class TeamMemberRolePromptEditor extends StatefulWidget {
     required this.member,
     required this.onSave,
     this.seatKey,
-    this.readLatestRolePrompt,
+    this.loadLatest,
     this.fieldAddons,
     this.card = false,
     this.sheetLayout = false,
@@ -2069,8 +2078,9 @@ class TeamMemberRolePromptEditor extends StatefulWidget {
   /// 跨喚醒換號穩定的席位複合鍵（未提供時以 [teamMemberSeatKey] 推導）。
   final String? seatKey;
 
-  /// 保存前讀取目前已知最新角色說明的回呼（未提供時直接比對 [member.rolePrompt]）。
-  final String? Function()? readLatestRolePrompt;
+  /// 讀目前的角色說明全文（沒有設定時是空字串）：摘要省略全文時打開就讀，保存前再讀一次確認沒有被別處改過。讀到之前不可編輯、不可
+  /// 保存，否則空白會蓋掉原本的說明。未提供時只比對 [member.rolePrompt]。
+  final Future<String> Function()? loadLatest;
   final FieldAddons? fieldAddons;
 
   /// 是否以詳情頁的卡片外框包覆（詳情頁為 true，彈窗表單為 false）。
@@ -2095,37 +2105,106 @@ class _TeamMemberRolePromptEditorState extends State<TeamMemberRolePromptEditor>
   String? _saved;
   String? _failure;
 
+  /// 手上有全文，可以編輯；摘要省略全文時要先讀到。
+  late var _ready = !widget.member.rolePromptOmitted;
+  var _loading = false;
+  String? _loadError;
+
+  /// 讀到的全文對應摘要裡的哪個指紋：摘要的指紋跟它不同，就是別處改過，要重讀。
+  String? _loadedRev;
+
+  /// 換成別的成員後，還在讀的那一次作廢。
+  var _generation = 0;
+
   @override
   void initState() {
     super.initState();
     _text.addListener(_changed);
+    if (!_ready) unawaited(_load());
   }
 
   @override
   void didUpdateWidget(covariant TeamMemberRolePromptEditor old) {
     super.didUpdateWidget(old);
-    final incoming = widget.member.rolePrompt ?? '';
+    final member = widget.member;
     final oldKey = old.seatKey ?? teamMemberSeatKey(old.member);
-    final nextKey = widget.seatKey ?? teamMemberSeatKey(widget.member);
-    final switched = oldKey != nextKey;
-    if (switched) {
+    final nextKey = widget.seatKey ?? teamMemberSeatKey(member);
+    if (oldKey != nextKey) {
+      _generation++;
+      final incoming = member.rolePrompt ?? '';
       _syncText(incoming);
       _basePrompt = incoming;
       _conflictLatest = null;
       _dirty = false;
       _saved = null;
       _failure = null;
-    } else if (incoming != _basePrompt) {
-      if (!_dirty) {
-        if (incoming != _text.text) _syncText(incoming);
-        _basePrompt = incoming;
-        _conflictLatest = null;
-        _saved = null;
-      } else {
-        // 使用者正在編輯中而外部更新了角色說明：保留使用者輸入，標記衝突並提供載入最新內容。
-        _conflictLatest = incoming;
-      }
+      _loading = false;
+      _loadError = null;
+      _loadedRev = null;
+      _ready = !member.rolePromptOmitted;
+      if (!_ready) unawaited(_load());
+    } else if (!member.rolePromptOmitted) {
+      _ready = true;
+      _loadError = null;
+      _loadedRev = null;
+      _take(member.rolePrompt ?? '');
+    } else if (_ready && !_loading && member.rolePromptRev != _loadedRev) {
+      unawaited(_load());
     }
+  }
+
+  /// 外部的內容是 [incoming]：還沒改過就換上；使用者正在編輯時保留輸入，標記衝突並提供載入最新內容。
+  void _take(String incoming) {
+    if (incoming == _basePrompt) return;
+    if (_dirty) {
+      _conflictLatest = incoming;
+      return;
+    }
+    if (incoming != _text.text) _syncText(incoming);
+    _basePrompt = incoming;
+    _conflictLatest = null;
+    _saved = null;
+  }
+
+  /// 讀全文。第一次讀失敗時顯示原因並可重試；已在編輯時的重讀失敗不打斷，保存前還會再確認。
+  Future<void> _load() async {
+    final generation = _generation;
+    bool stale() => !mounted || generation != _generation;
+    _loading = true;
+    _loadError = null;
+    try {
+      while (true) {
+        final rev = widget.member.rolePromptRev;
+        final text = await _readLatest();
+        if (stale()) return;
+        // 讀的途中又改過：摘要的指紋已經不同，再讀一次才是最新的。
+        if (widget.member.rolePromptOmitted && widget.member.rolePromptRev != rev) continue;
+        setState(() {
+          _loading = false;
+          _loadedRev = rev;
+          if (_ready) {
+            _take(text);
+          } else {
+            _ready = true;
+            _basePrompt = text;
+            _syncText(text);
+          }
+        });
+        return;
+      }
+    } catch (failure) {
+      if (stale()) return;
+      setState(() {
+        _loading = false;
+        if (!_ready) _loadError = '读取失败：${teamFailure(failure, '读取角色说明')}';
+      });
+    }
+  }
+
+  Future<String> _readLatest() async {
+    if (widget.loadLatest case final load?) return load();
+    if (widget.member.rolePromptOmitted) throw StateError('沒有讀取角色說明的方式');
+    return widget.member.rolePrompt ?? '';
   }
 
   void _syncText(String value) {
@@ -2146,7 +2225,7 @@ class _TeamMemberRolePromptEditorState extends State<TeamMemberRolePromptEditor>
   }
 
   void _changed() {
-    if (!mounted) return;
+    if (!mounted || !_ready) return;
     final nextDirty = _text.text.trim() != _basePrompt.trim();
     final dirtyChanged = nextDirty != _dirty;
     setState(() {
@@ -2157,7 +2236,8 @@ class _TeamMemberRolePromptEditorState extends State<TeamMemberRolePromptEditor>
   }
 
   void _loadLatest() {
-    final latest = _conflictLatest ?? widget.readLatestRolePrompt?.call() ?? widget.member.rolePrompt ?? '';
+    final latest = _conflictLatest;
+    if (latest == null) return;
     _syncText(latest);
     final wasDirty = _dirty;
     setState(() {
@@ -2172,20 +2252,19 @@ class _TeamMemberRolePromptEditorState extends State<TeamMemberRolePromptEditor>
 
   Future<void> _save() async {
     final unchanged = _text.text.trim() == _basePrompt.trim();
-    if (_saving || unchanged || _conflictLatest != null || rolePromptError(_text.text) != null) return;
-    final latest = widget.readLatestRolePrompt?.call() ?? widget.member.rolePrompt ?? '';
-    if (latest != _basePrompt) {
-      setState(() {
-        _conflictLatest = latest;
-        _failure = null;
-      });
-      return;
-    }
+    if (!_ready || _saving || unchanged || _conflictLatest != null || rolePromptError(_text.text) != null) return;
     setState(() {
       _saving = true;
       _failure = null;
     });
     try {
+      // 別處可能剛改過而摘要還沒到：先讀最新的比對；讀不到就不保存，以免蓋掉沒看過的內容。
+      final latest = await _readLatest();
+      if (!mounted) return;
+      if (latest != _basePrompt) {
+        setState(() => _conflictLatest = latest);
+        return;
+      }
       // 角色說明保存原文；成員實際收到時由執行內核依其 CLI 設定轉換。
       final trimmed = _text.text.trim();
       await widget.onSave(trimmed);
@@ -2242,23 +2321,48 @@ class _TeamMemberRolePromptEditorState extends State<TeamMemberRolePromptEditor>
                 style: TapText.sans(11.4, height: 16.0, weight: FontWeight.w600, color: c.mutedFg),
               ),
             ),
-            Text(
-              '$length / $teamRolePromptMax',
-              style: TapText.mono(10.6, height: 15.0, color: tooLong != null ? c.destructive : c.mutedFg),
-            ),
+            if (_ready)
+              Text(
+                '$length / $teamRolePromptMax',
+                style: TapText.mono(10.6, height: 15.0, color: tooLong != null ? c.destructive : c.mutedFg),
+              ),
           ],
         ),
-        Semantics(
-          container: true,
-          child: AddonField(
-            controller: _text,
-            label: '「${widget.member.displayName}」的角色说明',
-            placeholder: '例如：负责前端界面与交互的实现，完成后说明改动的文件与测试结果。',
-            addons: widget.fieldAddons,
-            minHeight: 132 * k,
-            maxLength: 100000,
+        if (_ready)
+          Semantics(
+            container: true,
+            child: AddonField(
+              controller: _text,
+              label: '「${widget.member.displayName}」的角色说明',
+              placeholder: '例如：负责前端界面与交互的实现，完成后说明改动的文件与测试结果。',
+              addons: widget.fieldAddons,
+              minHeight: 132 * k,
+              maxLength: 100000,
+            ),
+          )
+        else
+          Container(
+            constraints: BoxConstraints(minHeight: 132 * k),
+            alignment: Alignment.center,
+            padding: EdgeInsets.all(12 * k),
+            decoration: BoxDecoration(
+              border: Border.all(color: c.border, width: k),
+              borderRadius: BorderRadius.circular(TapSizes.radiusSm * k),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              spacing: 8 * k,
+              children: [
+                Text(
+                  _loadError ?? '正在读取角色说明…',
+                  textAlign: TextAlign.center,
+                  style: TapText.sans(12.0, height: 18.0, color: _loadError == null ? c.mutedFg : c.destructive),
+                ),
+                if (_loadError != null)
+                  TapButton(label: '重试', small: true, onPressed: () => setState(() => unawaited(_load()))),
+              ],
+            ),
           ),
-        ),
         Text(teamRolePromptNote, style: TapText.sans(11.2, height: 16.5, color: c.mutedFg)),
       ],
     );
@@ -2283,7 +2387,9 @@ class _TeamMemberRolePromptEditorState extends State<TeamMemberRolePromptEditor>
           primary: true,
           small: true,
           busy: _saving,
-          onPressed: _saving || tooLong != null || unchanged || hasConflict ? null : () => unawaited(_save()),
+          onPressed: !_ready || _saving || tooLong != null || unchanged || hasConflict
+              ? null
+              : () => unawaited(_save()),
         ),
       ],
     );
