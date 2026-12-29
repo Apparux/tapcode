@@ -1,0 +1,64 @@
+# 把构建好的文件交给之后的任务，由 take-files 取回。
+# - 公开仓库：上传为构建产物（artifact），与 GitHub 的标准做法相同。
+# - 私有仓库：经 Actions 缓存传递。构建产物按「容量 × 时间」累计账号的存储额度，当月用完后所有任务都无法上传，删除旧文件也
+#   不会恢复；缓存另有每个仓库 10 GB 的额度，满了会自动清除最久未使用的。
+# 缓存只用来传递这次运行的文件：键带有运行编号，取回时核对校验值；构建本身不使用缓存。
+name: Pass files
+description: Hand the built files to the later jobs of this run
+inputs:
+  name:
+    description: The name that take-files asks for
+    required: true
+  path:
+    description: A file, or a directory whose contents are passed
+    required: true
+  compression-level:
+    description: Compression of the artifact; 0 for files that are already compressed
+    default: '0'
+  retention-days:
+    description: How long the artifact is kept
+    default: '7'
+runs:
+  using: composite
+  steps:
+    - name: Upload the artifact
+      if: ${{ !github.event.repository.private }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.path }}
+        if-no-files-found: error
+        overwrite: true
+        compression-level: ${{ inputs.compression-level }}
+        retention-days: ${{ inputs.retention-days }}
+    - name: Pack
+      if: ${{ github.event.repository.private }}
+      shell: bash
+      env:
+        PASS_NAME: ${{ inputs.name }}
+        PASS_PATH: ${{ inputs.path }}
+      run: scripts/public-release/pass-files.sh pack "$PASS_NAME" "$PASS_PATH"
+    # 键带有执行次数：重新执行失败的任务时，这次的文件不会与上一次的混淆。
+    - name: Save
+      if: ${{ github.event.repository.private }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .pass-files/${{ inputs.name }}
+        key: release-${{ github.run_id }}-${{ inputs.name }}-${{ github.run_attempt }}
+        enableCrossOsArchive: true
+    # 保存失败时上一步只会提醒：在这里确认已经存好，不让之后的任务才发现。
+    - name: Check that the files are saved
+      if: ${{ github.event.repository.private }}
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .pass-files/${{ inputs.name }}
+        key: release-${{ github.run_id }}-${{ inputs.name }}-${{ github.run_attempt }}
+        enableCrossOsArchive: true
+        lookup-only: true
+        fail-on-cache-miss: true
+    - name: Clean up
+      if: ${{ always() && github.event.repository.private }}
+      shell: bash
+      env:
+        PASS_NAME: ${{ inputs.name }}
+      run: scripts/public-release/pass-files.sh clean "$PASS_NAME"
