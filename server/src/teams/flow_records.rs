@@ -17,6 +17,8 @@ use graph::{check_link, check_reassign, notes_suffix, task_key, PlanGraph};
 const STAGE_NAME_MAX_CHARS: usize = 40;
 /// 步驟名稱最多幾個字。
 const STEP_NAME_MAX_CHARS: usize = 80;
+/// 下一步短提示最多幾個字。
+const NEXT_HINT_MAX_CHARS: usize = 80;
 
 /// 六個階段，也是「下一步」的排序。
 pub(super) const STAGE_ORDER: [&str; 6] =
@@ -28,6 +30,47 @@ pub(in crate::teams) enum Caller {
     Command,
     Page,
 }
+
+/// 派工流程檢查失敗（階段必填、方案關卡或連續退回關卡）：HTTP 依 `status` 與 `code` 回結構化錯誤，CLI 直接顯示 `message`。
+#[derive(Debug, Clone)]
+pub(in crate::teams) struct DispatchFlowError {
+    pub status: StatusCode,
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl DispatchFlowError {
+    pub(super) fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            code,
+            message: message.into(),
+        }
+    }
+
+    fn stage_required(req_id: &str, rework_code: Option<&str>, caller: Caller) -> Self {
+        let message = match caller {
+            Caller::Command => {
+                let rework_example = rework_code.unwrap_or("<原任务>");
+                format!(
+                    "需求 {req_id} 的新任务缺少阶段。请保留原参数并加 --stage 开发 后重试。可选：方案、开发、审查、整合验证、交付、其他。审查用 --review-of <被审任务>，返工用 --rework-of {rework_example}；原任务没有阶段时请同时加 --stage 开发。"
+                )
+            }
+            Caller::Page => format!(
+                "需求 {req_id} 的新任务需要选择阶段（方案、开发、审查、整合验证、交付或其他）。若当前界面没有阶段选项，请更新客户端或请统筹代为分派。"
+            ),
+        };
+        Self::new(StatusCode::BAD_REQUEST, "stage_required", message)
+    }
+}
+
+impl std::fmt::Display for DispatchFlowError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for DispatchFlowError {}
 
 /// 命令與頁面寫的階段：英文不分大小寫，也接受中文。
 pub(super) fn parse_stage(raw: &str, caller: Caller) -> Result<&'static str> {
@@ -195,6 +238,7 @@ pub(super) fn replace_session(
         "UPDATE team_dependencies SET removed_by = ?1 WHERE team_id = ?2 AND removed_by = ?3",
         "UPDATE team_waits SET source_session_id = ?1 WHERE team_id = ?2 AND source_session_id = ?3",
         "UPDATE team_waits SET resolved_by = ?1 WHERE team_id = ?2 AND resolved_by = ?3",
+        "UPDATE team_waits SET resolution_json = json_set(resolution_json, '$.memberId', ?1) WHERE team_id = ?2 AND resolution_json IS NOT NULL AND json_extract(resolution_json, '$.memberId') = ?3",
         "UPDATE team_deliveries SET created_by = ?1 WHERE team_id = ?2 AND created_by = ?3",
     ] {
         conn.execute(sql, params![new_session_id, team_id, old_session_id])?;
@@ -204,21 +248,25 @@ pub(super) fn replace_session(
 
 /// 寫入時要看的任務欄位。
 #[derive(Debug, Clone)]
-struct TaskHead {
-    id: String,
-    code: String,
-    status: String,
-    requirement_id: Option<String>,
-    stage: Option<String>,
-    stage_name: Option<String>,
-    rework_of: Option<String>,
-    batch_id: Option<String>,
-    review_of: Option<String>,
+pub(super) struct TaskHead {
+    pub id: String,
+    pub code: String,
+    pub title: String,
+    pub status: String,
+    pub assignee_session_id: Option<String>,
+    pub worktree_branch: Option<String>,
+    pub requirement_id: Option<String>,
+    pub stage: Option<String>,
+    pub stage_name: Option<String>,
+    pub rework_of: Option<String>,
+    pub batch_id: Option<String>,
+    pub review_of: Option<String>,
+    pub created_at: u64,
 }
 
-fn read_task_heads(conn: &Connection, team_id: &str) -> Result<Vec<TaskHead>> {
+pub(super) fn read_task_heads(conn: &Connection, team_id: &str) -> Result<Vec<TaskHead>> {
     let mut stmt = conn.prepare(
-        "SELECT id, code, status, requirement_id, stage, stage_name, rework_of, batch_id, review_of FROM team_tasks
+        "SELECT id, code, title, status, assignee_session_id, worktree_branch, requirement_id, stage, stage_name, rework_of, batch_id, review_of, created_at FROM team_tasks
          WHERE team_id = ?1 ORDER BY rowid ASC",
     )?;
     let rows = stmt
@@ -226,13 +274,17 @@ fn read_task_heads(conn: &Connection, team_id: &str) -> Result<Vec<TaskHead>> {
             Ok(TaskHead {
                 id: row.get(0)?,
                 code: row.get(1)?,
-                status: row.get(2)?,
-                requirement_id: row.get(3)?,
-                stage: row.get(4)?,
-                stage_name: row.get(5)?,
-                rework_of: row.get(6)?,
-                batch_id: row.get(7)?,
-                review_of: row.get(8)?,
+                title: row.get(2)?,
+                status: row.get(3)?,
+                assignee_session_id: row.get(4)?,
+                worktree_branch: row.get(5)?,
+                requirement_id: row.get(6)?,
+                stage: row.get(7)?,
+                stage_name: row.get(8)?,
+                rework_of: row.get(9)?,
+                batch_id: row.get(10)?,
+                review_of: row.get(11)?,
+                created_at: row.get::<_, i64>(12)?.max(0) as u64,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -240,7 +292,7 @@ fn read_task_heads(conn: &Connection, team_id: &str) -> Result<Vec<TaskHead>> {
 }
 
 /// 照任務 ID、編號（不分大小寫）或編號裡的數字（T1 與 T01 相同）找任務，與 `team task set` 相同。
-fn find_task<'a>(tasks: &'a [TaskHead], hint: &str) -> Option<&'a TaskHead> {
+pub(super) fn find_task<'a>(tasks: &'a [TaskHead], hint: &str) -> Option<&'a TaskHead> {
     let hint = hint.trim();
     if hint.is_empty() {
         return None;
@@ -677,6 +729,79 @@ pub(super) fn stored_waiting_on(raw: &str) -> Option<&'static str> {
     }
 }
 
+/// `team task set --next` 與 `team assign --next` 的下一步短提示解析：`allow_clear` 為真時空字串清除。
+pub(super) fn parse_next_hint(
+    raw: Option<&str>,
+    allow_clear: bool,
+) -> Result<Option<Option<String>>> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(allow_clear.then_some(None));
+    }
+    if trimmed.contains('\n') || trimmed.contains('\r') {
+        bail!("下一步提示不能包含换行");
+    }
+    if trimmed.chars().count() > NEXT_HINT_MAX_CHARS {
+        bail!("下一步提示最多 {NEXT_HINT_MAX_CHARS} 字");
+    }
+    Ok(Some(Some(trimmed.to_string())))
+}
+
+/// 照直接需求、批次需求或返工鏈根推算任務的有效需求編號（與流程投影 §8.1 一致）。
+pub(super) fn effective_head_requirement(
+    tasks: &[TaskHead],
+    batches: &[dashboard::TeamBatch],
+    head: &TaskHead,
+) -> Option<String> {
+    let direct = |task: &TaskHead| -> Option<String> {
+        if let Some(req) = task
+            .requirement_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(req.to_string());
+        }
+        let bid = task.batch_id.as_deref()?.trim();
+        if bid.is_empty() {
+            return None;
+        }
+        batches
+            .iter()
+            .find(|b| b.id.eq_ignore_ascii_case(bid))
+            .and_then(|b| b.requirement_id.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    if let Some(req) = direct(head) {
+        return Some(req);
+    }
+    let mut visited = HashSet::new();
+    visited.insert(head.code.to_ascii_uppercase());
+    let mut cur = head;
+    let mut root = head;
+    while let Some(parent_code) = cur
+        .rework_of
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let Some(parent) = find_task(tasks, strip_task_prefix(parent_code)) else {
+            break;
+        };
+        if !visited.insert(parent.code.to_ascii_uppercase()) {
+            break;
+        };
+        root = parent;
+        cur = parent;
+    }
+    (root.id != head.id).then(|| direct(root)).flatten()
+}
+
 /// `team task set --review-of` 解析與核對：`""` 清除；同團隊存在且不能審自己。
 pub(super) fn task_set_review_of(
     conn: &Connection,
@@ -701,13 +826,16 @@ pub(super) fn task_set_review_of(
     Ok(Some(Some(found.code.clone())))
 }
 
-/// 派工請求裡的階段、步驟與審查對象（`team assign --stage/--stage-name/--step/--review-of`、頁面的 `stage`、`stageName`、`step`、`reviewOf`）。
+/// 派工請求裡的階段、步驟與審查對象（`team assign --stage/--stage-name/--step/--review-of/--next/--after`、頁面的對應欄位）。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct PlanHints {
     pub stage: Option<String>,
     pub stage_name: Option<String>,
     pub step: Option<String>,
     pub review_of: Option<String>,
+    pub next: Option<String>,
+    pub after: Vec<String>,
+    pub batch_id: Option<String>,
 }
 
 impl PlanHints {
@@ -717,20 +845,34 @@ impl PlanHints {
             && self.stage_name.is_none()
             && blank(&self.step)
             && blank(&self.review_of)
+            && blank(&self.next)
+            && self.after.iter().all(|s| s.trim().is_empty())
     }
 
     pub(super) fn from_request(req: &Value) -> Self {
         let field = |key: &str| req.get(key).and_then(Value::as_str).map(str::to_string);
+        let after = match req.get("after") {
+            Some(Value::Array(items)) => items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect(),
+            Some(Value::String(one)) if !one.trim().is_empty() => vec![one.clone()],
+            _ => Vec::new(),
+        };
         Self {
             stage: field("stage"),
             stage_name: field("stageName"),
             step: field("step"),
             review_of: field("reviewOf"),
+            next: field("next").or_else(|| field("nextHint")),
+            after,
+            batch_id: field("batch"),
         }
     }
 }
 
-/// 派工要一起寫下的階段、步驟與審查對象。
+/// 派工要一起寫下的階段、步驟、審查對象、下一步提示、前置任務與模型快照。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct TaskPlan {
     /// 寫入後的（階段, 原名）；`None` 表示不改。
@@ -739,11 +881,23 @@ pub(super) struct TaskPlan {
     pub step: Option<String>,
     /// 寫入後的審查對象編號（被審任務 `code`）；`None` 表示不改。
     pub review_of: Option<Option<String>>,
+    /// 寫入後的下一步提示；`None` 表示不改。
+    pub next_hint: Option<Option<String>>,
+    /// 要建立的同需求已完成前置任務編號（`task:<code_of_before> -> task:<this>`）。
+    pub after: Vec<String>,
+    /// 派工當下記錄的成員模型快照（僅寫入資料庫，不影響 `is_empty` / `to_json`）。
+    pub assigned_model: Option<String>,
+    /// 建立依賴記錄時的發起人會話 ID。
+    pub actor: Option<String>,
 }
 
 impl TaskPlan {
     pub(super) fn is_empty(&self) -> bool {
-        self.stage.is_none() && self.step.is_none() && self.review_of.is_none()
+        self.stage.is_none()
+            && self.step.is_none()
+            && self.review_of.is_none()
+            && self.next_hint.is_none()
+            && self.after.is_empty()
     }
 
     /// 回覆給命令的摘要；沒有要寫的時是 null。
@@ -753,7 +907,20 @@ impl TaskPlan {
         }
         let (stage, name) = self.stage.clone().unwrap_or_default();
         let review_of = self.review_of.clone().flatten();
-        json!({"stage": stage, "stageName": name, "step": self.step, "reviewOf": review_of})
+        let next_hint = self.next_hint.clone().flatten();
+        let mut obj = json!({
+            "stage": stage,
+            "stageName": name,
+            "step": self.step,
+            "reviewOf": review_of,
+        });
+        if let Some(next) = next_hint {
+            obj["next"] = Value::String(next);
+        }
+        if !self.after.is_empty() {
+            obj["after"] = json!(self.after);
+        }
+        obj
     }
 }
 
@@ -785,15 +952,34 @@ pub(super) fn resolve_task_plan(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    let next_hint = parse_next_hint(hints.next.as_deref(), false)?;
+    let raw_after: Vec<&str> = hints
+        .after
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let has_req_or_batch = requirement_id
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+        || hints
+            .batch_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
     if stage.is_none()
         && name.is_none()
         && step_hint.is_none()
         && review_of_hint.is_none()
         && rework_of.is_none()
+        && next_hint.is_none()
+        && raw_after.is_empty()
+        && (existing.is_some() || !has_req_or_batch)
     {
         return Ok(TaskPlan::default());
     }
     let tasks = read_task_heads(conn, team_id)?;
+    let batches = read_batches(conn, team_id)?;
     let current_task = existing.and_then(|id| tasks.iter().find(|task| task.id == id));
     let mut review_of: Option<Option<String>> = None;
     if let Some(raw) = review_of_hint {
@@ -807,24 +993,10 @@ pub(super) fn resolve_task_plan(
                 bail!("任务 {} 不能审查自己", cur.code);
             }
         }
-        // 沒指定需求且原任務無需求時，沿用被審任務（或其批次）的需求，讓審查任務歸在同一個需求列。
+        // 沒指定需求且原任務無需求時，沿用被審任務的有效需求，讓審查任務歸在同一個需求列。
         if requirement_id.is_none() && current_task.is_none_or(|task| task.requirement_id.is_none())
         {
-            let target_req = found
-                .requirement_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .or_else(|| {
-                    let bid = found.batch_id.as_deref()?.trim();
-                    let batches = read_batches(conn, team_id).ok()?;
-                    batches
-                        .into_iter()
-                        .find(|b| b.id == bid)
-                        .and_then(|b| b.requirement_id)
-                        .filter(|r| !r.trim().is_empty())
-                });
+            let target_req = effective_head_requirement(&tasks, &batches, found);
             if target_req.is_some() {
                 *requirement_id = target_req;
             }
@@ -896,7 +1068,6 @@ pub(super) fn resolve_task_plan(
         }
         if !same {
             let deps = read_dependencies(conn, team_id, false)?;
-            let batches = read_batches(conn, team_id)?;
             let mut graph = PlanGraph::build(&tasks, &steps, &batches, &deps, Some(&row.id));
             let key = match current_task {
                 Some(task) => task_key(&task.code),
@@ -958,11 +1129,142 @@ pub(super) fn resolve_task_plan(
             _ => {}
         }
     }
+    let mut after = Vec::new();
+    if !raw_after.is_empty() {
+        let effective_req = requirement_id
+            .clone()
+            .or_else(|| {
+                hints
+                    .batch_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .and_then(|bid| {
+                        batches
+                            .iter()
+                            .find(|b| b.id.eq_ignore_ascii_case(bid))
+                            .and_then(|b| b.requirement_id.clone())
+                    })
+                    .filter(|r| !r.trim().is_empty())
+            })
+            .or_else(|| {
+                rework_of
+                    .and_then(|code| find_task(&tasks, strip_task_prefix(code)))
+                    .and_then(|src| effective_head_requirement(&tasks, &batches, src))
+            })
+            .or_else(|| {
+                current_task.and_then(|cur| effective_head_requirement(&tasks, &batches, cur))
+            });
+        let Some(own_req) = effective_req else {
+            match caller {
+                Caller::Command => {
+                    bail!("指定 --after 时请一并归属需求（--requirement 或所属需求批次）")
+                }
+                Caller::Page => bail!("指定前置任务时请先选择所属需求"),
+            }
+        };
+        let steps = read_steps(conn, team_id)?;
+        let mut deps = read_dependencies(conn, team_id, true)?;
+        let after_ref_for_check = match current_task {
+            Some(cur) => format!("task:{}", cur.code),
+            None => "task:#NEW".to_string(),
+        };
+        let mut seen = HashSet::new();
+        for raw in raw_after {
+            let hint = strip_task_prefix(raw);
+            let target =
+                find_task(&tasks, hint).with_context(|| format!("找不到前置任务 {raw}"))?;
+            if current_task.is_some_and(|cur| cur.id == target.id) {
+                bail!("任务 {} 不能以自身为前置", target.code);
+            }
+            let target_req = effective_head_requirement(&tasks, &batches, target);
+            if target_req
+                .as_deref()
+                .is_none_or(|tr| !tr.eq_ignore_ascii_case(&own_req))
+            {
+                match caller {
+                    Caller::Command => bail!(
+                        "前置任务 {} 不属于需求 {own_req}；--after 仅支持同一需求内已完成的任务",
+                        target.code
+                    ),
+                    Caller::Page => bail!(
+                        "前置任务 {} 不属于需求 {own_req}，前置任务须在同一需求内",
+                        target.code
+                    ),
+                }
+            }
+            if target.status != "done" {
+                match caller {
+                    Caller::Command => bail!(
+                        "前置任务 {} 尚未完成，--after 仅支持同一需求内已完成的任务",
+                        target.code
+                    ),
+                    Caller::Page => {
+                        bail!("前置任务 {} 尚未完成，请待其完成后再设为前置", target.code)
+                    }
+                }
+            }
+            if !seen.insert(target.code.to_ascii_uppercase()) {
+                continue;
+            }
+            let before_ref = format!("task:{}", target.code);
+            let mut graph = PlanGraph::build(&tasks, &steps, &batches, &deps, None);
+            if current_task.is_none() {
+                let source = rework_of
+                    .and_then(|h| find_task(&tasks, strip_task_prefix(h)))
+                    .map(|t| t.code.as_str());
+                graph.add_task("TASK:#NEW", "新任务", source, Some(own_req.as_str()));
+            }
+            if let NewDependency::Insert =
+                check_new_dependency(&graph, &deps, &before_ref, &after_ref_for_check, "done")?
+            {
+                deps.push(DependencyRow {
+                    id: next_prefixed_id(deps.iter().map(|d| &d.id), 'L'),
+                    before_ref,
+                    after_ref: after_ref_for_check.clone(),
+                    kind: "requires".to_string(),
+                    when_cond: "done".to_string(),
+                    created_by: None,
+                    created_at: 0,
+                    removed_at: None,
+                });
+            }
+            after.push(target.code.clone());
+        }
+    }
+    if current_task.is_none() && stage.flatten().is_none() {
+        let effective_req = resolve_effective_dispatch_requirement(
+            &tasks,
+            &batches,
+            requirement_id.as_deref(),
+            hints.batch_id.as_deref(),
+            rework_of,
+            None,
+        );
+        if let Some(raw_req) = effective_req {
+            let reqs = read_requirements(conn, team_id)?;
+            let canonical_req = find_requirement(&reqs, &raw_req)
+                .map(|r| r.id.clone())
+                .unwrap_or(raw_req);
+            let rework_code = rework_of
+                .and_then(|c| find_task(&tasks, strip_task_prefix(c)))
+                .map(|t| t.code.as_str());
+            return Err(anyhow::Error::new(DispatchFlowError::stage_required(
+                &canonical_req,
+                rework_code,
+                caller,
+            )));
+        }
+    }
     if stage.is_none() && name.is_none() {
         return Ok(TaskPlan {
             stage: None,
             step,
             review_of,
+            next_hint,
+            after,
+            assigned_model: None,
+            actor: None,
         });
     }
     let current = current_task
@@ -972,10 +1274,407 @@ pub(super) fn resolve_task_plan(
         stage: Some(combine_stage(current, stage, name, caller)?),
         step,
         review_of,
+        next_hint,
+        after,
+        assigned_model: None,
+        actor: None,
     })
 }
 
-/// 在寫任務的同一個交易裡寫下階段、步驟與審查對象。
+pub(super) fn resolve_effective_dispatch_requirement(
+    tasks: &[TaskHead],
+    batches: &[dashboard::TeamBatch],
+    direct_req: Option<&str>,
+    batch_id: Option<&str>,
+    rework_of: Option<&str>,
+    current_task: Option<&TaskHead>,
+) -> Option<String> {
+    direct_req
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            batch_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .and_then(|bid| {
+                    batches
+                        .iter()
+                        .find(|b| b.id.eq_ignore_ascii_case(bid))
+                        .and_then(|b| b.requirement_id.clone())
+                })
+                .filter(|r| !r.trim().is_empty())
+        })
+        .or_else(|| {
+            rework_of
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .and_then(|code| find_task(tasks, strip_task_prefix(code)))
+                .and_then(|src| effective_head_requirement(tasks, batches, src))
+        })
+        .or_else(|| current_task.and_then(|cur| effective_head_requirement(tasks, batches, cur)))
+}
+
+/// 派發返工前補檢：若連續退回次數已達 `team.rework_limit`（含本次 `--report` 自動讀出的返工結論）但尚無本輪返工關卡，
+/// 先在獨立交易內提交返工等待，確保後續回傳 409 時該等待不會隨錯誤回滾。
+pub(super) fn commit_missed_rework_gate_if_needed(
+    conn: &mut Connection,
+    team: &TeamRecord,
+    rework_of: Option<&str>,
+    pending_auto_review: Option<(&str, &str, u64, u64, u64, &str)>,
+    actor_session_id: Option<&str>,
+) -> Result<bool> {
+    let Some(rework_code) = rework_of.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(false);
+    };
+    let now_ms = now();
+    let tx = conn.transaction()?;
+    if let Some((target_task_id, report_path, must, should, optional, reviewer_sid)) =
+        pending_auto_review
+    {
+        if !dashboard::has_review_for_report(&tx, &team.id, target_task_id, report_path)? {
+            dashboard::record_review_in_tx(
+                &tx,
+                &team.id,
+                target_task_id,
+                reviewer_sid,
+                must,
+                should,
+                optional,
+                "rework",
+                Some(report_path.to_string()),
+                None,
+                None,
+                now_ms,
+            )?;
+        }
+    }
+    let Some(info) = flow_waits::consecutive_rework_chain(&tx, &team.id, rework_code)? else {
+        return Ok(false);
+    };
+    if info.rounds.len() < team.rework_limit as usize {
+        // 未達連續退回門檻：不提前提交 auto_review，交由後續實際派工交易一併寫入。
+        return Ok(false);
+    }
+    let waits = flow_waits::read_waits(&tx, &team.id)?;
+    let epoch_gates = flow_waits::active_epoch_rework_gates(&waits, &info);
+    if !epoch_gates.is_empty() {
+        // 已有本輪關卡；若剛才在 tx 裡臨時寫了 auto_review 也一併提交，確保審查計數落盤。
+        if pending_auto_review.is_some() {
+            tx.commit()?;
+            return Ok(true);
+        }
+        return Ok(false);
+    }
+    flow_waits::insert_rework_gate_in_tx(
+        &tx,
+        &team.id,
+        &waits,
+        &info,
+        None,
+        actor_session_id,
+        now_ms,
+    )?;
+    tx.commit()?;
+    Ok(true)
+}
+
+/// 統一檢查方案關卡（新 `develop` 任務，或續派明改為 `develop`／改掛受限需求）與連續退回關卡的一次性授權。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn check_dispatch_gates(
+    conn: &Connection,
+    team: &TeamRecord,
+    plan: &TaskPlan,
+    direct_req: Option<&str>,
+    batch_id: Option<&str>,
+    rework_of: Option<&str>,
+    existing_task_id: Option<&str>,
+    target_member_sid: &str,
+    members: &[TeamMemberRecord],
+    caller: Caller,
+) -> Result<()> {
+    let tasks = read_task_heads(conn, &team.id)?;
+    let batches = read_batches(conn, &team.id)?;
+    let current_task = existing_task_id.and_then(|id| tasks.iter().find(|t| t.id == id));
+
+    let effective_req = resolve_effective_dispatch_requirement(
+        &tasks,
+        &batches,
+        direct_req,
+        batch_id,
+        rework_of,
+        current_task,
+    );
+    let resulting_stage = match &plan.stage {
+        Some((s, _)) => s.as_deref().and_then(|x| stored_stage(Some(x))),
+        None => current_task.and_then(|cur| stored_stage(cur.stage.as_deref())),
+    };
+
+    let should_check_plan_gate = match current_task {
+        None => resulting_stage == Some("develop") && effective_req.is_some(),
+        Some(cur) => {
+            let old_stage = stored_stage(cur.stage.as_deref());
+            let old_req = effective_head_requirement(&tasks, &batches, cur);
+            let switched_to_develop =
+                old_stage != Some("develop") && resulting_stage == Some("develop");
+            let moved_to_different_req = resulting_stage == Some("develop")
+                && effective_req.is_some()
+                && old_req.as_deref().map(str::to_ascii_uppercase)
+                    != effective_req.as_deref().map(str::to_ascii_uppercase);
+            switched_to_develop || moved_to_different_req
+        }
+    };
+
+    let waits = flow_waits::read_waits(conn, &team.id)?;
+
+    if should_check_plan_gate {
+        if let Some(raw_req) = effective_req.as_deref() {
+            let reqs = read_requirements(conn, &team.id)?;
+            if let Some(req) = find_requirement(&reqs, raw_req) {
+                let target_ref = format!("requirement:{}", req.id);
+                let latest_plan_gate = waits.iter().rev().find(|w| {
+                    matches!(
+                        flow_waits::parse_gate_meta(w.gate_json.as_deref()),
+                        Some(flow_waits::GateMeta::Plan { .. })
+                    ) && w
+                        .targets
+                        .iter()
+                        .any(|t| t.eq_ignore_ascii_case(&target_ref))
+                });
+                let mandatory = team.require_plan_approval && req.plan_required;
+                let blocked_reason: Option<String> = match latest_plan_gate {
+                    None if mandatory => Some(match caller {
+                        Caller::Command => format!(
+                            "需求 {} 需要先经过方案确认才能分派开发任务。请先运行 team gate open --requirement {} --title \"方案标题\" --file <方案文件> 提交方案并等待用户批准。",
+                            req.id, req.id
+                        ),
+                        Caller::Page => format!(
+                            "需求 {} 已启用方案必审，请先由统筹提交方案并经批准后再分派开发任务。",
+                            req.id
+                        ),
+                    }),
+                    None => None,
+                    Some(w) => {
+                        let approved = w.state == "resolved"
+                            && w.resolution
+                                .as_ref()
+                                .is_some_and(|r| r.option_id == "o1");
+                        let released = !mandatory
+                            && w.state == "cancelled"
+                            && matches!(
+                                flow_waits::parse_gate_meta(w.gate_json.as_deref()),
+                                Some(flow_waits::GateMeta::Plan { released: true, .. })
+                            );
+                        if approved || released {
+                            None
+                        } else if w.state == "open" {
+                            Some(match caller {
+                                Caller::Command => format!(
+                                    "需求 {} 的方案关卡 {} 尚未批准，暂不能分派开发任务。请等待用户在流程图确认，若用户已在对话中决定可用 team gate resolve --id {} --revision {} --option o1 补记。",
+                                    req.id, w.id, w.id, w.revision
+                                ),
+                                Caller::Page => format!(
+                                    "需求 {} 的方案确认（{}）尚未批准，请先完成方案确认后再分派开发任务。",
+                                    req.id, w.id
+                                ),
+                            })
+                        } else if w.state == "resolved" {
+                            Some(match caller {
+                                Caller::Command => format!(
+                                    "需求 {} 的方案关卡 {} 已被退回，暂不能分派开发任务。请先修订方案并重新运行 team gate open --requirement {} 提交确认。",
+                                    req.id, w.id, req.id
+                                ),
+                                Caller::Page => format!(
+                                    "需求 {} 的方案（{}）已被退回，请待统筹提交修订方案并获批后再分派开发任务。",
+                                    req.id, w.id
+                                ),
+                            })
+                        } else {
+                            Some(match (caller, mandatory) {
+                                (Caller::Command, true) => format!(
+                                    "需求 {} 已启用方案必审且上一份方案关卡 {} 已取消，请重新运行 team gate open --requirement {} 提交方案并等待批准。",
+                                    req.id, w.id, req.id
+                                ),
+                                (Caller::Command, false) => format!(
+                                    "需求 {} 的方案关卡 {} 已取消（取消不等同于批准），暂不能分派开发任务。请修订后重开方案关卡，或若不再需要自愿确认请运行 team gate cancel --id {} --release。",
+                                    req.id, w.id, w.id
+                                ),
+                                (Caller::Page, _) => format!(
+                                    "需求 {} 的方案确认（{}）已取消，尚未获批，暂不能分派开发任务。",
+                                    req.id, w.id
+                                ),
+                            })
+                        }
+                    }
+                };
+                if let Some(msg) = blocked_reason {
+                    return Err(anyhow::Error::new(DispatchFlowError::new(
+                        StatusCode::CONFLICT,
+                        "plan_approval_required",
+                        msg,
+                    )));
+                }
+            }
+        }
+    }
+
+    if current_task.is_none() {
+        if let Some(rework_code) = rework_of.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(info) = flow_waits::consecutive_rework_chain(conn, &team.id, rework_code)? {
+                let epoch_gates = flow_waits::active_epoch_rework_gates(&waits, &info);
+                if let Some(gate) = epoch_gates.last().copied() {
+                    if gate.state == "open" {
+                        let msg = match caller {
+                            Caller::Command => format!(
+                                "任务 {} 已连续退回 {} 次，正在等待用户处理返工关卡 {}（再试一次／换人做／先停下），决定前不能继续分派返工。若用户已在对话中决定，可用 team gate resolve --id {} --revision {} --option ... 补记。",
+                                info.tip.code,
+                                info.rounds.len(),
+                                gate.id,
+                                gate.id,
+                                gate.revision
+                            ),
+                            Caller::Page => format!(
+                                "任务 {} 正在等待返工决定（{}），请先在流程图中选择处理方式后再分派返工。",
+                                info.tip.code, gate.id
+                            ),
+                        };
+                        return Err(anyhow::Error::new(DispatchFlowError::new(
+                            StatusCode::CONFLICT,
+                            "rework_gate_open",
+                            msg,
+                        )));
+                    }
+                    if gate.state == "resolved" {
+                        let opt = gate
+                            .resolution
+                            .as_ref()
+                            .map(|r| r.option_id.as_str())
+                            .unwrap_or("");
+                        if opt == "o3" {
+                            let msg = match caller {
+                                Caller::Command => format!(
+                                    "任务 {} 所在返工链已按用户决定（{}：先停下）暂停。若用户要求恢复，请先运行 team gate open --task {} 重新开启返工决定。",
+                                    info.tip.code, gate.id, info.tip.code
+                                ),
+                                Caller::Page => format!(
+                                    "任务 {} 所在返工链已暂停（{}），请先由统筹重新开启返工决定后再分派。",
+                                    info.tip.code, gate.id
+                                ),
+                            };
+                            return Err(anyhow::Error::new(DispatchFlowError::new(
+                                StatusCode::CONFLICT,
+                                "rework_paused",
+                                msg,
+                            )));
+                        }
+                        if matches!(opt, "o1" | "o2") {
+                            if flow_waits::rework_gate_authorization_used(gate, &info, &tasks) {
+                                let msg = match caller {
+                                    Caller::Command => format!(
+                                        "返工关卡 {} 的一次授权已使用（已分派过的直接返工子任务取消不退还）。如需再次针对 {} 分派返工，请运行 team gate open --task {} 重新开启决定。",
+                                        gate.id, info.tip.code, info.tip.code
+                                    ),
+                                    Caller::Page => format!(
+                                        "返工决定（{}）的一次分派授权已使用，请先重新开启返工决定后再分派。",
+                                        gate.id
+                                    ),
+                                };
+                                return Err(anyhow::Error::new(DispatchFlowError::new(
+                                    StatusCode::CONFLICT,
+                                    "rework_authorization_used",
+                                    msg,
+                                )));
+                            }
+                            let target_name = members
+                                .iter()
+                                .find(|m| m.session_id == target_member_sid)
+                                .map(|m| m.display_name.as_str())
+                                .unwrap_or(target_member_sid);
+                            if opt == "o1" {
+                                let orig_sid = info.tip.assignee_session_id.as_deref();
+                                if orig_sid != Some(target_member_sid) {
+                                    let orig_name = orig_sid
+                                        .and_then(|sid| {
+                                            members.iter().find(|m| m.session_id == sid)
+                                        })
+                                        .map(|m| m.display_name.as_str())
+                                        .unwrap_or("原负责成员");
+                                    let msg = match caller {
+                                        Caller::Command => format!(
+                                            "返工关卡 {} 已选定「再试一次」，仅授权分派给原负责成员「{orig_name}」，不能分派给「{target_name}」。",
+                                            gate.id
+                                        ),
+                                        Caller::Page => format!(
+                                            "返工决定（{}）已选定「再试一次」，仅可分派给原负责成员「{orig_name}」。",
+                                            gate.id
+                                        ),
+                                    };
+                                    return Err(anyhow::Error::new(DispatchFlowError::new(
+                                        StatusCode::CONFLICT,
+                                        "rework_assignee_mismatch",
+                                        msg,
+                                    )));
+                                }
+                            } else if opt == "o2" {
+                                let auth_sid = gate
+                                    .resolution
+                                    .as_ref()
+                                    .and_then(|r| r.member_id.as_deref());
+                                let leaders =
+                                    flow_waits::effective_leader_set(conn, &team.id, members);
+                                let valid_auth_member = auth_sid
+                                    .and_then(|sid| members.iter().find(|m| m.session_id == sid))
+                                    .filter(|m| {
+                                        !leaders.contains(&m.session_id)
+                                            && !m.on_vacation()
+                                            && info.tip.assignee_session_id.as_deref()
+                                                != Some(m.session_id.as_str())
+                                    });
+                                let Some(auth_member) = valid_auth_member else {
+                                    let msg = match caller {
+                                        Caller::Command => format!(
+                                            "返工关卡 {} 选定的接手成员当前已不可分派（休假、改任统筹或已移出团队），请运行 team gate open --task {} 重新开启决定。",
+                                            gate.id, info.tip.code
+                                        ),
+                                        Caller::Page => format!(
+                                            "返工决定（{}）选定的接手成员当前不可分派，请先重新开启返工决定。",
+                                            gate.id
+                                        ),
+                                    };
+                                    return Err(anyhow::Error::new(DispatchFlowError::new(
+                                        StatusCode::CONFLICT,
+                                        "rework_candidate_invalid",
+                                        msg,
+                                    )));
+                                };
+                                if auth_member.session_id != target_member_sid {
+                                    let msg = match caller {
+                                        Caller::Command => format!(
+                                            "返工关卡 {} 已选定换人做并授权给「{}」，不能分派给「{target_name}」。",
+                                            gate.id, auth_member.display_name
+                                        ),
+                                        Caller::Page => format!(
+                                            "返工决定（{}）已指定由「{}」接手，不能分派给「{target_name}」。",
+                                            gate.id, auth_member.display_name
+                                        ),
+                                    };
+                                    return Err(anyhow::Error::new(DispatchFlowError::new(
+                                        StatusCode::CONFLICT,
+                                        "rework_assignee_mismatch",
+                                        msg,
+                                    )));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 在寫任務的同一個交易裡寫下階段、步驟、審查對象、下一步提示、模型快照與前置任務依賴。
 pub(super) fn apply_task_plan(
     conn: &Connection,
     team_id: &str,
@@ -996,16 +1695,62 @@ pub(super) fn apply_task_plan(
             params![review_of, team_id, task_id],
         )?;
     }
+    if let Some(next_hint) = &plan.next_hint {
+        conn.execute(
+            "UPDATE team_tasks SET next_hint = ?1 WHERE team_id = ?2 AND id = ?3",
+            params![next_hint, team_id, task_id],
+        )?;
+    }
+    if let Some(model) = plan
+        .assigned_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        conn.execute(
+            "UPDATE team_tasks SET assigned_model = ?1 WHERE team_id = ?2 AND id = ?3",
+            params![model, team_id, task_id],
+        )?;
+    }
     if let Some(step) = &plan.step {
         conn.execute(
             "UPDATE team_flow_steps SET task_code = ?1, updated_at = ?2 WHERE team_id = ?3 AND id = ?4",
             params![task_code, at as i64, team_id, step],
         )?;
     }
+    if !plan.after.is_empty() {
+        let mut deps = read_dependencies(conn, team_id, true)?;
+        let index = RefIndex::load(conn, team_id)?;
+        let after_ref = format!("task:{task_code}");
+        for before_code in &plan.after {
+            let before_ref = format!("task:{before_code}");
+            let graph = index.graph(&deps, None);
+            if let NewDependency::Insert =
+                check_new_dependency(&graph, &deps, &before_ref, &after_ref, "done")?
+            {
+                let id = next_prefixed_id(deps.iter().map(|dep| &dep.id), 'L');
+                conn.execute(
+                    "INSERT INTO team_dependencies (team_id, id, before_ref, after_ref, kind, when_cond, created_by, created_at)
+                     VALUES (?1, ?2, ?3, ?4, 'requires', 'done', ?5, ?6)",
+                    params![team_id, id, before_ref, after_ref, plan.actor, at as i64],
+                )?;
+                deps.push(DependencyRow {
+                    id,
+                    before_ref,
+                    after_ref: after_ref.clone(),
+                    kind: "requires".to_string(),
+                    when_cond: "done".to_string(),
+                    created_by: plan.actor.clone(),
+                    created_at: at,
+                    removed_at: None,
+                });
+            }
+        }
+    }
     Ok(())
 }
 
-/// 重複的派工命令：這次要寫的階段、步驟與審查對象是不是已經是這樣（不是時回覆提示「归类未更改」）。
+/// 重複的派工命令：這次要寫的階段、步驟、審查對象、下一步提示與前置是不是已經是這樣。
 fn plan_matches(
     conn: &Connection,
     team_id: &str,
@@ -1032,6 +1777,16 @@ fn plan_matches(
             return Ok(false);
         }
     }
+    if let Some(wanted) = &plan.next_hint {
+        let stored: Option<String> = conn.query_row(
+            "SELECT next_hint FROM team_tasks WHERE team_id = ?1 AND id = ?2",
+            params![team_id, task.id],
+            |row| row.get(0),
+        )?;
+        if &stored != wanted {
+            return Ok(false);
+        }
+    }
     if let Some(step) = &plan.step {
         let linked: Option<String> = conn
             .query_row(
@@ -1043,6 +1798,20 @@ fn plan_matches(
             .flatten();
         if !linked.is_some_and(|code| code.eq_ignore_ascii_case(&task.code)) {
             return Ok(false);
+        }
+    }
+    if !plan.after.is_empty() {
+        let deps = read_dependencies(conn, team_id, false)?;
+        let after_ref = format!("task:{}", task.code);
+        for before_code in &plan.after {
+            let before_ref = format!("task:{before_code}");
+            if !deps.iter().any(|dep| {
+                ref_key(&dep.before_ref) == ref_key(&before_ref)
+                    && ref_key(&dep.after_ref) == ref_key(&after_ref)
+                    && dep.when_cond == "done"
+            }) {
+                return Ok(false);
+            }
         }
     }
     Ok(true)
@@ -1087,6 +1856,15 @@ pub(super) fn plan_text(plan: &Value) -> Option<String> {
     }
     if let Some(review_of) = plan["reviewOf"].as_str() {
         parts.push(format!("审查 {review_of}"));
+    }
+    if let Some(after) = plan["after"].as_array() {
+        let codes: Vec<&str> = after.iter().filter_map(Value::as_str).collect();
+        if !codes.is_empty() {
+            parts.push(format!("前置 {}", codes.join("、")));
+        }
+    }
+    if let Some(next) = plan["next"].as_str() {
+        parts.push(format!("下一步「{next}」"));
     }
     (!parts.is_empty()).then(|| parts.join("，"))
 }

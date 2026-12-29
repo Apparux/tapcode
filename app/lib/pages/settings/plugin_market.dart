@@ -509,7 +509,8 @@ class _PluginPageState extends State<PluginPage> {
     final page = entry.installed
         ? activePluginPages(controller).where((page) => page.plugin == manifest.id).firstOrNull
         : null;
-    final paused = entry.installed && !entry.enabled && manifest.hasSettingsPage;
+    final paused =
+        entry.installed && !entry.enabled && manifest.hasSettingsPage && pluginPageOffered(controller, manifest.id);
     final meta = pluginMeta(entry, summary: page?.summary(controller) ?? const []);
     final pad = EdgeInsets.symmetric(horizontal: (setX + 1) * k);
     final busy = _busy != null;

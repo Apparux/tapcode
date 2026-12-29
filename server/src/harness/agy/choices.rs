@@ -12,7 +12,8 @@
 //! 設定錯誤、模型切換、權限編輯器（`prompt::is_excluded_panel`）、提示列不在畫面最下方的畫面。
 
 use super::prompt::{
-    is_col0_box_rule_segment, parse_col0_category, split_inline_category_rule_col0,
+    is_col0_box_rule_segment, parse_col0_category, parse_more_indicator,
+    split_inline_category_rule_col0,
 };
 use crate::approvals::{ScreenChoiceOption, ScreenChoices};
 
@@ -43,10 +44,14 @@ const REQUESTING: &str = "Requesting permission for:";
 const EXPANDED: &str = "Expanded Tool Permission Editor";
 
 /// 讀出畫面上的選項；讀不出時回 None。`lines` 是等待區域（第一列有字到最後一列有字）。
+/// `Question` 提問面板一律由結構化卡片加會話紀錄核對補齊；紀錄尚未寫好或核對不符時回 None，退回「在終端中處理」。
 pub(crate) fn choices(lines: &[String]) -> Option<ScreenChoices> {
     // 從第一列有字的地方起算（等待區域本來就是；直接拿整個畫面來讀時也一樣）。
     let lines = &lines[lines.iter().position(|line| !line.trim().is_empty())?..];
-    if super::prompt::is_excluded_panel(lines) || !single_panel(lines) {
+    if super::prompt::is_excluded_panel(lines)
+        || !single_panel(lines)
+        || is_question_or_collapsed_panel(lines)
+    {
         return None;
     }
     let filled: Vec<(usize, &str)> = lines
@@ -65,6 +70,24 @@ pub(crate) fn choices(lines: &[String]) -> Option<ScreenChoices> {
     expanded(lines, hint)
         .or_else(|| write_in(lines, hint))
         .or_else(|| menu(lines, hint))
+}
+
+fn is_question_or_collapsed_panel(lines: &[String]) -> bool {
+    if headers(lines).any(|index| {
+        let cat = split_inline_category_rule_col0(&lines[index])
+            .map(|(c, _)| c)
+            .or_else(|| parse_col0_category(&lines[index]));
+        cat.is_some_and(|c| c.eq_ignore_ascii_case("question"))
+    }) {
+        return true;
+    }
+    let tail = &lines[lines.len().saturating_sub(24)..];
+    tail.iter().any(|line| {
+        parse_more_indicator(line).is_some()
+            || line.starts_with("Your answer:")
+            || line.starts_with(" Your answer:")
+            || line.starts_with("  Your answer:")
+    })
 }
 
 /// 第 0 欄的面板標頭（分類列接盒線，或 `Requesting permission for:`）各最多一組：出現第二組多半是命令內文折行偽造的，

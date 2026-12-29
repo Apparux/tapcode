@@ -61,15 +61,18 @@ Future<TeamDetail> upgradeSessionToTeam(ServerSpace space, String sessionId, {St
 
 /// 單一團隊頁面的狀態控制器：自動跟隨 `ServerSpace` 的 `teams` 推送拉取最新增量事件。
 ///
-/// 打開時讀最新的一頁（往前翻用 [loadOlder]），之後一律增量讀取、拿滿一頁就接著讀；讀取中
-/// 收到推送或操作時記下來，讀完再讀一次；摘要照後端的修訂號比新舊，晚到的舊摘要不蓋掉新的。
+/// 打開時讀最新的一頁（往前翻用 [loadOlder]），之後一律增量讀取、拿滿一頁就接著讀；讀取中做了操作時讀完再讀一次，
+/// 收到推送時只有這次沒讀到的才再讀；摘要照後端的修訂號比新舊，晚到的舊摘要不蓋掉新的。
+///
+/// 只有常用的資料（摘要、未結束的任務、開著的需求與批次、時間線）跟著推送更新，而且只傳有變動的任務；已結束的任務一頁一頁讀
+/// （[loadEndedTasks]），角色說明全文與評價在打開成員詳情時才讀。舊的執行內核不認得 `slim`，照舊給全部。
 class TeamController extends ChangeNotifier {
   TeamController({required this.space, required this.teamId, TeamDetail? initial, bool autoLoad = true})
     : _autoLoad = autoLoad {
     if (initial != null) {
       summary = initial.summary;
       _detailBatches = initial.summary.batches;
-      tasks = initial.tasks;
+      _takeTasks(initial);
       events = applyApprovalResolutions(initial.events);
       hasOlder = initial.hasOlder;
       _lastSeq = events.isEmpty ? initial.summary.lastSeq : events.last.seq;
@@ -112,7 +115,29 @@ class TeamController extends ChangeNotifier {
   }
 
   List<TeamBatch> get batches => batchesFor();
+
+  /// 手上知道的任務（由舊到新）：未結束的全部，加上時間線提到的與讀過的已結束任務，供照編號查名稱與狀態。已結束的不齊全，
+  /// 數量一律取 [TeamSummary.stats]、[doneTasks] 與 [cancelledTasks]，不可用這一份去數。
   List<TeamTask> tasks = const [];
+
+  /// 未結束的任務（由舊到新，一定齊全）。
+  List<TeamTask> get openTasks => _slim == null
+      ? [
+          for (final task in tasks)
+            if (!task.ended) task,
+        ]
+      : [..._open.values];
+
+  /// 後端給的是精簡詳情：已結束的任務要用 [loadEndedTasks] 一頁一頁讀。false 時 [tasks] 就是全部任務（舊的執行內核）。
+  bool get pagedHistory => _slim != null;
+
+  /// 已完成、已取消的任務數與開著的批次進度（精簡詳情才有）。
+  TeamSlimTasks? get taskCounts => _slim;
+
+  TeamSlimTasks? _slim;
+  final Map<String, TeamTask> _open = <String, TeamTask>{};
+  final Map<String, TeamTask> _ended = <String, TeamTask>{};
+  final Map<String, TeamBatch> _endedBatches = <String, TeamBatch>{};
   List<TeamEvent> events = const [];
   TeamChangesReport? changes;
   bool loadingChanges = false;
@@ -333,6 +358,10 @@ class TeamController extends ChangeNotifier {
   Completer<void>? _again;
   var _againFull = false;
 
+  /// 讀取中收到的推送說時間線已到哪個序號、開著的批次有沒有變。
+  var _wantedSeq = 0;
+  var _batchesMoved = false;
+
   String get _path => '/teams/${Uri.encodeComponent(teamId)}';
 
   void _spaceChanged() {
@@ -355,7 +384,13 @@ class TeamController extends ChangeNotifier {
     // 「团队规则」頁開著時（側欄團隊選單開的控制器不自動讀取）也跟著推送重讀：其他視窗改了規則，這一頁要看到最新的，
     // 保存時才不會以舊稿蓋掉。
     if ((_autoLoad || _rulesWatchers > 0) && (latest.lastSeq > _lastSeq || batchesMoved)) {
-      unawaited(refresh(incremental: true));
+      if (loading) {
+        // 正在讀的那一次多半就會讀到這筆變動：讀完再看還缺不缺，不必一律再讀一次。
+        _wantedSeq = math.max(_wantedSeq, latest.lastSeq);
+        _batchesMoved = _batchesMoved || batchesMoved;
+      } else {
+        unawaited(refresh(incremental: true));
+      }
     }
   }
 
@@ -400,28 +435,161 @@ class TeamController extends ChangeNotifier {
       if (!_disposed) notifyListeners();
     }
     final again = _again;
-    if (again == null) return;
+    final behind = _wantedSeq > _lastSeq || _batchesMoved;
     _again = null;
+    _wantedSeq = 0;
+    _batchesMoved = false;
+    if (again == null && !behind) return;
     final full = _againFull;
     _againFull = false;
-    if (_disposed) {
-      again.complete();
-      return;
+    if (!_disposed) await _run(incremental: !full);
+    again?.complete();
+  }
+
+  /// 讀一次詳情，請求只給常用的資料，並帶上手上任務的版本標記，後端只回不同的任務。
+  Future<({TeamDetail detail, Map<String, dynamic> body})?> _readDetail({int? afterSeq}) async {
+    Future<({TeamDetail detail, Map<String, dynamic> body})> read(String? rev) async {
+      final query = [
+        if (afterSeq != null) 'afterSeq=$afterSeq',
+        'slim=1',
+        if (rev != null && rev.isNotEmpty) 'tasksRev=${Uri.encodeQueryComponent(rev)}',
+      ].join('&');
+      final body = await space.api.get<Map<String, dynamic>>('$_path?$query');
+      return (detail: TeamDetail.fromJson(body, server: space.group), body: body);
     }
-    await _run(incremental: !full);
-    again.complete();
+
+    var got = await read(_slim?.rev);
+    if (_disposed) return null;
+    if (!_takeTasks(got.detail)) {
+      // 清單裡有手上沒有的任務：這一份對不上，不帶標記重讀一次全部未結束的任務。
+      got = await read(null);
+      if (_disposed) return null;
+      _takeTasks(got.detail);
+    }
+    _readRules(got.body);
+    return got;
+  }
+
+  /// 換上讀到的任務；清單裡有手上缺的任務時不動，傳回 false。
+  bool _takeTasks(TeamDetail detail) {
+    final slim = detail.slim;
+    if (slim == null) {
+      _slim = null;
+      _open.clear();
+      _ended.clear();
+      tasks = detail.tasks;
+      _detailBatches = detail.summary.batches;
+      return true;
+    }
+    final sent = {for (final task in detail.tasks) task.id: task};
+    final next = <String, TeamTask>{};
+    for (final id in slim.ids) {
+      final task = sent[id] ?? (slim.delta ? _open[id] : null);
+      if (task == null) return false;
+      next[id] = task;
+    }
+    final first = _slim == null;
+    final left = {
+      for (final MapEntry(:key, :value) in _open.entries)
+        if (!next.containsKey(key)) key: value,
+    };
+    var changed = first || sent.isNotEmpty || left.isNotEmpty;
+    for (final ref in slim.refs) {
+      changed = _rememberEnded(ref, known: left.remove(ref.id)) || changed;
+    }
+    for (final id in next.keys) {
+      changed = _ended.remove(id) != null || changed;
+    }
+    _slim = slim;
+    _open
+      ..clear()
+      ..addAll(next);
+    _takeBatches(detail.summary.batches);
+    if (changed) _collectTasks();
+    // 移出清單卻沒有附上對照（清單太長、改用整體標記時）：逐項補讀，畫面不會當它不存在。
+    for (final id in left.keys) {
+      unawaited(loadTask(id).then((_) {}, onError: (_) {}));
+    }
+    return true;
+  }
+
+  /// 開著的批次換成 [open]，接上隨分頁讀到的已結束批次。
+  void _takeBatches(List<TeamBatch> open) {
+    _detailBatches = [
+      for (final batch in _endedBatches.values)
+        if (!open.any((item) => item.id == batch.id)) batch,
+      ...open,
+    ];
+  }
+
+  /// 記下一項已結束的任務；內容沒變時傳回 false。[known] 是它結束前手上的那一份。
+  bool _rememberEnded(TeamTask ref, {TeamTask? known}) {
+    final before = _ended[ref.id] ?? known;
+    if (before != null && known == null && before.matches(ref)) return false;
+    _ended[ref.id] = before == null ? ref : before.updatedBy(ref);
+    return true;
+  }
+
+  void _collectTasks() {
+    tasks = [..._open.values, ..._ended.values]..sort(compareTeamTasks);
+  }
+
+  /// 讀單一任務（`GET /teams/{id}/tasks/{task}`）；已結束的記在手上。
+  Future<TeamTask?> loadTask(String taskId) async {
+    final body = await space.api.get<Map<String, dynamic>>('$_path/tasks/${Uri.encodeComponent(taskId)}');
+    if (body['task'] is! Map) return null;
+    final task = TeamTask.fromJson((body['task'] as Map).cast<String, dynamic>());
+    if (!_disposed && _slim != null && task.ended && !_open.containsKey(task.id)) {
+      _ended[task.id] = task;
+      _collectTasks();
+      notifyListeners();
+    }
+    return task;
+  }
+
+  /// 讀一頁已結束的任務（由新到舊），讀到的記在手上，點擊後照編號找得到。[query] 是篩選條件（`status`、`batch`、
+  /// `requirement`、`q`、`openBatches`），[before] 是上一頁給的位置。
+  Future<TeamTaskPage> loadEndedTasks(Map<String, String> query, {String? before, int? limit}) async {
+    final params = Uri(queryParameters: {...query, 'before': ?before, 'limit': ?limit?.toString()}).query;
+    final body = await space.api.get<Map<String, dynamic>>('$_path/tasks?$params');
+    final page = TeamTaskPage.fromJson(body);
+    if (_disposed || _slim == null) return page;
+    for (final task in page.tasks) {
+      if (!_open.containsKey(task.id)) _ended[task.id] = task;
+    }
+    for (final batch in page.batches) {
+      if (!batch.open) _endedBatches[batch.id] = batch;
+    }
+    _takeBatches([
+      for (final batch in _detailBatches ?? const <TeamBatch>[])
+        if (batch.open) batch,
+    ]);
+    _collectTasks();
+    notifyListeners();
+    return page;
+  }
+
+  /// 成員目前的角色說明全文；沒有設定時是空字串。舊的執行內核沒有 `GET /teams/{id}/members/{sid}`，全文已在摘要裡。
+  Future<String> loadRolePrompt(String sessionId) async {
+    if (!pagedHistory) {
+      final member = summary?.memberBySession(sessionId);
+      if (member != null && !member.rolePromptOmitted) return member.rolePrompt ?? '';
+    }
+    final body = await space.api.get<Map<String, dynamic>>('$_path/members/${Uri.encodeComponent(sessionId)}');
+    // 沒有這一欄就不是角色說明：照讀取失敗處理，不可當成空白而讓保存蓋掉原本的內容。
+    if (!body.containsKey('rolePrompt')) throw const FormatException('缺少 rolePrompt');
+    final text = body['rolePrompt'];
+    return text is String ? text : '';
   }
 
   Future<void> _readLatest() async {
-    final body = await space.api.get<Map<String, dynamic>>(_path);
-    if (_disposed) return;
-    final detail = TeamDetail.fromJson(body, server: space.group);
-    _readRules(body);
-    tasks = detail.tasks;
-    _detailBatches = detail.summary.batches;
+    final got = await _readDetail();
+    if (got == null) return;
+    final detail = got.detail;
     events = applyApprovalResolutions(detail.events);
     hasOlder = detail.hasOlder;
-    _lastSeq = events.isEmpty ? detail.summary.lastSeq : events.last.seq;
+    // 精簡詳情先讀事件再讀摘要：沒有事件時摘要的序號可能是之後才寫的，照 0 才不會漏讀。
+    _lastSeq = events.isEmpty ? (detail.slim == null ? detail.summary.lastSeq : 0) : events.last.seq;
     // 全量重新載入時以伺服器最新摘要與時間線為準，清除先前殘留的本頁暫存基準。
     _localPendingReviews.clear();
     _reconcileWatchdogErrors();
@@ -431,12 +599,9 @@ class TeamController extends ChangeNotifier {
   Future<void> _readNewer() async {
     // 一頁一頁讀到最後：拿滿一頁（後端說還有，或舊的後端剛好給滿一頁）就從這一頁最後一筆接著讀。
     for (var page = 0; page < 100; page++) {
-      final body = await space.api.get<Map<String, dynamic>>('$_path?afterSeq=$_lastSeq');
-      if (_disposed) return;
-      final detail = TeamDetail.fromJson(body, server: space.group);
-      _readRules(body);
-      tasks = detail.tasks;
-      _detailBatches = detail.summary.batches;
+      final got = await _readDetail(afterSeq: _lastSeq);
+      if (got == null) return;
+      final detail = got.detail;
       events = mergeTeamEvents(events, detail.events);
       if (detail.events.isNotEmpty) _lastSeq = math.max(_lastSeq, detail.events.last.seq);
       _reconcileWatchdogErrors();
@@ -485,12 +650,18 @@ class TeamController extends ChangeNotifier {
     loadingOlder = true;
     notifyListeners();
     try {
-      final body = await space.api.get<Map<String, dynamic>>('$_path?beforeSeq=${events.first.seq}');
+      final body = await space.api.get<Map<String, dynamic>>('$_path?beforeSeq=${events.first.seq}&eventsOnly=1');
       if (_disposed) return;
-      final detail = TeamDetail.fromJson(body, server: space.group);
-      _detailBatches ??= detail.summary.batches;
-      events = mergeTeamEvents(events, detail.events);
-      hasOlder = detail.hasOlder && detail.events.isNotEmpty;
+      final page = TeamEventPage.fromJson(body);
+      if (_slim != null) {
+        var changed = false;
+        for (final ref in page.refs) {
+          if (!_open.containsKey(ref.id)) changed = _rememberEnded(ref) || changed;
+        }
+        if (changed) _collectTasks();
+      }
+      events = mergeTeamEvents(events, page.events);
+      hasOlder = page.hasOlder && page.events.isNotEmpty;
     } finally {
       loadingOlder = false;
       if (!_disposed) notifyListeners();
@@ -511,13 +682,13 @@ class TeamController extends ChangeNotifier {
     final found = <TeamEvent>[];
     var after = afterSeq;
     for (var page = 0; page < 20; page++) {
-      final body = await space.api.get<Map<String, dynamic>>('$_path?afterSeq=$after');
-      final detail = TeamDetail.fromJson(body, server: space.group);
-      found.addAll(detail.events.where((event) => event.seq > after));
+      final body = await space.api.get<Map<String, dynamic>>('$_path?afterSeq=$after&eventsOnly=1');
+      final got = TeamEventPage.fromJson(body);
+      found.addAll(got.events.where((event) => event.seq > after));
       // 拿滿一頁（後端說還有，或舊的後端剛好給滿一頁）就從這一頁最後一筆接著讀，跟 [_readNewer] 一樣。
-      final full = detail.hasMore || detail.events.length >= teamEventPage;
-      if (detail.events.isEmpty || !full) break;
-      after = math.max(after, detail.events.last.seq);
+      final full = got.hasMore || got.events.length >= teamEventPage;
+      if (got.events.isEmpty || !full) break;
+      after = math.max(after, got.events.last.seq);
     }
     return teamMessageLanded(found, afterSeq, text);
   }

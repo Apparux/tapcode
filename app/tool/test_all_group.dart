@@ -17,6 +17,7 @@ import 'package:tap_code/pages/team/team_member_options.dart' show clearTeamMode
 import 'package:tap_code/platform/drop_files.dart' show DropFiles;
 import 'package:tap_code/platform/paste_files.dart' show PasteFiles;
 import 'package:tap_code/plugins/host.dart' show cpaQuotaPlugin;
+import 'package:tap_code/plugins/ui_cards/ui_cards.dart' show clearOpenUiCardCaches;
 import 'package:tap_code/state/search_folding.dart' show searchFolding;
 import 'package:tap_code/state/self_update.dart' show SelfUpdateController;
 import 'package:tap_code/theme/fonts.dart' show clearMonoMetrics;
@@ -47,6 +48,7 @@ void testFile(String path, String uri, void Function() body) {
       // 右側欄的檔案清單照專案與會話記 30 秒（照真的時間）：前一個檔用同樣的 p1、s1 讀過別的清單時，這個檔畫成那一份。
       clearFileListings();
       clearTeamModelCaches();
+      clearOpenUiCardCaches();
       // 插件宿主換上的 Markdown 上色與公式、搜尋的簡繁對照（plugins/host.dart 的 applyPlugins）：PluginHost.reset 不換回來，
       // 之後的檔畫的程式碼區塊都有顏色（status_plugins_desktop_test 以前因此逐檔跑）。
       markdownPlugins.value = const MarkdownPlugins();

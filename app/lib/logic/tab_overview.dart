@@ -531,11 +531,19 @@ final _inlineMarkdownToken = RegExp(
   r'|(?<![A-Za-z0-9_])__(?![A-Za-z0-9_]+__(?![A-Za-z0-9_]))([^\s_](?:[^\n]*?[^\s_])?)__(?![A-Za-z0-9_])',
 );
 
+/// 互動式卡片的圍欄（```openui、```openui-lang），到收尾或文字結束為止。
+final _cardFence = RegExp(
+  r'^ {0,3}(`{3,}|~{3,})[ \t]*openui(?:-lang)?(?!\S)[\s\S]*?(?:^ {0,3}\1[`~]*[ \t]*$|(?![\s\S]))',
+  multiLine: true,
+);
+
 /// 將 Markdown 標記收斂為適合卡片摘要閱讀的單段純文字，保留命令、路徑與程式碼識別字中的底線（如 `__init__`）。
 /// 先截取開頭約 2000 個碼元再做正規表示式處理，避免串流長回覆時每次更新掃描整篇全文。
 String plainMarkdownDigest(String raw, {int maxChars = 360, int scanLimit = 2000}) {
   if (raw.isEmpty) return '';
   var text = _headCodeUnits(raw, scanLimit)
+      // 互動式卡片的原始碼不是給人讀的，整塊略去；開頭那段可能截在卡片中間，沒有收尾的也算。
+      .replaceAll(_cardFence, ' ')
       // 去除 fenced code block 圍欄列，保留裡面的內容首段。
       .replaceAll(RegExp(r'```[^\n]*\n?'), ' ')
       // 連結 [文字](網址) 保留可讀文字。

@@ -91,9 +91,9 @@ pub(crate) fn open_regular_no_follow(path: &Path) -> io::Result<File> {
     imp::open_regular_no_follow(path)
 }
 
-/// Windows：不覆蓋既有目標的同卷改名（`MoveFileExW(..., 0)`）。
-#[cfg(windows)]
-pub(crate) fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+/// 不覆蓋既有目標的同卷原子改名（Linux `renameat2(..., RENAME_NOREPLACE)`、macOS `renamex_np(..., RENAME_EXCL)`、
+/// Windows `MoveFileExW(..., 0)`；Unix 檔案系統不支援旗標時退回 `hard_link` 加移除來源）。
+pub fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     imp::move_no_replace(from, to)
 }
 
@@ -191,6 +191,48 @@ mod imp {
     pub fn effective_user_id() -> Option<u32> {
         // SAFETY：geteuid 沒有參數，不會失敗。
         Some(unsafe { libc::geteuid() })
+    }
+
+    pub fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            use std::{ffi::CString, os::unix::ffi::OsStrExt};
+            let from_c = CString::new(from.as_os_str().as_bytes()).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidInput, "path contains interior NUL")
+            })?;
+            let to_c = CString::new(to.as_os_str().as_bytes()).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidInput, "path contains interior NUL")
+            })?;
+            #[cfg(target_os = "linux")]
+            // SAFETY：`from_c` 與 `to_c` 皆為以 NUL 結尾的有效 C 字串指標，於系統呼叫期間保持有效。
+            let ok = unsafe {
+                libc::syscall(
+                    libc::SYS_renameat2,
+                    libc::AT_FDCWD,
+                    from_c.as_ptr(),
+                    libc::AT_FDCWD,
+                    to_c.as_ptr(),
+                    libc::RENAME_NOREPLACE,
+                ) == 0
+            };
+            #[cfg(target_os = "macos")]
+            // SAFETY：`from_c` 與 `to_c` 皆為以 NUL 結尾的有效 C 字串指標，於系統呼叫期間保持有效。
+            let ok =
+                unsafe { libc::renamex_np(from_c.as_ptr(), to_c.as_ptr(), libc::RENAME_EXCL) == 0 };
+            if ok {
+                return Ok(());
+            }
+            let err = io::Error::last_os_error();
+            let unsupported = err.raw_os_error().is_some_and(|code| {
+                [libc::ENOSYS, libc::EINVAL, libc::ENOTSUP, libc::EOPNOTSUPP].contains(&code)
+            });
+            if !unsupported {
+                return Err(err);
+            }
+        }
+        std::fs::hard_link(from, to)?;
+        let _ = std::fs::remove_file(from);
+        Ok(())
     }
 }
 
@@ -1318,6 +1360,16 @@ mod imp {
     pub fn effective_user_id() -> Option<u32> {
         None
     }
+
+    pub fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+        if std::fs::symlink_metadata(to).is_ok() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "target already exists",
+            ));
+        }
+        std::fs::rename(from, to)
+    }
 }
 
 #[cfg(test)]
@@ -1356,6 +1408,34 @@ mod tests {
         set_mode(&file, 0o700).unwrap();
         assert!(executable(&std::fs::metadata(&file).unwrap()));
         assert_eq!(user_id(), Some(meta.uid()));
+    }
+
+    #[test]
+    fn unix_move_no_replace_renames_single_link_and_rejects_existing_target() {
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("staged.tmp");
+        let dst = dir.path().join("target.env");
+        {
+            let mut f = private_file(&src).unwrap();
+            f.write_all(b"FIRST=1\n").unwrap();
+        }
+        move_no_replace(&src, &dst).unwrap();
+        assert!(!src.exists());
+        assert_eq!(std::fs::read(&dst).unwrap(), b"FIRST=1\n");
+        assert_eq!(std::fs::symlink_metadata(&dst).unwrap().nlink(), 1);
+
+        // 目標已存在時必須以 AlreadyExists 失敗，不得覆蓋既有目標，且來源檔仍留在原處由呼叫端清理。
+        let src2 = dir.path().join("staged2.tmp");
+        {
+            let mut f = private_file(&src2).unwrap();
+            f.write_all(b"SECOND=2\n").unwrap();
+        }
+        let err = move_no_replace(&src2, &dst).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&dst).unwrap(), b"FIRST=1\n");
+        assert!(src2.exists());
     }
 }
 

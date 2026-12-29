@@ -3,8 +3,10 @@
 // 時上下滑關閉（圖跟著手指走、背景漸淡，滑過 110 或甩得夠快就關，不然彈回）。右上角關閉鍵，底部放大時寫倍數（點了
 // 回到整張），剛打開時提示怎麼縮放（2.6 秒後收起）。電腦上滾輪縮放，圖上的游標照網頁端（整張時是放大鏡，放大後是張開的
 // 手，拖動時是抓著的手）；鍵盤照網頁端的 onKeyDown：+（=）放大、- 縮小、0 回到整張、放大時方向鍵平移，Esc 關閉。
-// 縮放與平移用 Flutter 的 InteractiveViewer：跟著手指、放開有慣性（網頁端是自己算的，放開就停；動態可以超越）。放大後拖動
-// 照網頁端停在圖的邊上（[clampView]），不會拖到旁邊的黑底。
+// 單指平移、滾輪與觸控板的縮放用 Flutter 的 InteractiveViewer：跟著手指、放開有慣性（網頁端是自己算的，放開就停；動態可以
+// 超越）。放大後拖動照網頁端停在圖的邊上（[clampView]），不會拖到旁邊的黑底。
+// 雙指縮放由最外層照手指的位置自己算（[_ImageViewerState._beginPinch]），不進手勢競技場：InteractiveViewer 就算關掉縮放也
+// 掛著自己的縮放辨識器，會跟切頁、上下滑搶同一組手指，多圖時誰贏了都不縮放。
 // 點擊照網頁端的 pointerdown、pointerup 自己判斷（不用 Flutter 的雙擊手勢：它要等 300ms 才知道是不是單擊）：沒放大時點圖片
 // 以外的黑底立刻關閉（還在載入、讀不到時點哪裡都關）；點到圖本身、放大時、拖動或雙指縮放之後放開都不關。300ms 內、30 以內
 // 再點一次是雙擊。電腦上滑鼠拖動不算上下滑（網頁端只給手指）。
@@ -13,7 +15,7 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
-import 'package:flutter/gestures.dart' show GestureDisposition, PointerDeviceKind, ScaleGestureRecognizer, kPrimaryMouseButton;
+import 'package:flutter/gestures.dart' show PointerDeviceKind, kPrimaryMouseButton;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -55,27 +57,10 @@ const _tapSlop = 8.0;
 const _doubleTime = Duration(milliseconds: 300);
 const _doubleSlop = 30.0;
 
-/// 多圖畫廊未放大時僅接受雙指縮放的辨識器：單指滑動立即讓出競技場，避免 InteractiveViewer 搶走 PageView 橫向切頁與上下滑關閉。
-class _PinchOnlyScaleRecognizer extends ScaleGestureRecognizer {
-  @override
-  void resolve(GestureDisposition disposition) {
-    if (disposition == GestureDisposition.accepted && pointerCount < 2) {
-      super.resolve(GestureDisposition.rejected);
-      return;
-    }
-    super.resolve(disposition);
-  }
-}
-
 /// 看圖畫廊裡的單張圖片項目。
 @immutable
 class ImageViewerEntry {
-  const ImageViewerEntry({
-    required this.load,
-    this.label = '图片',
-    this.fileName,
-    this.vector = true,
-  });
+  const ImageViewerEntry({required this.load, this.label = '图片', this.fileName, this.vector = true});
 
   final Future<Uint8List> Function() load;
   final String label;
@@ -207,8 +192,17 @@ class _Bounded extends TransformationController {
   var stage = Size.zero;
   var image = Size.zero;
 
+  /// 雙指縮放接手之後不收 InteractiveViewer 的改動，到它下一次自己開始操作為止：它同時收得到這兩指，而且前一次拖動的慣性
+  /// 可能還在跑，會把圖拉回舊的位置。
+  var held = false;
+
+  /// InteractiveViewer 只從這裡寫；看圖自己的改動一律用 [put]。
   @override
-  set value(Matrix4 next) => super.value = clampView(next, stage, image);
+  set value(Matrix4 next) {
+    if (!held) put(next);
+  }
+
+  void put(Matrix4 next) => super.value = clampView(next, stage, image);
 }
 
 enum _ActionState { idle, busy, done, failed }
@@ -296,9 +290,13 @@ class _ImageViewerState extends State<_ImageViewer> with TickerProviderStateMixi
   Timer? _saveReset;
   Timer? _shareReset;
 
+  /// 雙指縮放：第二指落下起，到手指全部離開為止（中途只剩一指時平移，不算點擊、不切頁、不上下滑）。
   var _pinching = false;
-  var _pinchBaseScale = 1.0;
-  Offset _pinchLastFocal = Offset.zero;
+
+  /// 照現在按著的手指起算時的倍數、手指離中心多遠；[_pinchAt] 是上一次的中心。
+  var _pinchScale = 1.0;
+  var _pinchSpan = 1.0;
+  var _pinchAt = Offset.zero;
 
   bool get _hasGallery => widget.entries.length > 1;
   bool get _hasCopy => widget.onCopy != null || widget.onCopyEntry != null;
@@ -308,6 +306,9 @@ class _ImageViewerState extends State<_ImageViewer> with TickerProviderStateMixi
   ImageViewerEntry get _current => widget.entries[_index];
   double get _scale => _view.value.getMaxScaleOnAxis();
   bool get _zoomed => _scale > 1.001;
+
+  /// 單指可以切頁、上下滑關閉：沒放大，也不在雙指縮放中。
+  bool get _free => !_zoomed && !_pinching;
 
   Future<_Picture> _futureFor(int index) => _futures.putIfAbsent(index, () async {
     final bytes = await widget.entries[index].load();
@@ -334,7 +335,7 @@ class _ImageViewerState extends State<_ImageViewer> with TickerProviderStateMixi
     });
     _zoom.addListener(() {
       final to = _zoomTo;
-      if (to != null) _view.value = to.value;
+      if (to != null) _view.put(to.value);
     });
     _zoom.addStatusListener((status) {
       if (status == AnimationStatus.completed) _goal = null;
@@ -374,7 +375,7 @@ class _ImageViewerState extends State<_ImageViewer> with TickerProviderStateMixi
     _goal = null;
     _back.stop();
     _view.image = Size.zero;
-    _view.value = Matrix4.identity();
+    _view.put(Matrix4.identity());
     _copyReset?.cancel();
     _saveReset?.cancel();
     _shareReset?.cancel();
@@ -566,6 +567,7 @@ class _ImageViewerState extends State<_ImageViewer> with TickerProviderStateMixi
     _mouse = event.kind == PointerDeviceKind.mouse;
     _pointers[event.pointer] = event.localPosition;
     _restart();
+    if (_pointers.length > 1 && !_mouse) _beginPinch();
   }
 
   /// 照按著的手指重新開始（網頁端 restart）：一指從這裡起算（[afterPinch]：剛放開縮放的另一指，放開不算點擊），兩指以上是
@@ -577,6 +579,7 @@ class _ImageViewerState extends State<_ImageViewer> with TickerProviderStateMixi
   void _pointerMove(PointerMoveEvent event) {
     if (!_pointers.containsKey(event.pointer)) return;
     _pointers[event.pointer] = event.localPosition;
+    if (_pinching) return _pinch();
     final press = _press;
     if (press == null || press.moved) return;
     if ((event.localPosition - press.start).distance >= _tapSlop * _px) _press = (start: press.start, moved: true);
@@ -593,11 +596,72 @@ class _ImageViewerState extends State<_ImageViewer> with TickerProviderStateMixi
       return;
     }
     _restart(afterPinch: press == null);
+    _lift();
   }
 
   void _pointerCancel(PointerCancelEvent event) {
     if (_pointers.remove(event.pointer) == null) return;
     _restart(afterPinch: true);
+    _lift();
+  }
+
+  /// 第二指落下：不等移動多遠，這一刻起就是縮放。已經在切頁、上下滑的那一指不再算數，圖從現在的位置平順歸位（[_free] 停用切頁
+  /// 之後 PageView 自己也會回去，但它的彈簧收尾很慢，捏合時圖會一直在動）。
+  void _beginPinch() {
+    if (!_pinching && !_closing) {
+      _zoom.stop();
+      _goal = null;
+      _view.held = true;
+      _swiping = false;
+      if (_dy != 0) {
+        _backFrom = _dy;
+        _back.forward(from: 0);
+      }
+      final pages = _pages;
+      if (pages != null && pages.hasClients) {
+        unawaited(pages.animateToPage(_index, duration: TapMotion.normal, curve: tapEase));
+      }
+      setState(() => _pinching = true);
+    }
+    _measure();
+  }
+
+  /// 按著的手指多了或少了：從現在的樣子重新起算，圖不會跳。
+  void _measure() {
+    final (:center, :span) = _fingers;
+    _pinchScale = _scale;
+    _pinchSpan = math.max(span, 1);
+    _pinchAt = center;
+  }
+
+  /// 按著的手指的中心，與離中心的平均距離（一指時是 0）。
+  ({Offset center, double span}) get _fingers {
+    final center = _pointers.values.reduce((a, b) => a + b) / _pointers.length.toDouble();
+    final spread = _pointers.values.fold(0.0, (sum, at) => sum + (at - center).distance);
+    return (center: center, span: spread / _pointers.length);
+  }
+
+  /// 手指動了：倍數照兩指距離的比例，中心底下的那一點跟著中心走；只剩一指時只平移。圖還沒出來時只記位置。
+  void _pinch() {
+    if (_view.image.isEmpty) return _measure();
+    final (:center, :span) = _fingers;
+    final scale = _scale;
+    final next = _pointers.length < 2 ? scale : (_pinchScale * span / _pinchSpan).clamp(1.0, _maxScale);
+    final at = _view.value.getTranslation();
+    final to = center - (_pinchAt - Offset(at.x, at.y)) * (next / scale);
+    _pinchAt = center;
+    _view.put(
+      Matrix4.identity()
+        ..translateByDouble(to.dx, to.dy, 0, 1)
+        ..scaleByDouble(next, next, 1, 1),
+    );
+  }
+
+  /// 雙指縮放中放開一指：還有手指就接著平移，全部離開才結束。
+  void _lift() {
+    if (!_pinching) return;
+    if (_pointers.isNotEmpty) return _measure();
+    setState(() => _pinching = false);
   }
 
   /// 點了一下（網頁端 tap）：跟上一次在 300ms 內、30 以內是雙擊；不然沒放大時點在圖片以外（還沒有圖時點哪裡都算）就關閉。
@@ -627,6 +691,9 @@ class _ImageViewerState extends State<_ImageViewer> with TickerProviderStateMixi
   }
 
   void _start(ScaleStartDetails details) {
+    // 雙指縮放中 InteractiveViewer 也收得到手指：不理它。
+    if (_pinching) return;
+    _view.held = false;
     _back.stop();
     // 手指、滾輪接手：雙擊與鍵盤的動畫停在這裡（不然兩邊搶著改）。
     _zoom.stop();
@@ -639,7 +706,7 @@ class _ImageViewerState extends State<_ImageViewer> with TickerProviderStateMixi
 
   void _update(ScaleUpdateDetails details) {
     // 多圖模式下未放大時由外層垂直拖曳處理上下滑關閉，避免與 PageView 左右切頁衝突。
-    if (_hasGallery || details.pointerCount != 1 || _zoomed || _mouse) {
+    if (_hasGallery || details.pointerCount != 1 || !_free || _mouse) {
       _decided = true;
       return;
     }
@@ -666,14 +733,14 @@ class _ImageViewerState extends State<_ImageViewer> with TickerProviderStateMixi
   }
 
   void _vDragStart(DragStartDetails details) {
-    if (_mouse || _zoomed) return;
+    if (_mouse || !_free) return;
     _back.stop();
     _swiping = true;
     _moved = Offset.zero;
   }
 
   void _vDragUpdate(DragUpdateDetails details) {
-    if (!_swiping || _mouse || _zoomed) return;
+    if (!_swiping || _mouse || !_free) return;
     _moved += Offset(0, details.delta.dy);
     setState(() => _dy = _moved.dy);
   }
@@ -778,13 +845,10 @@ class _ImageViewerState extends State<_ImageViewer> with TickerProviderStateMixi
           },
         );
         if (!active) return content;
-        final usePinchGuard = (touch && _hasGallery && !_zoomed) || _pinching;
         content = InteractiveViewer(
           transformationController: _view,
-          // 多圖畫廊未放大時關閉 InteractiveViewer 自身的 ScaleGestureRecognizer（它也會搶單指橫滑），
-          // 觸控雙指捏合改由外層 [_PinchOnlyScaleRecognizer] 接手，單指橫滑完全留給 PageView。
+          // 多圖畫廊未放大時單指橫滑留給 PageView。
           panEnabled: !_hasGallery || _zoomed,
-          scaleEnabled: !usePinchGuard,
           // 1–8 倍（網頁端 MIN、MAX）：不能縮得比整張小。
           minScale: 1,
           maxScale: _maxScale,
@@ -792,47 +856,6 @@ class _ImageViewerState extends State<_ImageViewer> with TickerProviderStateMixi
           onInteractionStart: _start,
           onInteractionUpdate: _update,
           onInteractionEnd: _end,
-          child: content,
-        );
-        content = RawGestureDetector(
-          behavior: HitTestBehavior.translucent,
-          gestures: usePinchGuard
-              ? <Type, GestureRecognizerFactory>{
-                  _PinchOnlyScaleRecognizer: GestureRecognizerFactoryWithHandlers<_PinchOnlyScaleRecognizer>(
-                    _PinchOnlyScaleRecognizer.new,
-                    (instance) {
-                      instance
-                        ..onStart = (details) {
-                          _back.stop();
-                          _zoom.stop();
-                          _goal = null;
-                          _pinching = true;
-                          _pinchBaseScale = _scale;
-                          _pinchLastFocal = details.localFocalPoint;
-                        }
-                        ..onUpdate = (details) {
-                          if (!_pinching) return;
-                          final current = _view.value;
-                          final prevScale = current.getMaxScaleOnAxis();
-                          final nextScale = (_pinchBaseScale * details.scale).clamp(1.0, _maxScale);
-                          final ratio = nextScale / prevScale;
-                          final at = current.getTranslation();
-                          final focal = details.localFocalPoint;
-                          final delta = focal - _pinchLastFocal;
-                          _pinchLastFocal = focal;
-                          final nx = focal.dx - (focal.dx - at.x - delta.dx) * ratio;
-                          final ny = focal.dy - (focal.dy - at.y - delta.dy) * ratio;
-                          _view.value = Matrix4.identity()
-                            ..translateByDouble(nx, ny, 0, 1)
-                            ..scaleByDouble(nextScale, nextScale, 1, 1);
-                        }
-                        ..onEnd = (_) {
-                          if (_pinching && mounted) setState(() => _pinching = false);
-                        };
-                    },
-                  ),
-                }
-              : const <Type, GestureRecognizerFactory>{},
           child: content,
         );
         return Transform.translate(offset: Offset(0, _dy), child: content);
@@ -887,14 +910,14 @@ class _ImageViewerState extends State<_ImageViewer> with TickerProviderStateMixi
     Widget stageChild = _hasGallery
         ? GestureDetector(
             behavior: HitTestBehavior.translucent,
-            onVerticalDragStart: _zoomed ? null : _vDragStart,
-            onVerticalDragUpdate: _zoomed ? null : _vDragUpdate,
-            onVerticalDragEnd: _zoomed ? null : _vDragEnd,
-            onVerticalDragCancel: _zoomed ? null : _vDragCancel,
+            onVerticalDragStart: _free ? _vDragStart : null,
+            onVerticalDragUpdate: _free ? _vDragUpdate : null,
+            onVerticalDragEnd: _free ? _vDragEnd : null,
+            onVerticalDragCancel: _free ? _vDragCancel : null,
             child: PageView.builder(
               controller: _pages,
               itemCount: widget.entries.length,
-              physics: _zoomed ? const NeverScrollableScrollPhysics() : const PageScrollPhysics(),
+              physics: _free ? const PageScrollPhysics() : const NeverScrollableScrollPhysics(),
               onPageChanged: _pageChanged,
               itemBuilder: (context, index) => _buildPage(index, active: index == _index, touch: touch, px: px),
             ),

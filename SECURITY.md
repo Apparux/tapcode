@@ -2,7 +2,7 @@
 
 ## 报告安全漏洞
 
-请通过 GitHub 的[私密漏洞报告](https://github.com/tapaixx/tapcode/security/advisories/new)提交，不要在公开的 Issue、Pull Request 或讨论中披露尚未修复的漏洞。报告内容仅维护者与报告者可见。
+请通过 GitHub 的[私密漏洞报告](https://github.com/tapaixx/Tap-Code/security/advisories/new)提交，不要在公开的 Issue、Pull Request 或讨论中披露尚未修复的漏洞。报告内容仅维护者与报告者可见。
 
 报告中请包含：
 

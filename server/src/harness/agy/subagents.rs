@@ -11,7 +11,7 @@
 //! - 子代理自身的對話紀錄位於 `brain/<child>/.system_generated/logs/transcript_full.jsonl`（回退 `transcript.jsonl`），
 //!   父對話傳入的任務提示與後續訊息皆以 `sender=<parent>` 的 `SYSTEM_MESSAGE` 寫入該檔。
 
-use super::parse;
+use super::{fabricated, parse};
 use crate::{
     native::session_uuid,
     subagents::{event_at, now_ms, valid_id, Subagent, STALE_MS},
@@ -134,9 +134,7 @@ impl ChildScan {
                                 calls.is_null() || calls.as_array().is_some_and(Vec::is_empty)
                             });
                             empty_final = no_calls
-                                && value["content"]
-                                    .as_str()
-                                    .is_none_or(|s| s.trim().is_empty());
+                                && !value["content"].as_str().is_some_and(fabricated::speaks);
                             if !no_calls {
                                 stats.turn_settled = false;
                             }
@@ -155,7 +153,8 @@ impl ChildScan {
                 transcript::LineParser::parse_line(parser, raw, &mut events);
                 for event in &events {
                     match event {
-                        Event::Status(_) => {}
+                        // 模型自己編的訊息不表示還在做，也不表示做完了。
+                        Event::Status(_) | Event::Fabricated { .. } => {}
                         Event::Tool { .. } => {
                             stats.tools += 1;
                             stats.turn_settled = false;
@@ -1340,7 +1339,14 @@ mod tests {
 
     #[test]
     fn child_report_requires_a_settled_turn_before_parent_is_idle() {
-        for (text, db_running) in [("", false), ("finished", false), ("", true)] {
+        // 整則都是模型編的訊息時，跟空白的收尾一樣算這一輪結束。
+        let made_up = "user\n<USER_REQUEST>\n继续。\n</USER_REQUEST>";
+        for (text, db_running) in [
+            ("", false),
+            ("finished", false),
+            (made_up, false),
+            ("", true),
+        ] {
             let dir = tempfile::tempdir().unwrap();
             let harness = Antigravity::new(dir.path());
             let t = iso(-1000);

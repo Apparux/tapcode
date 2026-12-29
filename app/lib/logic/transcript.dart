@@ -351,6 +351,13 @@ sealed class TranscriptEvent {
       max: _int(json['max']),
     ),
     'notice' => NoticeEvent(at: _int(json['at']), text: _string(json['text']), tool: _as<String>(json['tool'])),
+    'fabricated' => FabricatedEvent(
+      uuid: _as<String>(json['uuid']),
+      at: _int(json['at']),
+      source: _string(json['source']),
+      text: _string(json['text']),
+      running: json['running'] == true,
+    ),
     'fallback' => FallbackEvent(at: _int(json['at']), from: _string(json['from']), to: _string(json['to'])),
     'recap' => RecapEvent(at: _int(json['at']), text: _string(json['text'])),
     'cost' => CostEvent(
@@ -630,6 +637,24 @@ class NoticeEvent extends TranscriptEvent {
 
   /// 對應的工具呼叫 ID（Claude Code 背景命令、子代理的結束通知帶）。
   final String? tool;
+}
+
+/// 模型寫進自己回覆裡的「系統訊息」或「使用者訊息」（Antigravity）：不是 CLI 或使用者寫的，內容可能與實際不同。
+class FabricatedEvent extends TranscriptEvent {
+  FabricatedEvent({this.uuid, this.at, required this.source, required this.text, this.running = false});
+
+  @override
+  String get kind => 'fabricated';
+
+  final String? uuid;
+  final int? at;
+
+  /// 假裝成誰寫的：`system` 或 `user`。
+  final String source;
+  final String text;
+
+  /// 它說已經結束的背景任務，寫下這段話時確定還在執行。
+  final bool running;
 }
 
 /// 模型中途回退：要用的模型不可用時 CLI 換成另一個。from、to 是模型 ID。
@@ -985,6 +1010,7 @@ String _signature(Item item) => switch (item) {
   RecapItem(:final text) ||
   ErrorItem(:final text) ||
   NoticeItem(:final text) => '${text.length}',
+  FabricatedItem() => '${item.source}:${item.text.length}:${item.running ? 1 : 0}',
 };
 
 /// `keepUnchangedFrom` 記下的：上一次的輸入、輸出與指紋快取。
@@ -1214,8 +1240,15 @@ bool standsAlone(String text) {
 }
 
 /// 摺疊過程時於輪末略過的項目：除了一般收尾、通知、壓縮、回退外，亦包含暫停標記（`pause`），
-/// 避免背景任務尚未回報前整輪過程無法收起。
-const _foldTail = {ItemType.turn, ItemType.notice, ItemType.compact, ItemType.fallback, ItemType.pause};
+/// 避免背景任務尚未回報前整輪過程無法收起；模型寫在回覆後面的假訊息也不是回答。
+const _foldTail = {
+  ItemType.turn,
+  ItemType.notice,
+  ItemType.compact,
+  ItemType.fallback,
+  ItemType.pause,
+  ItemType.fabricated,
+};
 
 /// 在 `[start, tail)` 內找出本輪最終結果輸出的起始索引；若無非旁白（`commentary`）結果則回傳 `tail`。
 int _answerStart(List<Item> items, int start, int tail) {
@@ -1233,6 +1266,18 @@ int _answerStart(List<Item> items, int start, int tail) {
       final before = items[answer - 2];
       if (before is AssistantItem && before.phase == 'final') {
         answer--;
+        continue;
+      }
+    }
+    // 同一則回覆被模型寫的假訊息隔成前後兩段：兩段都是回答，不把前一段收進過程。
+    if (prev is FabricatedItem && answer < tail) {
+      var before = answer - 2;
+      while (before >= start && items[before] is FabricatedItem) {
+        before--;
+      }
+      final said = before >= start ? items[before] : null;
+      if (said is AssistantItem && said.phase != 'commentary') {
+        answer = before + 1;
         continue;
       }
     }
@@ -1270,8 +1315,9 @@ List<WorkFold> workFolds(List<Item> items, [bool live = false]) {
     }
     final answer = _answerStart(items, start, tail);
     if (answer == tail || answer == start) continue;
-    // 中途插入的訊息、模型回退、錯誤／限額通知與有份量的回覆把過程分段：各段各自收起，它們自己留在外面讓使用者直接看到。
-    const splits = {ItemType.user, ItemType.fallback, ItemType.error};
+    // 中途插入的訊息、模型回退、錯誤／限額通知、模型寫的假訊息（之後的步驟可能是照它做的）與有份量的回覆把過程分段：各段
+    // 各自收起，它們自己留在外面讓使用者直接看到。
+    const splits = {ItemType.user, ItemType.fallback, ItemType.error, ItemType.fabricated};
     bool stays(Item item) => splits.contains(item.type) || (item is AssistantItem && item.standalone);
     final chunks = <(int, int)>[];
     var from = start;
@@ -1367,6 +1413,7 @@ enum ItemType {
   compact,
   error,
   notice,
+  fabricated,
   fallback,
 }
 
@@ -1572,6 +1619,19 @@ class NoticeItem extends Item {
 
   /// 對應的工具呼叫 ID：背景命令的結束通知照它對回放到背景跑的那一步（見 away.dart 的 backgroundEnds）。
   final String? tool;
+}
+
+/// 模型寫進自己回覆裡的「系統訊息」或「使用者訊息」（見 [FabricatedEvent]）：不算回覆，畫面上是一行收合的說明（[fabricatedText]），
+/// 展開看原文。
+class FabricatedItem extends Item {
+  FabricatedItem({required super.key, super.at, required this.source, required this.text, this.running = false});
+
+  @override
+  ItemType get type => ItemType.fabricated;
+
+  final String source;
+  final String text;
+  final bool running;
 }
 
 class FallbackItem extends Item {
@@ -2125,6 +2185,18 @@ TimelineCache? _build(List<TranscriptEvent> events, int length, TimelineCache? c
       case NoticeEvent():
         close();
         items.add(NoticeItem(key: key('n', event.at), at: event.at, text: event.text, tool: event.tool));
+      case FabricatedEvent():
+        // 不進 reply：複製、分享的回答不含它。
+        close();
+        items.add(
+          FabricatedItem(
+            key: key('m', event.uuid),
+            at: event.at,
+            source: event.source,
+            text: event.text,
+            running: event.running,
+          ),
+        );
       case FallbackEvent():
         close();
         items.add(FallbackItem(key: key('f', event.at), at: event.at, from: event.from, to: event.to));
@@ -2289,6 +2361,10 @@ String? turnModel(String? id) {
 }
 
 final _wideSuffix = RegExp(r' · 1M$');
+
+/// 模型自行寫入的訊息在對話裡的那一行說明；確定它說的任務還在執行時才寫最後一句。
+String fabricatedText(FabricatedItem item) =>
+    [item.source == 'user' ? '模型自行写入的用户消息，并非你发送' : '模型自行写入的系统消息，内容未经证实', if (item.running) '该任务当时仍在运行'].join('；');
 
 /// 模型中途回退的那一條通知：「模型从 Opus 5.5 切换到 Opus 4.8」（認不出的模型 ID 照原樣）。
 String fallbackText(String from, String to) => '模型从 ${turnModel(from) ?? from} 切换到 ${turnModel(to) ?? to}';

@@ -35,6 +35,7 @@ class TrendLineChart extends StatefulWidget {
     this.axisWidth = 34,
     this.zeroLabel,
     this.showMeanLine = true,
+    this.latestNote = '最近记录',
   });
 
   final List<TrendSeries> series;
@@ -67,6 +68,9 @@ class TrendLineChart extends StatefulWidget {
 
   /// 是否在畫布上繪製期間均值水平虛線（至少 2 個非空樣本時顯示）。
   final bool showMeanLine;
+
+  /// 還沒選桶時，讀數列在最後一筆的名稱後面加的說明；資料不是照時間累積的紀錄時給 null。
+  final String? latestNote;
 
   @override
   State<TrendLineChart> createState() => _TrendLineChartState();
@@ -201,7 +205,10 @@ class _TrendLineChartState extends State<TrendLineChart> {
         final showEndLabels = endLabelEntries.isNotEmpty && outerBox.maxWidth >= 420 * k;
         final endLabelWidth = showEndLabels ? 86 * k : 0.0;
         final hasDataAtIndex = widget.series.any((line) => index < line.values.length && line.values[index] != null);
-        final bucketHeader = isDefault && hasDataAtIndex ? '${widget.labels[index]} 最近记录' : widget.labels[index];
+        final note = widget.latestNote;
+        final bucketHeader = isDefault && hasDataAtIndex && note != null
+            ? '${widget.labels[index]} $note'
+            : widget.labels[index];
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: 6 * k,

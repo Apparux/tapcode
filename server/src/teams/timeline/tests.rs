@@ -11,6 +11,8 @@ fn sample_team(id: &str) -> TeamRecord {
         auto_worktree: false,
         idle_sleep_minutes: 10,
         notify_leader: true,
+        require_plan_approval: false,
+        rework_limit: DEFAULT_REWORK_LIMIT,
         watchdog_profile: Default::default(),
         status: "active".into(),
         created_at: 1_000,

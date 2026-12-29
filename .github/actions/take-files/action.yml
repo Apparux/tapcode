@@ -1,0 +1,42 @@
+# 取回之前的任务以 pass-files 交出的文件，放进 path。公开仓库与私有仓库的差别见 pass-files。
+name: Take files
+description: Take the files that an earlier job of this run handed over
+inputs:
+  name:
+    description: The name given to pass-files
+    required: true
+  path:
+    description: The directory to put the files in
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Download the artifact
+      if: ${{ !github.event.repository.private }}
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.path }}
+    - name: Prepare
+      if: ${{ github.event.repository.private }}
+      shell: bash
+      env:
+        PASS_NAME: ${{ inputs.name }}
+      run: scripts/public-release/pass-files.sh prepare "$PASS_NAME"
+    # 只重新执行失败的任务时，其他任务的文件是上一次执行存的：找不到这一次的，就取这次运行里最新的一份。
+    - name: Restore
+      if: ${{ github.event.repository.private }}
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .pass-files/${{ inputs.name }}
+        key: release-${{ github.run_id }}-${{ inputs.name }}-${{ github.run_attempt }}
+        restore-keys: release-${{ github.run_id }}-${{ inputs.name }}-
+        enableCrossOsArchive: true
+        fail-on-cache-miss: true
+    - name: Verify and unpack
+      if: ${{ github.event.repository.private }}
+      shell: bash
+      env:
+        PASS_NAME: ${{ inputs.name }}
+        PASS_PATH: ${{ inputs.path }}
+      run: scripts/public-release/pass-files.sh unpack "$PASS_NAME" "$PASS_PATH"

@@ -61,12 +61,13 @@ class OutputBlock extends ExportBlock {
   final String text;
 }
 
-/// 通知與錯誤、模型回退。
+/// 通知與錯誤、模型回退、模型自行寫入的訊息（[fabricated]）。
 class NoticeBlock extends ExportBlock {
-  NoticeBlock(this.text, {required this.error});
+  NoticeBlock(this.text, {required this.error, this.fabricated = false});
 
   final String text;
   final bool error;
+  final bool fabricated;
 }
 
 /// 上下文壓縮。
@@ -145,6 +146,9 @@ List<ExportTurn> exportTurns(List<Item> items) {
         current().blocks.add(NoticeBlock(item.text, error: true));
       case NoticeItem():
         current().blocks.add(NoticeBlock(item.text, error: false));
+      case FabricatedItem():
+        // 只標示有這一段；原文不是回答，內容也未經證實。
+        current().blocks.add(NoticeBlock(fabricatedText(item), error: false, fabricated: true));
       case FallbackItem():
         current().blocks.add(NoticeBlock(fallbackText(item.from, item.to), error: false));
       case CompactItem():
@@ -177,6 +181,8 @@ void _markFinal(List<ExportBlock> blocks) {
   }
   for (; at >= 0; at -= 1) {
     final block = blocks[at];
+    // 同一則回覆被模型寫的假訊息隔開：前面那一段也是回答。
+    if (block is NoticeBlock && block.fabricated) continue;
     if (block is! ReplyBlock || block.phase == 'commentary') break;
     block.last = true;
   }

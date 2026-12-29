@@ -165,38 +165,38 @@ void main() {
         'PSModulePath': r'C:\pwsh7',
         'LOCALAPPDATA': r'C:\L',
       },
-      releaseRepo: 'tapaixx/tapcode',
+      releaseRepo: 'tapaixx/Tap-Code',
       serverEnv: {'TAP_CODE_GITHUB_TOKEN': 'secret', 'TAP_CODE_UPDATE_REPO': 'o/r', 'TAP_CODE_LISTEN': '1.2.3.4:5'},
     );
     expect(env, {
       'Path': r'C:\Windows',
       'LOCALAPPDATA': r'C:\L',
       'GH_PROMPT_DISABLED': '1',
-      'TAP_CODE_REPO': 'tapaixx/tapcode',
+      'TAP_CODE_REPO': 'tapaixx/Tap-Code',
       'TAP_CODE_UPDATE_REPO': 'o/r',
       'TAP_CODE_GITHUB_TOKEN': 'secret',
     });
     expect(windowsScriptEnvironment({'A': '1'}), {'A': '1', 'GH_PROMPT_DISABLED': '1'});
 
-    // 建置帶入公開倉新名稱時正規化為公開發佈倉庫並隔離憑據；帶 -dev 後綴的私有倉名稱維持原樣。
+    // 建置帶入公開倉舊名稱時正規化為公開發佈倉庫並隔離憑據；帶 -dev 後綴的私有倉名稱維持原樣。
     final pubPreviewEnv = windowsScriptEnvironment(
       {'Path': r'C:\Windows'},
-      releaseRepo: 'tapaixx/Tap-Code',
+      releaseRepo: 'tapaixx/tapcode',
       installChannel: 'preview',
       devToken: 'must-not-leak',
       serverEnv: {'TAP_CODE_GITHUB_TOKEN': 'must-not-leak'},
     );
-    expect(pubPreviewEnv['TAP_CODE_REPO'], 'tapaixx/tapcode');
+    expect(pubPreviewEnv['TAP_CODE_REPO'], 'tapaixx/Tap-Code');
     expect(pubPreviewEnv['TAP_CODE_NO_GH'], '1');
     expect(pubPreviewEnv.containsKey('TAP_CODE_GITHUB_TOKEN'), isFalse);
 
     final normalizedServerEnv = windowsScriptEnvironment(
       {'Path': r'C:\Windows'},
       releaseRepo: 'TAPAIXX/tap-code',
-      serverEnv: {'TAP_CODE_UPDATE_REPO': 'tapaixx/Tap-Code'},
+      serverEnv: {'TAP_CODE_UPDATE_REPO': 'tapaixx/tapcode'},
     );
-    expect(normalizedServerEnv['TAP_CODE_REPO'], 'tapaixx/tapcode');
-    expect(normalizedServerEnv['TAP_CODE_UPDATE_REPO'], 'tapaixx/tapcode');
+    expect(normalizedServerEnv['TAP_CODE_REPO'], 'tapaixx/Tap-Code');
+    expect(normalizedServerEnv['TAP_CODE_UPDATE_REPO'], 'tapaixx/Tap-Code');
 
     final privateDevRepo = ['tapaixx/Tap-Code', 'dev'].join('-');
     final devEnv = windowsScriptEnvironment(

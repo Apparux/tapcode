@@ -43,7 +43,7 @@
 set -euo pipefail
 
 # 公開發佈倉名稱唯一預設定義；改名公開倉時同步調整此處與工作流 TARGET_REPO 即可。
-DEFAULT_PUBLIC_REPO='tapaixx/tapcode'
+DEFAULT_PUBLIC_REPO='tapaixx/Tap-Code'
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd "$SCRIPT_DIR/.." && pwd)

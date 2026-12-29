@@ -261,6 +261,20 @@ pub enum Event {
         #[serde(skip_serializing_if = "Option::is_none")]
         tool: Option<String>,
     },
+    /// 模型寫進自己回覆裡的「系統訊息」或「使用者訊息」（Antigravity，見 `harness/agy/fabricated.rs`）：不是 CLI 或使用者
+    /// 寫的，內容可能與實際不同。只給頁面標示出來，不算回覆、通知或這一輪的進展。
+    Fabricated {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        uuid: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        at: Option<u64>,
+        /// 假裝成誰寫的：`system` 或 `user`。
+        source: &'static str,
+        text: String,
+        /// 它說已經結束的背景任務，寫下這段話時確定還在執行。
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        running: bool,
+    },
     /// 模型中途回退：要用的模型不可用時 CLI 換成另一個（Claude Code 寫在 assistant 訊息裡的 fallback
     /// 區塊）。`from`、`to` 是模型 ID，網頁格式化成名稱（Opus 5.5 → Opus 4.8）。
     Fallback {
@@ -467,7 +481,8 @@ pub struct TaskItem {
 /// 9：Codex 讀檔的命令帶上讀了哪些檔（`reads`），「详情」寫這一輪讀過哪些檔。
 /// 11：回覆事件帶上可選的 `phase`（`commentary`／`final`）區分過程旁白與正式結果輸出。
 /// 12：使用者事件（`user`／`queued`）帶上可選的 `origin` 來源標記與前言分界。
-pub const PARSER: u32 = 13;
+/// 14：模型寫進回覆裡的系統訊息、使用者訊息改成 `fabricated`，不再是回覆的一部分。
+pub const PARSER: u32 = 14;
 
 /// 逐字稿端點的回應。
 #[derive(Debug, Serialize)]

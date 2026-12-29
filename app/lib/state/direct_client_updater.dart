@@ -1,6 +1,6 @@
 // 原生用戶端（Windows、macOS、Android、iOS）直連 GitHub Releases 獨立更新狀態管理：
 // - 完全不依賴執行內核連線；未登入（LoginPage）、伺服器離線、經中轉查看或版本不相容時皆可檢查、切換頻道與更新。
-// - `stable` 與 `preview` 固定匿名查詢公開倉 `tapaixx/tapcode`；
+// - `stable` 與 `preview` 固定匿名查詢公開倉 `tapaixx/Tap-Code`；
 //   `dev` 使用本機 `Prefs` 的私有倉 `owner/repo`（沒有設定時用開發版建置內建的倉庫）與 `ServerStore` 中的 GitHub 訪問權杖；
 //   缺倉庫或缺權杖時記成缺設定並提示，不靜默略過。
 // - 背景自動檢查按頻道快取 30 分鐘（避免觸發 GitHub 匿名 60 次／小時限額），失敗後照限流標頭或固定時間退避；

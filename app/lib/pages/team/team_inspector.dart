@@ -14,6 +14,7 @@ import '../../logic/settings_nav.dart' show agentLabel;
 import '../../logic/team.dart';
 import '../../logic/team_member_detail.dart' show reviewableLeaderTargetText, teamMemberModelLine, teamMemberSeatKey;
 import '../../logic/team_task_groups.dart';
+import '../../state/team_task_pages.dart';
 import '../../state/teams.dart';
 import '../../state/workspace.dart' show ServerSpace;
 import '../../theme/theme.dart';
@@ -236,15 +237,17 @@ class _TeamInspectorState extends State<TeamInspector> with WidgetsBindingObserv
   /// 使用者是否勾選「合并前提交未提交的改动」（預設不提交）。
   var _commitDirty = false;
 
-  /// 展開了最下面「已取消 (N)」那一組（預設收起）。
-  var _showCancelled = false;
-
-  /// 「任务」分頁的搜尋（編號或標題）：有字時跨分組平鋪結果，清空後回到分組。
+  /// 「任务」分頁的搜尋（編號、標題、成員或批次）：有字時跨分組平鋪結果，清空後回到分組。
   final _taskQuery = TextEditingController();
   final _taskSearchFocus = FocusNode();
 
-  /// 展開了哪些收起的組：本批已完成（`batch:<編號>`）、歷史批次（`history`）與其中的一批（`batch:<編號>`，未歸批是 `batch:`）。
+  /// 展開了哪些收起的組：本批已完成（`batch:<編號>`）、已取消（`cancelled`）、歷史任務（`history`）。
   final _openTaskGroups = <String>{};
+
+  /// 展開過的組讀到的已結束任務（鍵同 [_openTaskGroups]），與搜尋已結束任務的結果；舊的執行內核一次給全部任務，用不到。
+  final _taskPages = <String, TeamTaskPages>{};
+  ({String text, TeamTaskPages pages})? _searchPages;
+  Timer? _searchTimer;
 
   /// 「分支改动」中已展開完整檔案清單的分支會話 ID（超過 6 個檔案時可展開檢視全部）。
   final _expandedBranchFiles = <String>{};
@@ -338,6 +341,7 @@ class _TeamInspectorState extends State<TeamInspector> with WidgetsBindingObserv
     if (old.summary.id != widget.summary.id) {
       _selectedMember = null;
     }
+    if (old.controller != widget.controller) _dropTaskPages();
     if (widget.tab != null && _allowed(widget.tab!) != _tab) {
       _tab = _allowed(widget.tab!);
       if (_tab != TeamInspectorTab.members) _selectedMember = null;
@@ -354,6 +358,7 @@ class _TeamInspectorState extends State<TeamInspector> with WidgetsBindingObserv
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _watchdogTimer?.cancel();
+    _dropTaskPages();
     _taskQuery.dispose();
     _taskSearchFocus.dispose();
     super.dispose();
@@ -506,11 +511,7 @@ class _TeamInspectorState extends State<TeamInspector> with WidgetsBindingObserv
     }
 
     // 四分頁語意角標統計：異常／失敗／衝突以紅或琥珀提示，進行中驗證以品牌色提示。
-    final taskGroups = groupTeamTasks(
-      widget.tasks,
-      widget.controller.batchesFor(widget.summary),
-      watchdog: widget.canWatchdog,
-    );
+    final taskGroups = _taskGroups();
     final taskBadgeCount = taskGroups.attention.length;
     final taskBadgeCritical = taskGroups.attention.any(
       (t) => t.status == 'blocked' || (widget.canWatchdog && (t.attention?.isCritical ?? false)),
@@ -659,7 +660,7 @@ class _TeamInspectorState extends State<TeamInspector> with WidgetsBindingObserv
   }
 
   /// 檢查器任務清單的一列：整列可點跳至動態卡片；執行中顯示即時步驟；狀態允許時放「停止」「重试」「转派」「不再处理」；有看守異常時嵌入異常說明與動作框。
-  Widget _taskRow(TeamTask task, TapColors c, double k, {required bool touch}) {
+  Widget _taskRow(TeamTask task, TapColors c, double k, {required bool touch, TeamBatch? endedBatch}) {
     final busy = widget.taskActions[task.id];
     final acting = busy != null;
     final cancelled = task.status == 'cancelled';
@@ -780,6 +781,7 @@ class _TeamInspectorState extends State<TeamInspector> with WidgetsBindingObserv
               assignee?.displayName ?? '未分派',
               teamTaskRowStatus(task),
               if (task.reworkOf case final source? when source.isNotEmpty) '$source 的返工',
+              ?batchNote(endedBatch),
             ].join(' · '),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
@@ -889,22 +891,111 @@ class _TeamInspectorState extends State<TeamInspector> with WidgetsBindingObserv
     return NoSelectTap(behavior: HitTestBehavior.opaque, onTap: () => widget.onOpenTask!(task.id), child: card);
   }
 
-  /// 「任务」分頁：頂端搜尋，下面依狀態分組（logic/team_task_groups.dart）：需要处理、进行中、本批已完成（收起）、历史批次
-  /// （收起，一批一列，點開才列出任務）、已取消（收起）。平常一打開只看到要處理與進行中的那些。
+  /// 分組用的任務：精簡詳情時只有未結束的（已結束的只有數量），舊的執行內核是全部。
+  TeamTaskGroups _taskGroups() => groupTeamTasks(
+    widget.controller.pagedHistory ? widget.controller.openTasks : widget.tasks,
+    widget.controller.batchesFor(widget.summary),
+    watchdog: widget.canWatchdog,
+    counts: widget.controller.taskCounts,
+  );
+
+  void _taskPagesChanged() {
+    if (mounted) setState(() {});
+  }
+
+  TeamTaskPages _newTaskPages(Map<String, String> query, Object stamp) => TeamTaskPages(
+    ({before, limit}) => widget.controller.loadEndedTasks(query, before: before, limit: limit),
+    stamp: stamp,
+  )..addListener(_taskPagesChanged);
+
+  void _dropTaskPages() {
+    _searchTimer?.cancel();
+    for (final pages in [..._taskPages.values, ?_searchPages?.pages]) {
+      pages.dispose();
+    }
+    _taskPages.clear();
+    _searchPages = null;
+  }
+
+  /// 展開中的那一組：第一次用時建立（尾端那一列出現時才讀），[stamp] 變了就重讀已讀過的範圍。
+  TeamTaskPages _taskPagesOf(String key, Map<String, String> query, Object stamp) =>
+      _freshTaskPages(_taskPages[key] ??= _newTaskPages(query, stamp), stamp);
+
+  TeamTaskPages _freshTaskPages(TeamTaskPages pages, Object stamp) {
+    if (pages.stamp != stamp) {
+      pages.stamp = stamp;
+      WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(pages.refresh()));
+    }
+    return pages;
+  }
+
+  /// 已結束任務的數量；變了就是有任務剛結束或重新打開。
+  Object get _endedStamp {
+    final counts = widget.controller.taskCounts;
+    return (counts?.done, counts?.cancelled);
+  }
+
+  /// 搜尋的字變了：未結束的立刻在手上比對，已結束的停頓片刻再查，不必每打一個字查一次。
+  void _taskQueryChanged() {
+    setState(() {});
+    if (!widget.controller.pagedHistory) return;
+    _searchTimer?.cancel();
+    final text = _taskQuery.text.trim();
+    if (text == _searchPages?.text) return;
+    _searchPages?.pages.dispose();
+    _searchPages = null;
+    if (text.isEmpty) return;
+    _searchTimer = Timer(const Duration(milliseconds: 250), () {
+      if (mounted) setState(() => _searchPages = (text: text, pages: _newTaskPages({'q': text}, _endedStamp)));
+    });
+  }
+
+  void _clearTaskQuery() {
+    _taskQuery.clear();
+    _taskQueryChanged();
+  }
+
+  /// 分頁清單的尾端：出現在畫面上就讀下一頁，讀取失敗時寫原因並可重試。
+  Widget _taskPagesTail(TeamTaskPages? pages, TapColors c, double k) {
+    final error = pages?.error;
+    if (pages != null && error == null && !pages.loading) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(pages.loadMore());
+      });
+    }
+    return Padding(
+      padding: EdgeInsets.symmetric(vertical: 6 * k),
+      child: Row(
+        spacing: 8 * k,
+        children: [
+          Expanded(
+            child: Text(
+              error ?? '正在加载…',
+              style: TapText.sans(11.4, height: 16.0, color: error == null ? c.mutedFg : c.destructive),
+            ),
+          ),
+          if (error != null) TapButton(label: '重试', small: true, onPressed: () => unawaited(pages!.retry())),
+        ],
+      ),
+    );
+  }
+
+  /// 「任务」分頁：頂端搜尋，下面依狀態分組（logic/team_task_groups.dart）：需要处理、进行中、本批已完成（收起）、已取消（收起）、
+  /// 历史任务（收起，由新到舊，捲到底才讀下一頁）。平常一打開只看到要處理與進行中的那些。
   Widget _buildTasks(BuildContext context, TapColors c, double k) {
-    final progress = teamTaskProgress(widget.tasks);
-    final allBatches = widget.controller.batchesFor(widget.summary);
-    final batchById = {for (final b in allBatches) b.id: b};
+    final progress = teamTaskProgress(widget.summary.stats);
+    final paged = widget.controller.pagedHistory;
+    final openTasks = widget.controller.openTasks;
+    final batchById = {for (final b in widget.controller.batchesFor(widget.summary)) b.id: b};
+    // 精簡詳情時這裡只比對未結束的，已結束的由後端查（_searchPages）。
     final results = searchTeamTasks(
-      widget.tasks,
+      paged ? openTasks : widget.tasks,
       _taskQuery.text,
       memberNameOf: (sid) => widget.summary.memberBySession(sid)?.displayName,
       batchTitleOf: (bid) => batchById[bid]?.title,
     );
     // 搜尋時只列搜尋結果，不必分組。
-    final groups = results != null
-        ? const TeamTaskGroups.empty()
-        : groupTeamTasks(widget.tasks, allBatches, watchdog: widget.canWatchdog);
+    final groups = results != null ? const TeamTaskGroups.empty() : _taskGroups();
     final touch = UiScale.touchOf(context);
     Widget title(String text) => Padding(
       padding: EdgeInsets.only(top: 6 * k, bottom: 6 * k),
@@ -941,16 +1032,16 @@ class _TeamInspectorState extends State<TeamInspector> with WidgetsBindingObserv
       ),
     );
     // 收起的一組：整列可點，左邊箭頭；手機上至少 36 高好點。
-    Widget fold(String key, String label, {double indent = 0, List<Widget> trailing = const []}) {
+    Widget fold(String key, String label, {List<Widget> trailing = const []}) {
       final shown = _openTaskGroups.contains(key);
       return Padding(
-        padding: EdgeInsets.only(left: indent, bottom: 6 * k),
+        padding: EdgeInsets.only(bottom: 6 * k),
         child: Row(
           spacing: 4 * k,
           children: [
             Expanded(
               child: TeamTap(
-                // 讀屏念畫面上的那一行（例如「历史批次 (2)」），展開與否由 selected 表示。
+                // 讀屏念畫面上的那一行（例如「历史任务 (2)」），展開與否由 selected 表示。
                 label: label,
                 selected: shown,
                 radius: TapSizes.radiusSm * k,
@@ -981,24 +1072,57 @@ class _TeamInspectorState extends State<TeamInspector> with WidgetsBindingObserv
       );
     }
 
-    final children = <Widget>[
+    // 一列一個函式：歷史任務可能有上千項，捲到才建立。
+    final rows = <Widget Function()>[];
+    void add(Widget row) => rows.add(() => row);
+    void addTasks(Iterable<TeamTask> tasks) => rows.addAll([
+      for (final task in tasks)
+        () => _taskRow(
+          task,
+          c,
+          k,
+          touch: touch,
+          // 已結束的批次寫出標題與合入的提交；開著的批次在「本批」那一行。
+          endedBatch: switch (task.ended ? batchById[task.batchId] : null) {
+            final batch? when !batch.open => batch,
+            _ => null,
+          },
+        ),
+    ]);
+    final openIds = {for (final task in openTasks) task.id};
+    void addPages(TeamTaskPages pages) {
+      // 剛重新打開的任務已列在上面，重讀之前先不重複列。
+      addTasks(pages.tasks.where((task) => !openIds.contains(task.id)));
+      if (pages.hasMore || pages.error != null) rows.add(() => _taskPagesTail(pages, c, k));
+    }
+
+    add(
       Text(
         '当前任务 (${progress.done}/${progress.total})',
         style: TapText.sans(11.2, weight: FontWeight.w600, color: c.mutedFg),
       ),
-      SizedBox(height: 8 * k),
-      _taskSearchField(c, k, touch),
-      SizedBox(height: 8 * k),
-    ];
+    );
+    add(SizedBox(height: 8 * k));
+    add(_taskSearchField(c, k, touch));
+    add(SizedBox(height: 8 * k));
     if (results != null) {
-      children.add(title('搜索结果 (${results.length})'));
-      if (results.isEmpty) {
-        children.add(Text('没有匹配的任务', style: TapText.sans(12.0, color: c.mutedFg)));
+      final search = paged ? _searchPages : null;
+      final pages = search == null ? null : _freshTaskPages(search.pages, _endedStamp);
+      // 還沒查到已結束的有幾項時不寫數量，免得先寫 0 再變。
+      final count = !paged ? results.length : (pages?.total == null ? null : results.length + pages!.total!);
+      add(title(count == null ? '搜索结果' : '搜索结果 ($count)'));
+      if (count == 0) {
+        add(Text('没有匹配的任务', style: TapText.sans(12.0, color: c.mutedFg)));
       } else {
-        children.addAll([for (final task in results) _taskRow(task, c, k, touch: touch)]);
+        addTasks(results);
+        if (pages != null) {
+          addPages(pages);
+        } else if (paged) {
+          rows.add(() => _taskPagesTail(null, c, k));
+        }
       }
     } else if (groups.isEmpty) {
-      children.add(
+      add(
         Padding(
           padding: EdgeInsets.only(bottom: 14 * k),
           child: Text('暂无已拆解任务', style: TapText.sans(12.0, color: c.mutedFg)),
@@ -1006,14 +1130,12 @@ class _TeamInspectorState extends State<TeamInspector> with WidgetsBindingObserv
       );
     } else {
       if (groups.attention.isNotEmpty) {
-        children
-          ..add(title('需要处理 (${groups.attention.length})'))
-          ..addAll([for (final task in groups.attention) _taskRow(task, c, k, touch: touch)]);
+        add(title('需要处理 (${groups.attention.length})'));
+        addTasks(groups.attention);
       }
       if (groups.active.isNotEmpty) {
-        children
-          ..add(title('进行中 (${groups.active.length})'))
-          ..addAll([for (final task in groups.active) _taskRow(task, c, k, touch: touch)]);
+        add(title('进行中 (${groups.active.length})'));
+        addTasks(groups.active);
       }
       for (final group in groups.current) {
         final batchActions = <Widget>[
@@ -1021,8 +1143,8 @@ class _TeamInspectorState extends State<TeamInspector> with WidgetsBindingObserv
           batchLink('分支 ›', () => _switchTab(TeamInspectorTab.changes)),
         ];
         // 開著、但還沒有已完成任務的批次：只寫一行「本批 B8 已完成 0/5」，沒有可展開的內容，右側附验证／分支快跳。
-        if (group.done.isEmpty) {
-          children.add(
+        if (group.done == 0) {
+          add(
             Padding(
               padding: EdgeInsets.only(left: 17 * k, top: 4 * k, bottom: 10 * k),
               child: Row(
@@ -1031,7 +1153,7 @@ class _TeamInspectorState extends State<TeamInspector> with WidgetsBindingObserv
                   Expanded(
                     child: Text(
                       currentBatchTitle(group),
-                      key: ValueKey('team-task-current-empty:${group.batch?.id}'),
+                      key: ValueKey('team-task-current-empty:${group.batch.id}'),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TapText.sans(11.2, weight: FontWeight.w600, color: c.mutedFg),
@@ -1044,56 +1166,46 @@ class _TeamInspectorState extends State<TeamInspector> with WidgetsBindingObserv
           );
           continue;
         }
-        children.add(fold(group.key, currentBatchTitle(group), trailing: batchActions));
-        if (_openTaskGroups.contains(group.key)) {
-          children.addAll([for (final task in group.done) _taskRow(task, c, k, touch: touch)]);
+        add(fold(group.key, currentBatchTitle(group), trailing: batchActions));
+        if (!_openTaskGroups.contains(group.key)) continue;
+        if (paged) {
+          addPages(_taskPagesOf(group.key, {'status': 'done', 'batch': group.batch.id}, group.done));
+        } else {
+          addTasks(group.tasks);
         }
       }
-      if (groups.history.isNotEmpty) {
-        children.add(fold('history', '历史批次 (${groups.history.length})'));
-        if (_openTaskGroups.contains('history')) {
-          for (final group in groups.history) {
-            children.add(fold(group.key, historyBatchTitle(group), indent: 12 * k));
-            if (_openTaskGroups.contains(group.key)) {
-              children.addAll([
-                for (final task in group.done)
-                  Padding(
-                    padding: EdgeInsets.only(left: 12 * k),
-                    child: _taskRow(task, c, k, touch: touch),
-                  ),
-              ]);
-            }
+      if (groups.cancelledCount > 0) {
+        add(fold('cancelled', '已取消 (${groups.cancelledCount})'));
+        if (_openTaskGroups.contains('cancelled')) {
+          if (paged) {
+            addPages(_taskPagesOf('cancelled', const {'status': 'cancelled'}, groups.cancelledCount));
+          } else {
+            addTasks(groups.cancelled);
           }
         }
       }
-      if (groups.cancelled.isNotEmpty) {
-        children.add(
-          TeamTap(
-            label: '已取消 (${groups.cancelled.length})',
-            selected: _showCancelled,
-            radius: TapSizes.radiusSm * k,
-            minSize: touch ? 36 : null,
-            onTap: () => setState(() => _showCancelled = !_showCancelled),
-            child: Padding(
-              padding: EdgeInsets.symmetric(vertical: 4 * k),
-              child: Row(
-                spacing: 4 * k,
-                children: [
-                  TapIconView(_showCancelled ? TapIcon.chevronDown : TapIcon.chevronRight, size: 13, color: c.mutedFg),
-                  Text(
-                    '已取消 (${groups.cancelled.length})',
-                    style: TapText.sans(11.2, weight: FontWeight.w600, color: c.mutedFg),
-                  ),
-                ],
+      if (groups.historyCount > 0) {
+        add(fold('history', '历史任务 (${groups.historyCount})'));
+        if (_openTaskGroups.contains('history')) {
+          if (paged) {
+            addPages(
+              _taskPagesOf(
+                'history',
+                const {'status': 'done', 'openBatches': 'exclude'},
+                (groups.historyCount, [for (final group in groups.current) group.batch.id].join(' ')),
               ),
-            ),
-          ),
-        );
-        children.add(SizedBox(height: 6 * k));
-        if (_showCancelled) children.addAll([for (final task in groups.cancelled) _taskRow(task, c, k, touch: touch)]);
+            );
+          } else {
+            addTasks(groups.history);
+          }
+        }
       }
     }
-    return ListView(padding: EdgeInsets.all(12 * k), children: children);
+    return ListView.builder(
+      padding: EdgeInsets.all(12 * k),
+      itemCount: rows.length,
+      itemBuilder: (_, index) => rows[index](),
+    );
   }
 
   /// 任務的搜尋框（左邊放大鏡，有字時右邊清除鈕；Esc 清除）：輸入時跨所有分組比對編號與標題。
@@ -1101,7 +1213,7 @@ class _TeamInspectorState extends State<TeamInspector> with WidgetsBindingObserv
     final hasText = _taskQuery.text.isNotEmpty;
     final focused = _taskSearchFocus.hasFocus;
     return CallbackShortcuts(
-      bindings: {const SingleActivator(LogicalKeyboardKey.escape): () => setState(_taskQuery.clear)},
+      bindings: {const SingleActivator(LogicalKeyboardKey.escape): _clearTaskQuery},
       child: Container(
         constraints: BoxConstraints(minHeight: touch ? 38 : 32 * k),
         padding: EdgeInsets.symmetric(horizontal: 10 * k),
@@ -1132,7 +1244,7 @@ class _TeamInspectorState extends State<TeamInspector> with WidgetsBindingObserv
                   textInputAction: TextInputAction.search,
                   autocorrect: false,
                   enableSuggestions: platformEnableSuggestions(),
-                  onChanged: (_) => setState(() {}),
+                  onChanged: (_) => _taskQueryChanged(),
                 ),
               ),
             ),
@@ -1141,7 +1253,7 @@ class _TeamInspectorState extends State<TeamInspector> with WidgetsBindingObserv
                 label: '清除搜索',
                 radius: TapSizes.radiusSm * k,
                 minSize: touch ? 32 : null,
-                onTap: () => setState(_taskQuery.clear),
+                onTap: _clearTaskQuery,
                 child: Padding(
                   padding: EdgeInsets.all(2 * k),
                   child: TapIconView(TapIcon.x, size: 13 * k, color: c.mutedFg),
@@ -1221,6 +1333,7 @@ class _TeamInspectorState extends State<TeamInspector> with WidgetsBindingObserv
         onWakeMember: widget.onWakeMember,
         onRemoveMember: widget.onRemoveMember,
         onSaveRolePrompt: (text) => widget.controller.updateRolePrompt(selected.sessionId, text),
+        onLoadRolePrompt: () => widget.controller.loadRolePrompt(selected.sessionId),
         onRename: !widget.canRename || summary.status == 'archived'
             ? null
             : (name) => widget.controller.renameMember(selected.sessionId, name),
@@ -1405,7 +1518,7 @@ class _TeamInspectorState extends State<TeamInspector> with WidgetsBindingObserv
                     Padding(
                       padding: EdgeInsets.only(top: 3 * k),
                       child: Text(
-                        rolePromptPreview(member.rolePrompt) ?? '未设置角色说明',
+                        member.rolePromptLine ?? '未设置角色说明',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TapText.sans(11.0, height: 16.0, color: c.mutedFg),

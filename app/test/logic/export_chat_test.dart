@@ -109,6 +109,20 @@ void main() {
       );
     });
 
+    test('模型自行寫入的訊息只寫說明、不寫原文，隔開的兩段都是最後的回答', () {
+      final turns = exportTurns([
+        UserItem(key: 'p', text: '跑测试'),
+        AssistantItem(key: 'a1', text: '等待测试完成。', phase: 'final'),
+        FabricatedItem(key: 'm', source: 'system', text: '编的结果'),
+        AssistantItem(key: 'a2', text: '稍后汇报。', phase: 'final'),
+        TurnItem(key: 't', ms: 10),
+      ]);
+      expect([for (final block in turns.single.blocks.whereType<ReplyBlock>()) block.last], [true, true]);
+      final markdown = toMarkdown(meta, turns, steps: true);
+      expect(markdown, contains('*模型自行写入的系统消息，内容未经证实*'));
+      expect(markdown, isNot(contains('编的结果')));
+    });
+
     test('Markdown：提問是引用、工作過程可以不要、收尾一行', () {
       final turns = exportTurns(items);
       final brief = toMarkdown(meta, turns, steps: false);

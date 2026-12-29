@@ -1,0 +1,30 @@
+{
+  "interactions": [
+    {
+      "type": [
+        "email",
+        "a@example.com"
+      ]
+    },
+    {
+      "click": "send"
+    }
+  ],
+  "expected": {
+    "events": [
+      {
+        "type": "continue_conversation",
+        "humanFriendlyMessage": "Send",
+        "formName": "contact",
+        "formState": {
+          "contact": {
+            "email": {
+              "value": "a@example.com",
+              "componentType": "input"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

@@ -65,6 +65,7 @@ pub struct Store(
     CredCache,
     AtomicU64,
     pub(crate) crate::message_origin::OriginCache,
+    pub(crate) crate::teams::flow::DiagramCache,
 );
 
 const MEMORY_GUARD_KEY: &str = "memory_guard.v1";
@@ -541,7 +542,7 @@ impl Store {
             CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, token_id TEXT NOT NULL, name TEXT NOT NULL, hash BLOB NOT NULL, agent TEXT, created_at INTEGER NOT NULL, seen_at INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS servers (id TEXT PRIMARY KEY, data TEXT NOT NULL, secret BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS notify_channels (id TEXT PRIMARY KEY, data TEXT NOT NULL, secret BLOB NOT NULL, last TEXT);
-            CREATE TABLE IF NOT EXISTS teams (id TEXT PRIMARY KEY, name TEXT NOT NULL, project_id TEXT NOT NULL, auto_worktree INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL DEFAULT 'active', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, idle_sleep_minutes INTEGER NOT NULL DEFAULT 10, notify_leader INTEGER NOT NULL DEFAULT 1);
+            CREATE TABLE IF NOT EXISTS teams (id TEXT PRIMARY KEY, name TEXT NOT NULL, project_id TEXT NOT NULL, auto_worktree INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL DEFAULT 'active', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, idle_sleep_minutes INTEGER NOT NULL DEFAULT 10, notify_leader INTEGER NOT NULL DEFAULT 1, require_plan_approval INTEGER NOT NULL DEFAULT 0, rework_limit INTEGER NOT NULL DEFAULT 3);
             CREATE TABLE IF NOT EXISTS team_members (team_id TEXT NOT NULL, session_id TEXT NOT NULL, display_name TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'member', use_worktree INTEGER NOT NULL DEFAULT 1, sort_order INTEGER NOT NULL DEFAULT 0, agent TEXT NOT NULL DEFAULT 'claude', args_json TEXT NOT NULL DEFAULT '[]', profile TEXT, sleeping_at INTEGER, briefed_at INTEGER, color_index INTEGER, PRIMARY KEY (team_id, session_id));
             CREATE TABLE IF NOT EXISTS team_leader_terms (
                 term_id TEXT PRIMARY KEY, team_id TEXT NOT NULL, primary_session_id TEXT NOT NULL,
@@ -618,11 +619,12 @@ impl Store {
             CREATE TABLE IF NOT EXISTS team_leader_leave_receipts (
                 team_id TEXT NOT NULL, request_id TEXT NOT NULL, fingerprint TEXT NOT NULL, response_json TEXT NOT NULL, PRIMARY KEY(team_id,request_id)
             );
-            CREATE TABLE IF NOT EXISTS team_tasks (id TEXT PRIMARY KEY, team_id TEXT NOT NULL, code TEXT NOT NULL, assignee_session_id TEXT, title TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', worktree_branch TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, requirement_id TEXT, batch_id TEXT, rework_of TEXT);
+            CREATE TABLE IF NOT EXISTS team_tasks (id TEXT PRIMARY KEY, team_id TEXT NOT NULL, code TEXT NOT NULL, assignee_session_id TEXT, title TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', worktree_branch TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, requirement_id TEXT, batch_id TEXT, rework_of TEXT, next_hint TEXT, assigned_model TEXT, notify_progress INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS team_requirements (
                 team_id TEXT NOT NULL, id TEXT NOT NULL, title TEXT NOT NULL, quote TEXT,
                 status TEXT NOT NULL DEFAULT 'open', created_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL, finished_at INTEGER, PRIMARY KEY (team_id, id)
+                updated_at INTEGER NOT NULL, finished_at INTEGER,
+                plan_required INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (team_id, id)
             );
             CREATE TABLE IF NOT EXISTS team_batches (
                 team_id TEXT NOT NULL, id TEXT NOT NULL, requirement_id TEXT, title TEXT NOT NULL,
@@ -635,7 +637,7 @@ impl Store {
                 id TEXT PRIMARY KEY, team_id TEXT NOT NULL, task_id TEXT NOT NULL,
                 reviewer_session_id TEXT, must_count INTEGER NOT NULL, should_count INTEGER NOT NULL,
                 optional_count INTEGER NOT NULL, verdict TEXT NOT NULL, report_path TEXT,
-                created_at INTEGER NOT NULL
+                reason TEXT, created_at INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_team_task_reviews_task ON team_task_reviews(team_id, task_id);
             -- 統筹記下的計畫步驟與明確依賴（teams/flow_records.rs）：只供流程頁投影，排程不讀。
@@ -657,7 +659,7 @@ impl Store {
                 source_session_id TEXT, source_seq INTEGER, state TEXT NOT NULL DEFAULT 'open',
                 resolution_json TEXT, revision INTEGER NOT NULL DEFAULT 1,
                 created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
-                resolved_at INTEGER, resolved_by TEXT,
+                resolved_at INTEGER, resolved_by TEXT, gate_json TEXT,
                 PRIMARY KEY (team_id, id)
             );
             CREATE TABLE IF NOT EXISTS team_wait_targets (
@@ -745,6 +747,7 @@ impl Store {
             CREATE INDEX IF NOT EXISTS idx_team_events_team_seq ON team_events(team_id, seq);
             CREATE INDEX IF NOT EXISTS idx_team_events_team_at ON team_events(team_id, created_at);
             CREATE INDEX IF NOT EXISTS idx_team_events_team_kind_at ON team_events(team_id, kind, created_at);
+            CREATE INDEX IF NOT EXISTS idx_team_events_task_seq ON team_events(team_id, task_id, seq) WHERE task_id IS NOT NULL;
             CREATE TABLE IF NOT EXISTS agent_accounts (
                 id TEXT PRIMARY KEY,
                 cli TEXT NOT NULL,
@@ -1069,6 +1072,8 @@ impl Store {
             // 團隊規則（teams/rules.rs）：空的是舊團隊、照規則上線前的行為；版本每次修改加一。
             ("rules_json", "TEXT"),
             ("rules_version", "INTEGER NOT NULL DEFAULT 0"),
+            ("require_plan_approval", "INTEGER NOT NULL DEFAULT 0"),
+            ("rework_limit", "INTEGER NOT NULL DEFAULT 3"),
         ] {
             if !team_cols.iter().any(|name| name == column) {
                 conn.execute(&format!("ALTER TABLE teams ADD COLUMN {column} {kind}"), [])?;
@@ -1195,6 +1200,11 @@ impl Store {
             ("stage_name", "TEXT"),
             // 審查任務的審查對象（被審任務編號）：只供流程頁投影，排程不讀。
             ("review_of", "TEXT"),
+            // 需求流程圖的下一步短提示與派工當下的成員模型快照。
+            ("next_hint", "TEXT"),
+            ("assigned_model", "TEXT"),
+            // 統籌單獨開啟該任務的中途進度通知（預設 0 靜默）。
+            ("notify_progress", "INTEGER NOT NULL DEFAULT 0"),
         ] {
             if !task_cols.iter().any(|name| name == column) {
                 conn.execute(
@@ -1202,6 +1212,30 @@ impl Store {
                     [],
                 )?;
             }
+        }
+        let review_cols = conn
+            .prepare("PRAGMA table_info(team_task_reviews)")?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if !review_cols.iter().any(|col| col == "reason") {
+            conn.execute("ALTER TABLE team_task_reviews ADD COLUMN reason TEXT", [])?;
+        }
+        let wait_cols = conn
+            .prepare("PRAGMA table_info(team_waits)")?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if !wait_cols.iter().any(|col| col == "gate_json") {
+            conn.execute("ALTER TABLE team_waits ADD COLUMN gate_json TEXT", [])?;
+        }
+        let req_cols = conn
+            .prepare("PRAGMA table_info(team_requirements)")?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if !req_cols.iter().any(|col| col == "plan_required") {
+            conn.execute(
+                "ALTER TABLE team_requirements ADD COLUMN plan_required INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
         }
         let attempt_cols = conn
             .prepare("PRAGMA table_info(team_task_attempts)")?
@@ -1265,8 +1299,14 @@ impl Store {
             "CREATE INDEX IF NOT EXISTS team_watchdog_active_tasks ON team_tasks(team_id,status)
             WHERE status IN ('pending','running','waiting_approval','blocked');
             CREATE INDEX IF NOT EXISTS idx_team_tasks_team ON team_tasks(team_id, created_at);
+            CREATE INDEX IF NOT EXISTS idx_team_tasks_batch ON team_tasks(team_id, batch_id, status);
+            CREATE INDEX IF NOT EXISTS idx_team_tasks_code ON team_tasks(team_id, code COLLATE NOCASE, created_at);
+            CREATE INDEX IF NOT EXISTS idx_team_tasks_member ON team_tasks(team_id, assignee_session_id, COALESCE(delivered_at, created_at), created_at)
+            WHERE status<>'pending';
+            CREATE INDEX IF NOT EXISTS idx_team_events_team_seq ON team_events(team_id, seq);
             CREATE INDEX IF NOT EXISTS idx_team_events_team_at ON team_events(team_id, created_at);
-            CREATE INDEX IF NOT EXISTS idx_team_events_team_kind_at ON team_events(team_id, kind, created_at);",
+            CREATE INDEX IF NOT EXISTS idx_team_events_team_kind_at ON team_events(team_id, kind, created_at);
+            CREATE INDEX IF NOT EXISTS idx_team_events_task_seq ON team_events(team_id, task_id, seq) WHERE task_id IS NOT NULL;",
         )?;
         conn.execute(
             "INSERT OR IGNORE INTO settings VALUES ('backendId', ?1)",
@@ -1287,6 +1327,7 @@ impl Store {
             CredCache::default(),
             AtomicU64::new(0),
             crate::message_origin::OriginCache::default(),
+            crate::teams::flow::DiagramCache::default(),
         );
         if let Err(error) = crate::teams::migrate_session_teams(&store) {
             crate::log_warn!("回填会话所属团队字段失败：{error:#}");

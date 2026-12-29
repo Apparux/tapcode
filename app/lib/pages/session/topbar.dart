@@ -22,7 +22,7 @@ import '../../theme/theme.dart';
 import '../../ui/controls.dart' show TouchHitPad;
 import '../../ui/glyph.dart';
 import '../../ui/icon.dart';
-import '../../ui/notch_frame.dart' show NotchScope;
+import '../../ui/notch_frame.dart' show NotchScope, NotchTone;
 import '../../ui/key_focus.dart';
 import '../../ui/pixel_seam.dart';
 import '../../ui/theme_part.dart';
@@ -218,7 +218,7 @@ class Topbar extends StatelessWidget {
   }
 
   /// 電腦上有標籤時，頂欄併進標籤列那一行的右邊（tabbar.css 最下面那一段）：46 高、標籤列的底色與底線；標題與狀態寫在
-  /// 標籤上，這裡只有按鈕（對話／終端只留圖示、下面的终端、⋯），左邊一條短短的分隔線跟標籤分開；最右邊是右側欄的開關
+  /// 標籤上，這裡只有按鈕（對話／終端、下面的终端、⋯），左邊一條短短的分隔線跟標籤分開；最右邊是右側欄的開關
   /// （網頁端 App 的 .inspector-toggle：離右緣 8，開著、收著都在這裡，開關右側欄時這一行不動）。
   Widget _deskBar(BuildContext context, TapColors c, Widget tabs) {
     const px = desktopPx;
@@ -593,7 +593,8 @@ class _ViewToggle extends StatelessWidget {
   final StageView view;
   final ValueChanged<StageView> onView;
 
-  /// 電腦上併進標籤列那一行（只留圖示）：一格 36×26（左右 10、圖示 16）、圓角 7，外框內距 2、圓角 9；滑過的字是 --fg。
+  /// 電腦上併進標籤列那一行：用外框時是帶字的切換條（[_ViewSwitch]）；沒有外框的主題只留圖示，一格 36×26（左右 10、圖示
+  /// 16）、圓角 7，外框內距 2、圓角 9；滑過的字是 --fg。
   final bool desk;
 
   @override
@@ -612,18 +613,9 @@ class _ViewToggle extends StatelessWidget {
     );
 
     final touch = UiScale.touchOf(context);
-    // 用外框時（ui/notch_frame.dart）這一行只有那條輪廓線是框：兩個字並排，選著的深一階、粗一點。
-    if (desk && NotchScope.of(context) != null) {
-      return Semantics(
-        label: '显示方式',
-        container: true,
-        child: Row(
-          children: [
-            for (final (value, label) in const [(StageView.chat, '对话'), (StageView.terminal, '终端')])
-              _ViewWord(on: value == view, label: label, px: px, onTap: () => onView(value)),
-          ],
-        ),
-      );
+    // 用外框時（ui/notch_frame.dart）標籤是頁面突出的一塊，這裡用同樣的說法：一條淡底，選中的那一格是頁面的底色。
+    if (desk) {
+      if (NotchScope.of(context) case final tone?) return _ViewSwitch(view: view, onView: onView, tone: tone, px: px);
     }
     return TouchHitPad(
       minWidth: 38,
@@ -649,6 +641,84 @@ class _ViewToggle extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+/// 「对话｜终端」的切換條（電腦、用外框時）：淡底高 28、內距 2、圓角 9，沒有框線；選中的底塊高 24、圓角 7，換的時候滑到
+/// 另一格。兩格一樣寬、都照粗體佔好寬度，切換時只有底塊在畫，整行不重新排版。
+class _ViewSwitch extends StatelessWidget {
+  const _ViewSwitch({required this.view, required this.onView, required this.tone, required this.px});
+
+  final StageView view;
+  final ValueChanged<StageView> onView;
+  final NotchTone tone;
+  final double px;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = TapTheme.of(context);
+    final c = theme.colors;
+    final track = Color.alphaBlend(c.fg.withValues(alpha: 0.07), tone.chrome);
+    return Semantics(
+      label: '显示方式',
+      container: true,
+      child: RepaintBoundary(
+        child: Container(
+          height: 28 * px,
+          padding: EdgeInsets.all(2 * px),
+          decoration: BoxDecoration(color: track, borderRadius: BorderRadius.circular(TapSizes.radiusSm * 9 / 8 * px)),
+          child: IntrinsicWidth(
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: FractionallySizedBox(
+                    alignment: Alignment.centerLeft,
+                    widthFactor: 0.5,
+                    heightFactor: 1,
+                    child: AnimatedSlide(
+                      offset: Offset(view == StageView.chat ? 0 : 1, 0),
+                      duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : TapMotion.fast,
+                      curve: TapMotion.ease,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: _thumb(track),
+                          borderRadius: BorderRadius.circular(TapSizes.radiusSm * 7 / 8 * px),
+                          boxShadow: [
+                            // 深色的頁面比淡底暗，只靠底色不夠清楚：外面加一圈細邊（疊在淡底上才看得出來，畫在裡面會跟淡底
+                            // 幾乎同色）。
+                            if (theme.dark) BoxShadow(color: c.fg.withValues(alpha: 0.08), spreadRadius: px),
+                            BoxShadow(
+                              color: theme.dark ? const Color(0x4d000000) : c.fg.withValues(alpha: 0.1),
+                              offset: Offset(0, px),
+                              blurRadius: 2 * px,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                Row(
+                  children: [
+                    for (final (value, label) in const [(StageView.chat, '对话'), (StageView.terminal, '终端')])
+                      Expanded(
+                        child: _ViewWord(on: value == view, label: label, px: px, onTap: () => onView(value)),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 選中那一格的底色：頁面的底色，跟目前的標籤是同一塊。頁面跟會話欄的深淺反過來的主題，頁面可能剛好跟淡底差不多：改用
+  /// 標籤列的底色，它跟淡底一定差著那 7%。
+  Color _thumb(Color track) {
+    double level(Color color) => (color.r + color.g + color.b) / 3;
+    return (level(tone.page) - level(track)).abs() < 0.05 ? tone.chrome : tone.page;
   }
 }
 
@@ -679,6 +749,7 @@ class _ViewWordState extends State<_ViewWord> {
         button: true,
         selected: widget.on,
         label: widget.label,
+        onTap: widget.onTap,
         excludeSemantics: true,
         child: MouseRegion(
           cursor: SystemMouseCursors.click,
@@ -688,8 +759,8 @@ class _ViewWordState extends State<_ViewWord> {
             behavior: HitTestBehavior.opaque,
             onTap: widget.onTap,
             child: Container(
-              height: 28 * px,
-              padding: EdgeInsets.symmetric(horizontal: 9 * px),
+              height: 24 * px,
+              padding: EdgeInsets.symmetric(horizontal: 10 * px),
               alignment: Alignment.center,
               child: Stack(
                 alignment: Alignment.center,

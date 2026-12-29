@@ -18,6 +18,7 @@
 #   容器里执行；网页版直接在机器上构建，要有 git、curl、python3、tar 与 xz。
 # - 分不到机器时由 release-retry.yml 自动重跑失败的任务，最多 3 次；之后在这次运行的页面选择「Re-run failed jobs」。已完成的不会重做。
 # - 不使用缓存：构建内容只来自这个提交与固定版本的工具（scripts/public-release/versions.env）。
+# - 任务之间以 .github/actions/pass-files 与 take-files 传递文件：公开仓库用构建产物，私有仓库用 Actions 缓存（只传递，构建不使用）。
 name: Release Core
 
 on:
@@ -141,13 +142,12 @@ jobs:
           test -f bridge/dist/tap-bridge.js
           app/build-web.sh
           tar -cf "$RUNNER_TEMP/web-build.tar" app/build/web bridge/dist plugins/default/*/dist
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: ./.github/actions/pass-files
         with:
           name: build-web
           path: ${{ runner.temp }}/web-build.tar
-          if-no-files-found: error
-          overwrite: true
-          retention-days: ${{ github.event.repository.private && 1 || 3 }}
+          compression-level: '6'
+          retention-days: '3'
       - name: Remove the build directory
         if: always()
         run: rm -rf "$BUILD_DIR"
@@ -181,13 +181,12 @@ jobs:
           [[ $(server/target/release/tap-code-server --version) == "tap-code-server $TAP_CODE_SERVER_VERSION" ]]
           scripts/public-release/check-glibc.sh server/target/release/tap-code-server 2.39
           tar -C server/target/release -cf "$RUNNER_TEMP/backend.tar" tap-code-server
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: ./.github/actions/pass-files
         with:
           name: build-backend-linux
           path: ${{ runner.temp }}/backend.tar
-          if-no-files-found: error
-          overwrite: true
-          retention-days: ${{ github.event.repository.private && 1 || 3 }}
+          compression-level: '6'
+          retention-days: '3'
       - *container_done
 
   backend_macos:
@@ -217,13 +216,12 @@ jobs:
           [[ $(server/target/release/tap-code-server --version) == "tap-code-server $TAP_CODE_SERVER_VERSION" ]]
           [[ $(lipo -archs server/target/release/tap-code-server) == arm64 ]]
           tar -C server/target/release -cf "$RUNNER_TEMP/backend.tar" tap-code-server
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: ./.github/actions/pass-files
         with:
           name: build-backend-macos
           path: ${{ runner.temp }}/backend.tar
-          if-no-files-found: error
-          overwrite: true
-          retention-days: ${{ github.event.repository.private && 1 || 3 }}
+          compression-level: '6'
+          retention-days: '3'
 
   backend_windows:
     name: Core (Windows)
@@ -251,13 +249,12 @@ jobs:
           [[ $(server/target/release/tap-code-server.exe --version | tr -d '\r') == "tap-code-server $TAP_CODE_SERVER_VERSION" ]]
           tar -C server/target/release -cf "$(cygpath -u "$RUNNER_TEMP")/backend.tar" \
             tap-code-server.exe git-remote-tap-pool.exe
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: ./.github/actions/pass-files
         with:
           name: build-backend-windows
           path: ${{ runner.temp }}/backend.tar
-          if-no-files-found: error
-          overwrite: true
-          retention-days: ${{ github.event.repository.private && 1 || 3 }}
+          compression-level: '6'
+          retention-days: '3'
 
   core:
     name: Package core
@@ -283,10 +280,23 @@ jobs:
         with:
           node-version: 24.22.1
           package-manager-cache: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - if: needs.prepare.outputs.core_web_source == 'current'
+        uses: ./.github/actions/take-files
         with:
-          pattern: build-*
-          path: ${{ runner.temp }}/build
+          name: build-web
+          path: ${{ runner.temp }}/build/build-web
+      - uses: ./.github/actions/take-files
+        with:
+          name: build-backend-linux
+          path: ${{ runner.temp }}/build/build-backend-linux
+      - uses: ./.github/actions/take-files
+        with:
+          name: build-backend-macos
+          path: ${{ runner.temp }}/build/build-backend-macos
+      - uses: ./.github/actions/take-files
+        with:
+          name: build-backend-windows
+          path: ${{ runner.temp }}/build/build-backend-windows
       - name: Fetch the published web client
         if: needs.prepare.outputs.core_web_source == 'reuse'
         env:
@@ -324,14 +334,10 @@ jobs:
           scripts/public-release/audit.sh "$RUNNER_TEMP"/linux/*.tar.gz
           scripts/public-release/assemble-core.sh "$RUNNER_TEMP/linux" "$RUNNER_TEMP/macos/tap-code-server" \
             "$RUNNER_TEMP/windows/tap-code-server.exe" "$RUNNER_TEMP/out"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: ./.github/actions/pass-files
         with:
           name: core
           path: ${{ runner.temp }}/out/
-          if-no-files-found: error
-          overwrite: true
-          compression-level: 0
-          retention-days: ${{ github.event.repository.private && 1 || 7 }}
       - *container_done
 
   review:
@@ -349,7 +355,7 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.commit }}
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: ./.github/actions/take-files
         with:
           name: core
           path: ${{ runner.temp }}/build/core
@@ -387,7 +393,7 @@ jobs:
         with:
           node-version: 24.22.1
           package-manager-cache: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: ./.github/actions/take-files
         with:
           name: core
           path: ${{ runner.temp }}/release
@@ -403,9 +409,9 @@ jobs:
         run: scripts/public-release/publish.sh core "$RUNNER_TEMP/release"
       - *container_done
 
-  # 私有仓库的构建产物占用账号的存储额度，发布完成后就删除；没有发布成功的照保留天数过期。
+  # 私有仓库经缓存传递的文件占用仓库的缓存额度，发布完成后就删除；没有发布成功的七天没有使用后由 GitHub 清除。
   drop_artifacts:
-    name: Remove build artifacts
+    name: Remove passed files
     needs: publish
     if: >-
       !cancelled() &&
@@ -426,7 +432,7 @@ jobs:
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: /scripts/public-release/drop-artifacts.py
-      - name: Remove the artifacts of this run
+      - name: Remove the files passed in this run
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/public-release/drop-artifacts.py

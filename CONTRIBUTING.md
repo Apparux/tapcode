@@ -4,7 +4,7 @@
 
 ## 开发模式与仓库同步
 
-- 目前 Tap-Code 的日常开发与集成测试在内部仓库进行；公开仓库 `tapaixx/tapcode` 随公开发布版本逐笔同步公开改动，保留每笔提交的原作者署名与历史记录。
+- 目前 Tap-Code 的日常开发与集成测试在内部仓库进行；公开仓库 `tapaixx/Tap-Code` 随公开发布版本逐笔同步公开改动，保留每笔提交的原作者署名与历史记录。
 - 欢迎在公开仓库提交 Issue（缺陷报告、功能建议、文档勘误）与 Pull Request。
 
 ## Pull Request 处理流程
@@ -53,4 +53,4 @@ bash app/build-web.sh --fast
 ## 安全漏洞回报
 
 - 请勿在公开的 Issue 或 Pull Request 中披露尚未修复的安全漏洞。
-- 请通过 GitHub 的[私密漏洞报告](https://github.com/tapaixx/tapcode/security/advisories/new)提交，内容仅维护者与报告者可见，详见 [安全政策](SECURITY.md)。
+- 请通过 GitHub 的[私密漏洞报告](https://github.com/tapaixx/Tap-Code/security/advisories/new)提交，内容仅维护者与报告者可见，详见 [安全政策](SECURITY.md)。

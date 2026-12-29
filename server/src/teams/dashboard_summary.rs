@@ -2405,6 +2405,7 @@ pub(crate) fn read_live_tasks_no_prompt(conn: &Connection, team_id: &str) -> Res
                 requirement_id: None,
                 batch_id: None,
                 rework_of: None,
+                notify_progress: false,
                 latest_review_result: None,
                 created_at: row.get::<_, i64>(3)?.max(0) as u64,
                 updated_at: 0,
@@ -3306,6 +3307,7 @@ mod tests {
                 created_at: base,
                 updated_at: base,
                 finished_at: None,
+                plan_required: false,
             },
             dashboard::TeamRequirement {
                 team_id: "tm1".into(),
@@ -3316,6 +3318,7 @@ mod tests {
                 created_at: base,
                 updated_at: base,
                 finished_at: None,
+                plan_required: false,
             },
         ];
         let batches = vec![
@@ -4672,7 +4675,7 @@ error[E0425]: cannot find value
             .unwrap();
         }
 
-        let snapshot = TaskSnapshot::load(&state.store, &team.id).unwrap();
+        let snapshot = TaskSnapshot::load(&state.store, &team.id, TaskScope::Open).unwrap();
         let summary = summary_from_tasks(&state, team.clone(), &snapshot).unwrap();
         let from_summary: Vec<_> = summary
             .members

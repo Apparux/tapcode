@@ -13,6 +13,7 @@ import '../../logic/team.dart';
 import '../../logic/team_dashboard_overview.dart'
     show OverviewMemberChip, OverviewMemberStrip, OverviewMemberTone, overviewMemberStrip;
 import '../../logic/team_session.dart' show LeaderTab;
+import '../../logic/team_timeline.dart' show TeamFlowMode;
 import '../../theme/theme.dart';
 import '../../theme/theme_paint.dart';
 import '../../ui/controls.dart' show TapButton, TouchHitPad, mix;
@@ -21,6 +22,7 @@ import '../../ui/form.dart' show cssPx;
 import '../../ui/icon.dart';
 import '../../ui/key_focus.dart';
 import '../../ui/no_select_tap.dart';
+import '../../ui/segmented_switch.dart';
 import '../../ui/theme_part.dart';
 import '../../ui/theme_surface.dart';
 import '../../ui/ui_scale.dart';
@@ -29,6 +31,9 @@ import 'team_lead.dart' show TeamLead, TeamLeadScope;
 import 'team_member_avatar.dart';
 import 'team_member_status.dart';
 import 'team_tap.dart';
+
+/// 三頁制下「需求」分頁右上角的三種視圖模式：「按需求」流程圖、「按时间」時間線／織線、「动态」成員群聊動態。
+enum DemandSubMode { byRequirement, byTime, activity }
 
 class TeamLeadTabs extends StatelessWidget {
   const TeamLeadTabs({
@@ -58,6 +63,116 @@ class TeamLeadTabs extends StatelessWidget {
     final k = cssPx(context);
     final touch = UiScale.touchOf(context);
     final lead = TeamLeadScope.maybeOf(context);
+    if (lead != null && lead.canFlowDiagram) {
+      final isDemandGroup = tab == LeaderTab.flow || tab == LeaderTab.team;
+      final topTab = isDemandGroup ? LeaderTab.flow : tab;
+      final flowPending = lead.flowPendingCount;
+      final subMode = tab == LeaderTab.team
+          ? DemandSubMode.activity
+          : (lead.canTimeline && lead.flowMode == TeamFlowMode.byTime
+                ? DemandSubMode.byTime
+                : DemandSubMode.byRequirement);
+
+      return RepaintBoundary(
+        child: Semantics(
+          label: '团队视图分页',
+          explicitChildNodes: true,
+          child: LayoutBuilder(
+            builder: (context, box) {
+              final widthCss = box.maxWidth.isFinite ? box.maxWidth / k : 1280.0;
+              // 手機 390 寬同時容納兩條切換條：寬度較緊時只縮小左右留白，不縮小字號。
+              final barPadH = (widthCss < 440 ? 6.0 : 12.0) * k;
+              final double? segHPad = widthCss < 365 ? 5.0 : (widthCss < 440 ? 6.5 : null);
+
+              return Container(
+                key: const ValueKey('team-lead-three-tabs-bar'),
+                padding: EdgeInsets.symmetric(horizontal: barPadH, vertical: 5 * k),
+                decoration: BoxDecoration(
+                  border: Border(
+                    bottom: BorderSide(color: c.border, width: k),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    SegmentedSwitch<LeaderTab>(
+                      semanticsLabel: '统筹对话的分页',
+                      value: topTab,
+                      horizontalPad: segHPad,
+                      onChanged: (selectedTop) {
+                        if (selectedTop == LeaderTab.flow && isDemandGroup) return;
+                        onSelect(selectedTop);
+                      },
+                      items: [
+                        const SegmentedSwitchItem(
+                          value: LeaderTab.chat,
+                          label: '对话',
+                          itemKey: ValueKey('leader-tab:chat'),
+                        ),
+                        SegmentedSwitchItem(
+                          value: LeaderTab.flow,
+                          label: '需求',
+                          badgeCount: flowPending,
+                          badgeWarning: true,
+                          semanticsLabel: flowPending > 0 ? '需求，$flowPending 项待处理' : '需求',
+                          itemKey: const ValueKey('leader-tab:flow'),
+                        ),
+                        if (dashboard)
+                          const SegmentedSwitchItem(
+                            value: LeaderTab.dashboard,
+                            label: '统计',
+                            itemKey: ValueKey('leader-tab:dashboard'),
+                          ),
+                      ],
+                    ),
+                    const Spacer(),
+                    if (isDemandGroup)
+                      SegmentedSwitch<DemandSubMode>(
+                        semanticsLabel: '需求视图模式切换',
+                        value: subMode,
+                        horizontalPad: segHPad,
+                        onChanged: (mode) {
+                          switch (mode) {
+                            case DemandSubMode.byRequirement:
+                              lead.setFlowMode(TeamFlowMode.byRequirement);
+                              onSelect(LeaderTab.flow);
+                            case DemandSubMode.byTime:
+                              lead.setFlowMode(TeamFlowMode.byTime);
+                              onSelect(LeaderTab.flow);
+                            case DemandSubMode.activity:
+                              onSelect(LeaderTab.team);
+                          }
+                        },
+                        items: [
+                          const SegmentedSwitchItem(
+                            value: DemandSubMode.byRequirement,
+                            label: '按需求',
+                            itemKey: ValueKey('flow-mode:byRequirement'),
+                          ),
+                          if (lead.canTimeline)
+                            const SegmentedSwitchItem(
+                              value: DemandSubMode.byTime,
+                              label: '按时间',
+                              itemKey: ValueKey('flow-mode:byTime'),
+                            ),
+                          SegmentedSwitchItem(
+                            value: DemandSubMode.activity,
+                            label: '动态',
+                            badgeCount: unread,
+                            badgeWarning: false,
+                            semanticsLabel: unread > 0 ? '动态，$unread 条未读' : '动态',
+                            itemKey: const ValueKey('flow-mode:activity'),
+                          ),
+                        ],
+                      ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+      );
+    }
+
     final urgent = urgentUnread ?? lead?.hasUrgentUnread ?? false;
 
     final OverviewMemberStrip? strip = (lead != null && lead.summary != null)

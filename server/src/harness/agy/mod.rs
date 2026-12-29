@@ -3,6 +3,7 @@ mod auto_mode;
 mod backgrounds;
 mod choices;
 pub mod cli;
+mod fabricated;
 mod images;
 mod models;
 pub mod parse;
@@ -348,23 +349,36 @@ impl Harness for Antigravity {
         info: &crate::storage::SessionInfo,
         line: Option<&Value>,
     ) -> Option<PathBuf> {
-        let id = match line.filter(|v| v["at"].as_u64().is_some_and(|t| t >= info.created_at)) {
-            Some(v) if v["product"] == "antigravity" => v["conversation_id"].as_str(),
-            Some(_) => None,
-            None => info.agent_session_id.as_deref(),
-        };
+        let id = line
+            .filter(|v| {
+                v["product"] == "antigravity"
+                    && v["at"].as_u64().is_some_and(|t| t >= info.created_at)
+            })
+            .and_then(|v| v["conversation_id"].as_str())
+            .filter(|s| !s.is_empty())
+            .or(info.agent_session_id.as_deref());
         id.and_then(|s| self.path(s))
     }
-    fn extend_question_card(&self, path: &Path, card: &mut crate::approvals::ScreenPrompt) {
-        prompt::extend_from_record(path, card);
+    fn uses_question_record(&self) -> bool {
+        true
+    }
+    fn read_question_record_tail(&self, path: &Path) -> Option<Value> {
+        prompt::read_active_ask_question_row(path)
+    }
+    fn resolve_question_card(
+        &self,
+        record: Option<&Value>,
+        card: &mut crate::approvals::ScreenPrompt,
+    ) -> bool {
+        prompt::resolve_from_record_row(record, card)
     }
     fn id(&self) -> &'static str {
         "agy"
     }
     fn about(&self) -> About {
         About {
-            version: 19,
-            checked: "1.5.26",
+            version: 21,
+            checked: "1.6.4",
             abilities: &[
                 "conversation",
                 "thinking",
@@ -378,6 +392,8 @@ impl Harness for Antigravity {
                 "titles",
             ],
             changes: &[
+                (21, "支持 1.6.4 长题目、长选项换行与折叠提问菜单的完整显示和作答；未能识别提问选项时保持等待状态，阻止排队或插入消息误触发选择"),
+                (20, "识别模型自行写入回复的系统消息与用户消息，从正文中分开并标示未经证实，不再作为回复、结论或通知"),
                 (19, "识别长回复后产物待审阅的完成画面，避免误报等待回应"),
                 (18, "按程序实际回报显示 Auto 审批模式"),
                 (17, "识别产物待审阅时的主输入框，并核对残留的工作状态"),
@@ -780,7 +796,16 @@ impl Harness for Antigravity {
                     probe.registered();
                     CliState::Idle
                 }
-                Some("initializing") => CliState::Busy,
+                Some("initializing") => {
+                    if probe.screen_wait().as_ref().is_some_and(|w| {
+                        w.choices.is_some() || prompt::has_waiting_panel_signal(&w.lines)
+                    }) {
+                        probe.registered();
+                        CliState::Waiting
+                    } else {
+                        CliState::Busy
+                    }
+                }
                 Some("reviewing") => {
                     probe.registered();
                     if review_idle {
@@ -802,26 +827,35 @@ impl Harness for Antigravity {
                 Some("working" | "tool_use") => {
                     const STALE_WORKING_MS: u64 = 5_000;
                     probe.registered();
-                    let since = value["at"]
-                        .as_u64()
-                        .unwrap_or(0)
-                        .max(probe.last_entered_at());
-                    // 畫面與最後送出時間先過關，才查原生摘要；缺任何一項都不能放行佇列。
-                    let settled = now_ms.saturating_sub(since) >= STALE_WORKING_MS
-                        && probe.screen_wait().as_ref().is_some_and(|w| {
-                            is_main_input(Some(w)) && prompt::is_idle_screen(&w.lines)
-                        })
-                        && value["conversation_id"]
-                            .as_str()
-                            .and_then(session_uuid)
-                            .or_else(|| probe.bound().as_deref().and_then(session_uuid))
-                            .is_some_and(|id| {
-                                self.confirmed_idle(&id, value["account_id"].as_str())
-                            });
-                    if settled {
-                        CliState::Idle
+                    let wait = probe.screen_wait();
+                    // 提問期間 statusLine 只報 tool_use；畫面最下方若有面板提示列或狀態列 needs you（且非主輸入框），
+                    // 即使選項尚未讀出或紀錄尚未寫完也必須維持 Waiting，禁止回報 Busy 導致排隊或插入訊息誤按選項。
+                    if wait.as_ref().is_some_and(|w| {
+                        w.choices.is_some() || prompt::has_waiting_panel_signal(&w.lines)
+                    }) {
+                        CliState::Waiting
                     } else {
-                        CliState::Busy
+                        let since = value["at"]
+                            .as_u64()
+                            .unwrap_or(0)
+                            .max(probe.last_entered_at());
+                        // 畫面與最後送出時間先過關，才查原生摘要；缺任何一項都不能放行佇列。
+                        let settled = now_ms.saturating_sub(since) >= STALE_WORKING_MS
+                            && wait.as_ref().is_some_and(|w| {
+                                is_main_input(Some(w)) && prompt::is_idle_screen(&w.lines)
+                            })
+                            && value["conversation_id"]
+                                .as_str()
+                                .and_then(session_uuid)
+                                .or_else(|| probe.bound().as_deref().and_then(session_uuid))
+                                .is_some_and(|id| {
+                                    self.confirmed_idle(&id, value["account_id"].as_str())
+                                });
+                        if settled {
+                            CliState::Idle
+                        } else {
+                            CliState::Busy
+                        }
                     }
                 }
                 Some("authenticating") => {
@@ -2488,5 +2522,64 @@ pub(crate) mod tests {
         assert_eq!(report.total.tokens.input, 120);
         assert_eq!(report.total.tokens.cache_read, 30);
         assert_eq!(report.total.tokens.output, 45);
+    }
+
+    #[test]
+    fn unreadable_or_unflushed_question_panel_reports_waiting_under_tool_use_without_flickering_working_frames(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let harness = Antigravity::new(dir.path());
+        let make_wait = |bytes: &[u8], rows: usize, cols: usize| {
+            let mut s = crate::startup::Screen::new(rows, cols);
+            s.feed(bytes);
+            let region = prompt::wait_region(&s.lines()).unwrap();
+            crate::approvals::ScreenWait::new(region, cols, prompt::RAW_KEYS)
+        };
+        let sl = serde_json::json!({
+            "product": "antigravity",
+            "at": 2_000,
+            "agent_state": "tool_use",
+            "conversation_id": ID,
+        });
+
+        // 1. 實錄 1.6.4 收合提問面板在尚未建出結構化卡片（prompt == None）且無 tool_confirmation_pending 時必須回報 Waiting。
+        let collapsed_wait = make_wait(
+            include_bytes!("testdata/1.6.4-question-zh-long.bin"),
+            22,
+            48,
+        );
+        let mut probe = ScriptProbe {
+            created: 1_000,
+            started: 1_000,
+            now: 2_500,
+            sl: Some(sl.clone()),
+            prompt: None,
+            wait: Some(collapsed_wait),
+            open_screen: false,
+            confirm_since: None,
+        };
+        assert_eq!(harness.state(&mut probe).0, CliState::Waiting);
+
+        // 2. 讀不出選項但底部有提示列，或狀態列帶 needs you 且非主輸入框時，均回報 Waiting。
+        for raw in [
+            "Question\r\n────────────────────────────────────────\r\nCustom broken options\r\n  ↑/↓ Navigate · enter Select · esc Skip\r\n",
+            "Unparsed custom prompt\r\nesc to cancel       ⚑ 1 needs you · alt+[ agents\r\n",
+        ] {
+            probe.wait = Some(make_wait(raw.as_bytes(), 22, 60));
+            assert_eq!(harness.state(&mut probe).0, CliState::Waiting, "{raw}");
+        }
+
+        // 3. 一般工作中的重畫半幀（既非主輸入框、也無底部提示列或 needs you）維持 Busy，不因「不是主輸入框」而閃動成 Waiting。
+        for working_half_frame in [
+            "● Running command...\r\n  ⎿  compiling crate 12/40\r\n",
+            "⣻ Generating response...\r\nesc to cancel               Gemini 4 Neon · high\r\n",
+        ] {
+            probe.wait = Some(make_wait(working_half_frame.as_bytes(), 22, 60));
+            assert_eq!(
+                harness.state(&mut probe).0,
+                CliState::Busy,
+                "{working_half_frame}"
+            );
+        }
     }
 }

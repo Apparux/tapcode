@@ -1180,6 +1180,9 @@ class _PlanPreviewState extends State<_PlanPreview> {
   final _scroll = ScrollController();
   final _anchors = MarkdownAnchorController();
   late MdPreviewImagePool _imagePool = MdPreviewImagePool();
+
+  /// 內容裡的表格現在怎麼排、在看表格還是圖表。
+  final _tables = MarkdownTableMemory();
   var _probeSeq = 0;
 
   @override
@@ -1284,25 +1287,29 @@ class _PlanPreviewState extends State<_PlanPreview> {
         padding: EdgeInsets.fromLTRB(14 * k, 12 * k, 14 * k, 16 * k),
         child: widget.text.isEmpty
             ? const SizedBox()
-            : MarkdownView(
-                widget.text,
-                richPreview: true,
-                anchors: _anchors,
-                onLink: _handleLink,
-                onFileAt: _handleInlineFile,
-                richImage: (request) => MdPreviewImage(
-                  space: widget.space,
-                  session: widget.session,
-                  baseFilePath: null,
-                  pool: _imagePool,
-                  src: request.src,
-                  darkSrc: request.darkSrc,
-                  lightSrc: request.lightSrc,
-                  alt: request.alt,
-                  widthPx: request.widthPx,
-                  widthFraction: request.widthFraction,
-                  inLink: request.inLink,
-                  onLinkTap: request.onLinkTap,
+            : MarkdownTableScope(
+                memory: _tables,
+                block: 'plan',
+                child: MarkdownView(
+                  widget.text,
+                  richPreview: true,
+                  anchors: _anchors,
+                  onLink: _handleLink,
+                  onFileAt: _handleInlineFile,
+                  richImage: (request) => MdPreviewImage(
+                    space: widget.space,
+                    session: widget.session,
+                    baseFilePath: null,
+                    pool: _imagePool,
+                    src: request.src,
+                    darkSrc: request.darkSrc,
+                    lightSrc: request.lightSrc,
+                    alt: request.alt,
+                    widthPx: request.widthPx,
+                    widthFraction: request.widthFraction,
+                    inLink: request.inLink,
+                    onLinkTap: request.onLinkTap,
+                  ),
                 ),
               ),
       ),
@@ -1443,6 +1450,9 @@ class _FilePreviewState extends State<FilePreview> {
   final _history = <_PreviewNavEntry>[];
   _PreviewNavEntry? _override;
   late MdPreviewImagePool _imagePool = MdPreviewImagePool();
+
+  /// 內容裡的表格現在怎麼排、在看表格還是圖表。
+  final _tables = MarkdownTableMemory();
   var _loadSeq = 0;
   var _probeSeq = 0;
   Json? _link;
@@ -2228,28 +2238,32 @@ class _FilePreviewState extends State<FilePreview> {
               _PreviewSelectionHost(
                 child: Padding(
                   padding: EdgeInsets.only(top: 2 * k, bottom: 4 * k),
-                  child: MarkdownView(
-                    shown,
-                    key: ValueKey(path),
-                    fontSize: 13,
-                    lineHeight: 1.65,
-                    richPreview: true,
-                    anchors: _anchors,
-                    onLink: _handleMarkdownLink,
-                    onFileAt: _handleInlineFile,
-                    richImage: (request) => MdPreviewImage(
-                      space: widget.space,
-                      session: widget.session,
-                      baseFilePath: path,
-                      pool: _imagePool,
-                      src: request.src,
-                      darkSrc: request.darkSrc,
-                      lightSrc: request.lightSrc,
-                      alt: request.alt,
-                      widthPx: request.widthPx,
-                      widthFraction: request.widthFraction,
-                      inLink: request.inLink,
-                      onLinkTap: request.onLinkTap,
+                  child: MarkdownTableScope(
+                    memory: _tables,
+                    block: path,
+                    child: MarkdownView(
+                      shown,
+                      key: ValueKey(path),
+                      fontSize: 13,
+                      lineHeight: 1.65,
+                      richPreview: true,
+                      anchors: _anchors,
+                      onLink: _handleMarkdownLink,
+                      onFileAt: _handleInlineFile,
+                      richImage: (request) => MdPreviewImage(
+                        space: widget.space,
+                        session: widget.session,
+                        baseFilePath: path,
+                        pool: _imagePool,
+                        src: request.src,
+                        darkSrc: request.darkSrc,
+                        lightSrc: request.lightSrc,
+                        alt: request.alt,
+                        widthPx: request.widthPx,
+                        widthFraction: request.widthFraction,
+                        inLink: request.inLink,
+                        onLinkTap: request.onLinkTap,
+                      ),
                     ),
                   ),
                 ),

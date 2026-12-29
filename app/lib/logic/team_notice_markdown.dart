@@ -904,7 +904,82 @@ final _sectionBreakLine = RegExp(
 );
 final _noticeEntryLine = RegExp(r'^\d+\.\s+(?:「|成员「|\[验证结果\]|用户)');
 
-// 新格式通知的文字辨識（新舊兩種標頭都要認得；統籌頁僅讀最新 200 筆事件，捲回較早通知配對不到事件時靠原文判斷）：
+final _tableSepRow = RegExp(r'^[ \t]*\|?(?:[ \t]*:?-+:?[ \t]*\|)+[ \t]*:?-+:?[ \t]*\|?[ \t]*$');
+final _hrOnlyRow = RegExp(r'^[ \t]*(?:---+|\*\*\*+|___+)[ \t]*$');
+final _orderedListStart = RegExp(r'^[ \t]*\d+[.)]\s');
+
+/// 為一般相鄰非空行就地補上 Markdown 硬換行（行尾兩個空格），但表格列、清單項開頭、標題、分隔線與區塊前後不加。
+void addMarkdownHardBreaks(List<String> lines) {
+  if (lines.length < 2) return;
+  final tableRows = List<bool>.filled(lines.length, false);
+  for (var i = 0; i < lines.length; i++) {
+    final t = lines[i].trim();
+    if (t.startsWith('|') && t.endsWith('|') && t.length > 1) {
+      tableRows[i] = true;
+    } else if (_tableSepRow.hasMatch(t)) {
+      tableRows[i] = true;
+      if (i > 0 && lines[i - 1].contains('|')) tableRows[i - 1] = true;
+      for (var j = i + 1; j < lines.length; j++) {
+        final nt = lines[j].trim();
+        if (nt.isEmpty || !nt.contains('|')) break;
+        tableRows[j] = true;
+      }
+    }
+  }
+
+  for (var i = 0; i < lines.length - 1; i++) {
+    final cur = lines[i];
+    final next = lines[i + 1];
+    if (cur.trim().isEmpty || next.trim().isEmpty) continue;
+    if (tableRows[i] || tableRows[i + 1]) continue;
+    if (cur.trimLeft().startsWith('#') || _hrOnlyRow.hasMatch(cur)) continue;
+    if (_blockStartLine.hasMatch(next)) continue;
+    if (_orderedListStart.hasMatch(next) && _orderedListStart.hasMatch(cur)) continue;
+    if (!cur.endsWith('  ')) lines[i] = '$cur  ';
+  }
+}
+
+/// 保留已帶真實換行的 Markdown（如需求步驟詳情的派工說明、審查說明與交付結果）中的段落單一換行：
+/// 圍欄程式碼區塊（` ``` ` 與 ` ~~~ `）原樣保留不插入空白，其餘段落經共用 [addMarkdownHardBreaks] 補硬換行。
+String preserveMarkdownSingleNewlines(String raw) {
+  if (raw.isEmpty) return '';
+  final input = raw.contains('\r') ? raw.replaceAll('\r\n', '\n').replaceAll('\r', '\n') : raw;
+  if (!input.contains('\n')) return input;
+
+  String processProse(String segment) {
+    if (!segment.contains('\n')) return segment;
+    final lines = segment.split('\n');
+    final adjusted = <String>[];
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i];
+      if (adjusted.isNotEmpty &&
+          adjusted.last.trim().isNotEmpty &&
+          !_orderedListStart.hasMatch(adjusted.last) &&
+          RegExp(r'^[ \t]*\d+[.)]\s+\S').hasMatch(line) &&
+          !RegExp(r'^[ \t]*1[.)]\s').hasMatch(line)) {
+        adjusted.add('');
+      }
+      adjusted.add(line);
+    }
+    addMarkdownHardBreaks(adjusted);
+    return adjusted.join('\n');
+  }
+
+  final out = StringBuffer();
+  var cursor = 0;
+  for (final match in _fenceBlock.allMatches(input)) {
+    if (match.start > cursor) {
+      out.write(processProse(input.substring(cursor, match.start)));
+    }
+    out.write(match.group(0)!);
+    cursor = match.end;
+  }
+  if (cursor < input.length) {
+    out.write(processProse(input.substring(cursor)));
+  }
+  return out.toString();
+}
+
 // 1. 一般進展通知（含角色說明更新條目）：標頭行後空一行再接「1. 」（舊版為單一換行「\n1. 」）。
 final _newFormatGeneralNotice = RegExp(r'(?:^|\n)【(?:Tap-Code )?团队通知】[^\n]*\n\n1\. ');
 // 2. 評價請求第一段：標頭行後空一行再接「成员「」（舊版為單一換行「\n成员「」）。
@@ -1122,15 +1197,7 @@ String _formatProseChunk(String chunk) {
   }
 
   // 為一般相鄰非空行補上 Markdown 硬換行（兩個空格），但表格列、清單項開頭與區塊前後不加。
-  for (var i = 0; i < result.length - 1; i++) {
-    final cur = result[i];
-    final next = result[i + 1];
-    if (cur.isEmpty || next.isEmpty) continue;
-    if (isTableRow(cur) || isTableRow(next)) continue;
-    if (cur.trimLeft().startsWith('#')) continue;
-    if (_blockStartLine.hasMatch(next)) continue;
-    if (!cur.endsWith('  ')) result[i] = '$cur  ';
-  }
+  addMarkdownHardBreaks(result);
 
   final joined = result.join('\n').trim();
   return joined.replaceAllMapped(_codeSlotPattern, (m) => codeSpans[int.parse(m.group(1)!)]);

@@ -1122,8 +1122,12 @@ void main() {
     final groups = splitCancelledTasks(tasks);
     expect(groups.open.map((t) => t.code), ['T02', 'T03', 'T05']);
     expect(groups.cancelled.map((t) => t.code), ['T01', 'T04']);
-    expect(teamTaskProgress(tasks), (done: 1, total: 3));
-    expect(teamTaskProgress(const []), (done: 0, total: 0));
+    // 完成數與總數一律取後端的統計：手上的任務不含尚未讀到的歷史任務。
+    expect(teamTaskProgress(TeamStats.fromJson(const {'doneTasks': 1036, 'totalTasks': 1039})), (
+      done: 1036,
+      total: 1039,
+    ));
+    expect(teamTaskProgress(TeamStats.fromJson(const {})), (done: 0, total: 0));
     expect(taskCancelledToast(tasks.last), '已取消任务 T05');
     expect(taskCancelledToast(null), '已取消该任务');
 

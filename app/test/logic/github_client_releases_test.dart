@@ -114,7 +114,7 @@ Map<String, Object?> _asset({
   required String name,
   String? label,
   int size = 10485760,
-  String repo = 'tapaixx/tapcode',
+  String repo = 'tapaixx/Tap-Code',
   String tag = 'app-0.2',
 }) => {
   'id': id,
@@ -128,7 +128,7 @@ Map<String, Object?> _asset({
 Map<String, Object?> _appRelease({
   required String ver,
   required int build,
-  String repo = 'tapaixx/tapcode',
+  String repo = 'tapaixx/Tap-Code',
   bool draft = false,
   bool withSha = true,
   bool withSig = true,
@@ -500,7 +500,7 @@ void main() {
 
           // 5. 从开发版（build 520）切换至正式版（build 440）：匿名查询公开仓（绝不携带私有仓 token），并允许降版跨频道切换！
           await DirectClientUpdater.instance.selectChannel('stable');
-          expect(calls.last, (channel: 'stable', repo: 'tapaixx/tapcode', token: null));
+          expect(calls.last, (channel: 'stable', repo: 'tapaixx/Tap-Code', token: null));
 
           final switchOffer = DirectClientUpdater.instance.offerFor(targetChannel: 'stable');
           expect(switchOffer, isNotNull);
@@ -955,7 +955,7 @@ void main() {
           version: ver,
           channel: 'stable',
           name: 'Tap-Code-$ver-macos-unsigned.dmg',
-          url: 'https://github.com/tapaixx/tapcode/releases/download/app-$ver/Tap-Code-$ver-macos-unsigned.dmg',
+          url: 'https://github.com/tapaixx/Tap-Code/releases/download/app-$ver/Tap-Code-$ver-macos-unsigned.dmg',
           clientApiLevel: clientApiLevel,
           minCoreLevel: minCoreLevel,
           minCoreVersion: minCoreVersion,
@@ -1026,15 +1026,15 @@ void main() {
       expect(loose?.fallback?.version, '0.3');
     });
 
-    test('公開倉新舊名稱在讀入偏好、快照與網址時正規化為 tapaixx/tapcode，且不混淆私有倉', () async {
+    test('公開倉新舊名稱在讀入偏好、快照與網址時正規化為 tapaixx/Tap-Code，且不混淆私有倉', () async {
       expect(canonicalPublicReleaseRepo('tapaixx/tap-code-releases'), publicReleaseRepo);
       expect(canonicalPublicReleaseRepo('TAPAIXX/Tap-Code-Releases'), publicReleaseRepo);
       expect(canonicalPublicReleaseRepo('TAPAIXX/TAPCODE'), publicReleaseRepo);
       expect(canonicalPublicReleaseRepo('tapaixx/Tap-Code'), publicReleaseRepo);
       expect(canonicalPublicReleaseRepo('TAPAIXX/tap-code'), publicReleaseRepo);
       expect(normalizeGitHubRepo('https://github.com/tapaixx/tap-code-releases.git'), publicReleaseRepo);
-      expect(normalizeGitHubRepo('https://github.com/tapaixx/Tap-Code.git'), publicReleaseRepo);
-      expect(normalizeGitHubRepo('tapaixx/Tap-Code'), publicReleaseRepo);
+      expect(normalizeGitHubRepo('https://github.com/tapaixx/tapcode.git'), publicReleaseRepo);
+      expect(normalizeGitHubRepo('tapaixx/tapcode'), publicReleaseRepo);
       // 私有倉不得被轉成公開倉。
       final privateDevRepo = ['tapaixx/Tap-Code', 'dev'].join('-');
       expect(canonicalPublicReleaseRepo('example/tap-code'), 'example/tap-code');
@@ -1048,7 +1048,7 @@ void main() {
       // 不改寫原本存著的欄位內容。
       expect(rawMap['clientDevRepo'], 'TAPAIXX/tap-code-releases');
       expect(
-        Prefs.memory({'clientDevEnabled': true, 'clientDevRepo': 'tapaixx/Tap-Code'}).clientDevRepo,
+        Prefs.memory({'clientDevEnabled': true, 'clientDevRepo': 'tapaixx/tapcode'}).clientDevRepo,
         publicReleaseRepo,
       );
 

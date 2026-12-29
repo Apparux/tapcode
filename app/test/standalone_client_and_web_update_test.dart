@@ -217,8 +217,8 @@ void main() {
         channel: 'preview',
         name: 'Tap-Code-pre-0.1.4-ios-unsigned.ipa',
         size: 6291456,
-        url: 'https://github.com/tapaixx/tapcode/releases/download/app-pre-0.1.4/Tap-Code-pre-0.1.4-ios-unsigned.ipa',
-        sha256Url: 'https://github.com/tapaixx/tapcode/releases/download/app-pre-0.1.4/Tap-Code-pre-0.1.4-ios-unsigned.ipa.sha256',
+        url: 'https://github.com/tapaixx/Tap-Code/releases/download/app-pre-0.1.4/Tap-Code-pre-0.1.4-ios-unsigned.ipa',
+        sha256Url: 'https://github.com/tapaixx/Tap-Code/releases/download/app-pre-0.1.4/Tap-Code-pre-0.1.4-ios-unsigned.ipa.sha256',
       );
       const devIpa = ClientRelease(
         platform: 'ios',
@@ -339,8 +339,9 @@ void main() {
         channel: 'stable',
         name: 'Tap-Code-0.2-android-arm64.apk',
         size: 24000000,
-        url: 'https://github.com/tapaixx/tapcode/releases/download/app-0.2/Tap-Code-0.2-android-arm64.apk',
-        sha256Url: 'https://github.com/tapaixx/tapcode/releases/download/app-0.2/Tap-Code-0.2-android-arm64.apk.sha256',
+        url: 'https://github.com/tapaixx/Tap-Code/releases/download/app-0.2/Tap-Code-0.2-android-arm64.apk',
+        sha256Url:
+            'https://github.com/tapaixx/Tap-Code/releases/download/app-0.2/Tap-Code-0.2-android-arm64.apk.sha256',
       );
       DirectClientUpdater.debugSeedChannel(
         'stable',
