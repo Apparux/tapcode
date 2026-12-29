@@ -1,9 +1,10 @@
 # 部署 Tap-Code
 
-执行内核（`Tap Code Core`）与客户端（`Tap Code`，含四个原生客户端及网页客户端）完全解耦发布与更新：
+执行内核（`Tap Code Core`，Releases 标签 `core-*`）与客户端（`Tap Code`，Releases 标签 `app-*`，含四个原生客户端及网页客户端）完全解耦发布与更新。按设备用途选择安装项：
 
-- **Linux**：`install.sh` 以当前用户服务（或 `--system` 系统服务）安装纯执行内核至 `releases/`，并同时将独立网页客户端（`Tap-Code-<ver>-web.tar.gz`）安装至 `web-client/`，同一监听端口提供网页、API 与 WebSocket；网页客户端与执行内核在「设置 → 版本与更新」中各自独立切换频道、配置开发环境与更新。
-- **macOS 与 Windows**：执行内核包仅含纯执行内核，不再内置网页端；桌面客户端（`Tap Code`）自带网页客户端资源（`web-bundle`），在客户端打开并直连本机回环执行内核期间通过 WebSocket 租约动态挂载至同一端口，关闭桌面客户端后网页端立即停止提供，后台执行内核与 CLI 会话继续运行。
+- **macOS（Apple 芯片）与 Windows（x64）个人电脑**：下载并安装桌面客户端 `Tap Code`（`.dmg` 或 `-setup.exe`）即可。如需在本机运行 CLI，可在客户端登录页「本机执行内核」一键下载安装，无需手动下载 `tap-code-kernel-*` 压缩包；仅连接远程服务器时本机无需安装执行内核。桌面客户端自带网页客户端资源（`web-bundle`），在客户端打开并直连本机回环执行内核期间通过 WebSocket 租约动态挂载至同一端口，关闭桌面客户端后网页端立即停止提供，后台执行内核与 CLI 会话继续运行。
+- **Linux 服务器与开发机**：以运行 CLI 的普通用户执行 `install.sh`，脚本自动将纯执行内核安装至 `releases/`，并同时将独立网页客户端（`Tap-Code-<ver>-web.tar.gz`）安装至 `web-client/`，同一监听端口提供网页、API 与 WebSocket；网页客户端与执行内核在「设置 → 版本与更新」中各自独立切换频道、配置开发环境与更新。
+- **iPhone / iPad 与 Android 手机**：仅作为客户端连接已运行的执行内核，手机不安装或运行执行内核。已有 HTTPS 地址时可直接使用手机浏览器（iOS 添加到主屏幕后支持 Web Push），也可安装 Android `.apk` 或通过 SideStore／AltStore 订阅源安装 iOS `.ipa`。
 - **所有原生客户端（Windows、macOS、Android、iOS）**：客户端更新直接向 GitHub Releases 查询与下载，不依赖任何已连接的执行内核；在未登录的登录页、离线重连卡、版本不兼容阻断页以及「设置 → 版本与更新」中均可独立检查、切换频道并维护客户端本地开发环境。
 
 > 执行内核发布包采用纯执行内核格式（`tap-code-kernel-*`），不再附带网页客户端、默认插件或默认主题；新版部署工具与更新器同时兼容纯执行内核包与历史过渡版本（`tap-code-core-*`）。
@@ -188,8 +189,8 @@ Mac 版第一次打开：
 更新 Mac 版：
 
 - 原生客户端不随执行内核更新；「设置 → 执行内核」中的服务器更新作用于所选服务器，「本机执行内核」始终管理当前 Mac 的服务。
-- 有新版本时（见上面的「新版本提示」），在「设置 → 版本与更新」点击「下载」，浏览器下载对应版本的 `.dmg` 安装包；也可以自行到发布页面下载。
-- 退出 App 后打开新的 DMG 映像，把「Tap Code」拖入「应用程序」替换旧版。每次构建的签名都不同：从浏览器下载的新版本第一次打开时，仍需按上面第 2 步操作。记住的服务器与设置保留。
+- 有新版本时，在登录页或「设置 → 版本与更新」点击「更新」，客户端在后台下载对应版本的 `.dmg` 安装包、核对文件大小、`.sha256` 校验码与发布签名后自动替换 `/Applications/Tap Code.app` 并重新启动，记住的服务器与设置均保留，不影响运行中的本机执行内核会话。
+- 手动更新时，也可前往发布页面下载新的 `.dmg` 映像，退出 App 后把「Tap Code」拖入「应用程序」替换旧版；从浏览器手动下载的新版本第一次打开时，仍需按上面第 2 步操作。
 - 早期的 Mac 版名为 `Tap-Code.app`（与旧托管应用同名）或 `Tap-Code 客户端.app`。升级为 `Tap Code.app` 后，如「应用程序」中仍留有旧名 `.app`，退出旧版后可删除旧文件（删除前可在终端确认标识符，例如 `defaults read /Applications/Tap-Code.app/Contents/Info CFBundleIdentifier`：输出 `com.tap-code.client` 的是旧客户端；以 `com.tap-code.app` 开头的是旧托管应用，迁移到 LaunchAgent 后由部署工具移除）。标识符未变，记住的服务器与设置保留；程序坞中固定的旧图标需移除后重新添加。
 - 版本在菜单「Tap Code → 关于 Tap Code」或「设置 → Tap Code」中查看：对外版本号为 `pre-aa.bb.cc`／`aa.bb`，括号中的构建号随 `app/` 的改动递增。
 
@@ -492,7 +493,7 @@ cargo run --manifest-path server/Cargo.toml -- serve --app-dir app/build/web --b
 
 执行内核重启（部署、更新、崩溃后由 systemd 重新拉起）时 CLI 不跟着结束：每个会话的终端与 CLI 由一个保管程序（`tap-code-server hold <会话>`，服务单元是 `KillMode=process`，重启只结束执行内核本身）拿着，执行内核不在的那几秒的输出先留在它那里（最后 4 MiB），新的执行内核起来后从数据目录的 `holders/` 找到它们接回去，补上没收到的输出，CLI 在这中间结束了也照实记下结束码。保管程序不在了（例如整台机器重开）的会话才标为中断，页面上可一键恢复。重启那几秒里网页上的审批卡收不到，CLI 会改在终端里自己问。设 `TAP_CODE_HOLD=0` 可以回到旧的做法（CLI 由执行内核自己开，重启就结束）。`tap-code uninstall` 会一起结束保管程序。单会话回放最多约 8 MiB，累积历史占用仍需监测。推送由执行内核直接连到浏览器的推送服务（Apple `*.push.apple.com`、Google `fcm.googleapis.com`、Mozilla `updates.push.services.mozilla.com` 等），需要能对外发 HTTPS；VAPID 密钥第一次启动时生成并存进 SQLite，联系方式默认用打开 Tap-Code 的 https 网址，也可以用 `TAP_CODE_PUSH_SUBJECT` 指定 `mailto:` 邮箱。
 
-当前验证过 Linux 与 macOS（Apple 芯片）上的真实 shell PTY，以及 Chromium。真实 Claude/Codex 交互（macOS 上尚未验证）、iOS/Android 软键盘仍须相应环境验收；Windows 尚未支持。对话视图只读 Claude Code 自己的记录（`$CLAUDE_CONFIG_DIR` 或 `~/.claude`），只在能准确对上会话（`--session-id`、`--resume <id>` 或进程登记）时显示，否则只展示原始终端，不伪造聊天或审批状态。
+当前在 Linux x64、macOS（Apple 芯片）与 Windows x64 上支持执行内核与原生 PTY，并提供网页、macOS、Windows、iOS 与 Android 客户端。对话视图只读各 CLI 写在执行机器上的官方会话记录（如 Claude Code 的 `$CLAUDE_CONFIG_DIR`／`~/.claude`、Codex 的 `~/.codex/sessions`、Antigravity 的 `transcript_full.jsonl`），仅在能准确对上会话时显示结构化对话，否则只展示原始终端，不伪造聊天或审批状态。
 
 ## Antigravity CLI
 
