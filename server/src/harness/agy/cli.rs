@@ -25,6 +25,9 @@ use std::path::{Path, PathBuf};
 
 pub struct Antigravity;
 
+/// 調整 Antigravity 自動壓縮閾值的官方環境變數（接受 token 數、K／M 簡寫或百分比）。
+pub const AUTO_COMPACT_OVERRIDE_ENV: &str = "AGY_CLI_AUTO_COMPACT_OVERRIDE";
+
 /// 這一版起，附加的資料夾不會被當成工作目錄（更舊的會排在使用者的專案前面，對話記到錯的專案）。
 const EXTRA_DIR_SINCE: &str = "1.5.32";
 
@@ -840,6 +843,10 @@ impl Cli for Antigravity {
 
     fn normalize_statusline(&self, value: &mut Value) {
         super::statusline::normalize_context_window(value);
+    }
+
+    fn context_window_env(&self) -> Option<&'static str> {
+        Some(AUTO_COMPACT_OVERRIDE_ENV)
     }
 
     fn observed_model(&self, status: Option<&Status>, statusline: Option<&Value>) -> Option<Model> {

@@ -10180,6 +10180,66 @@ async fn session_context_window_round_trips_and_validates_before_launch() {
             .0,
         400
     );
+
+    // 團隊成員（特別是以環境變數套用上限的 Antigravity）在待啟動摘要與首次喚醒後皆保留 contextWindow。
+    b.fake_cli("agy").await;
+    assert_eq!(
+        b.call(
+            "POST",
+            "/teams",
+            Some(json!({
+                "projectId": project,
+                "name": "非法上限组",
+                "autoWorktree": false,
+                "members": [
+                    {"displayName": "统筹", "agent": "shell"},
+                    {"displayName": "成员", "agent": "agy", "contextWindow": 1}
+                ]
+            })),
+        )
+        .await
+        .0,
+        400
+    );
+    let team = b
+        .ok(
+            "POST",
+            "/teams",
+            Some(json!({
+                "projectId": project,
+                "name": "成员上限组",
+                "autoWorktree": false,
+                "notifyLeader": false,
+                "members": [
+                    {"displayName": "统筹", "agent": "shell"},
+                    {"displayName": "成员甲", "agent": "agy", "contextWindow": 500000}
+                ]
+            })),
+        )
+        .await;
+    let team_id = team["id"].as_str().unwrap();
+    assert_eq!(team["members"][1]["contextWindow"], 500000);
+    let slot_a = team["members"][1]["sessionId"].as_str().unwrap();
+    let woken_a = b.wake(team_id, slot_a).await;
+    assert_eq!(
+        b.ok("GET", &format!("/sessions/{woken_a}"), None).await["contextWindow"],
+        500000
+    );
+
+    let added = b
+        .ok(
+            "POST",
+            &format!("/teams/{team_id}/members"),
+            Some(json!({"displayName": "成员乙", "agent": "agy", "contextWindow": 200000})),
+        )
+        .await;
+    assert_eq!(added["members"][2]["contextWindow"], 200000);
+    let slot_b = added["members"][2]["sessionId"].as_str().unwrap();
+    let woken_b = b.wake(team_id, slot_b).await;
+    assert_eq!(
+        b.ok("GET", &format!("/sessions/{woken_b}"), None).await["contextWindow"],
+        200000
+    );
 }
 
 #[tokio::test]

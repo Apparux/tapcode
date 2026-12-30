@@ -4680,4 +4680,481 @@ while read -r line; do :; done
             "unexpected error: {error}"
         );
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn agy_context_window_env_applies_across_all_launch_reconnect_restore_and_team_paths() {
+        use crate::harness::agy::cli::AUTO_COMPACT_OVERRIDE_ENV;
+        use std::os::unix::fs::PermissionsExt;
+
+        let inherited_mode =
+            std::env::var("TAP_CODE_TEST_AGY_INHERITED_OVERRIDE").as_deref() == Ok("1");
+        if !inherited_mode && std::env::var_os(AUTO_COMPACT_OVERRIDE_ENV).is_some() {
+            agents::rerun_exact_test_with_env(
+                "sessions::reconnect::process_tests::agy_context_window_env_applies_across_all_launch_reconnect_restore_and_team_paths",
+                &[],
+                &[AUTO_COMPACT_OVERRIDE_ENV],
+            );
+            return;
+        }
+
+        let fixture = fixture();
+        let manager = &fixture.manager;
+
+        let fake_agy = fixture.directory.path().join("bin/agy");
+        fs::write(
+            &fake_agy,
+            "#!/bin/sh\n\
+             if [ \"$1\" = --version ]; then echo 1.6.4; exit 0; fi\n\
+             {\n\
+               printf 'SET=%s\\n' \"${AGY_CLI_AUTO_COMPACT_OVERRIDE+1}\"\n\
+               printf 'VAL=%s\\n' \"$AGY_CLI_AUTO_COMPACT_OVERRIDE\"\n\
+               printf 'TEAM=%s\\n' \"$TAP_CODE_TEAM_ID\"\n\
+               for arg in \"$@\"; do printf 'ARG=%s\\n' \"$arg\"; done\n\
+             } > \"$FAKE_OUT/agy-$$.tmp\"\n\
+             mv \"$FAKE_OUT/agy-$$.tmp\" \"$FAKE_OUT/agy-$$\"\n\
+             exec /bin/cat\n",
+        )
+        .unwrap();
+        fs::set_permissions(&fake_agy, fs::Permissions::from_mode(0o755)).unwrap();
+        let ready_deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while let Err(err) = std::process::Command::new(&fake_agy)
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+        {
+            if err.kind() != std::io::ErrorKind::ExecutableFileBusy
+                || std::time::Instant::now() >= ready_deadline
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        manager.set_executable("agy", fake_agy.to_str()).unwrap();
+        let out_env = EnvVar {
+            name: "FAKE_OUT".into(),
+            value: fixture.out().to_string_lossy().into_owned(),
+        };
+        manager
+            .set_launch(
+                "agy",
+                LaunchConfig {
+                    env: vec![out_env.clone()],
+                    args: vec![],
+                },
+            )
+            .unwrap();
+
+        let read_agy = |pid: u32| -> String {
+            let path = fixture.out().join(format!("agy-{pid}"));
+            let started = std::time::Instant::now();
+            while !path.exists() {
+                assert!(
+                    started.elapsed() < Duration::from_secs(30),
+                    "未寫出 agy 啟動環境紀錄 {}",
+                    path.display()
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            fs::read_to_string(&path).unwrap()
+        };
+
+        let terminate_and_wait = |id: &str| {
+            manager.terminate(id).unwrap();
+            let started = std::time::Instant::now();
+            while manager.store.session(id).unwrap().status == "running" {
+                assert!(
+                    started.elapsed() < Duration::from_secs(10),
+                    "會話未在時限內結束：{id}"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+
+        let conv = "11111111-2222-4333-8444-555555555555";
+        let mark_idle = |id: &str| {
+            let rt = fixture.runtime(id);
+            rt.input_at.store(0, Ordering::Relaxed);
+            let status_dir = fixture.directory.path().join("statusline");
+            fs::create_dir_all(&status_dir).unwrap();
+            fs::write(
+                status_dir.join(format!("{id}.json")),
+                json!({
+                    "product": "antigravity",
+                    "conversation_id": conv,
+                    "agent_state": "idle",
+                    "at": now()
+                })
+                .to_string(),
+            )
+            .unwrap();
+        };
+
+        if inherited_mode {
+            assert_eq!(std::env::var(AUTO_COMPACT_OVERRIDE_ENV).unwrap(), "80%");
+            let auto_sess = manager
+                .launch_with_window(
+                    Launch {
+                        agent: "agy".into(),
+                        ..launch_request(&fixture)
+                    },
+                    None,
+                )
+                .unwrap();
+            let auto_dump = read_agy(fixture.runtime(&auto_sess.id).pid.unwrap());
+            assert!(auto_dump.contains("SET=1\nVAL=80%\n"), "{auto_dump}");
+
+            let chosen = manager
+                .launch_with_window(
+                    Launch {
+                        agent: "agy".into(),
+                        args: vec!["--conversation".into(), conv.into()],
+                        ..launch_request(&fixture)
+                    },
+                    Some(500_000),
+                )
+                .unwrap();
+            let chosen_dump = read_agy(fixture.runtime(&chosen.id).pid.unwrap());
+            assert!(chosen_dump.contains("SET=1\nVAL=500000\n"), "{chosen_dump}");
+
+            mark_idle(&chosen.id);
+            let back_to_auto = manager.set_context_window(&chosen.id, None, true).unwrap();
+            assert_eq!(back_to_auto["reconnected"], true);
+            let next_id = back_to_auto["session"]["id"].as_str().unwrap();
+            let back_dump = read_agy(fixture.runtime(next_id).pid.unwrap());
+            assert!(back_dump.contains("SET=1\nVAL=80%\n"), "{back_dump}");
+            manager.shutdown();
+            return;
+        }
+
+        // 1) 「自动」時不注入變數。
+        let auto_session = manager
+            .launch_with_window(
+                Launch {
+                    agent: "agy".into(),
+                    ..launch_request(&fixture)
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(auto_session.context_window, None);
+        let auto_dump = read_agy(fixture.runtime(&auto_session.id).pid.unwrap());
+        assert!(auto_dump.contains("SET=\nVAL=\n"), "{auto_dump}");
+        terminate_and_wait(&auto_session.id);
+
+        // 2) 使用者配置（profile.env）原有的值在「自动」時保留，選了上限時以選的為準，改回「自动」後恢復配置原值。
+        let (user_profile_id, _) = manager
+            .add_profile(
+                "agy",
+                agents::Profile {
+                    name: "自订压缩比例".into(),
+                    env: vec![
+                        out_env.clone(),
+                        EnvVar {
+                            name: AUTO_COMPACT_OVERRIDE_ENV.into(),
+                            value: "75%".into(),
+                        },
+                    ],
+                    ..agents::Profile::default()
+                },
+            )
+            .unwrap();
+        let prof_auto = manager
+            .launch_with_window(
+                Launch {
+                    agent: "agy".into(),
+                    profile: Some(user_profile_id.clone()),
+                    ..launch_request(&fixture)
+                },
+                None,
+            )
+            .unwrap();
+        let prof_auto_dump = read_agy(fixture.runtime(&prof_auto.id).pid.unwrap());
+        assert!(
+            prof_auto_dump.contains("SET=1\nVAL=75%\n"),
+            "{prof_auto_dump}"
+        );
+        terminate_and_wait(&prof_auto.id);
+
+        let prof_override = manager
+            .launch_with_window(
+                Launch {
+                    agent: "agy".into(),
+                    profile: Some(user_profile_id),
+                    args: vec!["--conversation".into(), conv.into()],
+                    ..launch_request(&fixture)
+                },
+                Some(200_000),
+            )
+            .unwrap();
+        let prof_override_dump = read_agy(fixture.runtime(&prof_override.id).pid.unwrap());
+        assert!(
+            prof_override_dump.contains("SET=1\nVAL=200000\n"),
+            "{prof_override_dump}"
+        );
+        mark_idle(&prof_override.id);
+        let prof_cleared = manager
+            .set_context_window(&prof_override.id, None, true)
+            .unwrap();
+        assert_eq!(prof_cleared["reconnected"], true);
+        let prof_cleared_id = prof_cleared["session"]["id"].as_str().unwrap();
+        let prof_cleared_dump = read_agy(fixture.runtime(prof_cleared_id).pid.unwrap());
+        assert!(
+            prof_cleared_dump.contains("SET=1\nVAL=75%\n"),
+            "{prof_cleared_dump}"
+        );
+        terminate_and_wait(prof_cleared_id);
+
+        // 3) 新建（含副本會話欄位）、換模型重連、忙碌排定更改上限、空閒立即更改上限、恢復、「全部恢復」、改回自動移除。
+        let replica_session = manager
+            .launch_with_window(
+                Launch {
+                    agent: "agy".into(),
+                    args: vec!["--conversation".into(), conv.into()],
+                    owner_backend_id: Some("owner-b1".into()),
+                    owner_project_id: Some("proj-owner".into()),
+                    pool_share_id: Some("share-1".into()),
+                    pool_replica_id: Some("replica-1".into()),
+                    ..launch_request(&fixture)
+                },
+                Some(200_000),
+            )
+            .unwrap();
+        assert_eq!(replica_session.context_window, Some(200_000));
+        assert_eq!(
+            replica_session.pool_replica_id.as_deref(),
+            Some("replica-1")
+        );
+        let rep_dump = read_agy(fixture.runtime(&replica_session.id).pid.unwrap());
+        assert!(rep_dump.contains("SET=1\nVAL=200000\n"), "{rep_dump}");
+
+        // 換模型重連：沿用 200000 與副本歸屬。
+        mark_idle(&replica_session.id);
+        let model_switched = manager
+            .reconnect_with(
+                &replica_session.id,
+                Some(Picked {
+                    model: Some("Gemini 4 Neon (High)".into()),
+                    effort: None,
+                    auto_mode: false,
+                }),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(model_switched.context_window, Some(200_000));
+        assert_eq!(model_switched.pool_replica_id.as_deref(), Some("replica-1"));
+        let model_dump = read_agy(fixture.runtime(&model_switched.id).pid.unwrap());
+        assert!(model_dump.contains("SET=1\nVAL=200000\n"), "{model_dump}");
+        assert!(
+            model_dump.contains("ARG=--model\nARG=Gemini 4 Neon (High)\n"),
+            "{model_dump}"
+        );
+
+        // 忙碌中更改上限為 500000：排定重連（pendingReconnect = true），回合結束後重連套用。
+        fixture
+            .runtime(&model_switched.id)
+            .input_at
+            .store(now(), Ordering::Relaxed);
+        let pending_res = manager
+            .set_context_window(&model_switched.id, Some(500_000), true)
+            .unwrap();
+        assert_eq!(pending_res["pendingReconnect"], true);
+        assert_eq!(
+            manager
+                .store
+                .session(&model_switched.id)
+                .unwrap()
+                .context_window,
+            Some(200_000)
+        );
+        mark_idle(&model_switched.id);
+        let after_busy = manager.reconnect(&model_switched.id).unwrap().unwrap();
+        assert_eq!(after_busy.context_window, Some(500_000));
+        let busy_dump = read_agy(fixture.runtime(&after_busy.id).pid.unwrap());
+        assert!(busy_dump.contains("SET=1\nVAL=500000\n"), "{busy_dump}");
+
+        // 空閒中更改上限為 1000000：立即重連套用。
+        mark_idle(&after_busy.id);
+        let immediate = manager
+            .set_context_window(&after_busy.id, Some(1_000_000), true)
+            .unwrap();
+        assert_eq!(immediate["reconnected"], true);
+        let one_m_id = immediate["session"]["id"].as_str().unwrap().to_string();
+        assert_eq!(immediate["session"]["contextWindow"], 1_000_000);
+        let one_m_dump = read_agy(fixture.runtime(&one_m_id).pid.unwrap());
+        assert!(one_m_dump.contains("SET=1\nVAL=1000000\n"), "{one_m_dump}");
+
+        // 結束後單獨「恢復」與重啟後「全部恢復」（BatchAction::Restore）均保留 1000000。
+        terminate_and_wait(&one_m_id);
+        let restored = manager.restore(&one_m_id).unwrap();
+        assert_eq!(restored.context_window, Some(1_000_000));
+        let restored_dump = read_agy(fixture.runtime(&restored.id).pid.unwrap());
+        assert!(
+            restored_dump.contains("SET=1\nVAL=1000000\n"),
+            "{restored_dump}"
+        );
+
+        terminate_and_wait(&restored.id);
+        let batch = manager.batch(
+            super::super::BatchAction::Restore,
+            std::slice::from_ref(&restored.id),
+        );
+        assert_eq!(batch.done.len(), 1);
+        assert!(batch.failed.is_empty());
+        let batch_restored = manager
+            .store
+            .sessions()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.replaces.as_deref() == Some(restored.id.as_str()))
+            .unwrap();
+        assert_eq!(batch_restored.context_window, Some(1_000_000));
+        let batch_dump = read_agy(fixture.runtime(&batch_restored.id).pid.unwrap());
+        assert!(batch_dump.contains("SET=1\nVAL=1000000\n"), "{batch_dump}");
+
+        // 改回「自动」：重連後移除 AGY_CLI_AUTO_COMPACT_OVERRIDE。
+        mark_idle(&batch_restored.id);
+        let reset_auto = manager
+            .set_context_window(&batch_restored.id, None, true)
+            .unwrap();
+        assert_eq!(reset_auto["reconnected"], true);
+        assert!(reset_auto["session"].get("contextWindow").is_none());
+        let reset_id = reset_auto["session"]["id"].as_str().unwrap();
+        let reset_dump = read_agy(fixture.runtime(reset_id).pid.unwrap());
+        assert!(reset_dump.contains("SET=\nVAL=\n"), "{reset_dump}");
+        terminate_and_wait(reset_id);
+
+        // 4) 團隊成員：首次啟動與休眠後喚醒皆帶上 AGY_CLI_AUTO_COMPACT_OVERRIDE 與團隊環境變數。
+        let team_session = manager
+            .create_team_session_with_window(
+                Launch {
+                    agent: "agy".into(),
+                    args: vec!["--conversation".into(), conv.into()],
+                    ..launch_request(&fixture)
+                },
+                vec![
+                    ("TAP_CODE_TEAM_ID".into(), "team-agy-ctx".into()),
+                    ("TAP_CODE_TEAM_ROLE".into(), "member".into()),
+                ],
+                crate::teams::SessionTeam {
+                    team_id: "team-agy-ctx".into(),
+                    team_name: "上下文测试组".into(),
+                    member_name: "成员甲".into(),
+                },
+                Some(500_000),
+            )
+            .unwrap();
+        assert_eq!(team_session.context_window, Some(500_000));
+        let team_dump = read_agy(fixture.runtime(&team_session.id).pid.unwrap());
+        assert!(
+            team_dump.contains("SET=1\nVAL=500000\nTEAM=team-agy-ctx\n"),
+            "{team_dump}"
+        );
+        terminate_and_wait(&team_session.id);
+        let woken = manager
+            .restore_with_env(
+                &team_session.id,
+                vec![
+                    ("TAP_CODE_TEAM_ID".into(), "team-agy-ctx".into()),
+                    ("TAP_CODE_TEAM_ROLE".into(), "member".into()),
+                ],
+            )
+            .unwrap();
+        assert_eq!(woken.context_window, Some(500_000));
+        let woken_dump = read_agy(fixture.runtime(&woken.id).pid.unwrap());
+        assert!(
+            woken_dump.contains("SET=1\nVAL=500000\nTEAM=team-agy-ctx\n"),
+            "{woken_dump}"
+        );
+        terminate_and_wait(&woken.id);
+
+        // 5) Claude Code 與 Codex 維持以參數設定上限、不注入 AGY_CLI_AUTO_COMPACT_OVERRIDE。
+        assert_eq!(Kind::of("claude").cli().unwrap().context_window_env(), None);
+        assert_eq!(
+            Kind::of("claude").cli().unwrap().context_window_flag(),
+            Some(("--autocompact", ""))
+        );
+        assert_eq!(Kind::of("codex").cli().unwrap().context_window_env(), None);
+        assert_eq!(
+            Kind::of("codex").cli().unwrap().context_window_flag(),
+            Some(("-c", "model_context_window="))
+        );
+        assert_eq!(
+            Kind::of("agy").cli().unwrap().context_window_env(),
+            Some(AUTO_COMPACT_OVERRIDE_ENV)
+        );
+        assert_eq!(Kind::of("agy").cli().unwrap().context_window_flag(), None);
+
+        for (other_agent, expected_pair) in [
+            ("claude", ["--autocompact", "500000"]),
+            ("codex", ["-c", "model_context_window=500000"]),
+        ] {
+            let fake_other = fixture.directory.path().join(format!("bin/{other_agent}"));
+            fs::write(
+                &fake_other,
+                "#!/bin/sh\n\
+                 if [ \"$1\" = --version ]; then echo 1.0.0; exit 0; fi\n\
+                 {\n\
+                   printf 'SET=%s\\n' \"${AGY_CLI_AUTO_COMPACT_OVERRIDE+1}\"\n\
+                   for arg in \"$@\"; do printf 'ARG=%s\\n' \"$arg\"; done\n\
+                 } > \"$FAKE_OUT/other-$$.tmp\"\n\
+                 mv \"$FAKE_OUT/other-$$.tmp\" \"$FAKE_OUT/other-$$\"\n\
+                 exec /bin/cat\n",
+            )
+            .unwrap();
+            fs::set_permissions(&fake_other, fs::Permissions::from_mode(0o755)).unwrap();
+            manager
+                .set_executable(other_agent, fake_other.to_str())
+                .unwrap();
+            manager
+                .set_launch(
+                    other_agent,
+                    LaunchConfig {
+                        env: vec![out_env.clone()],
+                        args: vec![],
+                    },
+                )
+                .unwrap();
+            let other = manager
+                .launch_with_window(
+                    Launch {
+                        agent: other_agent.into(),
+                        ..launch_request(&fixture)
+                    },
+                    Some(500_000),
+                )
+                .unwrap();
+            let other_pid = fixture.runtime(&other.id).pid.unwrap();
+            let other_path = fixture.out().join(format!("other-{other_pid}"));
+            let started = std::time::Instant::now();
+            while !other_path.exists() {
+                assert!(started.elapsed() < Duration::from_secs(30));
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let other_dump = fs::read_to_string(&other_path).unwrap();
+            assert!(other_dump.starts_with("SET=\n"), "{other_dump}");
+            assert!(
+                other_dump.contains(&format!(
+                    "ARG={}\nARG={}\n",
+                    expected_pair[0], expected_pair[1]
+                )),
+                "{other_dump}"
+            );
+            terminate_and_wait(&other.id);
+        }
+
+        manager.shutdown();
+
+        // 6) 在隔離子測試程序中驗證父環境原有的 AGY_CLI_AUTO_COMPACT_OVERRIDE=80% 在「自动」與改回「自动」後均保留。
+        agents::rerun_exact_test_with_env(
+            "sessions::reconnect::process_tests::agy_context_window_env_applies_across_all_launch_reconnect_restore_and_team_paths",
+            &[
+                ("TAP_CODE_TEST_AGY_INHERITED_OVERRIDE", "1"),
+                (AUTO_COMPACT_OVERRIDE_ENV, "80%"),
+            ],
+            &[],
+        );
+    }
 }

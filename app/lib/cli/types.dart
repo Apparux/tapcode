@@ -72,7 +72,7 @@ class CliRewind {
 
 /// 按鈕與說明的補充（對應 web/src/cli/types.ts 的 `notes`）。目前搬了額度的；交叉審查、回顧卡、提醒的用到時再搬。
 class CliNotes {
-  const CliNotes({this.limits, this.bell, this.review});
+  const CliNotes({this.limits, this.bell, this.review, this.contextLimit});
 
   /// 額度小框「i」說明的最後一句（Claude Code：「Opus、Fable 的单独额度用完时才显示。」）。
   final String? limits;
@@ -82,6 +82,9 @@ class CliNotes {
 
   /// 「交叉审查」那一頁上說這個 CLI 審查時能做什麼、不能做什麼（「Codex 用只读沙盒，不会停下来问你」）。
   final String? review;
+
+  /// 會話「上下文」浮層中「当前会话上下文上限」分段按鈕下方的說明。
+  final String? contextLimit;
 }
 
 class CliAdapter {

@@ -26,6 +26,7 @@ class ViewPrefs extends InheritedWidget {
         weaveCloth: prefs.weaveCloth,
         chatWidth: prefs.chatWidth,
         shellDock: prefs.shellDock,
+        agentDefaultContextWindows: prefs.agentDefaultContextWindows,
       );
 
   final ViewPrefsData data;

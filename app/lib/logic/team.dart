@@ -3632,9 +3632,20 @@ class TeamDraftMember {
     );
   }
 
-  Map<String, Object?> toJson() {
+  int? resolvedContextWindow([Map<String, int> defaultContextWindows = const {}]) {
+    final explicit = start.contextWindow;
+    if (explicit != null && explicit > 0) return explicit;
+    if (agent == 'agy') {
+      final fallback = defaultContextWindows['agy'];
+      if (fallback != null && fallback > 0) return fallback;
+    }
+    return null;
+  }
+
+  Map<String, Object?> toJson({Map<String, int> defaultContextWindows = const {}}) {
     final launchArgs = effectiveArgs;
     final chosenProfile = profile?.trim();
+    final contextWindow = resolvedContextWindow(defaultContextWindows);
     return {
       'displayName': displayName.trim(),
       'agent': agent,
@@ -3642,6 +3653,7 @@ class TeamDraftMember {
       'useWorktree': useWorktree,
       if (launchArgs.isNotEmpty) 'args': launchArgs,
       if (chosenProfile != null && chosenProfile.isNotEmpty) 'profile': chosenProfile,
+      'contextWindow': ?contextWindow,
       if (rolePrompt.trim().isNotEmpty) 'rolePrompt': rolePrompt.trim(),
     };
   }
@@ -5071,9 +5083,18 @@ String? inactiveLeaderSendError(TeamMember? target, TeamSummary? summary, {requi
 
 /// 依臨時統籌所選 CLI 與 [StartOptions] 組裝 `POST /leader-leave` 啟動選項欄位：
 /// 選預設值（`default`／`auto`）時省略該欄，非預設時送出語意欄位（含 `speed`）及與成員啟動一致的 `args`。
-Map<String, Object?> leaderLeaveLaunchPayload({required String agent, required StartOptions start, String? profileId}) {
+Map<String, Object?> leaderLeaveLaunchPayload({
+  required String agent,
+  required StartOptions start,
+  String? profileId,
+  Map<String, int> defaultContextWindows = const {},
+}) {
   final chosenProfile = profileId?.trim();
   final launchArgs = startArgs(agent, start);
+  final explicitWindow = start.contextWindow;
+  final contextWindow = (explicitWindow != null && explicitWindow > 0)
+      ? explicitWindow
+      : (agent == 'agy' && (defaultContextWindows['agy'] ?? 0) > 0 ? defaultContextWindows['agy'] : null);
   return <String, Object?>{
     'agent': agent,
     if (chosenProfile != null && chosenProfile.isNotEmpty) 'profileId': chosenProfile,
@@ -5081,6 +5102,7 @@ Map<String, Object?> leaderLeaveLaunchPayload({required String agent, required S
     if (start.effort.isNotEmpty && start.effort != 'auto') 'effort': start.effort,
     if (start.mode.isNotEmpty && start.mode != 'default') 'approvalMode': start.mode,
     if (start.speed.isNotEmpty && start.speed != 'auto') 'speed': start.speed,
+    'contextWindow': ?contextWindow,
     if (launchArgs.isNotEmpty) 'args': launchArgs,
   };
 }
@@ -5218,6 +5240,7 @@ String leaderLeaveStartIntentKey({
   start.model,
   start.effort,
   start.speed,
+  start.contextWindow ?? '',
   noteText.trim(),
 ].join('|');
 

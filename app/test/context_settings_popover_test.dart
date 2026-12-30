@@ -14,6 +14,7 @@ import 'package:tap_code/logic/agent_native.dart';
 import 'package:tap_code/logic/context_detail.dart';
 import 'package:tap_code/logic/limits.dart';
 import 'package:tap_code/logic/machine.dart';
+import 'package:tap_code/logic/team.dart' show TeamDraftMember, leaderLeaveLaunchPayload, leaderLeaveStartIntentKey;
 import 'package:tap_code/pages/session/reconnect_note.dart' show reconnectWait;
 import 'package:tap_code/logic/transcript.dart' show CliStatus, ContextParts;
 import 'package:tap_code/pages/new_draft.dart' show clearDraftCaches;
@@ -415,6 +416,75 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('context-limit-500000')));
       await tester.pump();
       expect(picked, 500000);
+      expect(find.text('达到此上限时，Antigravity 会自动压缩对话。'), findsNothing);
+
+      // Antigravity 會話顯示壓縮作用說明，版面維持一體式無內層卡片。
+      await tester.pumpWidget(
+        _app(
+          SizedBox(
+            width: 304,
+            child: ContextPanel(
+              detail: detail,
+              agent: 'agy',
+              canAct: true,
+              nativeWindow: 512000,
+              sessionContextWindow: 200000,
+              onSetContextWindow: (value) => picked = value,
+              onCompact: () {},
+              onDetails: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('达到此上限时，Antigravity 会自动压缩对话。'), findsOneWidget);
+      expect(find.byType(BentoCard), findsNothing);
+    });
+
+    test('团队成员与临时统筹为 Antigravity 传递显式或默认上下文上限', () {
+      const explicitMember = TeamDraftMember(
+        displayName: '后端成员',
+        agent: 'agy',
+        start: StartOptions(contextWindow: 500000),
+      );
+      expect(explicitMember.toJson()['contextWindow'], 500000);
+      expect(explicitMember.toJson(defaultContextWindows: const {'agy': 200000})['contextWindow'], 500000);
+
+      const defaultMember = TeamDraftMember(displayName: '架构师', agent: 'agy');
+      expect(defaultMember.toJson().containsKey('contextWindow'), isFalse);
+      expect(defaultMember.toJson(defaultContextWindows: const {'agy': 500000})['contextWindow'], 500000);
+
+      const claudeMember = TeamDraftMember(displayName: '前端主力', agent: 'claude');
+      expect(claudeMember.toJson(defaultContextWindows: const {'agy': 500000}).containsKey('contextWindow'), isFalse);
+
+      final explicitLeave = leaderLeaveLaunchPayload(agent: 'agy', start: const StartOptions(contextWindow: 200000));
+      expect(explicitLeave['contextWindow'], 200000);
+
+      final fallbackLeave = leaderLeaveLaunchPayload(
+        agent: 'agy',
+        start: const StartOptions(),
+        defaultContextWindows: const {'agy': 1000000},
+      );
+      expect(fallbackLeave['contextWindow'], 1000000);
+
+      expect(
+        leaderLeaveStartIntentKey(
+          until: null,
+          agent: 'agy',
+          profileId: null,
+          start: const StartOptions(contextWindow: 200000),
+          noteText: '',
+        ),
+        isNot(
+          leaderLeaveStartIntentKey(
+            until: null,
+            agent: 'agy',
+            profileId: null,
+            start: const StartOptions(contextWindow: 500000),
+            noteText: '',
+          ),
+        ),
+      );
     });
 
     testWidgets('NewSession 切换服务器后不兼容的非默认模型自动回落，并随 POST /sessions 带上 contextWindow', (tester) async {

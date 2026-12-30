@@ -146,6 +146,8 @@ struct Selection {
     effort: Option<String>,
     approval_mode: Option<String>,
     speed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    context_window: Option<u64>,
     #[serde(default)]
     args: Vec<String>,
 }
@@ -157,6 +159,7 @@ impl Selection {
             .filter(|agent| agent.available)
             .ok_or_else(invalid_launch)?;
         let cli = agent.kind.cli().ok_or_else(invalid_launch)?;
+        crate::sessions::check_window(self.context_window).map_err(|_| invalid_launch())?;
         if cli
             .check_leader_handoff_profile(self.effort.as_deref(), self.approval_mode.as_deref())
             .is_err()
@@ -220,6 +223,15 @@ fn fresh_args(args: &[String], allowed: &[&str]) -> bool {
                     return false;
                 }
             }
+            "--autocompact" => {
+                if !args.next().is_some_and(|value| {
+                    value
+                        .parse::<u64>()
+                        .is_ok_and(|w| (32000..=10000000).contains(&w))
+                }) {
+                    return false;
+                }
+            }
             "-c" | "--config" => {
                 if !args.next().is_some_and(|value| {
                     value
@@ -231,6 +243,10 @@ fn fresh_args(args: &[String], allowed: &[&str]) -> bool {
                                 && value.bytes().all(|byte| byte.is_ascii_lowercase())
                         })
                         || matches!(value, "service_tier=\"fast\"" | "service_tier=\"default\"")
+                        || value
+                            .strip_prefix("model_context_window=")
+                            .and_then(|v| v.parse::<u64>().ok())
+                            .is_some_and(|w| (32000..=10000000).contains(&w))
                 }) {
                     return false;
                 }
@@ -790,12 +806,13 @@ fn candidate(state: &AppState, x: &Transfer, w: &Pending) -> Result<String> {
                 team_name: team.name.clone(),
                 member_name: "临时统筹".to_string(),
             };
-            state.sessions.create_handoff_candidate(
+            state.sessions.create_handoff_candidate_with_window(
                 request,
                 cwd,
                 team_env(&x.team_id, "acting_leader"),
                 id.clone(),
                 Some(candidate_team),
+                choice.context_window,
             )?;
         }
         if let Err(err) = register_deputy(state, x, id) {

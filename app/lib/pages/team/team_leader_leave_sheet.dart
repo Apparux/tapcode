@@ -29,6 +29,7 @@ import '../../ui/markdown.dart' show MarkdownView;
 import '../../ui/sheet.dart';
 import '../../ui/toast.dart';
 import '../../ui/ui_scale.dart';
+import '../../ui/view_prefs.dart';
 import '../session/addon_field.dart' show AddonField, FieldAddons, fieldAddonsFor;
 import 'team_member_detail.dart' show debugVacationNowLocal, debugVacationNowMs, debugVacationUtcOffset;
 import 'team_member_options.dart';
@@ -985,6 +986,10 @@ class _LeaderLeaveSheetBodyState extends State<_LeaderLeaveSheetBody> {
     final sentDraftId = _submitOriginDraftId;
     final sentDraftRev = _submitOriginDraftRev;
     final ctrl = widget.controlContext?.call();
+    final defaultContextWindows = ViewPrefs.of(context).agentDefaultContextWindows;
+    final resolvedWindow = (_start.contextWindow != null && _start.contextWindow! > 0)
+        ? _start.contextWindow
+        : (_agent == 'agy' && (defaultContextWindows['agy'] ?? 0) > 0 ? defaultContextWindows['agy'] : null);
     try {
       final result = await widget.controller.startLeaderLeave(
         requestId: requestId,
@@ -996,6 +1001,7 @@ class _LeaderLeaveSheetBodyState extends State<_LeaderLeaveSheetBody> {
         effort: _start.effort == 'auto' ? null : _start.effort,
         approvalMode: _start.mode == 'default' ? null : _start.mode,
         speed: _start.speed == 'auto' ? null : _start.speed,
+        contextWindow: resolvedWindow,
         args: launchArgs.isEmpty ? null : launchArgs,
         draftId: sentDraftId,
         draftRevision: sentDraftRev,

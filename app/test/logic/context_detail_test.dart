@@ -133,7 +133,36 @@ void main() {
       );
       expect(overridden!.window, 200000);
       expect(overridden.percent, 100);
-      expect(nativeContextWindow(line: normalizedLine, staleLine: normalizedLine, models: models), 512000);
+      expect(
+        nativeContextWindow(
+          line: normalizedLine,
+          staleLine: normalizedLine,
+          sessionContextWindow: 200000,
+          models: models,
+        ),
+        512000,
+      );
+
+      // 重連後 AGY_CLI_AUTO_COMPACT_OVERRIDE 生效，statusLine 推算出的視窗已等於自訂上限時，
+      // 「自动」檔位回傳 null（顯示「自动」而非「自动 500K」或「自动 1M」）。
+      final reconnected500k = <String, dynamic>{
+        ...normalizedLine,
+        'context_window': {
+          'total_input_tokens': 152000,
+          'used_percentage': 30.4,
+          'context_window_size': 500000,
+          'raw_context_window_size': 1048576,
+        },
+      };
+      expect(
+        nativeContextWindow(
+          line: reconnected500k,
+          staleLine: reconnected500k,
+          sessionContextWindow: 500000,
+          models: models,
+        ),
+        isNull,
+      );
     });
   });
 }

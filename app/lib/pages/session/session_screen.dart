@@ -6539,7 +6539,13 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
           );
     final nativeWindow = feed == null
         ? null
-        : nativeContextWindow(line: fresh, status: status, staleLine: feed.statusLine, models: _settings.models);
+        : nativeContextWindow(
+            line: fresh,
+            status: status,
+            staleLine: feed.statusLine,
+            sessionContextWindow: effectiveContextWindow,
+            models: _settings.models,
+          );
     void toggle(StatusPart part) {
       final opening = _statusOpen != part;
       setState(() => _statusOpen = opening ? part : null);

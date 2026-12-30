@@ -35,6 +35,7 @@ Future<TeamDetail> createTeamOnSpace(
   required List<TeamDraftMember> members,
   int idleSleepMinutes = 10,
   String? watchdogProfile,
+  Map<String, int> defaultContextWindows = const {},
 }) async {
   final body = await space.api.post<Map<String, dynamic>>('/teams', {
     'projectId': projectId,
@@ -42,7 +43,7 @@ Future<TeamDetail> createTeamOnSpace(
     'autoWorktree': autoWorktree,
     'idleSleepMinutes': idleSleepMinutes,
     'watchdogProfile': ?watchdogProfile,
-    'members': [for (final member in members) member.toJson()],
+    'members': [for (final member in members) member.toJson(defaultContextWindows: defaultContextWindows)],
   });
   final detail = TeamDetail.fromJson(body, server: space.group);
   space.putTeam(detail.summary);
@@ -735,8 +736,11 @@ class TeamController extends ChangeNotifier {
     }
   }
 
-  Future<void> addMember(TeamDraftMember draft) async {
-    final body = await space.api.post<Map<String, dynamic>>('$_path/members', draft.toJson());
+  Future<void> addMember(TeamDraftMember draft, {Map<String, int> defaultContextWindows = const {}}) async {
+    final body = await space.api.post<Map<String, dynamic>>(
+      '$_path/members',
+      draft.toJson(defaultContextWindows: defaultContextWindows),
+    );
     final next = TeamSummary.fromJson(body, server: space.group);
     summary = next;
     space.putTeam(next);
@@ -1627,6 +1631,7 @@ class TeamController extends ChangeNotifier {
     String? effort,
     String? approvalMode,
     String? speed,
+    int? contextWindow,
     List<String>? args,
     String? draftId,
     int? draftRevision,
@@ -1650,6 +1655,7 @@ class TeamController extends ChangeNotifier {
       'effort': ?cleanEffort,
       'approvalMode': ?cleanMode,
       'speed': ?cleanSpeed,
+      if (contextWindow != null && contextWindow > 0) 'contextWindow': contextWindow,
       if (args != null && args.isNotEmpty) 'args': args,
       if (draftId != null && draftId.isNotEmpty) 'draftId': draftId,
       'draftRevision': ?draftRevision,

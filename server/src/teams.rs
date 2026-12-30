@@ -347,6 +347,8 @@ pub struct TeamMemberRecord {
     pub args: Vec<String>,
     #[serde(default)]
     pub profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
     #[serde(default)]
     pub role_prompt: Option<String>,
     #[serde(default)]
@@ -457,6 +459,8 @@ pub struct TeamMemberView {
     pub agent: String,
     pub args: Vec<String>,
     pub profile: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
     pub role_prompt: Option<String>,
     pub cli_status: Option<Status>,
     pub quota: Option<quota::MemberQuota>,
@@ -555,6 +559,8 @@ pub struct CreateMemberSpec {
     pub args: Vec<String>,
     #[serde(default)]
     pub profile: Option<String>,
+    #[serde(default)]
+    pub context_window: Option<u64>,
     #[serde(default)]
     pub role_prompt: Option<String>,
     #[serde(default)]
@@ -1049,8 +1055,8 @@ fn insert_member(store: &Store, member: &TeamMemberRecord) -> Result<()> {
         }
     };
     conn.execute(
-        "INSERT INTO team_members (team_id, session_id, display_name, role, use_worktree, sort_order, agent, args_json, profile, sleeping_at, joined_at, role_prompt, vacation_since, vacation_until, color_index)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+        "INSERT INTO team_members (team_id, session_id, display_name, role, use_worktree, sort_order, agent, args_json, profile, sleeping_at, joined_at, role_prompt, vacation_since, vacation_until, color_index, context_window)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         params![
             member.team_id,
             member.session_id,
@@ -1067,6 +1073,7 @@ fn insert_member(store: &Store, member: &TeamMemberRecord) -> Result<()> {
             member.vacation_since.map(|v| v as i64),
             member.vacation_until.map(|v| v as i64),
             color_index.map(i64::from),
+            member.context_window.map(|v| v as i64),
         ],
     )?;
     Ok(())
@@ -1100,12 +1107,13 @@ fn replace_member_session(
             &crate::sessions::reconnect::Last::default(),
         );
         tx.execute(
-            "UPDATE team_members SET agent = ?1, args_json = ?2, profile = ?3
-             WHERE team_id = ?4 AND session_id = ?5",
+            "UPDATE team_members SET agent = ?1, args_json = ?2, profile = ?3, context_window = ?4
+             WHERE team_id = ?5 AND session_id = ?6",
             params![
                 info.agent,
                 serde_json::to_string(&args)?,
                 info.profile,
+                info.context_window.map(|v| v as i64),
                 team_id,
                 new_session_id
             ],
@@ -1487,7 +1495,7 @@ fn parse_member_color_index(role: &str, raw: Option<i64>) -> Option<u8> {
 
 fn read_members(conn: &Connection, team_id: &str) -> Result<Vec<TeamMemberRecord>> {
     let mut stmt = conn.prepare(
-        "SELECT team_id, session_id, display_name, role, use_worktree, sort_order, agent, args_json, profile, sleeping_at, role_prompt, vacation_since, vacation_until, color_index
+        "SELECT team_id, session_id, display_name, role, use_worktree, sort_order, agent, args_json, profile, sleeping_at, role_prompt, vacation_since, vacation_until, color_index, context_window
          FROM team_members WHERE team_id = ?1 ORDER BY sort_order ASC, rowid ASC",
     )?;
     let rows = stmt
@@ -1506,6 +1514,10 @@ fn read_members(conn: &Connection, team_id: &str) -> Result<Vec<TeamMemberRecord
                 agent: row.get(6)?,
                 args,
                 profile: row.get(8)?,
+                context_window: row
+                    .get::<_, Option<i64>>(14)?
+                    .filter(|&v| v > 0)
+                    .map(|v| v as u64),
                 role_prompt: row.get(10)?,
                 sleeping_at: row.get::<_, Option<i64>>(9)?.map(|v| v as u64),
                 vacation_since: row.get::<_, Option<i64>>(11)?.map(|v| v as u64),
@@ -2900,18 +2912,38 @@ fn summary_from_tasks(
         } else {
             state.store.session(&member.session_id).ok()
         };
-        let (agent, status, branch) = match (runtime, stored) {
+        let (agent, status, branch, session_context_window) = match (runtime, stored) {
             (Some(rt), _) => {
                 let info = rt.info.lock().unwrap();
                 (
                     info.agent.clone(),
                     info.status.clone(),
                     info.worktree.as_ref().map(|w| w.branch.clone()),
+                    info.context_window,
                 )
             }
-            (None, Some(info)) => (info.agent, info.status, info.worktree.map(|w| w.branch)),
-            (None, None) if pending => (member.agent.clone(), "standby".to_string(), None),
-            (None, None) => (member.agent.clone(), "ended".to_string(), None),
+            (None, Some(info)) => (
+                info.agent,
+                info.status,
+                info.worktree.map(|w| w.branch),
+                info.context_window,
+            ),
+            (None, None) if pending => (
+                member.agent.clone(),
+                "standby".to_string(),
+                None,
+                member
+                    .context_window
+                    .or_else(|| crate::sessions::window_arg(&member.agent, &member.args)),
+            ),
+            (None, None) => (
+                member.agent.clone(),
+                "ended".to_string(),
+                None,
+                member
+                    .context_window
+                    .or_else(|| crate::sessions::window_arg(&member.agent, &member.args)),
+            ),
         };
         let (cli_state, open_approvals_for_member, live_queue) = match runtime {
             Some(rt) => {
@@ -2991,6 +3023,7 @@ fn summary_from_tasks(
             cli_status: member_cli_status(&member.session_id),
             args: member.args,
             profile: member.profile,
+            context_window: session_context_window,
             role_prompt: member.role_prompt,
             session_id: member.session_id,
             display_name: member.display_name,
@@ -3823,7 +3856,7 @@ fn ensure_member_running_with(
         ..Default::default()
     };
     let info = sessions
-        .create_team_session(
+        .create_team_session_with_window(
             launch,
             team_env(&team.id, &member.role),
             SessionTeam {
@@ -3831,6 +3864,7 @@ fn ensure_member_running_with(
                 team_name: team.name.clone(),
                 member_name: member.display_name.clone(),
             },
+            member.context_window,
         )
         .with_context(|| format!("启动成员「{}」的会话失败", member.display_name))?;
     let _ = sessions.rename(&info.id, Some(&session_label));
@@ -4684,6 +4718,7 @@ async fn create_team(
                 leadership::validate_member_role(spec.role.as_deref())?;
             }
             validate_role_prompt(spec.role_prompt.as_deref())?;
+            crate::sessions::check_window(spec.context_window)?;
             let member_name = validate_name(&spec.display_name, "成员名称")?;
             // 名稱重複時 `@成员` 與協調命令的 `--to` 認不出是誰。
             if !names.insert(name_key(&member_name)) {
@@ -4758,6 +4793,9 @@ async fn create_team(
                     agent: spec.agent.clone(),
                     args: spec.args.clone(),
                     profile: spec.profile.clone(),
+                    context_window: spec
+                        .context_window
+                        .or_else(|| crate::sessions::window_arg(&spec.agent, &spec.args)),
                     role_prompt: validate_role_prompt(spec.role_prompt.as_deref())?,
                     sleeping_at: None,
                     vacation_since: None,
@@ -4878,6 +4916,7 @@ async fn from_session(
                 agent: leader.agent.clone(),
                 args: leader.args.clone(),
                 profile: leader.profile.clone(),
+                context_window: leader.context_window,
                 role_prompt: None,
                 sleeping_at: None,
                 vacation_since: None,
@@ -4907,6 +4946,7 @@ async fn from_session(
                     agent: child.agent.clone(),
                     args: child.args.clone(),
                     profile: child.profile.clone(),
+                    context_window: child.context_window,
                     role_prompt: None,
                     sleeping_at: None,
                     vacation_since: None,
@@ -5167,6 +5207,7 @@ async fn add_member(
         };
         let existing = load_members(&state.store, &id)?;
         leadership::validate_member_role(spec.role.as_deref())?;
+        crate::sessions::check_window(spec.context_window)?;
         if existing
             .iter()
             .filter(|m| m.role != "acting_leader")
@@ -5219,6 +5260,9 @@ async fn add_member(
                     .map(|member| member.sort_order + 1)
                     .max()
                     .unwrap_or(0),
+                context_window: spec
+                    .context_window
+                    .or_else(|| crate::sessions::window_arg(&spec.agent, &spec.args)),
                 agent: spec.agent,
                 args: spec.args,
                 profile: spec.profile,
@@ -6820,7 +6864,7 @@ pub fn find_active_team_of_session(
         "SELECT t.id, t.name, t.project_id, t.auto_worktree, t.idle_sleep_minutes, t.status, t.created_at, t.updated_at,
                 m.team_id, m.session_id, m.display_name, m.role, m.use_worktree, m.sort_order, m.agent, m.args_json, m.profile, m.sleeping_at,
                 t.notify_leader, m.role_prompt, m.vacation_since, m.vacation_until, t.watchdog_profile, m.color_index,
-                t.require_plan_approval, t.rework_limit
+                t.require_plan_approval, t.rework_limit, m.context_window
          FROM team_members m
          JOIN teams t ON t.id = m.team_id
          WHERE m.session_id = ?1 AND t.status != 'archived'
@@ -6860,6 +6904,10 @@ pub fn find_active_team_of_session(
                     agent: row.get(14)?,
                     args,
                     profile: row.get(16)?,
+                    context_window: row
+                        .get::<_, Option<i64>>(26)?
+                        .filter(|&v| v > 0)
+                        .map(|v| v as u64),
                     role_prompt: row.get(19)?,
                     sleeping_at: row.get::<_, Option<i64>>(17)?.map(|v| v as u64),
                     vacation_since: row.get::<_, Option<i64>>(20)?.map(|v| v as u64),
@@ -12482,6 +12530,7 @@ mod tests {
             agent: "claude".into(),
             args: Vec::new(),
             profile: None,
+            context_window: None,
             role_prompt: None,
             sleeping_at: None,
             vacation_since: None,
@@ -12683,6 +12732,7 @@ mod tests {
                     agent: "claude".into(),
                     args: Vec::new(),
                     profile: None,
+                    context_window: None,
                     role_prompt: None,
                     cli_status: None,
                     quota: None,
@@ -15288,6 +15338,7 @@ mod tests {
             agent: "claude".into(),
             args: Vec::new(),
             profile: None,
+            context_window: None,
             role_prompt: None,
             cli_status: None,
             status: "running".into(),
@@ -15677,6 +15728,7 @@ pub(crate) fn add_member_for_test(store: &Store, team_id: &str, session_id: &str
             agent: "claude".into(),
             args: Vec::new(),
             profile: None,
+            context_window: None,
             role_prompt: None,
             sleeping_at: None,
             vacation_since: None,
@@ -15764,6 +15816,7 @@ mod process_tests {
             agent: "shell".into(),
             args: Vec::new(),
             profile: None,
+            context_window: None,
             role_prompt: None,
             sleeping_at: None,
             vacation_since: None,
@@ -16133,6 +16186,7 @@ mod process_tests {
             agent: "shell".into(),
             args: Vec::new(),
             profile: None,
+            context_window: None,
             role_prompt: None,
             sleeping_at: None,
             vacation_since: None,
@@ -17259,6 +17313,7 @@ mod process_tests {
                 agent: "shell".into(),
                 args: Vec::new(),
                 profile: None,
+                context_window: None,
                 role_prompt: None,
                 sleeping_at: None,
                 vacation_since: None,
@@ -17886,6 +17941,7 @@ mod process_tests {
             agent: "shell".into(),
             args: Vec::new(),
             profile: None,
+            context_window: None,
             role_prompt: None,
             sleeping_at: None,
             vacation_since: None,
@@ -17902,6 +17958,7 @@ mod process_tests {
             agent: "shell".into(),
             args: Vec::new(),
             profile: None,
+            context_window: None,
             role_prompt: None,
             sleeping_at: None,
             vacation_since: None,
@@ -21517,6 +21574,7 @@ mod process_tests {
                         agent: "shell".into(),
                         args: Vec::new(),
                         profile: None,
+                        context_window: None,
                         role_prompt: None,
                         use_worktree: false,
                     },
@@ -21526,6 +21584,7 @@ mod process_tests {
                         agent: "shell".into(),
                         args: Vec::new(),
                         profile: None,
+                        context_window: None,
                         role_prompt: None,
                         use_worktree: false,
                     },

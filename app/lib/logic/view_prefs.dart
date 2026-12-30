@@ -65,6 +65,7 @@ class ViewPrefsData {
     this.weaveCloth = true,
     this.chatWidth = 'readable',
     this.shellDock = 'side',
+    this.agentDefaultContextWindows = const {},
   });
 
   /// 沒有設定過時（網頁端 storage.ts 的 defaultPrefs）。
@@ -99,8 +100,20 @@ class ViewPrefsData {
   final String chatWidth;
   final String shellDock;
 
+  /// 各 CLI 在設定頁保存的預設上下文上限（例如 `{'agy': 500000}`）。
+  final Map<String, int> agentDefaultContextWindows;
+
   /// 對話正文在 App 裡的字級。
   double get chatText => chatTextSize(chatSize, uiSize);
+
+  static bool _sameIntMap(Map<String, int> a, Map<String, int> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (final entry in a.entries) {
+      if (b[entry.key] != entry.value) return false;
+    }
+    return true;
+  }
 
   @override
   bool operator ==(Object other) =>
@@ -114,11 +127,23 @@ class ViewPrefsData {
       other.weave == weave &&
       other.weaveCloth == weaveCloth &&
       other.chatWidth == chatWidth &&
-      other.shellDock == shellDock;
+      other.shellDock == shellDock &&
+      _sameIntMap(other.agentDefaultContextWindows, agentDefaultContextWindows);
 
   @override
-  int get hashCode =>
-      Object.hash(uiSize, chatSize, chatFont, enterSends, keybar, mascots, weave, weaveCloth, chatWidth, shellDock);
+  int get hashCode => Object.hash(
+    uiSize,
+    chatSize,
+    chatFont,
+    enterSends,
+    keybar,
+    mascots,
+    weave,
+    weaveCloth,
+    chatWidth,
+    shellDock,
+    Object.hashAllUnordered(agentDefaultContextWindows.entries.map((e) => Object.hash(e.key, e.value))),
+  );
 }
 
 /// 電腦上輸入框提示裡怎麼送出（網頁端 SessionView.tsx、NewDraft.tsx 的 hint）：[mac] 是蘋果的裝置（⌘），其餘是 Ctrl。

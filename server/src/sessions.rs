@@ -725,17 +725,23 @@ impl std::error::Error for NativeConflict {}
 fn window_flag(agent: &str) -> Option<(&'static str, &'static str)> {
     Kind::of(agent).cli()?.context_window_flag()
 }
-fn window_arg(agent: &str, args: &[String]) -> Option<u64> {
+fn window_env(agent: &str) -> Option<&'static str> {
+    Kind::of(agent).cli()?.context_window_env()
+}
+fn supports_live_window(agent: &str) -> bool {
+    window_flag(agent).is_some() || window_env(agent).is_some()
+}
+pub(crate) fn window_arg(agent: &str, args: &[String]) -> Option<u64> {
     Kind::of(agent).cli()?.window_overrides(args).last()?.1
 }
-fn check_window(window: Option<u64>) -> Result<()> {
+pub(crate) fn check_window(window: Option<u64>) -> Result<()> {
     anyhow::ensure!(
         window.is_none_or(|w| (32000..=10000000).contains(&w)),
         "上下文大小超出允许范围"
     );
     Ok(())
 }
-fn set_window_args(agent: &str, args: &mut Vec<String>, window: Option<u64>) {
+pub(crate) fn set_window_args(agent: &str, args: &mut Vec<String>, window: Option<u64>) {
     if let Some(cli) = Kind::of(agent).cli() {
         for (span, _) in cli.window_overrides(args).into_iter().rev() {
             args.drain(span);
@@ -2961,7 +2967,7 @@ impl Manager {
             Some(g) => (**g).clone(),
             None => self.store.session(id)?,
         };
-        let reconnect = apply && info.status == "running" && window_flag(&info.agent).is_some();
+        let reconnect = apply && info.status == "running" && supports_live_window(&info.agent);
         if reconnect {
             drop(guard);
             return Ok(match self.reconnect_window(id, Some(window))? {
@@ -3035,9 +3041,25 @@ impl Manager {
         extra_env: Vec<(String, String)>,
         team: crate::teams::SessionTeam,
     ) -> Result<SessionInfo> {
+        self.create_team_session_with_window(request, extra_env, team, None)
+    }
+
+    pub fn create_team_session_with_window(
+        &self,
+        mut request: Launch,
+        extra_env: Vec<(String, String)>,
+        team: crate::teams::SessionTeam,
+        window: Option<u64>,
+    ) -> Result<SessionInfo> {
+        let context_window = window.or_else(|| window_arg(&request.agent, &request.args));
+        check_window(context_window)?;
+        if window.is_some() {
+            set_window_args(&request.agent, &mut request.args, window);
+        }
         self.create_with_options(
             request,
             LaunchOptions {
+                context_window: context_window.map(Some),
                 extra_env,
                 initial_team: Some(team),
                 ..LaunchOptions::default()
@@ -3050,6 +3072,7 @@ impl Manager {
     }
 
     /// 候任席的 ID 在 SQLite 登記之後才啟動，重啟可核對同一程序與會話。
+    #[cfg(test)]
     pub(crate) fn create_handoff_candidate(
         &self,
         request: Launch,
@@ -3058,10 +3081,28 @@ impl Manager {
         id: String,
         team: Option<crate::teams::SessionTeam>,
     ) -> Result<SessionInfo> {
+        self.create_handoff_candidate_with_window(request, directory, extra_env, id, team, None)
+    }
+
+    pub(crate) fn create_handoff_candidate_with_window(
+        &self,
+        mut request: Launch,
+        directory: PathBuf,
+        extra_env: Vec<(String, String)>,
+        id: String,
+        team: Option<crate::teams::SessionTeam>,
+        window: Option<u64>,
+    ) -> Result<SessionInfo> {
         Uuid::parse_str(&id)?;
+        let context_window = window.or_else(|| window_arg(&request.agent, &request.args));
+        check_window(context_window)?;
+        if window.is_some() {
+            set_window_args(&request.agent, &mut request.args, window);
+        }
         self.create_with_options(
             request,
             LaunchOptions {
+                context_window: context_window.map(Some),
                 directory: Some(directory),
                 extra_env,
                 reserved_id: Some(id),
@@ -3912,6 +3953,20 @@ impl Manager {
                 account_generation,
             ));
         }
+        let previous = request
+            .replaces
+            .as_deref()
+            .filter(|id| Uuid::parse_str(id).is_ok())
+            .and_then(|id| self.store.session(id).ok());
+        let resolved_context_window = options.context_window.unwrap_or_else(|| {
+            previous
+                .as_ref()
+                .map_or_else(|| window_arg(&request.agent, &args), |p| p.context_window)
+        });
+        if let (Some(w), Some(var)) = (resolved_context_window, window_env(&request.agent)) {
+            env.retain(|(name, _)| name != var);
+            env.push((var.to_string(), w.to_string()));
+        }
         let trust_launch_binding = agent_session_id.as_ref().is_some_and(|id| {
             kind.cli()
                 .and_then(|cli| cli.explicit_conversation(&launch_args))
@@ -4008,11 +4063,6 @@ impl Manager {
             id.clone()
                 .filter(|id| Uuid::parse_str(id).is_ok() && self.store.session(id).is_ok())
         };
-        let previous = request
-            .replaces
-            .as_deref()
-            .filter(|id| Uuid::parse_str(id).is_ok())
-            .and_then(|id| self.store.session(id).ok());
         let review_of = existing(&request.review_of).or_else(|| {
             previous
                 .as_ref()
@@ -4077,11 +4127,7 @@ impl Manager {
         let pool_replica_id = clean_opt(request.pool_replica_id)
             .or_else(|| pool_source.as_ref().and_then(|p| p.pool_replica_id.clone()));
         let info = SessionInfo {
-            context_window: options.context_window.unwrap_or_else(|| {
-                previous
-                    .as_ref()
-                    .map_or_else(|| window_arg(&request.agent, &args), |p| p.context_window)
-            }),
+            context_window: resolved_context_window,
             id: id.clone(),
             project_id: project.id,
             title: request

@@ -731,6 +731,10 @@ pub trait Cli: Sync + Send {
     fn context_window_flag(&self) -> Option<(&'static str, &'static str)> {
         None
     }
+    /// 支援以環境變數調整自動壓縮或上下文上限的 CLI 提供環境變數名稱。
+    fn context_window_env(&self) -> Option<&'static str> {
+        None
+    }
     /// 找出所有覆寫（含已失效的舊值），避免後方重複參數蓋過新設定。
     fn window_overrides(&self, args: &[String]) -> Vec<(std::ops::Range<usize>, Option<u64>)> {
         let Some((flag, prefix)) = self.context_window_flag() else {

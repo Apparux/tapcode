@@ -20,6 +20,7 @@ import '../../ui/form.dart' show cssPx;
 import '../../ui/icon.dart';
 import '../../ui/sheet.dart';
 import '../../ui/ui_scale.dart';
+import '../../ui/view_prefs.dart';
 import '../session/addon_field.dart' show FieldAddons, fieldAddonsFor;
 import '../settings/parts.dart' show SettingsSection, SettingRow, SettingSwitch;
 import 'team_member_options.dart';
@@ -292,6 +293,7 @@ class _CreateTeamBodyState extends State<_CreateTeamBody> {
       _errorMemberIndex = null;
     });
     final canWatchdog = teamWatchdogSupported(widget.space.capabilities);
+    final defaultContextWindows = ViewPrefs.of(context).agentDefaultContextWindows;
     try {
       // 角色說明保存使用者原文；成員實際收到時由執行內核依其 CLI 設定轉換。
       final detail = await createTeamOnSpace(
@@ -302,6 +304,7 @@ class _CreateTeamBodyState extends State<_CreateTeamBody> {
         idleSleepMinutes: _idleSleepMinutes,
         watchdogProfile: canWatchdog ? _watchdogProfile : null,
         members: synced,
+        defaultContextWindows: defaultContextWindows,
       );
       if (mounted) Navigator.of(context).pop(detail);
     } catch (failure) {

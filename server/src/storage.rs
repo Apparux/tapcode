@@ -543,7 +543,7 @@ impl Store {
             CREATE TABLE IF NOT EXISTS servers (id TEXT PRIMARY KEY, data TEXT NOT NULL, secret BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS notify_channels (id TEXT PRIMARY KEY, data TEXT NOT NULL, secret BLOB NOT NULL, last TEXT);
             CREATE TABLE IF NOT EXISTS teams (id TEXT PRIMARY KEY, name TEXT NOT NULL, project_id TEXT NOT NULL, auto_worktree INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL DEFAULT 'active', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, idle_sleep_minutes INTEGER NOT NULL DEFAULT 10, notify_leader INTEGER NOT NULL DEFAULT 1, require_plan_approval INTEGER NOT NULL DEFAULT 0, rework_limit INTEGER NOT NULL DEFAULT 3);
-            CREATE TABLE IF NOT EXISTS team_members (team_id TEXT NOT NULL, session_id TEXT NOT NULL, display_name TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'member', use_worktree INTEGER NOT NULL DEFAULT 1, sort_order INTEGER NOT NULL DEFAULT 0, agent TEXT NOT NULL DEFAULT 'claude', args_json TEXT NOT NULL DEFAULT '[]', profile TEXT, sleeping_at INTEGER, briefed_at INTEGER, color_index INTEGER, PRIMARY KEY (team_id, session_id));
+            CREATE TABLE IF NOT EXISTS team_members (team_id TEXT NOT NULL, session_id TEXT NOT NULL, display_name TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'member', use_worktree INTEGER NOT NULL DEFAULT 1, sort_order INTEGER NOT NULL DEFAULT 0, agent TEXT NOT NULL DEFAULT 'claude', args_json TEXT NOT NULL DEFAULT '[]', profile TEXT, sleeping_at INTEGER, briefed_at INTEGER, color_index INTEGER, context_window INTEGER, PRIMARY KEY (team_id, session_id));
             CREATE TABLE IF NOT EXISTS team_leader_terms (
                 term_id TEXT PRIMARY KEY, team_id TEXT NOT NULL, primary_session_id TEXT NOT NULL,
                 deputy_session_id TEXT, phase TEXT NOT NULL, effective_holder_id TEXT, epoch INTEGER NOT NULL,
@@ -1138,6 +1138,7 @@ impl Store {
             // 已送進成員 CLI 的團隊規則版本，落後 teams.rules_version 時下一次送任務或訊息重送。
             ("rules_sent_version", "INTEGER NOT NULL DEFAULT 0"),
             ("color_index", "INTEGER"),
+            ("context_window", "INTEGER"),
         ] {
             if !member_cols.iter().any(|name| name == column) {
                 conn.execute(
