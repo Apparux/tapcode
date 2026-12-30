@@ -149,6 +149,9 @@ class _NewSessionState extends State<NewSession> {
   var _attempted = false;
   var _submitting = false;
   String _launchError = '';
+  String _launchPendingNotice = '';
+  var _preparingWorktree = false;
+  Timer? _worktreeHintTimer;
 
   /// 讀過的倉庫資訊（專案 ID → 內容與時間；網頁端的 staleTime 15 秒）。
   final _bases = <String, ({WorktreeBases bases, int at})>{};
@@ -240,6 +243,7 @@ class _NewSessionState extends State<NewSession> {
 
   @override
   void dispose() {
+    _worktreeHintTimer?.cancel();
     for (final controller in [_extra, _worktreeName]) {
       controller.dispose();
     }
@@ -435,6 +439,7 @@ class _NewSessionState extends State<NewSession> {
       _archivePromptUpdated = false;
       _archiveError = null;
       _launchError = '';
+      _launchPendingNotice = '';
       if (_executionServerId != null) {
         _worktree = false;
         _resume = false;
@@ -569,13 +574,21 @@ class _NewSessionState extends State<NewSession> {
         if (!mounted) return;
       }
     }
+    _worktreeHintTimer?.cancel();
     setState(() {
       _submitting = true;
       _launchError = '';
+      _launchPendingNotice = '';
+      _preparingWorktree = false;
       _branchChoiceError = null;
       _branchChoiceBusyMode = branchChoice?.mode;
       _archiveError = null;
     });
+    if (!_isRemoteExecution && _worktree) {
+      _worktreeHintTimer = Timer(worktreePrepareHintDelay, () {
+        if (mounted && _submitting) setState(() => _preparingWorktree = true);
+      });
+    }
     // 等回應的期間這一頁可能被換成新的一份：提示畫在先取得的最上層。
     final overlay = Overlay.maybeOf(context, rootOverlay: true);
     try {
@@ -699,15 +712,21 @@ class _NewSessionState extends State<NewSession> {
               _branchChoiceError = error is ApiError ? error.message : error.toString();
               _launchError = '';
             }
+          } else if (error is WorktreeCreatePendingException) {
+            _launchPendingNotice = error.message;
+            _launchError = '';
           } else {
             _launchError = error is ApiError ? error.message : error.toString();
           }
         });
       }
     } finally {
+      _worktreeHintTimer?.cancel();
+      _worktreeHintTimer = null;
       if (mounted) {
         setState(() {
           _submitting = false;
+          _preparingWorktree = false;
           _branchChoiceBusyMode = null;
         });
       }
@@ -1107,6 +1126,23 @@ class _NewSessionState extends State<NewSession> {
             ),
           ),
         if (error.isNotEmpty) FormError(error),
+        if (_launchPendingNotice.isNotEmpty) FormNote([(_launchPendingNotice, false)]),
+        if (_submitting && _preparingWorktree)
+          Row(
+            spacing: 8 * k,
+            children: [
+              Spinner(size: 13 * k, color: TapTheme.colorsOf(context).brand),
+              Expanded(
+                child: Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    worktreePreparingHint,
+                    style: TapText.sans(12.0714, height: 18.1071, color: TapTheme.colorsOf(context).fg2),
+                  ),
+                ),
+              ),
+            ],
+          ),
         TapButton(
           label: _submitting ? '正在启动' : '开始会话',
           icon: TapIcon.arrowRight,

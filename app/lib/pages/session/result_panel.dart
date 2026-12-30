@@ -80,12 +80,14 @@ class ResultPanel extends StatefulWidget {
     this.onCommit,
     this.onDiffFile,
     this.onLink,
+    this.readOnly = false,
   });
 
   final ServerSpace? space;
   final String? session;
   final VoidCallback? onReloadPull;
   final ValueChanged<String>? onFillComposer;
+  final bool readOnly;
 
   final Timeline? timeline;
 
@@ -393,6 +395,7 @@ class _ResultPanelState extends State<ResultPanel> {
                 session: widget.session,
                 onReload: widget.onReloadPull,
                 onFillComposer: widget.onFillComposer,
+                readOnly: widget.readOnly,
               ),
             if (result.files.isNotEmpty)
               section('改动', [

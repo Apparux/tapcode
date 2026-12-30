@@ -281,4 +281,65 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     git.dispose();
   });
+
+  testWidgets('从改动跳转编辑某文件后切换到另一文件，清除上一个文件的直接编辑状态、跳转行与返回改动入口', (tester) async {
+    await phone(tester);
+    final api = _EditApi()
+      ..files['README.md'] = '${List<String>.generate(25, (i) => 'README line ${i + 1}').join('\n')}\n';
+    final space = _EditSpace(api);
+    final git = GitFeed(space, 's1')..settle(api.gitStatus());
+    final session = Session.fromJson({
+      'id': 's1',
+      'projectId': 'p1',
+      'title': '切换文件清除编辑态测试',
+      'agent': 'claude',
+      'createdAt': testNow - 10000,
+      'status': 'running',
+      'cli': {'state': 'idle', 'since': 1},
+    });
+    final view = ValueNotifier(defaultView.patch(tab: InspectorTab.changes, diff: 'src/login.ts'));
+
+    await tester.pumpWidget(
+      _wrap(
+        Inspector(
+          data: InspectorData(
+            space: space,
+            session: session,
+            onMissing: (_) {},
+            feed: Fixed([UserEvent(uuid: 'u1', at: 1000, text: '修改 login.ts')]),
+            available: true,
+            git: git,
+            prefs: Prefs.memory(),
+          ),
+          view: view,
+          sheet: true,
+          onClose: () {},
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pump();
+
+    await tester.tap(find.bySemanticsLabel('编辑文件'));
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pump();
+
+    expect(view.value.tab, InspectorTab.files);
+    expect(view.value.file?.path, 'src/login.ts');
+    expect(find.text('编辑中'), findsOneWidget);
+    expect(find.bySemanticsLabel('返回改动'), findsOneWidget);
+
+    // 切換到另一個檔案 README.md：不得沿用 src/login.ts 的直接編輯模式、第 12 行跳轉與「返回改动」按鈕。
+    view.value = view.value.patch(file: const FileTarget.file('README.md'));
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pump();
+
+    expect(view.value.file?.path, 'README.md');
+    expect(find.text('编辑中'), findsNothing);
+    expect(find.byType(CodeEditor), findsNothing);
+    expect(find.bySemanticsLabel('返回改动'), findsNothing);
+
+    await tester.pumpWidget(const SizedBox());
+    git.dispose();
+  });
 }

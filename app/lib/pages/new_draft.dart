@@ -459,6 +459,9 @@ class _NewDraftState extends State<NewDraft> {
   late final _hello = widget.hello ?? greeting();
   var _sending = false;
   var _error = '';
+  var _pendingNotice = '';
+  var _preparingWorktree = false;
+  Timer? _worktreeHintTimer;
   var _replicaErrorRetryable = false;
   PoolBranchChoicePrompt? _branchChoice;
   String? _branchChoiceError;
@@ -621,6 +624,7 @@ class _NewDraftState extends State<NewDraft> {
   @override
   void dispose() {
     _flashTimer?.cancel();
+    _worktreeHintTimer?.cancel();
     PasteFiles.blur(this);
     _poolSpace?.unlisten(_onPoolEvent);
     _field.removeListener(_syncFieldToDraft);
@@ -2109,16 +2113,24 @@ class _NewDraftState extends State<NewDraft> {
     if (!now.plain && widget.text.text.trim().isEmpty && !now.resumeOn) return;
     _lastAttemptedDraft = widget.text.text;
     _flashTimer?.cancel();
+    _worktreeHintTimer?.cancel();
     final transfer = replica != null || now.remoteExecution ? PoolTransfer() : null;
     setState(() {
       _sending = true;
       _transfer = transfer;
       _error = '';
+      _pendingNotice = '';
+      _preparingWorktree = false;
       _replicaErrorRetryable = false;
       _branchChoiceError = null;
       _branchChoiceBusyMode = branchChoice?.mode;
       _archiveError = null;
     });
+    if (now.worktreeOn && !now.remoteExecution && replica == null) {
+      _worktreeHintTimer = Timer(worktreePrepareHintDelay, () {
+        if (mounted && _sending) setState(() => _preparingWorktree = true);
+      });
+    }
     _syncPasteFocus();
     final sentDraft = widget.text.text;
     try {
@@ -2216,6 +2228,10 @@ class _NewDraftState extends State<NewDraft> {
               _error = '';
               _replicaErrorRetryable = false;
             }
+          } else if (error is WorktreeCreatePendingException) {
+            _pendingNotice = error.message;
+            _error = '';
+            _replicaErrorRetryable = false;
           } else if (!isPoolCancelled(error)) {
             _error = error is ApiError ? error.message : error.toString();
             _replicaErrorRetryable = replica != null || now.remoteExecution;
@@ -2223,9 +2239,12 @@ class _NewDraftState extends State<NewDraft> {
         });
       }
     } finally {
+      _worktreeHintTimer?.cancel();
+      _worktreeHintTimer = null;
       if (mounted) {
         setState(() {
           _sending = false;
+          _preparingWorktree = false;
           _transfer = null;
           _branchChoiceBusyMode = null;
         });
@@ -2385,6 +2404,8 @@ class _NewDraftState extends State<NewDraft> {
           _composer(c, now),
           if (project == null && replica == null) _Note(text: '还没有项目目录。', action: '添加一个', onAction: _addProject),
           if (now.usable.isEmpty) _Error('执行机器上没有找到可用的 CLI，先在设置里指定 ${clis.map((cli) => cli.name).join(' 或 ')} 的路径。'),
+          if (_sending && _preparingWorktree) const _StatusNote(worktreePreparingHint, busy: true),
+          if (_pendingNotice.isNotEmpty) _StatusNote(_pendingNotice),
           if (_error.isNotEmpty && !_replicaErrorRetryable) _Error(_error),
           Padding(
             padding: mobile ? const EdgeInsets.fromLTRB(6, 8, 6, 0) : EdgeInsets.fromLTRB(6 * px, 12 * px, 6 * px, 0),
@@ -4569,6 +4590,35 @@ class _Note extends StatelessWidget {
           Text(text, style: TapText.sans(12.0714, color: c.mutedFg)),
           TapTextButton(label: action, onPressed: onAction),
         ],
+      ),
+    );
+  }
+}
+
+/// 狀態提示（Worktree 環境準備等待中或後台繼續建立提示，非錯誤）。
+class _StatusNote extends StatelessWidget {
+  const _StatusNote(this.text, {this.busy = false});
+
+  final String text;
+  final bool busy;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = TapTheme.colorsOf(context);
+    final k = cssPx(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(6, 10, 6, 0),
+      child: Semantics(
+        liveRegion: true,
+        child: Row(
+          spacing: 8 * k,
+          children: [
+            if (busy) Spinner(size: 13 * k, color: c.brand),
+            Expanded(
+              child: Text(text, style: TapText.sans(12.0714, height: 18.1071, color: c.fg2)),
+            ),
+          ],
+        ),
       ),
     );
   }

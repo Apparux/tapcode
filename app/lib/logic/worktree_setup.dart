@@ -1,13 +1,96 @@
 // Worktree 環境準備（專案根目錄 tap-code.json 的 `worktree`）：依賴共享（`link`）、環境檔複製（`copy`）與信任門控的初始化
 // 命令（`setup`）。純資料模型與前端校驗規則對齊後端 server/src/worktree/setup.rs。
+import 'dart:async' show TimeoutException;
+
 import 'package:flutter/foundation.dart';
 
-import '../api/models.dart' show Json;
+import '../api/api.dart' show ApiError;
+import '../api/models.dart' show Json, Session;
 
 const worktreeSetupMaxPaths = 32;
 const worktreeSetupMaxPathChars = 240;
 const worktreeSetupMaxCommands = 10;
 const worktreeSetupMaxCommandChars = 2000;
+
+/// 建立或允許執行帶初始化命令的 Worktree 時的等待上限（後端初始化命令最長 120 秒，用戶端等待 180 秒）。
+const worktreeCreateTimeout = Duration(seconds: 180);
+
+/// 建立 Worktree 會話等待超過此時間時，顯示環境準備中提示。
+const worktreePrepareHintDelay = Duration(seconds: 3);
+
+const worktreePreparingHint = '正在准备 Worktree 环境…';
+const worktreePendingNotice = '环境准备时间较长，完成后会话会显示在列表中';
+const worktreeSavedUntrustedNotice = '已保存，初始化命令尚未允许执行';
+
+/// 建立 Worktree 會話時等待逾時或中間代理連線中斷，重新查詢清單仍尚未見到新會話時的提示例外（非連線失敗，不自動重送）。
+class WorktreeCreatePendingException implements Exception {
+  const WorktreeCreatePendingException([this.message = worktreePendingNotice]);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+/// 判斷在 Worktree 環境準備頁點擊「保存」時是否應傳遞 `trustSetup: true`：
+/// ① 載入時已是信任狀態（且保存後仍有初始化命令）；
+/// ② 保存的初始化命令全部是使用者本次在本頁自行填寫的（載入時未允許的命令一條都不在其中）。
+/// 其餘情況（含沒有命令時）一律傳回 `false`。
+bool shouldTrustWorktreeSetupOnSave({
+  required bool loadedTrusted,
+  required Iterable<String> loadedSetup,
+  required Iterable<String> savedSetup,
+}) {
+  final saved = [
+    for (final item in savedSetup)
+      if (item.trim().isNotEmpty) item.trim(),
+  ];
+  if (saved.isEmpty) return false;
+  if (loadedTrusted) return true;
+  final untrusted = {
+    for (final item in loadedSetup)
+      if (item.trim().isNotEmpty) item.trim(),
+  };
+  return saved.every((cmd) => !untrusted.contains(cmd));
+}
+
+const _blockingTransportCodes = {'cleartext_blocked', 'invalid_url', 'bad_certificate'};
+
+/// 建立 Worktree 會話時是否屬於等待逾時或連線／中間代理中斷（會話可能仍在後端繼續建立）。
+bool isWorktreeCreateIndeterminateError(Object error) {
+  if (error is TimeoutException) return true;
+  if (error is ApiError) {
+    if (error.status == 0) {
+      return error.code == null || !_blockingTransportCodes.contains(error.code);
+    }
+    return error.status == 502 || error.status == 503 || error.status == 504 || error.status == 524;
+  }
+  return false;
+}
+
+/// 重新讀取會話清單後，依專案與活躍 Worktree 名稱尋找本次剛建立的新會話（排除請求前已存在的會話與已移除的舊 Worktree）。
+Session? findAdoptedWorktreeSession(
+  Iterable<Session> sessions, {
+  required String projectId,
+  required String worktreeName,
+  required Set<String> existingIds,
+  required int startedAtMs,
+}) {
+  final target = worktreeName.trim();
+  if (target.isEmpty) return null;
+  Session? best;
+  for (final session in sessions) {
+    if (existingIds.contains(session.id)) continue;
+    if (session.projectId != projectId) continue;
+    final wt = session.worktree;
+    if (wt == null || (wt.removedAt ?? 0) != 0 || wt.name != target) continue;
+    if (session.createdAt < startedAtMs - 15000) continue;
+    if (best == null || session.createdAt >= best.createdAt) {
+      best = session;
+    }
+  }
+  return best;
+}
 
 final _controlChar = RegExp(r'[\u0000-\u001f\u007f]');
 

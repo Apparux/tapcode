@@ -31,6 +31,7 @@ Future<void> showActionsSheet(
   required String sessionId,
   String? projectId,
   bool worktreeSetup = false,
+  bool hasWorktree = false,
 }) async {
   final navigator = Navigator.of(context);
   final base = ModalRoute.of(context);
@@ -39,6 +40,7 @@ Future<void> showActionsSheet(
     sessionId: sessionId,
     projectId: projectId,
     worktreeSetup: worktreeSetup,
+    hasWorktree: hasWorktree,
     doc: ConfigDoc(sessionDoc(api, sessionId, 'actions')),
     closeAll: () => navigator.popUntil((route) => route == base || route.isFirst),
   );
@@ -59,12 +61,14 @@ class ActionsModel {
     this.sessionId,
     this.projectId,
     this.worktreeSetup = false,
+    this.hasWorktree = false,
   });
 
   final Api? api;
   final String? sessionId;
   final String? projectId;
   final bool worktreeSetup;
+  final bool hasWorktree;
   final ConfigDoc doc;
   final VoidCallback closeAll;
 
@@ -168,7 +172,7 @@ class ActionsOverview extends StatelessWidget {
                                     context,
                                     api: model.api!,
                                     projectId: model.projectId!,
-                                    sessionId: model.sessionId,
+                                    sessionId: model.hasWorktree ? model.sessionId : null,
                                     onChanged: () => unawaited(doc.reload()),
                                   ),
                                 ),

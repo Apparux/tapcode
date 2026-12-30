@@ -6,6 +6,7 @@
 //   「合并 PR…」與「关闭 PR…」、以及失敗 Actions 的「查看日志」與一鍵「交给它修」（填入輸入框，不自動送出）。
 import 'dart:async';
 
+import 'package:clock/clock.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter/widgets.dart';
 
@@ -924,7 +925,11 @@ class PullCard extends StatefulWidget {
 }
 
 class _PullCardState extends State<PullCard> {
+  static const _staleCoreGrace = Duration(seconds: 5);
+
   Pull? _optimistic;
+  Pull? _optimisticBase;
+  DateTime? _optimisticAt;
   var _editing = false;
   final _editTitle = TextEditingController();
   final _editBody = TextEditingController();
@@ -940,16 +945,35 @@ class _PullCardState extends State<PullCard> {
   bool get _canManage =>
       widget.space?.capabilities['prManage'] == true && !widget.readOnly && (widget.session ?? '').isNotEmpty;
 
+  void _clearOptimistic() {
+    _optimistic = null;
+    _optimisticBase = null;
+    _optimisticAt = null;
+  }
+
   @override
   void didUpdateWidget(PullCard old) {
     super.didUpdateWidget(old);
-    if (old.pull.number != widget.pull.number ||
-        old.pull.state != widget.pull.state ||
-        old.pull.draft != widget.pull.draft ||
-        old.pull.title != widget.pull.title ||
-        old.pull.body != widget.pull.body) {
-      _optimistic = null;
+    final optimistic = _optimistic;
+    if (optimistic == null) return;
+    if (widget.pull.number != optimistic.number) {
+      _clearOptimistic();
+      return;
     }
+    // 父層因其他狀態重繪、傳入的 widget.pull 並未改變時保留樂觀狀態。
+    if (widget.pull.sameContent(old.pull)) return;
+    // 操作剛完成的短暫空窗內，若有操作前已在途的舊輪詢結果晚到（核心欄位仍停在操作前的值），
+    // 不讓舊資料蓋回而來回跳動；一旦收到追上新狀態或後續變更的 widget.pull 即清除 _optimistic。
+    final base = _optimisticBase;
+    final at = _optimisticAt;
+    if (base != null &&
+        at != null &&
+        !optimistic.sameCoreFields(base) &&
+        widget.pull.sameCoreFields(base) &&
+        clock.now().difference(at) < _staleCoreGrace) {
+      return;
+    }
+    _clearOptimistic();
   }
 
   @override
@@ -985,7 +1009,7 @@ class _PullCardState extends State<PullCard> {
     }
   }
 
-  void _applyActionReply(Map<String, dynamic> json) {
+  void _applyActionReply(Map<String, dynamic> json, {required Pull beforeAction}) {
     final statusMap = json['status'];
     if (statusMap is Map) {
       widget.runner?.feed?.settle(statusMap.cast<String, dynamic>());
@@ -993,8 +1017,15 @@ class _PullCardState extends State<PullCard> {
     final infoMap = json['info'];
     if (infoMap is Map) {
       final parsedInfo = PullInfo.fromJson(infoMap.cast<String, dynamic>());
-      if (parsedInfo.pr != null) {
-        _optimistic = parsedInfo.pr;
+      final next = parsedInfo.pr;
+      if (next != null) {
+        if (widget.pull.sameContent(next)) {
+          _clearOptimistic();
+        } else {
+          _optimistic = next;
+          _optimisticBase = beforeAction;
+          _optimisticAt = clock.now();
+        }
       }
     }
     final message = json['message'];
@@ -1008,6 +1039,7 @@ class _PullCardState extends State<PullCard> {
     final space = widget.space;
     final session = widget.session;
     if (space == null || session == null || _acting) return;
+    final beforeAction = widget.pull;
     setState(() {
       _acting = true;
       _actionError = '';
@@ -1020,7 +1052,7 @@ class _PullCardState extends State<PullCard> {
       );
       if (!mounted) return;
       setState(() => _editing = false);
-      _applyActionReply(json);
+      _applyActionReply(json, beforeAction: beforeAction);
     } on ApiError catch (error) {
       if (mounted) setState(() => _actionError = GitError.fromBody(error.body, error.message).message);
     } catch (error) {
@@ -1034,6 +1066,7 @@ class _PullCardState extends State<PullCard> {
     final space = widget.space;
     final session = widget.session;
     if (space == null || session == null || _acting) return;
+    final beforeAction = widget.pull;
     setState(() {
       _acting = true;
       _actionError = '';
@@ -1046,7 +1079,7 @@ class _PullCardState extends State<PullCard> {
       }, const Duration(minutes: 1));
       if (!mounted) return;
       setState(() => _merging = false);
-      _applyActionReply(json);
+      _applyActionReply(json, beforeAction: beforeAction);
     } on ApiError catch (error) {
       if (mounted) setState(() => _actionError = GitError.fromBody(error.body, error.message).message);
     } catch (error) {
@@ -1060,6 +1093,7 @@ class _PullCardState extends State<PullCard> {
     final space = widget.space;
     final session = widget.session;
     if (space == null || session == null || _acting) return;
+    final beforeAction = widget.pull;
     setState(() {
       _acting = true;
       _actionError = '';
@@ -1071,7 +1105,7 @@ class _PullCardState extends State<PullCard> {
       }, const Duration(seconds: 30));
       if (!mounted) return;
       setState(() => _closing = false);
-      _applyActionReply(json);
+      _applyActionReply(json, beforeAction: beforeAction);
     } on ApiError catch (error) {
       if (mounted) setState(() => _actionError = GitError.fromBody(error.body, error.message).message);
     } catch (error) {
@@ -1489,7 +1523,7 @@ class _PullCardState extends State<PullCard> {
             onLink: widget.onLink,
             space: widget.space,
             session: widget.session,
-            onFillComposer: widget.onFillComposer,
+            onFillComposer: widget.readOnly ? null : widget.onFillComposer,
             now: widget.now,
           ),
         ],
@@ -1581,6 +1615,7 @@ class PullStrip extends StatefulWidget {
     required this.onReload,
     required this.onLink,
     this.openCreateToken = 0,
+    this.onConsumeCreateToken,
     this.onFillComposer,
     this.readOnly = false,
     this.now,
@@ -1594,6 +1629,7 @@ class PullStrip extends StatefulWidget {
 
   /// 從「改动」等處點擊「建立 PR…」跳轉過來時遞增，自動展開建立表單。
   final int openCreateToken;
+  final VoidCallback? onConsumeCreateToken;
   final ValueChanged<String>? onFillComposer;
   final bool readOnly;
   final DateTime? now;
@@ -1632,12 +1668,14 @@ class _PullStripState extends State<PullStrip> {
     return '${widget.runner.session}\n$branch';
   }
 
+  bool get _hasUnhandledCreateToken => widget.openCreateToken > 0 && widget.openCreateToken != _handledCreateToken;
+
   @override
   void initState() {
     super.initState();
     _body.addListener(_onBodyChanged);
     _restoreDraft();
-    if (widget.openCreateToken > 0) {
+    if (_hasUnhandledCreateToken) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _maybeAutoOpenCreate();
       });
@@ -1647,6 +1685,9 @@ class _PullStripState extends State<PullStrip> {
   @override
   void didUpdateWidget(PullStrip old) {
     super.didUpdateWidget(old);
+    if (old.runner.session != widget.runner.session) {
+      _handledCreateToken = 0;
+    }
     if (old.info?.branch != widget.info?.branch ||
         old.status.branch != widget.status.branch ||
         old.runner.session != widget.runner.session) {
@@ -1656,7 +1697,9 @@ class _PullStripState extends State<PullStrip> {
       final key = _draftKey;
       if (key != null) _pullDrafts.remove(key);
     }
-    if (widget.openCreateToken != _handledCreateToken && widget.openCreateToken > 0 && widget.info != null) {
+    if (widget.openCreateToken <= 0) {
+      _handledCreateToken = 0;
+    } else if (_hasUnhandledCreateToken && widget.info != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _maybeAutoOpenCreate();
       });
@@ -1665,8 +1708,9 @@ class _PullStripState extends State<PullStrip> {
 
   void _maybeAutoOpenCreate() {
     final info = widget.info;
-    if (info == null || _handledCreateToken == widget.openCreateToken) return;
+    if (info == null || !_hasUnhandledCreateToken) return;
     _handledCreateToken = widget.openCreateToken;
+    widget.onConsumeCreateToken?.call();
     if (!info.available || _title != null || widget.readOnly) return;
     final feature = (info.branch ?? '').isNotEmpty && (info.base ?? '').isNotEmpty && info.branch != info.base;
     if (!feature) return;
@@ -2005,7 +2049,7 @@ class _PullStripState extends State<PullStrip> {
                 onLink: widget.onLink,
                 space: widget.runner.space,
                 session: widget.runner.session,
-                onFillComposer: widget.onFillComposer,
+                onFillComposer: widget.readOnly ? null : widget.onFillComposer,
                 now: widget.now,
               ),
             );
@@ -2045,7 +2089,7 @@ class _PullStripState extends State<PullStrip> {
               onLink: widget.onLink,
               space: widget.runner.space,
               session: widget.runner.session,
-              onFillComposer: widget.onFillComposer,
+              onFillComposer: widget.readOnly ? null : widget.onFillComposer,
               now: widget.now,
             ),
         ],
@@ -2067,6 +2111,7 @@ class PullSection extends StatelessWidget {
     this.session,
     this.onReload,
     this.onFillComposer,
+    this.readOnly = false,
   });
 
   final PullInfo? info;
@@ -2076,6 +2121,7 @@ class PullSection extends StatelessWidget {
   final String? session;
   final VoidCallback? onReload;
   final ValueChanged<String>? onFillComposer;
+  final bool readOnly;
 
   /// 交付卡小標題的字（跟其他段一樣）。
   final TextStyle head;
@@ -2111,7 +2157,8 @@ class PullSection extends StatelessWidget {
             session: session,
             onReload: onReload,
             onLink: onLink,
-            onFillComposer: onFillComposer,
+            onFillComposer: readOnly ? null : onFillComposer,
+            readOnly: readOnly,
           )
         else
           ActionsSection(
@@ -2120,7 +2167,7 @@ class PullSection extends StatelessWidget {
             initiallyExpanded: false,
             space: space,
             session: session,
-            onFillComposer: onFillComposer,
+            onFillComposer: readOnly ? null : onFillComposer,
           ),
       ],
     );

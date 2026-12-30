@@ -6,13 +6,14 @@ import 'package:material_ui/material_ui.dart';
 import 'package:tap_code/api/api.dart';
 import 'package:tap_code/api/models.dart';
 import 'package:tap_code/logic/git.dart'
-    show Check, GitStatus, applyAutoFilledSnippet, canReadActionsCheckLog, formatCheckFixPrompt;
+    show Check, GitStatus, PullInfo, applyAutoFilledSnippet, canReadActionsCheckLog, formatCheckFixPrompt;
 import 'package:tap_code/logic/inspector.dart';
 import 'package:tap_code/logic/transcript.dart';
 import 'package:tap_code/pages/session/branch_menu.dart';
 import 'package:tap_code/pages/session/git_menus.dart';
 import 'package:tap_code/pages/session/inspector.dart';
-import 'package:tap_code/pages/session/pull_request.dart' show clearPullDrafts;
+import 'package:tap_code/pages/session/pull_request.dart' show PullCard, PullStrip, clearPullDrafts;
+import 'package:tap_code/pages/session/result_panel.dart' show ResultActions;
 import 'package:tap_code/state/git_feed.dart';
 import 'package:tap_code/state/git_runner.dart';
 import 'package:tap_code/state/prefs.dart';
@@ -494,4 +495,352 @@ void main() {
     runner.dispose();
     git.dispose();
   });
+
+  testWidgets('PullCard 乐观状态更新与远端状态同步：操作刚完成时不因旧快照跳回，后续检查、审查与合并状态更新立即显示', (tester) async {
+    await phone(tester);
+    final api = _PrApi();
+
+    // 模擬真實後端 PullActionReply：回傳含 info.pr 的完整物件以觸發 _optimistic。
+    PullInfo makeInfo({
+      required bool draft,
+      String? review = 'review_required',
+      String? mergeState = 'DIRTY',
+      String checkState = 'pending',
+    }) => PullInfo.fromJson({
+      'available': true,
+      'branch': 'tap/wt-issue-42',
+      'base': 'main',
+      'defaultBase': 'main',
+      'ahead': 0,
+      'behind': 0,
+      'pr': {
+        'number': 42,
+        'title': 'fix: login timeout',
+        'body': 'Initial body',
+        'url': 'https://github.com/acme/demo/pull/42',
+        'state': 'open',
+        'draft': draft,
+        'review': review,
+        'baseRef': 'main',
+        'headRef': 'tap/wt-issue-42',
+        'mergeState': mergeState,
+        'checks': [
+          {'name': 'unit-test', 'state': checkState},
+        ],
+      },
+    });
+
+    final currentInfo = ValueNotifier<PullInfo>(makeInfo(draft: true));
+    addTearDown(currentInfo.dispose);
+
+    api.pullResponse = {
+      'available': true,
+      'branch': 'tap/wt-issue-42',
+      'base': 'main',
+      'defaultBase': 'main',
+      'ahead': 0,
+      'behind': 0,
+      'pr': {
+        'number': 42,
+        'title': 'fix: login timeout',
+        'body': 'Initial body',
+        'url': 'https://github.com/acme/demo/pull/42',
+        'state': 'open',
+        'draft': true,
+        'review': 'review_required',
+        'baseRef': 'main',
+        'headRef': 'tap/wt-issue-42',
+        'mergeState': 'DIRTY',
+        'checks': [
+          {'name': 'unit-test', 'state': 'pending'},
+        ],
+      },
+    };
+
+    // PATCH 回傳含 info.pr 的真實後端結構（設定 _optimistic 為 draft: false）。
+    final patchSpace = _PrSpace(_RealReplyPrApi(api));
+
+    await tester.pumpWidget(
+      _wrap(
+        Scaffold(
+          body: ValueListenableBuilder<PullInfo>(
+            valueListenable: currentInfo,
+            builder: (context, info, _) =>
+                PullCard(pull: info.pr!, info: info, space: patchSpace, session: 's1', onLink: (_) {}),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('草稿'), findsOneWidget);
+    expect(find.text('等审查'), findsOneWidget);
+    expect(find.text('存在合并冲突'), findsOneWidget);
+    expect(find.text('CI 1 进行中'), findsOneWidget);
+
+    // 點擊「转为正式 PR」：設定 _optimistic（draft: false）。
+    await tester.tap(find.text('转为正式 PR'));
+    await tester.pump(const Duration(milliseconds: 80));
+    await tester.pump();
+    expect(find.text('草稿'), findsNothing);
+    expect(find.text('合并 PR…'), findsOneWidget);
+
+    // 1. 操作剛完成時若有一筆在途的舊輪詢快照（仍為 draft: true，但檢查秒數微動）晚到，不得蓋掉新狀態而閃回「草稿」。
+    currentInfo.value = PullInfo.fromJson({
+      'available': true,
+      'branch': 'tap/wt-issue-42',
+      'base': 'main',
+      'pr': {
+        'number': 42,
+        'title': 'fix: login timeout',
+        'body': 'Initial body',
+        'url': 'https://github.com/acme/demo/pull/42',
+        'state': 'open',
+        'draft': true,
+        'review': 'review_required',
+        'baseRef': 'main',
+        'headRef': 'tap/wt-issue-42',
+        'mergeState': 'DIRTY',
+        'checks': [
+          {'name': 'unit-test', 'state': 'pending', 'updatedAt': '2000-01-01T00:00:02Z'},
+        ],
+      },
+    });
+    await tester.pump();
+    expect(find.text('草稿'), findsNothing);
+    expect(find.text('合并 PR…'), findsOneWidget);
+
+    // 2. 後端重讀追上 draft: false 後，後續 CI 通過、審查變為 approved、合併衝突解除（number/state/draft/title/body 均未變），必須清除 _optimistic 並顯示最新狀態。
+    currentInfo.value = makeInfo(draft: false, review: 'review_required', mergeState: 'DIRTY', checkState: 'pending');
+    await tester.pump();
+    currentInfo.value = makeInfo(draft: false, review: 'approved', mergeState: 'CLEAN', checkState: 'pass');
+    await tester.pump();
+
+    expect(find.text('已批准'), findsOneWidget);
+    expect(find.text('存在合并冲突'), findsNothing);
+    expect(find.text('CI 1 通过'), findsOneWidget);
+  });
+
+  testWidgets('从「改动」点击「建立 PR…」：取消并切走切回不展开，再次点击及重建检视面板后点击均可正常展开，未传 onConsumeCreateToken 亦不重复展开', (tester) async {
+    await phone(tester);
+    final api = _PrApi();
+    final space = _PrSpace(api);
+    final git = GitFeed(space, 's1')..settle(api.gitStatus());
+    final view = ValueNotifier(defaultView.patch(tab: InspectorTab.changes));
+
+    await tester.pumpWidget(
+      _wrap(
+        Inspector(
+          key: const ValueKey('inspector-1'),
+          data: InspectorData(
+            space: space,
+            session: _makeSession(),
+            onMissing: (_) {},
+            feed: Fixed([UserEvent(uuid: 'u1', at: 1000, text: '查看改动')]),
+            available: true,
+            git: git,
+            prefs: Prefs.memory(),
+          ),
+          view: view,
+          sheet: true,
+          onClose: () {},
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pump();
+
+    // 1. 第一次從「改动」點擊「建立 PR…」展開表單。
+    await tester.tap(find.text('建立 PR…'));
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pump();
+    expect(view.value.tab, InspectorTab.git);
+    expect(find.text('建立 PR'), findsOneWidget);
+
+    // 2. 取消收起建立表單。
+    await tester.tap(find.text('取消'));
+    await tester.pump();
+    expect(find.text('建立 PR'), findsNothing);
+    expect(find.text('建立 PR…'), findsOneWidget);
+
+    // 3. 切回「改动」（卸載 GitPanel / PullStrip），再切回「Git」（重新掛載 PullStrip），不得自動展開建立表單。
+    view.value = view.value.patch(tab: InspectorTab.changes);
+    await tester.pump(const Duration(milliseconds: 80));
+    view.value = view.value.patch(tab: InspectorTab.git);
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pump();
+    expect(find.text('建立 PR'), findsNothing);
+    expect(find.text('建立 PR…'), findsOneWidget);
+
+    // 4. 第二次切回「改动」並再次點擊「建立 PR…」，必須再次自動展開建立表單。
+    view.value = view.value.patch(tab: InspectorTab.changes);
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pump();
+    await tester.tap(find.text('建立 PR…'));
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pump();
+    expect(view.value.tab, InspectorTab.git);
+    expect(find.text('建立 PR'), findsOneWidget);
+
+    await tester.tap(find.text('取消'));
+    await tester.pump();
+    expect(find.text('建立 PR'), findsNothing);
+
+    // 5. 檢視面板重新建立（新的 ValueNotifier 從序號 0 開始）後點擊「建立 PR…」，同樣必須展開建立表單。
+    final freshView = ValueNotifier(defaultView.patch(tab: InspectorTab.changes));
+    addTearDown(freshView.dispose);
+    await tester.pumpWidget(
+      _wrap(
+        Inspector(
+          key: const ValueKey('inspector-2'),
+          data: InspectorData(
+            space: space,
+            session: _makeSession(),
+            onMissing: (_) {},
+            feed: Fixed([UserEvent(uuid: 'u1', at: 1000, text: '查看改动')]),
+            available: true,
+            git: git,
+            prefs: Prefs.memory(),
+          ),
+          view: freshView,
+          sheet: true,
+          onClose: () {},
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pump();
+    await tester.tap(find.text('建立 PR…'));
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pump();
+    expect(freshView.value.tab, InspectorTab.git);
+    expect(find.text('建立 PR'), findsOneWidget);
+
+    // 6. 未傳 onConsumeCreateToken 的直接使用處：openCreateToken=1 展開一次，取消後父層重繪亦不會重複展開。
+    final runner = GitRunner(space, 's1', git);
+    final tick = ValueNotifier(0);
+    addTearDown(tick.dispose);
+    final standaloneInfo = PullInfo.fromJson(api.pullResponse);
+    final standaloneStatus = GitStatus.fromJson(api.gitStatus());
+    await tester.pumpWidget(
+      _wrap(
+        Scaffold(
+          body: ValueListenableBuilder<int>(
+            valueListenable: tick,
+            builder: (context, _, _) => PullStrip(
+              info: standaloneInfo,
+              status: standaloneStatus,
+              runner: runner,
+              onReload: () {},
+              onLink: (_) {},
+              openCreateToken: 1,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pump();
+    expect(find.text('建立 PR'), findsOneWidget);
+
+    await tester.tap(find.text('取消'));
+    await tester.pump();
+    expect(find.text('建立 PR'), findsNothing);
+
+    tick.value++;
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pump();
+    expect(find.text('建立 PR'), findsNothing);
+
+    await tester.pumpWidget(const SizedBox());
+    runner.dispose();
+    git.dispose();
+  });
+
+  testWidgets('只读模式下「结果」分页的 PR 卡片隐藏合并、关闭、编辑与草稿切换操作', (tester) async {
+    await phone(tester);
+    final api = _PrApi()
+      ..pullResponse = {
+        'available': true,
+        'branch': 'tap/wt-issue-42',
+        'base': 'main',
+        'defaultBase': 'main',
+        'ahead': 0,
+        'behind': 0,
+        'pr': {
+          'number': 42,
+          'title': 'fix: login timeout',
+          'body': 'Initial body',
+          'url': 'https://github.com/acme/demo/pull/42',
+          'state': 'open',
+          'draft': false,
+          'mergeState': 'CLEAN',
+          'checks': [
+            {'name': 'unit-test', 'state': 'fail', 'url': 'https://github.com/acme/demo/actions/runs/9001/job/9002'},
+          ],
+        },
+        'checks': <Object>[],
+      };
+    final space = _PrSpace(api);
+    final git = GitFeed(space, 's1')..settle(api.gitStatus(ahead: 0));
+    final view = ValueNotifier(defaultView.patch(tab: InspectorTab.result));
+
+    await tester.pumpWidget(
+      _wrap(
+        Inspector(
+          data: InspectorData(
+            space: space,
+            session: _makeSession(),
+            onMissing: (_) {},
+            feed: Fixed([
+              UserEvent(uuid: 'u1', at: 1000, text: '完成登录修复'),
+              AssistantEvent(uuid: 'a1', at: 2000, text: '已完成修复'),
+              TurnEvent(at: 2100, ms: 1000),
+            ]),
+            available: true,
+            git: git,
+            prefs: Prefs.memory(),
+            readOnly: true,
+            onFillComposer: (_) {},
+            result: const ResultActions(),
+          ),
+          view: view,
+          sheet: true,
+          onClose: () {},
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pump();
+
+    expect(find.text('PR 与 CI'), findsOneWidget);
+    expect(find.textContaining('#42'), findsOneWidget);
+    expect(find.text('合并 PR…'), findsNothing);
+    expect(find.text('关闭 PR…'), findsNothing);
+    expect(find.text('编辑'), findsNothing);
+    expect(find.text('转为草稿'), findsNothing);
+    expect(find.text('交给它修'), findsNothing);
+
+    await tester.pumpWidget(const SizedBox());
+    git.dispose();
+  });
+}
+
+class _RealReplyPrApi extends _PrApi {
+  _RealReplyPrApi(this._inner);
+
+  final _PrApi _inner;
+
+  @override
+  Object? _reply(String method, String path, [Object? body]) {
+    final res = _inner._reply(method, path, body);
+    if (method == 'PATCH' && Uri.parse(path).path == '/sessions/s1/git/pr' && res is Map) {
+      return {'status': _inner.gitStatus(ahead: 0), 'info': _inner.pullResponse, 'message': res['message'] ?? '已更新 PR'};
+    }
+    return res;
+  }
 }

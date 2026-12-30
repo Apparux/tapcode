@@ -581,6 +581,9 @@ class _GitPanelState extends State<GitPanel> {
                     onReload: reload,
                     onLink: (url) => openUrl(context, url),
                     openCreateToken: view.openPullCreate,
+                    onConsumeCreateToken: () => widget.onView(
+                      (current) => current.openPullCreate == 0 ? current : current.patch(openPullCreate: 0),
+                    ),
                     onFillComposer: widget.onFillComposer,
                     readOnly: widget.readOnly,
                   ),

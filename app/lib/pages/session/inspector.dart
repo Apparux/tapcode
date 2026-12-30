@@ -243,11 +243,19 @@ class _InspectorState extends State<Inspector> {
   final _filePreview = FilePreviewController();
 
   /// 從 Diff 頂列點「查看整个文件」或「编辑文件」跳轉到「文件」預覽時記住來源，返回時直接回到原 Diff 而非掉回檔案樹。
+  FileTarget? _fileContextTarget;
   ({ChangeScope scope, String diff})? _fileBackToDiff;
   int? _fileJumpLine;
   var _fileDirectEdit = false;
   var _fileEditToken = 0;
   var _guarding = false;
+
+  void _clearFileJumpContext() {
+    _fileContextTarget = null;
+    _fileBackToDiff = null;
+    _fileJumpLine = null;
+    _fileDirectEdit = false;
+  }
 
   @override
   void initState() {
@@ -273,10 +281,10 @@ class _InspectorState extends State<Inspector> {
 
   void _onViewChanged() {
     final current = widget.view.value;
-    if (current.tab != InspectorTab.files || current.file == null) {
-      _fileBackToDiff = null;
-      _fileJumpLine = null;
-      _fileDirectEdit = false;
+    if (current.tab != InspectorTab.files ||
+        current.file == null ||
+        (_fileContextTarget != null && current.file != _fileContextTarget)) {
+      _clearFileJumpContext();
     }
   }
 
@@ -310,9 +318,7 @@ class _InspectorState extends State<Inspector> {
             .confirmLeave()
             .then((ok) {
               if (ok && mounted) {
-                _fileBackToDiff = null;
-                _fileJumpLine = null;
-                _fileDirectEdit = false;
+                _clearFileJumpContext();
                 _patch((view) => view.patch(tab: next));
               }
             })
@@ -320,9 +326,7 @@ class _InspectorState extends State<Inspector> {
       );
       return;
     }
-    _fileBackToDiff = null;
-    _fileJumpLine = null;
-    _fileDirectEdit = false;
+    _clearFileJumpContext();
     _patch((view) => view.patch(tab: next));
   }
 
@@ -339,9 +343,7 @@ class _InspectorState extends State<Inspector> {
               .then((ok) {
                 if (ok && mounted) {
                   final origin = _fileBackToDiff!;
-                  _fileBackToDiff = null;
-                  _fileJumpLine = null;
-                  _fileDirectEdit = false;
+                  _clearFileJumpContext();
                   _patch(
                     (view) => view.patch(tab: InspectorTab.changes, scope: origin.scope, diff: origin.diff, file: null),
                   );
@@ -370,7 +372,7 @@ class _InspectorState extends State<Inspector> {
     }
     if (tab == InspectorTab.files && _fileBackToDiff != null) {
       final origin = _fileBackToDiff!;
-      _fileBackToDiff = null;
+      _clearFileJumpContext();
       _patch((view) => view.patch(tab: InspectorTab.changes, scope: origin.scope, diff: origin.diff, file: null));
       return;
     }
@@ -457,19 +459,23 @@ class _InspectorState extends State<Inspector> {
           onOpen: (path) => _patch((view) => view.patch(diff: path)),
           onOpenInScope: (scope, diff) => _patch((view) => view.patch(scope: scope, diff: diff)),
           onPreview: (path) {
+            final target = FileTarget.file(path);
+            _fileContextTarget = target;
             _fileBackToDiff = current.diff != null ? (scope: current.scope, diff: current.diff!) : null;
             _fileJumpLine = null;
             _fileDirectEdit = false;
-            _patch((view) => view.patch(tab: InspectorTab.files, file: FileTarget.file(path)));
+            _patch((view) => view.patch(tab: InspectorTab.files, file: target));
           },
           onOpenFile: (path, {bool edit = false, int? line}) {
+            final target = FileTarget.file(path);
+            _fileContextTarget = target;
             _fileBackToDiff = current.diff != null
                 ? (scope: current.scope, diff: current.diff!)
                 : (scope: current.scope, diff: path);
             _fileJumpLine = line;
             _fileDirectEdit = edit;
             if (edit) _fileEditToken++;
-            _patch((view) => view.patch(tab: InspectorTab.files, file: FileTarget.file(path)));
+            _patch((view) => view.patch(tab: InspectorTab.files, file: target));
           },
           onOpenPullRequest: ({bool create = false}) => _patch(
             (view) => view.patch(
@@ -511,6 +517,7 @@ class _InspectorState extends State<Inspector> {
             space: data.space,
             session: data.session.id,
             onReloadPull: reload,
+            readOnly: data.readOnly,
             onFillComposer: data.onFillComposer == null
                 ? null
                 : (text) {
@@ -610,15 +617,15 @@ class _InspectorState extends State<Inspector> {
           onView: _patch,
           onAnnotate: data.onAnnotateFile,
           git: data.git,
-          initialLine: _fileJumpLine ?? data.fileInitialLine,
-          endLine: _fileJumpLine != null ? null : data.fileEndLine,
-          startEditing: _fileDirectEdit,
+          initialLine: (current.file == _fileContextTarget ? _fileJumpLine : null) ?? data.fileInitialLine,
+          endLine: (current.file == _fileContextTarget && _fileJumpLine != null) ? null : data.fileEndLine,
+          startEditing: current.file == _fileContextTarget && _fileDirectEdit,
           editToken: _fileEditToken,
-          directEditBack: _fileDirectEdit && _fileBackToDiff != null,
+          directEditBack: current.file == _fileContextTarget && _fileDirectEdit && _fileBackToDiff != null,
           readOnly: data.readOnly,
           previewController: _filePreview,
-          onBack: _fileBackToDiff != null ? _stepBack : null,
-          backLabel: _fileBackToDiff != null ? '回到改动' : null,
+          onBack: current.file == _fileContextTarget && _fileBackToDiff != null ? _stepBack : null,
+          backLabel: current.file == _fileContextTarget && _fileBackToDiff != null ? '回到改动' : null,
         ),
         InspectorTab.git => GitPanel(
           space: data.space,

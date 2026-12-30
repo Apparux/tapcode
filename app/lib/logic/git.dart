@@ -457,6 +457,15 @@ class Check {
 
   /// 是否仍在執行或排隊中（需要每 30 秒重新查詢）。
   bool get isActive => state == 'pending' || queued;
+
+  bool sameContent(Check other) =>
+      name == other.name &&
+      state == other.state &&
+      queued == other.queued &&
+      url == other.url &&
+      createdAt == other.createdAt &&
+      startedAt == other.startedAt &&
+      updatedAt == other.updatedAt;
 }
 
 List<Check> _checks(Object? value) => [
@@ -506,6 +515,29 @@ class Pull {
   final String? headRef;
   final String? mergeState;
   final List<Check> checks;
+
+  bool sameCoreFields(Pull other) =>
+      number == other.number &&
+      state == other.state &&
+      draft == other.draft &&
+      title == other.title &&
+      body == other.body;
+
+  bool sameContent(Pull other) {
+    if (!sameCoreFields(other) ||
+        url != other.url ||
+        review != other.review ||
+        baseRef != other.baseRef ||
+        headRef != other.headRef ||
+        mergeState != other.mergeState ||
+        checks.length != other.checks.length) {
+      return false;
+    }
+    for (var i = 0; i < checks.length; i++) {
+      if (!checks[i].sameContent(other.checks[i])) return false;
+    }
+    return true;
+  }
 }
 
 /// 目前分支的 PR 與 CI（`GET /sessions/{id}/git/pr`）：[available] 是伺服器上的 gh 能用（裝了、登入了、遠端在 GitHub），

@@ -69,7 +69,7 @@ import '../../logic/session_actions.dart';
 import '../../logic/steer.dart' show stripLeaderPreface;
 import '../../logic/subagents.dart' show DockSubagentsTracker, Subagent, SubagentState;
 import '../../logic/title.dart';
-import '../../logic/worktree.dart' show sessionWorkPath;
+import '../../logic/worktree.dart' show liveWorktree, sessionWorkPath;
 import '../../logic/export_chat.dart' show ExportMeta;
 import '../../logic/keys.dart';
 import '../../logic/jump.dart' show searchJumpKey;
@@ -7031,6 +7031,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                           sessionId: session.id,
                           projectId: session.projectId,
                           worktreeSetup: space.capabilities['worktreeSetup'] == true,
+                          hasWorktree: liveWorktree(session) != null,
                         ),
                       );
                     },
@@ -7079,7 +7080,16 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                 },
                 onEdit: () {
                   close();
-                  unawaited(showActionsSheet(context, api: space.api, sessionId: session.id));
+                  unawaited(
+                    showActionsSheet(
+                      context,
+                      api: space.api,
+                      sessionId: session.id,
+                      projectId: session.projectId,
+                      worktreeSetup: space.capabilities['worktreeSetup'] == true,
+                      hasWorktree: liveWorktree(session) != null,
+                    ),
+                  );
                 },
               ),
               onClose: close,

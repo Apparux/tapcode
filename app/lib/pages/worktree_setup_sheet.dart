@@ -289,7 +289,7 @@ class _WorktreeSetupSheetState extends State<WorktreeSetupSheet> {
       final json = await widget.api.post<Map<String, dynamic>>(_trustPath, {
         'commandsHash': loaded.commandsHash,
         if (widget.sessionId case final sid? when sid.isNotEmpty) 'sessionId': sid,
-      }, const Duration(minutes: 2));
+      }, worktreeCreateTimeout);
       final reply = WorktreeTrustReply.fromJson(json);
       widget.onChanged?.call();
       if (!mounted) return;
@@ -336,11 +336,21 @@ class _WorktreeSetupSheetState extends State<WorktreeSetupSheet> {
       _problem = null;
     });
     try {
-      final json = await widget.api.put<Map<String, dynamic>>(_setupPath, config.toJson(trustSetup: true));
+      final loaded = _loaded;
+      final trustSetup = shouldTrustWorktreeSetupOnSave(
+        loadedTrusted: loaded?.trusted ?? false,
+        loadedSetup: loaded?.config.setup ?? const <String>[],
+        savedSetup: config.setup,
+      );
+      final json = await widget.api.put<Map<String, dynamic>>(_setupPath, config.toJson(trustSetup: trustSetup));
       final next = WorktreeSetupState.fromJson(json);
       widget.onChanged?.call();
       if (!mounted) return;
-      showToast(context, '已保存 Worktree 环境准备', success: true);
+      if (!trustSetup && config.setup.isNotEmpty) {
+        showToast(context, worktreeSavedUntrustedNotice);
+      } else {
+        showToast(context, '已保存 Worktree 环境准备', success: true);
+      }
       Navigator.of(context).pop(next);
     } catch (error) {
       if (mounted) {
