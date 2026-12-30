@@ -9,7 +9,6 @@
 // 回到某一輪之前時 CLI 的動作選單從那一輪的「⋯」旁彈出（rewind_menu.dart）。
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui' show ImageFilter;
 
 import 'package:clock/clock.dart';
 import 'package:http/http.dart' as http;
@@ -100,7 +99,7 @@ import '../../ui/seek_list.dart';
 import '../../ui/shell_text.dart';
 import '../../ui/smooth_wheel.dart';
 import '../../ui/theme_part.dart';
-import '../../ui/theme_surface.dart' show panelGlass, surfaceDecoration;
+import '../../ui/theme_surface.dart' show surfaceDecoration;
 import '../../ui/title_tip.dart';
 import '../../ui/toast.dart' show showToast;
 import '../../ui/form.dart' show cssPx;
@@ -934,10 +933,9 @@ class _ConversationState extends State<Conversation> {
     final px = UiScale.touchOf(context) ? 1.0 : desktopPx;
     final mobile = UiScale.mobileOf(context);
     final touch = UiScale.touchOf(context);
-    final hasOutlinePill = mobile && widget.showTurnOutlinePill && !_findOpen && _prompts.isNotEmpty && _railTotal >= 2;
-    final topButton = (widget.search && !_findOpen && _items.isNotEmpty) || hasOutlinePill;
+    final topButton = widget.search && !_findOpen && _items.isNotEmpty;
     final clearTop = topButton && (mobile || touch || _narrow(context, width));
-    // 跳轉點：右上搜尋圓鈕或行動端大綱膠囊會與對話欄重疊時頂距讓開 46px，否則頂端停在畫面頂端往下 12。
+    // 跳轉點：右上搜尋圓鈕會與對話欄重疊時頂距讓開 46px，否則頂端停在畫面頂端往下 12。
     return (clearTop ? 46 : 12) * px;
   }
 
@@ -983,9 +981,6 @@ class _ConversationState extends State<Conversation> {
     final color = TapTheme.colorsOf(context).sessionBg;
     return ThemePaints.of(context).session == null && color.a == 1 ? color : null;
   }
-
-  /// 整段對話有幾輪：讀進來的，加上前面還沒讀進來的（後端數的）。
-  int get _railTotal => _railBefore + _prompts.length;
 
   /// 讀進來的那一段之前還有幾輪沒讀進來（後端數的；都讀進來了是 0）。
   int get _railBefore => widget.feed.more ? math.max(0, _earlier ?? 0) : 0;
@@ -2316,10 +2311,9 @@ class _ConversationState extends State<Conversation> {
     bool reserveSearchWhenEmpty = false,
   }) {
     final mobile = UiScale.mobileOf(context);
-    final hasOutlinePill = mobile && widget.showTurnOutlinePill && !_findOpen && _prompts.isNotEmpty && _railTotal >= 2;
     // 搜尋圓鈕只有在有紀錄項目（_items.isNotEmpty）時才繪製：有卡片但無紀錄項目（例如手機「成员」分組）不預留 46px 頂距，
     // 純空對話畫面（reserveSearchWhenEmpty: true）則維持既有頂部留白。
-    final topButton = (widget.search && !_findOpen && (_items.isNotEmpty || reserveSearchWhenEmpty)) || hasOutlinePill;
+    final topButton = widget.search && !_findOpen && (_items.isNotEmpty || reserveSearchWhenEmpty);
     if (mobile) {
       // 泡泡、步驟與代碼往外多出 12，內距留 22：伸出去之後離螢幕邊還有 10。
       final side = columnInset(width, ChatColumn.of(context), least: 22);
@@ -3187,30 +3181,10 @@ class _ConversationState extends State<Conversation> {
             ),
           ),
           if (withFind) ?findButton,
-          // 行動端隱藏壓住正文右緣的 29px 實心 TurnTicks，改以頂角輕量「轮次大纲」膠囊開啟半屏 BottomSheet。
-          if (mobile && widget.showTurnOutlinePill && !_findOpen && _prompts.isNotEmpty && _railTotal >= 2)
-            _belowPin(
-              top: widget.linkPillShown ? 64 : 8,
-              left: 10,
-              child: ListenableBuilder(
-                listenable: Listenable.merge([_scrolling, _inMotion, _resting, _pinBottom, _collapseTarget, _rail]),
-                builder: (context, _) {
-                  final total = _rail.total;
-                  final current = (_rail.base + _rail.reading + 1).clamp(1, math.max(1, total)).toInt();
-                  return _TurnOutlinePill(
-                    current: current,
-                    total: total,
-                    hidden: _aside(mobile) || _collapseTarget.value != null,
-                    scrolling: _inMotion.value,
-                    onTap: _openRail,
-                  );
-                },
-              ),
-            ),
           _belowPin(
             top: (widget.linkPillShown ? 64 : 8) * px,
-            left: 56 * px,
-            right: 56 * px,
+            left: ((withFind && findButton != null) ? 56 : 12) * px,
+            right: ((withFind && findButton != null) ? 56 : 12) * px,
             child: ValueListenableBuilder<_CollapseTarget?>(
               valueListenable: _collapseTarget,
               builder: (context, target, _) => target == null
@@ -3281,7 +3255,25 @@ class _ConversationState extends State<Conversation> {
             )
           else if (_prompts.isNotEmpty && touch)
             Positioned.fill(
-              child: TouchMinimap(source: _minimap, scrolling: _scrolling, onHold: _dropPoint),
+              child: Builder(
+                builder: (context) {
+                  double? bottomReserved;
+                  if (mobile) {
+                    final extraScale = math.max(
+                      0.0,
+                      (MediaQuery.textScalerOf(context).scale(16.8) - 16.8).ceilToDouble(),
+                    );
+                    bottomReserved = (inBar ? math.max(0.0, barBottom) + 94.0 : 56.0) + extraScale;
+                  }
+                  return TouchMinimap(
+                    source: _minimap,
+                    scrolling: _scrolling,
+                    onHold: _dropPoint,
+                    onOpenOutline: mobile && widget.showTurnOutlinePill && !_findOpen ? _openRail : null,
+                    bottomReserved: bottomReserved,
+                  );
+                },
+              ),
             ),
           // 選字的工具列疊在膠囊、回到最新、像素寵物上面；點了不讓選取區失去焦點（網頁版點選取區外面會取消選取）。
           ?_quoteOverlay(),
@@ -4316,97 +4308,6 @@ class _CollapseBar extends StatelessWidget {
         Flexible(flex: 2, child: button(target.fold ? '收起过程' : '收起步骤', TapIcon.chevronUp, onTap, target.label)),
         if (onAll != null) Flexible(child: button('全部收起', TapIcon.chevronsDownUp, onAll!)),
       ],
-    );
-  }
-}
-
-/// 行動端頂角輕量「轮次大纲」膠囊（與右上搜尋圓鈕視覺統一，捲動或頂部收起條出現時淡出避讓）。
-class _TurnOutlinePill extends StatelessWidget {
-  const _TurnOutlinePill({
-    required this.current,
-    required this.total,
-    required this.hidden,
-    this.scrolling = false,
-    required this.onTap,
-  });
-
-  final int current;
-  final int total;
-  final bool hidden;
-  final bool scrolling;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = TapTheme.of(context);
-    final c = theme.colors;
-    final radius = BorderRadius.circular(TapSizes.radiusPill);
-    final keepBlur = panelGlass(context) || !scrolling;
-    final inner = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10),
-      decoration: BoxDecoration(
-        borderRadius: radius,
-        color: c.panelBg.withValues(alpha: keepBlur ? 0.85 : 0.95),
-        border: Border.all(color: c.border),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        spacing: 5,
-        children: [
-          TapIconView(TapIcon.layers, size: 13.5, color: c.mutedFg),
-          Text(
-            '$current/$total',
-            maxLines: 1,
-            softWrap: false,
-            style: TapText.sans(
-              11.5,
-              height: 15,
-              weight: FontWeight.w500,
-              color: c.fg2,
-            ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
-          ),
-        ],
-      ),
-    );
-    return IgnorePointer(
-      ignoring: hidden,
-      child: AnimatedOpacity(
-        opacity: hidden ? 0 : 1,
-        duration: TapMotion.fast,
-        curve: tapEase,
-        child: TouchHitPad(
-          minWidth: 44,
-          minHeight: 40,
-          child: FocusTap(
-            onTap: onTap,
-            radius: TapSizes.radiusPill,
-            child: Semantics(
-              button: true,
-              container: true,
-              label: '轮次大纲，当前第 $current 轮，共 $total 轮',
-              onTap: onTap,
-              excludeSemantics: true,
-              child: NoSelectTap(
-                behavior: HitTestBehavior.opaque,
-                onTap: onTap,
-                child: Container(
-                  height: 34,
-                  decoration: BoxDecoration(
-                    borderRadius: radius,
-                    boxShadow: theme.shadows.shadowFloat,
-                  ).withInset(theme.shadows.floatInset),
-                  child: ClipRRect(
-                    borderRadius: radius,
-                    child: keepBlur
-                        ? BackdropFilter(filter: ImageFilter.blur(sigmaX: 5, sigmaY: 5), child: inner)
-                        : inner,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
     );
   }
 }

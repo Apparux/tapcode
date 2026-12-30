@@ -201,9 +201,9 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('4. 標題原本在頂端安全距以上：點擊展開後第 1 格即落在 minTop', (tester) async {
+  testWidgets('4. 標題原本在頂端安全距以上：點擊展開後第 1 格即落在 minTop（只照右上搜尋圓鈕決定）', (tester) async {
     await phone(tester);
-    // 關閉行動端左上大綱膠囊，避免擋住頂端左側點擊點；search 維持 true，使 minTop 仍為 46px。
+    // 左上角已無輪次標示；search 為 true 時 minTop 照右上搜尋圓鈕讓開 46px。
     await tester.pumpWidget(
       wrap(
         Conversation(
@@ -211,7 +211,6 @@ void main() {
           agent: 'claude',
           live: false,
           onMissing: (_) {},
-          showTurnOutlinePill: false,
         ),
         Brightness.light,
       ),
