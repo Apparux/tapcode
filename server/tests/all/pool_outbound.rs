@@ -1590,6 +1590,63 @@ async fn b1_row(lab: &OutboundLab) -> Value {
     list["replicas"][0].clone()
 }
 
+/// B 沒有收到離線期間的任何更新，重新連線只靠 Hello 的完整清單收斂。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restarted_executor_applies_latest_catalog_without_another_change() {
+    let mut lab = OutboundLab::new(false, None).await;
+    let (code, info) = lab
+        .a_call(
+            Method::POST,
+            "/pool/shares/authorize",
+            Some(json!({
+                "path": lab.project_dir, "grant": [lab.b1_server_id]
+            })),
+        )
+        .await;
+    assert_eq!(code, 200, "{info}");
+    let share = format!("/pool/shares/{}", info["id"].as_str().unwrap());
+    let (code, created) = lab
+        .a_call(
+            Method::POST,
+            "/pool/execute",
+            Some(json!({
+                "idempotencyKey":"restart-copy", "projectId":lab.project_id,
+                "serverId":lab.b1_server_id, "agent":"shell", "args":["-c","true"]
+            })),
+        )
+        .await;
+    assert_eq!(code, 201, "{created}");
+    lab.b1.stop();
+    for name in ["first", "second", "last"] {
+        let (code, body) = lab
+            .a_call(Method::PATCH, &share, Some(json!({"name":name})))
+            .await;
+        assert_eq!(code, 200, "{body}");
+    }
+    let home = lab.root.path().join("home");
+    lab.b1.restart_with(|cmd, _| {
+        cmd.env("TAP_CODE_POOL", "1")
+            .env("TAP_CODE_HOLD", "0")
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", &home)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null");
+    });
+    // 測試後端重開會換埠，讓 A 重新連接原本的 B。
+    let (code, _) = lab
+        .a_call(
+            Method::POST,
+            &format!("/servers/{}/reconnect", lab.b1_server_id),
+            Some(json!({"url":lab.b1.url(),"token":lab.b1.token})),
+        )
+        .await;
+    assert_eq!(code, 200);
+    wait_until("B 接回最新名稱及就緒狀態", || async {
+        let row = b1_row(&lab).await;
+        row["name"] == "last" && row["state"] == "ready"
+    })
+    .await;
+}
+
 /// 反向通道：A 切換分支不會主動通知 B，B 從按鈕更新時重新查詢清單，看到可以連線，A 接著把停下的寫回做完。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reverse_channel_finishes_a_waiting_writeback_after_switching_back() {
