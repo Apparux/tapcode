@@ -1052,13 +1052,7 @@ impl Harness for Antigravity {
         }
         Some(status)
     }
-    fn usage_line(
-        &self,
-        source: &mut usage::Source,
-        line: &[u8],
-        fallback: u64,
-        clock: &mut usage::Clock,
-    ) {
+    fn usage_line(&self, source: &mut usage::Source, line: &[u8], fallback: u64) {
         if memchr::memmem::find(line, b"PLANNER_RESPONSE").is_none() {
             return;
         }
@@ -1078,7 +1072,6 @@ impl Harness for Antigravity {
         let key = usage::key_of(("agy", value["step_index"].as_u64(), at));
         source.put(usage::Record {
             key,
-            day: clock.day(at),
             at,
             model,
             tokens,
