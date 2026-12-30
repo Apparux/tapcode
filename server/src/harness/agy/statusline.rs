@@ -155,7 +155,122 @@ pub fn pick_with_account(
     if let Some(generation) = generation {
         picked["account_generation"] = json!(generation);
     }
+    normalize_context_window(&mut picked);
     picked
+}
+
+/// 推算並正規化 Antigravity `statusLine` 的實際上下文上限：
+/// - Antigravity 新版將 `used_percentage` 對齊自動壓縮上限，而 `context_window_size` 仍維持模型原始容量；
+///   此處以 `total_input_tokens ÷ used_percentage × 100` 四捨五入推算實際上限寫回 `context_window_size`，
+///   並以 `raw_context_window_size` 保留模型原始容量供模型目錄記錄使用。
+/// - 僅處理 `product == "antigravity"`，且重複呼叫結果完全相同（冪等）。
+pub fn normalize_context_window(value: &mut Value) {
+    const MIN_REASONABLE_WINDOW: u64 = 1_024;
+    const MAX_REL_ROUNDING_ERROR: f64 = 0.01;
+
+    if value.get("product").and_then(Value::as_str) != Some("antigravity") {
+        return;
+    }
+    let Some(ctx) = value
+        .get_mut("context_window")
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+
+    // 已正規化過的資料不再以可能已被截頂至 100 的百分比重新反推，確保重複處理結果完全一致。
+    if ctx
+        .get("raw_context_window_size")
+        .and_then(Value::as_u64)
+        .is_some_and(|n| n > 0)
+    {
+        clamp_percentage_ceiling(ctx);
+        return;
+    }
+
+    let Some(raw_size) = ctx
+        .get("context_window_size")
+        .and_then(Value::as_u64)
+        .filter(|n| *n > 0)
+    else {
+        return;
+    };
+
+    let effective_size =
+        infer_effective_window(ctx, raw_size, MIN_REASONABLE_WINDOW, MAX_REL_ROUNDING_ERROR)
+            .unwrap_or(raw_size);
+
+    ctx.insert("raw_context_window_size".into(), json!(raw_size));
+    ctx.insert("context_window_size".into(), json!(effective_size));
+    clamp_percentage_ceiling(ctx);
+}
+
+fn clamp_percentage_ceiling(ctx: &mut serde_json::Map<String, Value>) {
+    if ctx
+        .get("used_percentage")
+        .and_then(Value::as_f64)
+        .is_some_and(|pct| pct.is_finite() && pct > 100.0)
+    {
+        ctx.insert("used_percentage".into(), json!(100.0));
+    }
+    if ctx
+        .get("remaining_percentage")
+        .and_then(Value::as_f64)
+        .is_some_and(|rem| rem.is_finite() && rem < 0.0)
+    {
+        ctx.insert("remaining_percentage".into(), json!(0.0));
+    }
+}
+
+/// 估算百分比欄位若經取整可能帶來的半步誤差：整數為 0.5、一位小數為 0.05、兩位小數為 0.005，三位以上視為完整浮點。
+fn percentage_half_ulp(val: &Value, pct: f64) -> f64 {
+    if val.is_i64() || val.is_u64() || (pct - pct.round()).abs() < 1e-9 {
+        0.5
+    } else if (pct * 10.0 - (pct * 10.0).round()).abs() < 1e-8 {
+        0.05
+    } else if (pct * 100.0 - (pct * 100.0).round()).abs() < 1e-7 {
+        0.005
+    } else {
+        0.0
+    }
+}
+
+fn infer_effective_window(
+    ctx: &serde_json::Map<String, Value>,
+    raw_size: u64,
+    min_reasonable: u64,
+    max_rel_error: f64,
+) -> Option<u64> {
+    let tokens = ctx
+        .get("total_input_tokens")
+        .and_then(Value::as_u64)
+        .filter(|n| *n > 0)?;
+    let pct_val = ctx.get("used_percentage")?;
+    let pct = pct_val
+        .as_f64()
+        .filter(|p| p.is_finite() && *p > 0.0 && *p <= 10_000.0)?;
+
+    let half_ulp = percentage_half_ulp(pct_val, pct);
+    if half_ulp / pct > max_rel_error {
+        return None;
+    }
+
+    let estimated = (tokens as f64 / pct) * 100.0;
+    if !estimated.is_finite() || estimated <= 0.0 || estimated > u64::MAX as f64 {
+        return None;
+    }
+
+    // 與模型原始容量僅差浮點誤差時視為相同，維持原始容量。
+    let float_tol = (raw_size as f64 * 1e-6).max(2.0);
+    if (estimated - raw_size as f64).abs() <= float_tol {
+        return Some(raw_size);
+    }
+
+    let rounded = estimated.round() as u64;
+    if rounded < min_reasonable || rounded > raw_size {
+        return None;
+    }
+    Some(rounded)
 }
 
 fn settings_path_from_env(
@@ -499,5 +614,200 @@ mod tests {
                 .abs()
                 < 0.00001
         );
+    }
+
+    #[test]
+    fn context_window_normalizes_auto_compact_ceiling_preserves_raw_and_stays_idempotent() {
+        // 1. 新版（如 1.6.4）：411925 ÷ 80.4541015625% → 推算上限正好為 512000，保留原始容量 1048576。
+        let mut v164 = pick(&json!({
+            "product": "antigravity",
+            "agent_state": "idle",
+            "context_window": {
+                "total_input_tokens": 411_925,
+                "used_percentage": 80.4541015625,
+                "remaining_percentage": 19.5458984375,
+                "context_window_size": 1_048_576
+            }
+        }));
+        assert_eq!(v164["context_window"]["context_window_size"], 512_000);
+        assert_eq!(v164["context_window"]["raw_context_window_size"], 1_048_576);
+        let snapshot_v164 = v164.clone();
+        normalize_context_window(&mut v164);
+        assert_eq!(v164, snapshot_v164, "重複正規化結果必須完全相同");
+
+        // 自訂 AGY_CLI_AUTO_COMPACT_OVERRIDE（例如 320000）亦依實際比例動態推算，不寫死 512000。
+        let custom_ceiling = pick(&json!({
+            "product": "antigravity",
+            "agent_state": "idle",
+            "context_window": {
+                "total_input_tokens": 160_000,
+                "used_percentage": 50.0,
+                "context_window_size": 1_048_576
+            }
+        }));
+        assert_eq!(
+            custom_ceiling["context_window"]["context_window_size"],
+            320_000
+        );
+        assert_eq!(
+            custom_ceiling["context_window"]["raw_context_window_size"],
+            1_048_576
+        );
+
+        // 2. 超過 100% 用量（514274 ÷ 100.444140625%）：總量仍為 512000，百分比截頂為 100，且重複正規化不漂移。
+        let mut over = pick(&json!({
+            "product": "antigravity",
+            "agent_state": "working",
+            "context_window": {
+                "total_input_tokens": 514_274,
+                "used_percentage": 100.444140625,
+                "remaining_percentage": -0.444140625,
+                "context_window_size": 1_048_576
+            }
+        }));
+        assert_eq!(over["context_window"]["context_window_size"], 512_000);
+        assert_eq!(over["context_window"]["raw_context_window_size"], 1_048_576);
+        assert_eq!(over["context_window"]["used_percentage"], 100.0);
+        assert_eq!(over["context_window"]["remaining_percentage"], 0.0);
+        let snapshot_over = over.clone();
+        normalize_context_window(&mut over);
+        normalize_context_window(&mut over);
+        assert_eq!(
+            over, snapshot_over,
+            "超過 100% 截頂後重複正規化不得重算成 514274"
+        );
+
+        // 3. 舊版（如 1.5.26）與微小浮點誤差：推算結果接近 1048576 時維持 1048576。
+        let mut legacy_1526 = pick(&json!({
+            "product": "antigravity",
+            "agent_state": "idle",
+            "context_window": {
+                "total_input_tokens": 13_685,
+                "used_percentage": 1.3051033020019531,
+                "context_window_size": 1_048_576
+            }
+        }));
+        assert_eq!(
+            legacy_1526["context_window"]["context_window_size"],
+            1_048_576
+        );
+        assert_eq!(
+            legacy_1526["context_window"]["raw_context_window_size"],
+            1_048_576
+        );
+        let float_drift_pct = (411_925.0 / 1_048_576.4) * 100.0;
+        let mut slight_drift = json!({
+            "product": "antigravity",
+            "context_window": {
+                "total_input_tokens": 411_925,
+                "used_percentage": float_drift_pct,
+                "context_window_size": 1_048_576
+            }
+        });
+        normalize_context_window(&mut slight_drift);
+        assert_eq!(
+            slight_drift["context_window"]["context_window_size"],
+            1_048_576
+        );
+        let snapshot_legacy = legacy_1526.clone();
+        normalize_context_window(&mut legacy_1526);
+        assert_eq!(legacy_1526, snapshot_legacy);
+
+        // 4. 用量為 0、缺少欄位、超過原始容量或明顯不合理時維持原值。
+        for unchanged in [
+            json!({
+                "product": "antigravity",
+                "context_window": {
+                    "total_input_tokens": 0,
+                    "used_percentage": 0,
+                    "context_window_size": 1_048_576
+                }
+            }),
+            json!({
+                "product": "antigravity",
+                "context_window": {
+                    "total_input_tokens": 120_000,
+                    "context_window_size": 1_048_576
+                }
+            }),
+            json!({
+                "product": "antigravity",
+                "context_window": {
+                    "total_input_tokens": 800_000,
+                    "used_percentage": 50.0,
+                    "context_window_size": 1_048_576
+                }
+            }),
+            json!({
+                "product": "antigravity",
+                "context_window": {
+                    "total_input_tokens": 10,
+                    "used_percentage": 95.123456,
+                    "context_window_size": 1_048_576
+                }
+            }),
+        ] {
+            let mut item = unchanged.clone();
+            normalize_context_window(&mut item);
+            assert_eq!(
+                item["context_window"]["context_window_size"], 1_048_576,
+                "{unchanged}"
+            );
+        }
+
+        // 5. 低用量且百分比已取整（精度不足）時維持原值，避免顯示來回跳動的數字。
+        for low_rounded in [
+            json!({
+                "product": "antigravity",
+                "context_window": {
+                    "total_input_tokens": 7_000,
+                    "used_percentage": 1,
+                    "context_window_size": 1_048_576
+                }
+            }),
+            json!({
+                "product": "antigravity",
+                "context_window": {
+                    "total_input_tokens": 12_000,
+                    "used_percentage": 2,
+                    "context_window_size": 1_048_576
+                }
+            }),
+            json!({
+                "product": "antigravity",
+                "context_window": {
+                    "total_input_tokens": 6_682,
+                    "used_percentage": 1.3,
+                    "context_window_size": 1_048_576
+                }
+            }),
+            json!({
+                "product": "antigravity",
+                "context_window": {
+                    "total_input_tokens": 700,
+                    "used_percentage": 0.14,
+                    "context_window_size": 1_048_576
+                }
+            }),
+        ] {
+            let mut item = low_rounded.clone();
+            normalize_context_window(&mut item);
+            assert_eq!(
+                item["context_window"]["context_window_size"], 1_048_576,
+                "低用量取整應維持原始視窗：{low_rounded}"
+            );
+        }
+
+        // 6. 非 antigravity 的資料不得改動。
+        let claude = json!({
+            "context_window": {
+                "total_input_tokens": 411_925,
+                "used_percentage": 80.4541015625,
+                "context_window_size": 1_000_000
+            }
+        });
+        let mut claude_copy = claude.clone();
+        normalize_context_window(&mut claude_copy);
+        assert_eq!(claude_copy, claude);
     }
 }

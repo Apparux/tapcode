@@ -997,7 +997,11 @@ impl Manager {
         Uuid::parse_str(id).ok()?;
         let text =
             std::fs::read_to_string(self.statusline_dir()?.join(format!("{id}.json"))).ok()?;
-        serde_json::from_str(&text).ok()
+        let mut value: Value = serde_json::from_str(&text).ok()?;
+        for cli in crate::harness::cli::CLIS {
+            cli.normalize_statusline(&mut value);
+        }
+        Some(value)
     }
 
     /// hook 命令與團隊協調命令的開頭要用的：Tap-Code 自己的執行檔（見 `server_program`）與資料目錄（絕對路徑）。
@@ -14740,6 +14744,36 @@ mod tests {
         assert_eq!(
             reconcile_statusline_backgrounds(harness, list, Some(&working), 5_000).len(),
             2
+        );
+    }
+
+    #[test]
+    fn manager_statusline_normalizes_legacy_saved_antigravity_files_on_read() {
+        let fixture = fixture();
+        let sl_dir = fixture.manager.statusline_dir().unwrap();
+        fs::create_dir_all(&sl_dir).unwrap();
+        let sid = Uuid::new_v4().to_string();
+        // 模擬升級前已寫入磁碟、尚未帶 raw_context_window_size 的狀態列檔案。
+        let legacy = serde_json::json!({
+            "product": "antigravity",
+            "at": 1_700_000_000_000_u64,
+            "model": {
+                "id": "Gemini 4 Neon (High)",
+                "display_name": "Gemini 4 Neon (High)"
+            },
+            "context_window": {
+                "total_input_tokens": 411_925,
+                "used_percentage": 80.4541015625,
+                "context_window_size": 1_048_576
+            }
+        });
+        fs::write(sl_dir.join(format!("{sid}.json")), legacy.to_string()).unwrap();
+
+        let loaded = fixture.manager.statusline(&sid).unwrap();
+        assert_eq!(loaded["context_window"]["context_window_size"], 512_000);
+        assert_eq!(
+            loaded["context_window"]["raw_context_window_size"],
+            1_048_576
         );
     }
 

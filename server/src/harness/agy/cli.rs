@@ -838,6 +838,10 @@ impl Cli for Antigravity {
         super::models::remember_known(models);
     }
 
+    fn normalize_statusline(&self, value: &mut Value) {
+        super::statusline::normalize_context_window(value);
+    }
+
     fn observed_model(&self, status: Option<&Status>, statusline: Option<&Value>) -> Option<Model> {
         // 認證階段（authenticating）狀態列尚未套用本會話 --model，會送出全域預設模型，一律忽略。
         let line = statusline.filter(|line| {
@@ -880,8 +884,13 @@ impl Cli for Antigravity {
         }
         super::models::remember_known(&variants);
         let mut primary = variants.remove(0);
-        primary.context_window = status
-            .and_then(|s| s.context_window)
+        let raw_line_window = line.and_then(|l| {
+            l["context_window"]["raw_context_window_size"]
+                .as_u64()
+                .filter(|w| *w > 0)
+        });
+        primary.context_window = raw_line_window
+            .or_else(|| status.and_then(|s| s.context_window))
             .or_else(|| line.and_then(|l| l["context_window"]["context_window_size"].as_u64()))
             .filter(|w| *w > 0)
             .or(primary.context_window)
@@ -1615,5 +1624,35 @@ mod tests {
             ),
             args(&["--model", "Gemini Neon (Low)"])
         );
+
+        // 即使狀態列已正規化為自動壓縮上限 512000，記錄到模型清單的模型規格仍保持模型原始容量 1048576。
+        let mut normalized_line = super::super::statusline::pick(&json!({
+            "product": "antigravity",
+            "agent_state": "idle",
+            "model": {
+                "id": "gemini-neon-high",
+                "display_name": "Gemini Neon (High)",
+                "effort": "high"
+            },
+            "context_window": {
+                "total_input_tokens": 411_925,
+                "used_percentage": 80.4541015625,
+                "context_window_size": 1_048_576
+            }
+        }));
+        Antigravity.normalize_statusline(&mut normalized_line);
+        assert_eq!(
+            normalized_line["context_window"]["context_window_size"],
+            512_000
+        );
+        let narrowed_status = Status {
+            model: Some("Gemini Neon (High)".into()),
+            context_window: Some(512_000),
+            ..Status::default()
+        };
+        let observed_from_normalized = Antigravity
+            .observed_model(Some(&narrowed_status), Some(&normalized_line))
+            .expect("應保留模型原始容量");
+        assert_eq!(observed_from_normalized.context_window, Some(1_048_576));
     }
 }

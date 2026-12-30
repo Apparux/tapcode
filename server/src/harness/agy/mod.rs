@@ -490,7 +490,21 @@ impl Harness for Antigravity {
                 .filter(|s| !s.is_empty())
                 .map(String::from)
         };
-        let context = &value["context_window"];
+        let mut normalized_ctx;
+        let context = if value["context_window"].is_object()
+            && value["context_window"]
+                .get("raw_context_window_size")
+                .is_none()
+        {
+            normalized_ctx = serde_json::json!({
+                "product": value["product"],
+                "context_window": value["context_window"],
+            });
+            statusline::normalize_context_window(&mut normalized_ctx);
+            &normalized_ctx["context_window"]
+        } else {
+            &value["context_window"]
+        };
         let usage = &context["current_usage"];
         let parts = usage.is_object().then(|| crate::transcript::ContextUsage {
             input: usage["input_tokens"].as_u64().unwrap_or(0),

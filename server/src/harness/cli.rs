@@ -690,6 +690,8 @@ pub trait Cli: Sync + Send {
     }
     /// 把已持久化、本機或公開清單中的模型交給外掛記憶（供啟動參數解析標籤用，例如 agy 的強度標籤對照）。
     fn remember_models(&self, _models: &[Model]) {}
+    /// 正規化狀態列檔案或即時回報的 JSON（例如推算實際自動壓縮上限並保留模型原始容量）；預設不變且實作須冪等。
+    fn normalize_statusline(&self, _value: &mut Value) {}
     /// 從真實會話的狀態與 statusLine 被動擷取運作中的模型（不發起額外網路請求）。
     fn observed_model(&self, status: Option<&Status>, statusline: Option<&Value>) -> Option<Model> {
         let id = status
