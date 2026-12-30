@@ -23,6 +23,7 @@ import '../logic/new_session.dart';
 import '../state/workspace.dart';
 import '../theme/theme.dart';
 import '../ui/controls.dart';
+import '../ui/cursor_blink.dart';
 import '../ui/form.dart';
 import '../ui/icon.dart';
 import '../ui/key_focus.dart';
@@ -1152,6 +1153,7 @@ class _AddProjectPageState extends State<AddProjectPage> {
                               label: '筛选当前目录',
                               textField: true,
                               child: CupertinoTextField(
+                                cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                                 controller: _dirFilter,
                                 focusNode: _dirFilterFocus,
                                 placeholder: '筛选子文件夹（共 ${listing.entries.length} 项）…',

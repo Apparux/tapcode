@@ -37,6 +37,7 @@ import '../../state/workspace.dart' show ServerSpace;
 import '../../theme/theme.dart';
 import '../../ui/context_menu.dart';
 import '../../ui/controls.dart';
+import '../../ui/cursor_blink.dart';
 import '../../ui/form.dart' show UnderlineTabs, cssPx;
 import '../../ui/icon.dart';
 import '../../ui/key_focus.dart';
@@ -6068,6 +6069,7 @@ class _DevInputBoxState extends State<_DevInputBox> {
             children: [
               Expanded(
                 child: CupertinoTextField(
+                  cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                   controller: widget.controller,
                   focusNode: _focus,
                   obscureText: widget.obscure,

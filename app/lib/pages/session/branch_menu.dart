@@ -19,6 +19,7 @@ import '../../state/git_runner.dart';
 import '../../theme/color_mix.dart' show MixSpace;
 import '../../theme/theme.dart';
 import '../../ui/controls.dart' show TapButton, mix;
+import '../../ui/cursor_blink.dart';
 import '../../ui/drop_menu.dart';
 import '../../ui/icon.dart';
 import '../../ui/ui_scale.dart';
@@ -665,6 +666,7 @@ class _BranchMenuState extends State<BranchMenu> {
                 const SizedBox(width: 6),
                 Expanded(
                   child: CupertinoTextField(
+                    cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                     controller: _query,
                     focusNode: _focus,
                     // 電腦上直接打字；觸控時不自己叫出鍵盤（蓋住半個畫面）。

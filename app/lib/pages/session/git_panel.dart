@@ -30,6 +30,7 @@ import '../../state/workspace.dart';
 import '../../theme/theme.dart';
 import '../../ui/context_menu.dart' show BrowserContextMenuGuard;
 import '../../ui/controls.dart' show Spinner, TapTextButton, TouchHitPad, mix;
+import '../../ui/cursor_blink.dart';
 import '../../ui/drop_menu.dart';
 import '../../ui/form.dart' show cssPx;
 import '../../ui/git_notice.dart';
@@ -928,6 +929,7 @@ class _GitPanelState extends State<GitPanel> {
                       child: CallbackShortcuts(
                         bindings: {const SingleActivator(LogicalKeyboardKey.escape): _clearSearch},
                         child: CupertinoTextField(
+                          cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                           controller: _draft,
                           focusNode: _searchFocus,
                           autofocus: true,

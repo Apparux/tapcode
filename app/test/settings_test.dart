@@ -1351,6 +1351,7 @@ void main() {
       expect(find.text('用量统计'), findsAtLeastNWidgets(1));
       expect(find.text('当前价格表'), findsOneWidget);
       expect(find.text('内置价格（2026-11-10 核对）'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 1600));
     });
   }
 

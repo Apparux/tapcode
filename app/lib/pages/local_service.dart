@@ -18,6 +18,7 @@ import '../theme/color_mix.dart' show MixSpace;
 import '../theme/theme.dart';
 import '../ui/agent_pages.dart' show DocCard;
 import '../ui/controls.dart';
+import '../ui/cursor_blink.dart';
 import '../ui/form.dart' show ChoiceItem, ChoiceList, FieldSet, cssPx;
 import '../ui/icon.dart';
 import '../ui/sheet.dart';
@@ -707,10 +708,7 @@ class _LocalServicePanelState extends State<LocalServicePanel> {
                             onToggleShow: () => setState(() => _showDevToken = !_showDevToken),
                             onChanged: (_) => setState(() => _devFieldError = null),
                           ),
-                          Text(
-                            '令牌仅用于私有仓库开发版，不会发送至公开仓库。',
-                            style: settingsNoteStyle(c),
-                          ),
+                          Text('令牌仅用于私有仓库开发版，不会发送至公开仓库。', style: settingsNoteStyle(c)),
                           if (_devFieldError case final fieldErr?) FormError(fieldErr),
                         ],
                       ),
@@ -1263,6 +1261,7 @@ class _LocalTokenFieldState extends State<_LocalTokenField> {
                 children: [
                   Expanded(
                     child: CupertinoTextField(
+                      cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                       controller: widget.controller,
                       focusNode: _focus,
                       obscureText: !widget.showToken,

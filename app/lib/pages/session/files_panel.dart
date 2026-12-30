@@ -39,6 +39,7 @@ import '../../platform/open_url.dart';
 import '../../platform/platform.dart' show isWebApp;
 import '../../state/git_feed.dart' show GitFeed;
 import '../../state/workspace.dart';
+import '../../ui/cursor_blink.dart';
 import '../config_editor.dart';
 import '../../theme/theme.dart';
 import '../../ui/context_menu.dart';
@@ -896,6 +897,7 @@ class _FilesPanelState extends State<FilesPanel> {
                 height: touch ? 38 : 32 * k,
                 padding: EdgeInsets.symmetric(horizontal: 10 * k),
                 child: CupertinoTextField(
+                  cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                   controller: _newFileCtrl,
                   focusNode: _newFileFocus,
                   decoration: null,
@@ -1037,6 +1039,7 @@ class _FilesPanelState extends State<FilesPanel> {
             SizedBox(width: 6 * k),
             Expanded(
               child: CupertinoTextField(
+                cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                 controller: _query,
                 focusNode: _focus,
                 decoration: null,

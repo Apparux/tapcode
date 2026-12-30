@@ -22,6 +22,7 @@ import '../state/session_handles.dart';
 import '../state/session_requests.dart';
 import '../state/workspace.dart';
 import '../theme/theme.dart';
+import '../ui/cursor_blink.dart';
 import '../ui/notch_frame.dart' show NotchScope;
 import '../ui/controls.dart' show TouchHitPad;
 import '../ui/float_portal.dart' show RouteBackScope;
@@ -1777,6 +1778,7 @@ class _OverviewFilterBox extends StatelessWidget {
                       textField: true,
                       label: '筛选标签页',
                       child: CupertinoTextField(
+                        cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                         controller: controller,
                         focusNode: focusNode,
                         placeholder: '筛选标签页',

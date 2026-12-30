@@ -13,6 +13,7 @@ import '../logic/github_issues.dart';
 import '../platform/text_input.dart';
 import '../theme/theme.dart';
 import '../ui/controls.dart';
+import '../ui/cursor_blink.dart';
 import '../ui/form.dart' show cssPx;
 import '../ui/icon.dart';
 import '../ui/key_focus.dart';
@@ -172,6 +173,7 @@ class _GitHubIssuesSheetState extends State<GitHubIssuesSheet> {
                           SizedBox(width: 6 * k),
                           Expanded(
                             child: CupertinoTextField(
+                              cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                               controller: _search,
                               focusNode: _searchFocus,
                               autofocus: !touch,

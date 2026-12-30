@@ -28,6 +28,7 @@ import '../../state/prefs.dart';
 import '../../theme/theme.dart';
 import '../../ui/context_menu.dart';
 import '../../ui/controls.dart';
+import '../../ui/cursor_blink.dart';
 import '../../ui/float_portal.dart';
 import '../../ui/form.dart' show cssPx;
 import '../../ui/icon.dart';
@@ -806,6 +807,7 @@ class DevViewerState extends State<DevViewer> with SingleTickerProviderStateMixi
               child: SizedBox(
                 height: _line,
                 child: CupertinoTextField(
+                  cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                   controller: _addressField,
                   focusNode: _addressFocus,
                   decoration: null,

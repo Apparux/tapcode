@@ -20,6 +20,7 @@ import '../../state/git_runner.dart';
 import '../../theme/color_mix.dart' show MixSpace;
 import '../../theme/theme.dart';
 import '../../ui/controls.dart' show Spinner, TapButton, mix;
+import '../../ui/cursor_blink.dart';
 import '../../ui/drop_menu.dart';
 import '../../ui/form.dart' show cssPx;
 import '../../ui/git_notice.dart';
@@ -477,6 +478,7 @@ class _TagListPanelState extends State<TagListPanel> {
               const SizedBox(width: 6),
               Expanded(
                 child: CupertinoTextField(
+                  cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                   controller: _query,
                   focusNode: _focus,
                   autofocus: !touch,

@@ -44,6 +44,7 @@ import '../../theme/theme.dart';
 import '../../ui/context_menu.dart';
 import '../../ui/controls.dart';
 import '../../ui/css_lines.dart';
+import '../../ui/cursor_blink.dart';
 import '../../ui/form.dart' show cssPx, hitOf;
 import '../../ui/icon.dart';
 import '../../ui/key_focus.dart';
@@ -2837,6 +2838,7 @@ class _SearchFieldState extends State<_SearchField> {
             ),
           )
         : CupertinoTextField(
+            cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
             controller: widget.controller,
             focusNode: widget.focus,
             decoration: null,

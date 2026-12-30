@@ -18,6 +18,7 @@ import '../state/config_doc.dart';
 import '../theme/theme.dart';
 import '../ui/agent_pages.dart';
 import '../ui/controls.dart';
+import '../ui/cursor_blink.dart';
 import '../ui/form.dart' show cssPx;
 import '../ui/icon.dart';
 import '../ui/key_focus.dart';
@@ -627,6 +628,7 @@ class _PasteBoxState extends State<_PasteBox> {
             boxShadow: [if (focused) BoxShadow(color: c.brand.withValues(alpha: 0.12), spreadRadius: 3 * k)],
           ),
           child: CupertinoTextField(
+            cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
             controller: widget.controller,
             focusNode: _focus,
             decoration: null,

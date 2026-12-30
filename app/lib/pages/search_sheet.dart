@@ -20,6 +20,7 @@ import '../state/workspace.dart';
 import '../theme/theme.dart';
 import '../ui/agent_icon.dart';
 import '../ui/controls.dart' show Spinner, mix;
+import '../ui/cursor_blink.dart';
 import '../ui/form.dart' show cssPx;
 import '../ui/icon.dart';
 import '../ui/sheet.dart';
@@ -777,6 +778,7 @@ class _SearchSheetState extends State<SearchSheet> {
                               const SingleActivator(LogicalKeyboardKey.arrowUp): () => _stepActive(-1, nav),
                             },
                             child: CupertinoTextField(
+                              cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                               controller: _input,
                               focusNode: _focus,
                               autofocus: true,

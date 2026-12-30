@@ -29,6 +29,7 @@ import '../../theme/theme.dart';
 import '../../ui/code_tones.dart';
 import '../../ui/context_menu.dart' show contextMenuOpen;
 import '../../ui/controls.dart';
+import '../../ui/cursor_blink.dart';
 import '../../ui/icon.dart';
 import '../../ui/key_focus.dart';
 import '../../ui/keyboard_bar.dart' show appInputFocused;
@@ -1411,6 +1412,7 @@ class _MenuApprovalActionsState extends State<_MenuApprovalActions> {
                       ),
                     ),
                     child: CupertinoTextField(
+                      cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                       controller: _customController,
                       focusNode: _customFocus,
                       decoration: null,
@@ -2634,6 +2636,7 @@ class _NoteFieldState extends State<NoteField> {
               return KeyEventResult.ignored;
             },
             child: CupertinoTextField(
+              cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
               controller: widget.controller,
               focusNode: _focus,
               autofocus: widget.autofocus,

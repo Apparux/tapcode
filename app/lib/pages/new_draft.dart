@@ -75,6 +75,7 @@ import '../theme/theme.dart';
 import '../theme/theme_paint.dart';
 import '../ui/agent_icon.dart';
 import '../ui/controls.dart';
+import '../ui/cursor_blink.dart';
 import '../ui/drop_menu.dart';
 import '../ui/form.dart';
 import '../ui/float_portal.dart';
@@ -3090,6 +3091,7 @@ class _NewDraftState extends State<NewDraft> {
                         ),
                       },
                       child: CupertinoTextField(
+                        cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                         controller: _field,
                         focusNode: _focus,
                         // 滑鼠操作時一打開就能打字（網頁端的 autoFocus={!coarsePointer()}）；觸控不搶焦點、不叫出鍵盤。
@@ -4913,6 +4915,7 @@ class _ProjectPickerMenuState extends State<_ProjectPickerMenu> {
                             label: '搜索项目',
                             textField: true,
                             child: CupertinoTextField(
+                              cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                               controller: _search,
                               focusNode: _searchFocus,
                               placeholder: '搜索项目…',

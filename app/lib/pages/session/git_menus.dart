@@ -20,6 +20,7 @@ import '../../state/prefs.dart';
 import '../../state/workspace.dart';
 import '../../theme/theme.dart';
 import '../../ui/controls.dart' show Spinner, TapButton;
+import '../../ui/cursor_blink.dart';
 import '../../ui/drop_menu.dart';
 import '../../ui/form.dart' show cssPx;
 import '../../ui/git_notice.dart';
@@ -963,6 +964,7 @@ class _GitInputState extends State<GitInput> {
             boxShadow: [if (focused) BoxShadow(color: c.brand.withValues(alpha: 0.12), spreadRadius: 3 * k)],
           ),
           child: CupertinoTextField(
+            cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
             controller: widget.controller,
             focusNode: _focus,
             autofocus: widget.autofocus,

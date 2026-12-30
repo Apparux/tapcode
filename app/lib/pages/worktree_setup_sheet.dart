@@ -14,6 +14,7 @@ import '../platform/text_input.dart';
 import '../theme/theme.dart';
 import '../ui/agent_pages.dart';
 import '../ui/controls.dart';
+import '../ui/cursor_blink.dart';
 import '../ui/form.dart' show cssPx;
 import '../ui/icon.dart';
 import '../ui/key_focus.dart';
@@ -633,6 +634,7 @@ class _PathSection extends StatelessWidget {
                           height: touch ? 38 : 32 * k,
                           padding: EdgeInsets.symmetric(horizontal: 10 * k),
                           child: CupertinoTextField(
+                            cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                             controller: controller,
                             focusNode: focusNode,
                             decoration: null,
@@ -843,6 +845,7 @@ class _CommandsSection extends StatelessWidget {
                             height: touch ? 38 : 32 * k,
                             padding: EdgeInsets.symmetric(horizontal: 10 * k),
                             child: CupertinoTextField(
+                              cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                               controller: controller,
                               focusNode: focusNode,
                               decoration: null,

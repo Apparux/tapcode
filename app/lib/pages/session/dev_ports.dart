@@ -15,6 +15,7 @@ import '../../api/models.dart' show DevPort;
 import '../../logic/dev_ports.dart';
 import '../../theme/theme.dart';
 import '../../ui/controls.dart';
+import '../../ui/cursor_blink.dart';
 import '../../ui/drop_menu.dart';
 import '../../ui/form.dart' show cssPx;
 import '../../ui/icon.dart';
@@ -395,6 +396,7 @@ class _ManualPortState extends State<ManualPort> {
                           child: Padding(
                             padding: const EdgeInsets.fromLTRB(1, 0, 10, 0),
                             child: CupertinoTextField(
+                              cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                               controller: _text,
                               focusNode: _focus,
                               decoration: null,
