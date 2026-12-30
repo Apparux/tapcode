@@ -822,6 +822,10 @@ class _NativeClientUpdateSectionState extends State<_NativeClientUpdateSection> 
             else if (isIosNative)
               IosUpdateCard(
                 selectedChannel: selectedChannel,
+                ownChannel: ownChannel,
+                ownVersion: version,
+                prefs: prefs,
+                servers: _effectiveServers(settings),
                 release: release,
                 candidate: candidateInSelected,
                 checked: snap?.checkedAt != null,

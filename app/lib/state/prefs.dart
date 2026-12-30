@@ -731,6 +731,34 @@ class Prefs extends ChangeNotifier {
   /// 此裝置原生用戶端本機開發環境是否已啟用並填妥倉庫。
   bool get isClientDevUnlocked => clientDevEnabled && clientDevRepo.isNotEmpty;
 
+  /// iOS 開發版自建簽名服務的 HTTPS 位址（不含權杖；權杖僅保存在 ServerStore 系統憑據庫）。
+  String get iosSignerUrl => (_values['iosSignerUrl'] as String? ?? '').trim();
+  set iosSignerUrl(String url) {
+    final trimmed = url.trim();
+    _set('iosSignerUrl', trimmed.isEmpty ? null : trimmed);
+  }
+
+  /// iOS 開發版在簽名服務上選定的專案編號（不含權杖）。
+  String get iosSignerProjectId => (_values['iosSignerProjectId'] as String? ?? '').trim();
+  set iosSignerProjectId(String id) {
+    final trimmed = id.trim();
+    _set('iosSignerProjectId', trimmed.isEmpty ? null : trimmed);
+  }
+
+  /// iOS 開發版在簽名服務上選定的專案顯示名稱。
+  String get iosSignerProjectName => (_values['iosSignerProjectName'] as String? ?? '').trim();
+  set iosSignerProjectName(String name) {
+    final trimmed = name.trim();
+    _set('iosSignerProjectName', trimmed.isEmpty ? null : trimmed);
+  }
+
+  /// 清除本機偏好中的 iOS 簽名服務位址與專案紀錄（呼叫方另行清除 ServerStore 中的權杖）。
+  void clearIosSignerConfig() {
+    iosSignerUrl = '';
+    iosSignerProjectId = '';
+    iosSignerProjectName = '';
+  }
+
   /// 各直連伺服器最近一次已知的「開發環境」解鎖狀態（伺服器 ID → bool，僅存布林值，不含倉庫網址或權杖）：
   /// 供「设置 → 客户端」首幀立即呈現與伺服器一致的頻道項，避免等待摘要回應或連接舊版內核時「开发版」延遲跳出。
   Map<String, bool> get serverDevUnlockedMap => switch (_values['serverDevUnlocked']) {
@@ -820,6 +848,9 @@ class Prefs extends ChangeNotifier {
     _file?.write(jsonEncode(_values));
     notifyListeners();
   }
+
+  @visibleForTesting
+  Map<String, Object?> debugValues() => Map.unmodifiable(_values);
 
   final List<VoidCallback> _disposeCallbacks = [];
 

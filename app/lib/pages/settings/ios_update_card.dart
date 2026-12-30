@@ -1,26 +1,45 @@
-// iOS 用戶端的兩種取得與更新方式：透過簽名工具（SideStore / AltStore）訂閱來源，或直接下載未簽名 .ipa 自行簽名。
+// iOS 用戶端的取得與更新方式：
+// - iOS 開發版（App 自身發佈頻道為 `dev`）：頂部提供「应用内签名更新」，直連使用者自建 HTTPS 簽名服務檢查更新、輪詢簽名進度並拉起安裝；
+// - 正式版與預覽版：透過簽名工具（SideStore / AltStore）訂閱來源，或直接下載未簽名 .ipa 自行簽名。
 import 'dart:async';
 
-import 'package:flutter/services.dart' show Clipboard, ClipboardData;
+import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoTextField;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData, TextCapitalization;
 import 'package:flutter/widgets.dart';
 
 import '../../api/api.dart' show ApiError;
 import '../../logic/compat.dart' show normalizeChannel, versionWithChannel;
+import '../../logic/ios_signer_update.dart';
 import '../../logic/ios_update_source.dart';
 import '../../logic/update.dart' show ClientDownloadUrls, ClientRelease, clientNewerText;
-import '../../platform/open_url.dart' show openUrl;
+import '../../platform/open_url.dart' show openUrl, tryOpenUrl;
+import '../../platform/platform.dart' show isWebApp;
+import '../../state/direct_client_updater.dart' show DirectClientUpdater;
+import '../../state/notice_feeds.dart' show ownClientVersion;
+import '../../state/prefs.dart';
+import '../../state/self_update.dart' show debugSelfUpdateIsWeb;
+import '../../state/servers.dart';
 import '../../theme/theme.dart';
 import '../../ui/controls.dart';
+import '../../ui/cursor_blink.dart';
 import '../../ui/form.dart' show cssPx;
 import '../../ui/icon.dart';
+import '../../ui/key_focus.dart';
 import '../../ui/metric_cards.dart' show MetricPill, MetricTone;
+import '../../ui/sheet.dart' show showSheet;
 import 'parts.dart';
+import 'settings.dart' show SettingsScope;
 
-/// iOS 用戶端更新方式卡片：並列說明「添加到 SideStore / AltStore」與「下载安装包」。
+/// iOS 用戶端更新方式卡片：開發版頂部顯示「应用内签名更新」，下方並列「添加到 SideStore / AltStore」與「下载安装包」。
 class IosUpdateCard extends StatefulWidget {
   const IosUpdateCard({
     super.key,
     required this.selectedChannel,
+    this.ownChannel,
+    this.ownVersion,
+    this.prefs,
+    this.servers,
     required this.release,
     required this.candidate,
     required this.checked,
@@ -32,6 +51,18 @@ class IosUpdateCard extends StatefulWidget {
 
   /// 目前在設定頁選中的用戶端更新頻道（`stable`、`preview`、`dev`）。
   final String selectedChannel;
+
+  /// App 自身編入的發佈頻道（可選覆寫；未提供時依 [ownVersion] 或 [ownClientVersion] 推算）。
+  final String? ownChannel;
+
+  /// App 自身編入的版本字串（未提供時取 [ownClientVersion]）。
+  final String? ownVersion;
+
+  /// 本機偏好（保存簽名服務 HTTPS 位址與所選專案，不含權杖）。
+  final Prefs? prefs;
+
+  /// 本機系統憑據庫（加密保存簽名服務訪問權杖）。
+  final Servers? servers;
 
   /// 有新版本或跨頻道切換時的目標版本；已是最新或尚未檢查時為 null。
   final ClientRelease? release;
@@ -59,6 +90,9 @@ class IosUpdateCard extends StatefulWidget {
 }
 
 class _IosUpdateCardState extends State<IosUpdateCard> {
+  final _fallbackPrefs = Prefs.memory();
+  final _fallbackServers = Servers(MemoryStore());
+
   IosSigningSourceStatus _sourceStatus = IosSigningSourceStatus.checking;
   var _probeSeq = 0;
   IosSigningTool? _openingTool;
@@ -108,6 +142,8 @@ class _IosUpdateCardState extends State<IosUpdateCard> {
   @override
   void dispose() {
     _copiedTimer?.cancel();
+    _fallbackServers.dispose();
+    _fallbackPrefs.dispose();
     super.dispose();
   }
 
@@ -204,15 +240,28 @@ class _IosUpdateCardState extends State<IosUpdateCard> {
     final k = cssPx(context);
     final mode = resolveIosSigningSourceMode(channel: _channel, status: _sourceStatus);
     final sourceUsable = mode == IosSigningSourceMode.available;
+    final settings = SettingsScope.maybeOf(context);
+    final effectiveOwnVersion = widget.ownVersion ?? ownClientVersion;
+    final showInAppSigner = isIosDevInAppUpdateSupported(
+      isWeb: debugSelfUpdateIsWeb ?? isWebApp,
+      platform: defaultTargetPlatform,
+      ownVersion: effectiveOwnVersion,
+      ownChannelOverride: widget.ownChannel,
+    );
+    final effectivePrefs = widget.prefs ?? settings?.prefs ?? DirectClientUpdater.instance.prefs ?? _fallbackPrefs;
+    final effectiveServers = widget.servers ?? settings?.servers ?? _fallbackServers;
 
     return SettingsSection(
       title: widget.isChannelSwitch ? '客户端频道切换' : 'iOS 更新方式',
       children: [
+        // 與下一列之間的分隔線由設定卡片繪製，這裡不再另畫一條。
+        if (showInAppSigner)
+          _IosDevInAppSignerPane(prefs: effectivePrefs, servers: effectiveServers, ownVersion: effectiveOwnVersion),
         LayoutBuilder(
           builder: (context, constraints) {
             final sideBySide = constraints.maxWidth >= 520 * k;
             final sourcePane = _buildSigningSourceOption(context, mode: mode);
-            final ipaPane = _buildIpaOption(context, promotePrimary: !sourceUsable);
+            final ipaPane = _buildIpaOption(context, promotePrimary: !sourceUsable && !showInAppSigner);
             if (!sideBySide) {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -509,6 +558,1177 @@ class _IosUpdateCardState extends State<IosUpdateCard> {
               ],
             ),
         ],
+      ),
+    );
+  }
+}
+
+/// iOS 開發版專用的「应用内签名更新」區塊。
+class _IosDevInAppSignerPane extends StatefulWidget {
+  const _IosDevInAppSignerPane({required this.prefs, required this.servers, required this.ownVersion});
+
+  final Prefs prefs;
+  final Servers servers;
+  final String ownVersion;
+
+  @override
+  State<_IosDevInAppSignerPane> createState() => _IosDevInAppSignerPaneState();
+}
+
+class _IosDevInAppSignerPaneState extends State<_IosDevInAppSignerPane> with WidgetsBindingObserver {
+  var _tokenChecked = false;
+  var _hasToken = false;
+  var _checking = false;
+  var _starting = false;
+  var _installing = false;
+  var _appForeground = true;
+  var _tickerActive = true;
+  var _reqSeq = 0;
+  IosSignerInstallResult? _result;
+  String? _error;
+  Timer? _pollTimer;
+
+  bool get _isConfigured =>
+      _tokenChecked && _hasToken && widget.prefs.iosSignerUrl.isNotEmpty && widget.prefs.iosSignerProjectId.isNotEmpty;
+
+  bool get _shouldPoll =>
+      mounted &&
+      _appForeground &&
+      _tickerActive &&
+      _isConfigured &&
+      !_checking &&
+      !_starting &&
+      !_installing &&
+      _result?.state == IosSignerInstallState.preparing;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    widget.prefs.addListener(_onPrefsChanged);
+    unawaited(_initTokenAndCheck());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final nextTicker = TickerMode.valuesOf(context).enabled;
+    if (nextTicker != _tickerActive) {
+      final resumed = !_tickerActive && nextTicker;
+      _tickerActive = nextTicker;
+      if (!nextTicker) {
+        _cancelPoll();
+      } else if (resumed && _isConfigured && _result?.state == IosSignerInstallState.preparing) {
+        unawaited(_pollStatus());
+      } else {
+        _syncPollTimer();
+      }
+    }
+  }
+
+  @override
+  void didUpdateWidget(_IosDevInAppSignerPane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.prefs, widget.prefs)) {
+      oldWidget.prefs.removeListener(_onPrefsChanged);
+      widget.prefs.addListener(_onPrefsChanged);
+    }
+    if (!identical(oldWidget.servers, widget.servers) || !identical(oldWidget.prefs, widget.prefs)) {
+      _cancelPoll();
+      ++_reqSeq;
+      _result = null;
+      _error = null;
+      unawaited(_initTokenAndCheck());
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final active = state == AppLifecycleState.resumed;
+    if (active == _appForeground) return;
+    _appForeground = active;
+    if (!active) {
+      _cancelPoll();
+    } else if (_isConfigured && (_result?.state == IosSignerInstallState.preparing || _result == null)) {
+      unawaited(_pollStatus());
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    widget.prefs.removeListener(_onPrefsChanged);
+    _cancelPoll();
+    super.dispose();
+  }
+
+  void _onPrefsChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _cancelPoll() {
+    _pollTimer?.cancel();
+    _pollTimer = null;
+  }
+
+  void _syncPollTimer() {
+    if (!_shouldPoll) {
+      _cancelPoll();
+      return;
+    }
+    if (_pollTimer != null && _pollTimer!.isActive) return;
+    _pollTimer = Timer(iosSignerPollInterval, () {
+      _pollTimer = null;
+      if (mounted && _appForeground && _tickerActive && _isConfigured) {
+        unawaited(_pollStatus());
+      }
+    });
+  }
+
+  Future<void> _initTokenAndCheck() async {
+    final seq = ++_reqSeq;
+    String? token;
+    try {
+      token = await widget.servers.loadIosSignerToken();
+    } catch (_) {
+      token = null;
+    }
+    if (!mounted || seq != _reqSeq) return;
+    final hasToken = token != null && token.trim().isNotEmpty;
+    setState(() {
+      _tokenChecked = true;
+      _hasToken = hasToken;
+    });
+    if (hasToken && widget.prefs.iosSignerUrl.isNotEmpty && widget.prefs.iosSignerProjectId.isNotEmpty) {
+      await _queryInstall(start: false, verifyCapabilities: true, initialCheck: true);
+    }
+  }
+
+  Future<void> _pollStatus() async {
+    if (!_isConfigured || _checking || _starting || _installing) return;
+    await _queryInstall(start: false, verifyCapabilities: false, initialCheck: false);
+  }
+
+  Future<void> _queryInstall({
+    required bool start,
+    required bool verifyCapabilities,
+    required bool initialCheck,
+  }) async {
+    final seq = ++_reqSeq;
+    _cancelPoll();
+    if (mounted) {
+      setState(() {
+        if (start) {
+          _starting = true;
+        } else if (initialCheck || _result == null || _error != null) {
+          _checking = true;
+        }
+        _error = null;
+      });
+    }
+    try {
+      final token = await widget.servers.loadIosSignerToken();
+      if (!mounted || seq != _reqSeq) return;
+      if (token == null || token.trim().isEmpty) {
+        setState(() {
+          _hasToken = false;
+          _checking = false;
+          _starting = false;
+          _result = null;
+          _error = '访问令牌不存在，请重新设置签名服务';
+        });
+        return;
+      }
+      final res = await IosSignerClient.checkOrInstall(
+        baseUrl: widget.prefs.iosSignerUrl,
+        token: token,
+        projectId: widget.prefs.iosSignerProjectId,
+        ownVersion: widget.ownVersion,
+        start: start,
+        verifyCapabilities: verifyCapabilities,
+      );
+      if (!mounted || seq != _reqSeq) return;
+      setState(() {
+        _result = res;
+        _error = null;
+      });
+    } on IosSignerException catch (e) {
+      if (!mounted || seq != _reqSeq) return;
+      setState(() => _error = e.message);
+    } catch (_) {
+      if (!mounted || seq != _reqSeq) return;
+      setState(() => _error = '请求签名服务失败，请稍后重试');
+    } finally {
+      if (mounted && seq == _reqSeq) {
+        setState(() {
+          _checking = false;
+          _starting = false;
+        });
+        _syncPollTimer();
+      }
+    }
+  }
+
+  /// 每次按「安装」都先重新呼叫 `/install` 取得新的短效安裝連結（15 分鐘失效），並核對 `itms-services://` 與同主機 HTTPS。
+  Future<void> _installNow() async {
+    if (_installing || _checking || _starting) return;
+    final seq = ++_reqSeq;
+    _cancelPoll();
+    setState(() {
+      _installing = true;
+      _error = null;
+    });
+    try {
+      final baseUrl = widget.prefs.iosSignerUrl;
+      final baseUri = normalizeIosSignerBaseUrl(baseUrl);
+      final token = await widget.servers.loadIosSignerToken();
+      if (!mounted || seq != _reqSeq) return;
+      if (token == null || token.trim().isEmpty) {
+        setState(() {
+          _hasToken = false;
+          _result = null;
+          _error = '访问令牌不存在，请重新设置签名服务';
+        });
+        return;
+      }
+      final fresh = await IosSignerClient.checkOrInstall(
+        baseUrl: baseUrl,
+        token: token,
+        projectId: widget.prefs.iosSignerProjectId,
+        ownVersion: widget.ownVersion,
+        start: true,
+        verifyCapabilities: false,
+      );
+      if (!mounted || seq != _reqSeq) return;
+      setState(() => _result = fresh);
+      if (fresh.state != IosSignerInstallState.ready) {
+        return;
+      }
+      final rawUrl = fresh.installUrl;
+      if (rawUrl == null || rawUrl.trim().isEmpty) {
+        setState(() => _error = '签名服务未返回安装链接，请稍后重试');
+        return;
+      }
+      final validated = validateIosInstallUrl(rawUrl, serviceBaseUri: baseUri);
+      final launched = await tryOpenUrl(validated.toString());
+      if (!mounted || seq != _reqSeq) return;
+      if (!launched) {
+        setState(() => _error = '无法唤起系统安装，请在 iOS 设备上重试');
+      }
+    } on IosSignerException catch (e) {
+      if (!mounted || seq != _reqSeq) return;
+      setState(() => _error = e.message);
+    } catch (_) {
+      if (!mounted || seq != _reqSeq) return;
+      setState(() => _error = '获取安装链接失败，请稍后重试');
+    } finally {
+      if (mounted && seq == _reqSeq) {
+        setState(() => _installing = false);
+        _syncPollTimer();
+      }
+    }
+  }
+
+  Future<void> _openSetupSheet() async {
+    final saved = await showSheet<bool>(
+      context,
+      title: '设置签名服务',
+      builder: (_) => _IosSignerSetupSheet(prefs: widget.prefs, servers: widget.servers, hasSavedToken: _hasToken),
+    );
+    if (!mounted || saved != true) return;
+    await _initTokenAndCheck();
+  }
+
+  Future<void> _clearSetup() async {
+    _cancelPoll();
+    ++_reqSeq;
+    await widget.servers.saveIosSignerToken(null);
+    widget.prefs.clearIosSignerConfig();
+    if (!mounted) return;
+    setState(() {
+      _hasToken = false;
+      _checking = false;
+      _starting = false;
+      _installing = false;
+      _result = null;
+      _error = null;
+    });
+  }
+
+  String _hostLabel(String rawUrl) {
+    final uri = Uri.tryParse(rawUrl);
+    if (uri == null || uri.host.isEmpty) return rawUrl;
+    return uri.hasPort && uri.port != 443 ? '${uri.host}:${uri.port}' : uri.host;
+  }
+
+  String? _formatPublishedAt(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return null;
+    final dt = DateTime.tryParse(raw.trim())?.toLocal();
+    if (dt == null) return raw.trim();
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${dt.year}-${two(dt.month)}-${two(dt.day)} ${two(dt.hour)}:${two(dt.minute)}';
+  }
+
+  String? _formatSize(int bytes) {
+    if (bytes <= 0) return null;
+    if (bytes >= 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
+    if (bytes >= 1024) {
+      return '${(bytes / 1024).round()} KB';
+    }
+    return '$bytes B';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = TapTheme.colorsOf(context);
+    final k = cssPx(context);
+
+    if (!_tokenChecked) {
+      return Padding(
+        key: const ValueKey('ios-signer-pane'),
+        padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 14 * k),
+        child: Row(
+          spacing: 8 * k,
+          children: [
+            Spinner(size: 13 * k, color: c.mutedFg),
+            Text('正在读取签名服务配置…', style: TapText.sans(11.6071, height: 17.5, color: c.mutedFg)),
+          ],
+        ),
+      );
+    }
+
+    if (!_isConfigured) {
+      return Padding(
+        key: const ValueKey('ios-signer-pane'),
+        padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 14 * k),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: 8 * k,
+          children: [
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 6 * k,
+              runSpacing: 4 * k,
+              children: [
+                TapIconView(TapIcon.smartphone, size: 14 * k, color: c.brand),
+                Text(
+                  '应用内签名更新',
+                  style: TapText.sans(13, height: 18, weight: FontWeight.w500, color: c.fg),
+                ),
+                const MetricPill(text: '推荐', tone: MetricTone.brand, compact: true),
+              ],
+            ),
+            Text(
+              '连接自建 HTTPS 签名服务后，可在应用内直接检查开发版更新、请求签名并覆盖安装，无需手动下载与重签。',
+              style: TapText.sans(11.6071, height: 17.5, color: c.mutedFg),
+            ),
+            if (_error case final err? when err.isNotEmpty) _SignerNoticeBox(message: err, destructive: true),
+            Wrap(
+              spacing: 8 * k,
+              runSpacing: 8 * k,
+              children: [
+                TapButton(
+                  key: const ValueKey('ios-signer-setup-btn'),
+                  label: '设置签名服务',
+                  icon: TapIcon.plus,
+                  iconSize: 14,
+                  small: true,
+                  primary: true,
+                  onPressed: () => unawaited(_openSetupSheet()),
+                ),
+                if (widget.prefs.iosSignerUrl.isNotEmpty || _hasToken)
+                  TapButton(
+                    key: const ValueKey('ios-signer-clear-btn'),
+                    label: '清除设置',
+                    small: true,
+                    onPressed: () => unawaited(_clearSetup()),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      );
+    }
+
+    final host = _hostLabel(widget.prefs.iosSignerUrl);
+    final projectTitle = widget.prefs.iosSignerProjectName.isNotEmpty
+        ? widget.prefs.iosSignerProjectName
+        : widget.prefs.iosSignerProjectId;
+    final res = _result;
+    final target = res?.target;
+    final publishedText = _formatPublishedAt(target?.publishedAt);
+    final sizeText = target == null ? null : _formatSize(target.size);
+    final metaParts = <String>[if (publishedText != null) '发布于 $publishedText', ?sizeText];
+
+    return Padding(
+      key: const ValueKey('ios-signer-pane'),
+      padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 14 * k),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 10 * k,
+        children: [
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8 * k,
+            runSpacing: 6 * k,
+            children: [
+              Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 6 * k,
+                runSpacing: 4 * k,
+                children: [
+                  TapIconView(TapIcon.smartphone, size: 14 * k, color: c.brand),
+                  Text(
+                    '应用内签名更新',
+                    style: TapText.sans(13, height: 18, weight: FontWeight.w500, color: c.fg),
+                  ),
+                  const MetricPill(text: '令牌已保存', tone: MetricTone.success, icon: TapIcon.circleCheck, compact: true),
+                ],
+              ),
+              Text('$host · $projectTitle', style: TapText.mono(11.1429, height: 16.5, color: c.mutedFg)),
+            ],
+          ),
+          if (_checking)
+            Row(
+              spacing: 8 * k,
+              children: [
+                Spinner(size: 13 * k, color: c.mutedFg),
+                Text('正在检查开发版更新…', style: TapText.sans(11.6071, height: 17.5, color: c.mutedFg)),
+              ],
+            )
+          else if (_error case final err? when err.isNotEmpty) ...[
+            _SignerNoticeBox(key: const ValueKey('ios-signer-error-box'), message: err, destructive: true),
+            Wrap(
+              spacing: 8 * k,
+              runSpacing: 8 * k,
+              children: [
+                TapButton(
+                  key: const ValueKey('ios-signer-retry-btn'),
+                  label: '重新检查',
+                  icon: TapIcon.refreshCw,
+                  iconSize: 13,
+                  small: true,
+                  primary: true,
+                  onPressed: () => unawaited(_queryInstall(start: false, verifyCapabilities: true, initialCheck: true)),
+                ),
+                TapButton(
+                  key: const ValueKey('ios-signer-edit-btn'),
+                  label: '更改设置',
+                  small: true,
+                  onPressed: () => unawaited(_openSetupSheet()),
+                ),
+                TapButton(
+                  key: const ValueKey('ios-signer-clear-btn'),
+                  label: '清除设置',
+                  small: true,
+                  onPressed: () => unawaited(_clearSetup()),
+                ),
+              ],
+            ),
+          ] else if (res != null) ...[
+            if (res.state == IosSignerInstallState.upToDate) ...[
+              Text(
+                target != null && target.version.isNotEmpty ? '当前已是最新开发版（${target.version}）' : '当前已是最新开发版',
+                style: TapText.sans(11.6071, height: 17.5, color: c.mutedFg),
+              ),
+              Wrap(
+                spacing: 8 * k,
+                runSpacing: 8 * k,
+                children: [
+                  TapButton(
+                    key: const ValueKey('ios-signer-check-btn'),
+                    label: '检查更新',
+                    icon: TapIcon.refreshCw,
+                    iconSize: 13,
+                    small: true,
+                    onPressed: () =>
+                        unawaited(_queryInstall(start: false, verifyCapabilities: true, initialCheck: true)),
+                  ),
+                  TapButton(
+                    key: const ValueKey('ios-signer-edit-btn'),
+                    label: '更改设置',
+                    small: true,
+                    onPressed: () => unawaited(_openSetupSheet()),
+                  ),
+                  TapButton(
+                    key: const ValueKey('ios-signer-clear-btn'),
+                    label: '清除设置',
+                    small: true,
+                    onPressed: () => unawaited(_clearSetup()),
+                  ),
+                ],
+              ),
+            ] else ...[
+              if (target != null)
+                Container(
+                  width: double.infinity,
+                  padding: EdgeInsets.symmetric(horizontal: 10 * k, vertical: 9 * k),
+                  decoration: BoxDecoration(
+                    color: c.bg,
+                    border: Border.all(color: c.border, width: k),
+                    borderRadius: BorderRadius.circular(TapSizes.radiusSm * k),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: 5 * k,
+                    children: [
+                      Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 6 * k,
+                        runSpacing: 4 * k,
+                        children: [
+                          Text(
+                            '目标版本 ${target.version}',
+                            style: TapText.sans(12.3, height: 18, weight: FontWeight.w600, color: c.fg),
+                          ),
+                          if (res.state == IosSignerInstallState.ready)
+                            const MetricPill(text: '已签名就绪', tone: MetricTone.success, compact: true)
+                          else if (res.state == IosSignerInstallState.preparing)
+                            const MetricPill(text: '签名中', tone: MetricTone.brand, compact: true),
+                        ],
+                      ),
+                      if (metaParts.isNotEmpty)
+                        Text(metaParts.join(' · '), style: TapText.sans(11.1429, height: 16.5, color: c.mutedFg)),
+                      if (target.notes case final notes? when notes.isNotEmpty)
+                        Text(notes, style: TapText.sans(11.6071, height: 17.5, color: c.fg2)),
+                    ],
+                  ),
+                ),
+              if (res.state == IosSignerInstallState.available)
+                Wrap(
+                  spacing: 8 * k,
+                  runSpacing: 8 * k,
+                  children: [
+                    TapButton(
+                      key: const ValueKey('ios-signer-update-btn'),
+                      label: '更新',
+                      icon: TapIcon.download,
+                      iconSize: 13,
+                      small: true,
+                      primary: true,
+                      spin: _starting,
+                      onPressed: _starting
+                          ? null
+                          : () => unawaited(_queryInstall(start: true, verifyCapabilities: false, initialCheck: false)),
+                    ),
+                    TapButton(
+                      key: const ValueKey('ios-signer-check-btn'),
+                      label: '重新检查',
+                      icon: TapIcon.refreshCw,
+                      iconSize: 13,
+                      small: true,
+                      onPressed: _starting
+                          ? null
+                          : () => unawaited(_queryInstall(start: false, verifyCapabilities: true, initialCheck: true)),
+                    ),
+                    TapButton(
+                      key: const ValueKey('ios-signer-edit-btn'),
+                      label: '更改设置',
+                      small: true,
+                      onPressed: _starting ? null : () => unawaited(_openSetupSheet()),
+                    ),
+                    TapButton(
+                      key: const ValueKey('ios-signer-clear-btn'),
+                      label: '清除设置',
+                      small: true,
+                      onPressed: _starting ? null : () => unawaited(_clearSetup()),
+                    ),
+                  ],
+                )
+              else if (res.state == IosSignerInstallState.preparing) ...[
+                Row(
+                  key: const ValueKey('ios-signer-preparing-row'),
+                  spacing: 8 * k,
+                  children: [
+                    Spinner(size: 13 * k, color: c.brand),
+                    Expanded(
+                      child: Text(
+                        formatIosSignerPhase(res.phase, estimatedSeconds: res.estimatedSeconds),
+                        style: TapText.sans(11.6071, height: 17.5, color: c.fg),
+                      ),
+                    ),
+                  ],
+                ),
+                Wrap(
+                  spacing: 8 * k,
+                  runSpacing: 8 * k,
+                  children: [
+                    TapButton(
+                      key: const ValueKey('ios-signer-edit-btn'),
+                      label: '更改设置',
+                      small: true,
+                      onPressed: () => unawaited(_openSetupSheet()),
+                    ),
+                    TapButton(
+                      key: const ValueKey('ios-signer-clear-btn'),
+                      label: '清除设置',
+                      small: true,
+                      onPressed: () => unawaited(_clearSetup()),
+                    ),
+                  ],
+                ),
+              ] else if (res.state == IosSignerInstallState.ready) ...[
+                _SignerNoticeBox(
+                  key: const ValueKey('ios-signer-close-app-note'),
+                  message: '点击「安装」后将跳转至系统安装确认，开始安装时系统会自动关闭当前应用以完成覆盖更新。',
+                  destructive: false,
+                ),
+                Wrap(
+                  spacing: 8 * k,
+                  runSpacing: 8 * k,
+                  children: [
+                    TapButton(
+                      key: const ValueKey('ios-signer-install-btn'),
+                      label: '安装',
+                      icon: TapIcon.download,
+                      iconSize: 13,
+                      small: true,
+                      primary: true,
+                      spin: _installing,
+                      onPressed: _installing ? null : () => unawaited(_installNow()),
+                    ),
+                    TapButton(
+                      key: const ValueKey('ios-signer-check-btn'),
+                      label: '重新检查',
+                      icon: TapIcon.refreshCw,
+                      iconSize: 13,
+                      small: true,
+                      onPressed: _installing
+                          ? null
+                          : () => unawaited(_queryInstall(start: false, verifyCapabilities: true, initialCheck: true)),
+                    ),
+                    TapButton(
+                      key: const ValueKey('ios-signer-edit-btn'),
+                      label: '更改设置',
+                      small: true,
+                      onPressed: _installing ? null : () => unawaited(_openSetupSheet()),
+                    ),
+                    TapButton(
+                      key: const ValueKey('ios-signer-clear-btn'),
+                      label: '清除设置',
+                      small: true,
+                      onPressed: _installing ? null : () => unawaited(_clearSetup()),
+                    ),
+                  ],
+                ),
+              ] else if (res.state == IosSignerInstallState.failed) ...[
+                _SignerNoticeBox(
+                  key: const ValueKey('ios-signer-failed-box'),
+                  message: res.message ?? '签名失败，请稍后重试',
+                  destructive: true,
+                ),
+                Wrap(
+                  spacing: 8 * k,
+                  runSpacing: 8 * k,
+                  children: [
+                    TapButton(
+                      key: const ValueKey('ios-signer-retry-sign-btn'),
+                      label: '重试签名',
+                      icon: TapIcon.refreshCw,
+                      iconSize: 13,
+                      small: true,
+                      primary: true,
+                      spin: _starting,
+                      onPressed: _starting
+                          ? null
+                          : () => unawaited(_queryInstall(start: true, verifyCapabilities: false, initialCheck: false)),
+                    ),
+                    TapButton(
+                      key: const ValueKey('ios-signer-edit-btn'),
+                      label: '更改设置',
+                      small: true,
+                      onPressed: _starting ? null : () => unawaited(_openSetupSheet()),
+                    ),
+                    TapButton(
+                      key: const ValueKey('ios-signer-clear-btn'),
+                      label: '清除设置',
+                      small: true,
+                      onPressed: _starting ? null : () => unawaited(_clearSetup()),
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          ] else
+            Wrap(
+              spacing: 8 * k,
+              runSpacing: 8 * k,
+              children: [
+                TapButton(
+                  key: const ValueKey('ios-signer-check-btn'),
+                  label: '检查更新',
+                  icon: TapIcon.refreshCw,
+                  iconSize: 13,
+                  small: true,
+                  primary: true,
+                  onPressed: () => unawaited(_queryInstall(start: false, verifyCapabilities: true, initialCheck: true)),
+                ),
+                TapButton(
+                  key: const ValueKey('ios-signer-edit-btn'),
+                  label: '更改设置',
+                  small: true,
+                  onPressed: () => unawaited(_openSetupSheet()),
+                ),
+                TapButton(
+                  key: const ValueKey('ios-signer-clear-btn'),
+                  label: '清除设置',
+                  small: true,
+                  onPressed: () => unawaited(_clearSetup()),
+                ),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SignerNoticeBox extends StatelessWidget {
+  const _SignerNoticeBox({super.key, required this.message, required this.destructive});
+
+  final String message;
+  final bool destructive;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = TapTheme.colorsOf(context);
+    final k = cssPx(context);
+    return Semantics(
+      liveRegion: true,
+      child: Container(
+        width: double.infinity,
+        padding: EdgeInsets.symmetric(horizontal: 10 * k, vertical: 8 * k),
+        decoration: BoxDecoration(
+          color: destructive ? c.destructive.withValues(alpha: 0.08) : c.bg,
+          border: Border.all(color: destructive ? c.destructive.withValues(alpha: 0.35) : c.border, width: k),
+          borderRadius: BorderRadius.circular(TapSizes.radiusSm * k),
+        ),
+        child: Text(message, style: TapText.sans(11.6071, height: 17.0, color: destructive ? c.destructive : c.fg2)),
+      ),
+    );
+  }
+}
+
+/// 設定簽名服務的面板內容（手機由右側推入整頁、電腦為置中面板，不使用底部彈出）。
+class _IosSignerSetupSheet extends StatefulWidget {
+  const _IosSignerSetupSheet({required this.prefs, required this.servers, required this.hasSavedToken});
+
+  final Prefs prefs;
+  final Servers servers;
+  final bool hasSavedToken;
+
+  @override
+  State<_IosSignerSetupSheet> createState() => _IosSignerSetupSheetState();
+}
+
+class _IosSignerSetupSheetState extends State<_IosSignerSetupSheet> {
+  late final _urlController = TextEditingController(text: widget.prefs.iosSignerUrl);
+  final _tokenController = TextEditingController();
+  var _showToken = false;
+  var _verifying = false;
+  String? _error;
+  String? _verifiedUrl;
+  String? _verifiedNewToken;
+  List<IosSignerProject>? _projects;
+  String? _selectedProjectId;
+
+  @override
+  void initState() {
+    super.initState();
+    _urlController.addListener(_onInputChanged);
+    _tokenController.addListener(_onInputChanged);
+  }
+
+  @override
+  void dispose() {
+    _urlController.removeListener(_onInputChanged);
+    _tokenController.removeListener(_onInputChanged);
+    _urlController.dispose();
+    _tokenController.dispose();
+    super.dispose();
+  }
+
+  void _onInputChanged() {
+    if (_projects != null) {
+      setState(() {
+        _projects = null;
+        _verifiedUrl = null;
+        _verifiedNewToken = null;
+      });
+    }
+  }
+
+  String _formatError(IosSignerException error) => switch (error.kind) {
+    IosSignerErrorKind.address => '服务地址有误：${error.message}',
+    IosSignerErrorKind.token => '访问令牌有误：${error.message}',
+    IosSignerErrorKind.network => '网络连接问题：${error.message}',
+    IosSignerErrorKind.outdatedService => error.message,
+    IosSignerErrorKind.project || IosSignerErrorKind.signing => error.message,
+  };
+
+  Future<void> _verify() async {
+    if (_verifying) return;
+    setState(() {
+      _verifying = true;
+      _error = null;
+    });
+    try {
+      final typedToken = _tokenController.text.trim();
+      final bool usingNewToken = typedToken.isNotEmpty;
+      final String? effectiveToken;
+      if (usingNewToken) {
+        effectiveToken = typedToken;
+      } else if (widget.hasSavedToken) {
+        effectiveToken = await widget.servers.loadIosSignerToken();
+      } else {
+        effectiveToken = null;
+      }
+      if (!mounted) return;
+      if (effectiveToken == null || effectiveToken.trim().isEmpty) {
+        setState(() => _error = '访问令牌有误：请输入访问令牌');
+        return;
+      }
+      // 已儲存的權杖只屬於原本那一台服務：換成其他主機或連接埠時要重新輸入，不把舊權杖送到新的位址。
+      if (!usingNewToken && !isSameIosSignerHost(_urlController.text, widget.prefs.iosSignerUrl)) {
+        setState(() => _error = '访问令牌有误：服务地址已更改，请重新输入访问令牌');
+        return;
+      }
+      final verified = await IosSignerClient.verifySetup(rawUrl: _urlController.text, rawToken: effectiveToken);
+      if (!mounted) return;
+      if (verified.autoSelected case final single?) {
+        await _persistAndClose(
+          normalizedUrl: verified.normalizedUrl,
+          newToken: usingNewToken ? typedToken : null,
+          project: single,
+        );
+        return;
+      }
+      final savedId = widget.prefs.iosSignerProjectId;
+      final initialId = verified.projects.any((p) => p.id == savedId) ? savedId : verified.projects.first.id;
+      setState(() {
+        _verifiedUrl = verified.normalizedUrl;
+        _verifiedNewToken = usingNewToken ? typedToken : null;
+        _projects = verified.projects;
+        _selectedProjectId = initialId;
+      });
+    } on IosSignerException catch (e) {
+      if (mounted) setState(() => _error = _formatError(e));
+    } catch (_) {
+      if (mounted) setState(() => _error = '验证签名服务失败，请稍后重试');
+    } finally {
+      if (mounted) setState(() => _verifying = false);
+    }
+  }
+
+  Future<void> _confirmProject() async {
+    final projects = _projects;
+    final url = _verifiedUrl;
+    final selectedId = _selectedProjectId;
+    if (projects == null || url == null || selectedId == null) return;
+    final chosen = projects.where((p) => p.id == selectedId).firstOrNull;
+    if (chosen == null) return;
+    await _persistAndClose(normalizedUrl: url, newToken: _verifiedNewToken, project: chosen);
+  }
+
+  Future<void> _persistAndClose({
+    required String normalizedUrl,
+    required String? newToken,
+    required IosSignerProject project,
+  }) async {
+    if (newToken != null && newToken.isNotEmpty) {
+      await widget.servers.saveIosSignerToken(newToken);
+    }
+    widget.prefs.iosSignerUrl = normalizedUrl;
+    widget.prefs.iosSignerProjectId = project.id;
+    widget.prefs.iosSignerProjectName = project.displayName;
+    _tokenController.clear();
+    _verifiedNewToken = null;
+    if (mounted) {
+      Navigator.of(context).pop(true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = TapTheme.colorsOf(context);
+    final k = cssPx(context);
+    final labelStyle = TapText.sans(12.0714, height: 18.0, weight: FontWeight.w500, color: c.fg);
+    final hintStyle = TapText.sans(11.1429, height: 16.7, color: c.mutedFg);
+    final tokenNote = widget.servers.storedInFile
+        ? '当前环境无法使用系统钥匙串，令牌保存在本机应用私有目录中，保存后不再显示，且仅发送至上方填写的 HTTPS 主机。'
+        : '令牌加密保存在本机的系统钥匙串中，保存后不再显示，且仅发送至上方填写的 HTTPS 主机。';
+
+    return SingleChildScrollView(
+      padding: EdgeInsets.fromLTRB(18 * k, 16 * k, 18 * k, 20 * k),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 14 * k,
+        children: [
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 6 * k,
+            children: [
+              Text('签名服务地址', style: labelStyle),
+              _SignerInputBox(
+                key: const ValueKey('ios-signer-url-input'),
+                controller: _urlController,
+                label: '签名服务地址',
+                placeholder: 'https://sign.example.com',
+              ),
+              Text('仅支持 HTTPS 地址；保存前会先验证服务健康状态与功能版本。', style: hintStyle),
+            ],
+          ),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 6 * k,
+            children: [
+              Row(
+                spacing: 8 * k,
+                children: [
+                  Text('访问令牌', style: labelStyle),
+                  if (widget.hasSavedToken)
+                    const MetricPill(text: '已保存', tone: MetricTone.success, icon: TapIcon.circleCheck, compact: true),
+                ],
+              ),
+              _SignerInputBox(
+                key: const ValueKey('ios-signer-token-input'),
+                controller: _tokenController,
+                label: '签名服务访问令牌',
+                placeholder: widget.hasSavedToken ? '留空保持已保存的令牌不变' : '请输入客户端访问令牌',
+                obscure: !_showToken,
+                trailing: TouchHitPad(
+                  minWidth: 38,
+                  minHeight: 38,
+                  child: FocusTap(
+                    onTap: () => setState(() => _showToken = !_showToken),
+                    radius: TapSizes.radiusSm * k,
+                    unit: k,
+                    child: Semantics(
+                      container: true,
+                      button: true,
+                      label: _showToken ? '隐藏访问令牌' : '显示访问令牌',
+                      excludeSemantics: true,
+                      onTap: () => setState(() => _showToken = !_showToken),
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => setState(() => _showToken = !_showToken),
+                        child: Padding(
+                          padding: EdgeInsets.all(4 * k),
+                          child: TapIconView(_showToken ? TapIcon.eyeOff : TapIcon.eye, size: 14 * k, color: c.mutedFg),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              Text(tokenNote, style: hintStyle),
+            ],
+          ),
+          if (_projects case final projects?) ...[
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 8 * k,
+              children: [
+                Text('选择签名项目', style: labelStyle),
+                Text('未找到唯一的 com.tap-code.ios 项目，请选择当前应用对应的项目（将记住选择）：', style: hintStyle),
+                for (final project in projects)
+                  _ProjectChoiceTile(
+                    key: ValueKey('ios-signer-project-${project.id}'),
+                    project: project,
+                    selected: project.id == _selectedProjectId,
+                    onTap: () => setState(() => _selectedProjectId = project.id),
+                  ),
+              ],
+            ),
+          ],
+          if (_error case final err? when err.isNotEmpty)
+            _SignerNoticeBox(key: const ValueKey('ios-signer-setup-error'), message: err, destructive: true),
+          Wrap(
+            spacing: 8 * k,
+            runSpacing: 8 * k,
+            children: [
+              if (_projects != null)
+                TapButton(
+                  key: const ValueKey('ios-signer-confirm-project-btn'),
+                  label: '确认并保存',
+                  icon: TapIcon.check,
+                  iconSize: 14,
+                  primary: true,
+                  onPressed: _verifying ? null : () => unawaited(_confirmProject()),
+                )
+              else
+                TapButton(
+                  key: const ValueKey('ios-signer-save-btn'),
+                  label: '验证并保存',
+                  icon: TapIcon.check,
+                  iconSize: 14,
+                  primary: true,
+                  spin: _verifying,
+                  onPressed: _verifying ? null : () => unawaited(_verify()),
+                ),
+              TapButton(
+                key: const ValueKey('ios-signer-cancel-btn'),
+                label: '取消',
+                onPressed: _verifying ? null : () => Navigator.of(context).pop(false),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ProjectChoiceTile extends StatelessWidget {
+  const _ProjectChoiceTile({super.key, required this.project, required this.selected, required this.onTap});
+
+  final IosSignerProject project;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = TapTheme.colorsOf(context);
+    final k = cssPx(context);
+    return FocusTap(
+      onTap: onTap,
+      radius: TapSizes.radiusSm * k,
+      unit: k,
+      child: Semantics(
+        container: true,
+        button: true,
+        selected: selected,
+        label: '${project.displayName}，${project.bundleId.isEmpty ? project.id : project.bundleId}',
+        excludeSemantics: true,
+        onTap: onTap,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: Container(
+            padding: EdgeInsets.symmetric(horizontal: 10 * k, vertical: 9 * k),
+            decoration: BoxDecoration(
+              color: selected ? c.brand.withValues(alpha: 0.08) : c.bg,
+              border: Border.all(color: selected ? c.brand : c.border, width: k),
+              borderRadius: BorderRadius.circular(TapSizes.radiusSm * k),
+            ),
+            child: Row(
+              spacing: 8 * k,
+              children: [
+                TapIconView(
+                  selected ? TapIcon.circleCheck : TapIcon.circle,
+                  size: 14 * k,
+                  color: selected ? c.brand : c.mutedFg,
+                ),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: 2 * k,
+                    children: [
+                      Text(
+                        project.displayName,
+                        style: TapText.sans(12.2, height: 17.5, weight: FontWeight.w500, color: c.fg),
+                      ),
+                      Text(
+                        project.bundleId.isNotEmpty ? '${project.bundleId} · ${project.id}' : project.id,
+                        style: TapText.mono(10.8, height: 15.5, color: c.mutedFg),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SignerInputBox extends StatefulWidget {
+  const _SignerInputBox({
+    super.key,
+    required this.controller,
+    required this.label,
+    required this.placeholder,
+    this.obscure = false,
+    this.trailing,
+  });
+
+  final TextEditingController controller;
+  final String label;
+  final String placeholder;
+  final bool obscure;
+  final Widget? trailing;
+
+  @override
+  State<_SignerInputBox> createState() => _SignerInputBoxState();
+}
+
+class _SignerInputBoxState extends State<_SignerInputBox> {
+  final _focus = FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    _focus.addListener(() {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _focus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = TapTheme.colorsOf(context);
+    final k = cssPx(context);
+    final focused = _focus.hasFocus;
+    return Semantics(
+      label: widget.label,
+      textField: true,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: _focus.requestFocus,
+        child: AnimatedContainer(
+          duration: TapMotion.fast,
+          constraints: BoxConstraints(minHeight: 36 * k),
+          padding: EdgeInsets.symmetric(horizontal: 10 * k, vertical: 6 * k),
+          decoration: BoxDecoration(
+            color: c.bg,
+            borderRadius: BorderRadius.circular(TapSizes.radiusSm * k),
+            border: Border.all(color: focused ? c.brand.withValues(alpha: 0.45) : c.border, width: k),
+            boxShadow: [if (focused) BoxShadow(color: c.brand.withValues(alpha: 0.12), spreadRadius: 3 * k)],
+          ),
+          child: Row(
+            spacing: 6 * k,
+            children: [
+              Expanded(
+                child: CupertinoTextField(
+                  cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
+                  controller: widget.controller,
+                  focusNode: _focus,
+                  obscureText: widget.obscure,
+                  decoration: null,
+                  padding: EdgeInsets.zero,
+                  style: TapText.mono(12.5357, height: 18.5, color: c.fg),
+                  placeholder: widget.placeholder,
+                  placeholderStyle: TapText.sans(12.0714, height: 18.5, color: c.mutedFg),
+                  cursorColor: c.brand,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  textCapitalization: TextCapitalization.none,
+                ),
+              ),
+              ?widget.trailing,
+            ],
+          ),
+        ),
       ),
     );
   }

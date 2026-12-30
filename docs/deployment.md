@@ -194,9 +194,10 @@ Mac 版第一次打开：
 - 早期的 Mac 版名为 `Tap-Code.app`（与旧托管应用同名）或 `Tap-Code 客户端.app`。升级为 `Tap Code.app` 后，如「应用程序」中仍留有旧名 `.app`，退出旧版后可删除旧文件（删除前可在终端确认标识符，例如 `defaults read /Applications/Tap-Code.app/Contents/Info CFBundleIdentifier`：输出 `com.tap-code.client` 的是旧客户端；以 `com.tap-code.app` 开头的是旧托管应用，迁移到 LaunchAgent 后由部署工具移除）。标识符未变，记住的服务器与设置保留；程序坞中固定的旧图标需移除后重新添加。
 - 版本在菜单「Tap Code → 关于 Tap Code」或「设置 → Tap Code」中查看：对外版本号为 `pre-aa.bb.cc`／`aa.bb`，括号中的构建号随 `app/` 的改动递增。
 
-更新 iPhone 版：提供两种方式：
+更新 iPhone 版：提供三种方式：
 
-- **订阅来源（推荐，SideStore／AltStore）**：在 SideStore 或 AltStore 中添加公开仓库的订阅源后，有新版本时可直接在签名工具内点击更新，由工具自动下载并重新签名。正式版来源为 `https://raw.githubusercontent.com/tapaixx/Tap-Code/main/ios-source.json`（尚未发布正式版前暂不生成），预览版来源为 `https://raw.githubusercontent.com/tapaixx/Tap-Code/main/ios-source-preview.json`。
+- **开发版应用内签名更新（仅限开发版客户端）**：当前安装的是开发版（`app-dev-*`）时，「设置 → 版本与更新」顶部提供「应用内签名更新」。点击「设置签名服务」填写自建签名服务的 HTTPS 地址与客户端访问令牌（地址与所选项目保存在本地设置，访问令牌加密保存在系统凭据库且仅发送至该 HTTPS 主机，可随时清除）。保存前会依次验证服务健康状态与访问令牌；若服务中只有一个标识符为 `com.tap-code.ios` 的项目将自动选定，否则列出项目供选择并记住。配置完成后可直接在应用内检查开发版更新、请求签名（或直接使用已自动签好的版本）并点击「安装」拉起系统覆盖安装；开始安装时系统会自动关闭当前应用，服务端维持固定钥匙串分组，已保存的服务器与设置均保留。
+- **订阅来源（推荐正式版与预览版，SideStore／AltStore）**：在 SideStore 或 AltStore 中添加公开仓库的订阅源后，有新版本时可直接在签名工具内点击更新，由工具自动下载并重新签名。正式版来源为 `https://raw.githubusercontent.com/tapaixx/Tap-Code/main/ios-source.json`（尚未发布正式版前暂不生成），预览版来源为 `https://raw.githubusercontent.com/tapaixx/Tap-Code/main/ios-source-preview.json`。
   - **重要说明（包名与数据保留）**：SideStore 与 AltStore 重新签名时会将原始标识符 `com.tap-code.ios` 改写为 `com.tap-code.ios.<你的 Team ID>`。如果此前已通过同一 Apple ID 的 SideStore 或 AltStore 安装，通过订阅源更新会直接覆盖原应用，已保存的服务器与设置均保留；如果此前是通过 Xcode、其他签名工具或不同 Apple ID 安装，新安装的应用会与旧应用在主屏幕并存，两者数据沙盒隔离，已保存的服务器与设置不会自动迁移，需要在新应用中重新登录或扫码配对，确认无误后再卸载旧应用（卸载应用不影响服务器上的执行内核）。
 - **手动下载安装包**：有新版本时，在「设置 → 版本与更新」点击「下载」获取新的 `Tap-Code-<ver>-ios-unsigned.ipa`（也可在电脑上从发布页面下载），使用原有签名方式与证书重新签名后覆盖安装，已保存的服务器与设置保留。
 
