@@ -5,9 +5,14 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tap_code/api/models.dart';
+import 'package:tap_code/logic/approval_flow.dart' show summaryPreviewsDetail;
+import 'package:tap_code/logic/tab_overview.dart'
+    show TabCardCommandApproval, TabCardOpenToHandle, classifyTabCardApproval;
+import 'package:tap_code/logic/team_pending.dart' show syntheticApprovalEvent;
 import 'package:tap_code/logic/transcript.dart' show ToolStep;
 import 'package:tap_code/pages/session/addon_field.dart' show FieldAddons;
 import 'package:tap_code/pages/session/approval.dart';
+import 'package:tap_code/pages/team/team_approval_card.dart';
 import 'package:tap_code/theme/theme.dart';
 import 'package:tap_code/ui/code_tones.dart' show codeTones;
 import 'package:tap_code/ui/controls.dart' show mix;
@@ -573,6 +578,153 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('提问前的说明'), findsOneWidget);
     expect(find.text('先看两种做法。'), findsOneWidget);
+  });
+
+  testWidgets('301 字長單行命令與超限截斷命令／差異／MCP：顯示結尾、不重複標題原因，超限標示仅显示部分内容（會話卡與團隊卡一致）', (tester) async {
+    await phone(tester);
+    const tail = ' && rm -rf ./build-cache';
+    final cmd301 = 'echo ${'a' * (301 - 5 - tail.length)}$tail';
+    expect(cmd301.length, 301);
+    final shortenedSummary = '${cmd301.substring(0, 142)} …（已省略 16 字）… ${cmd301.substring(301 - 143)}';
+    expect(summaryPreviewsDetail(shortenedSummary, cmd301), isTrue);
+
+    // 1. Claude Code／Codex 301 字單行命令（無說明與帶說明）：detail 完整顯示結尾，標題右側不誤把截短命令當說明，且無截斷警告。
+    final claude301 = Approval.fromJson({
+      'id': 'c-301',
+      'tool': 'Bash',
+      'summary': shortenedSummary,
+      'detail': cmd301,
+      'detailKind': 'command',
+    });
+    await tester.pumpWidget(wrap(card(claude301, []), Brightness.light));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('rm -rf ./build-cache', findRichText: true), findsOneWidget);
+    expect(find.textContaining('仅显示部分内容'), findsNothing);
+    final rightReasons = [
+      for (final text in tester.widgetList<Text>(find.byType(Text)))
+        if (text.textAlign == TextAlign.right) text.data!,
+    ];
+    expect(rightReasons, isEmpty);
+
+    final codex301 = Approval.fromJson({
+      'id': 'cx-301',
+      'tool': 'Bash',
+      'summary': shortenedSummary,
+      'detail': '$cmd301\n\n# May I clean build-cache?',
+      'detailKind': 'command',
+    });
+    await tester.pumpWidget(wrap(card(codex301, [], agent: 'codex'), Brightness.light));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('rm -rf ./build-cache', findRichText: true), findsOneWidget);
+    expect(find.text('May I clean build-cache?'), findsOneWidget);
+    expect(find.textContaining('仅显示部分内容'), findsNothing);
+
+    // 標籤總覽抽取也不會把中間省略的 summary 當成 reason。
+    final tab301 = classifyTabCardApproval(
+      Session.fromJson({
+        'id': 's-301',
+        'title': 't',
+        'agent': 'claude',
+        'status': 'running',
+        'createdAt': 1,
+        'updatedAt': 1,
+        'approval': claude301.toJson(),
+      }),
+      streamMounted: true,
+      mobile: false,
+    );
+    expect(tab301, isA<TabCardCommandApproval>());
+    final cmdTab301 = tab301! as TabCardCommandApproval;
+    expect(cmdTab301.command, cmd301);
+    expect(cmdTab301.reason, '运行');
+
+    // 2. 超過 detail 上限的命令（truncated: true）：保留頭尾與省略字數，顯示琥珀色「仅显示部分内容」警示，標籤總覽改為「打开处理」。
+    final overLimitCmd = 'echo ${'b' * 120} …（已省略 1200 字）… && rm -rf /srv/danger';
+    final truncatedBash = Approval.fromJson({
+      'id': 'c-over',
+      'tool': 'Bash',
+      'summary': 'echo bbb …（已省略 4920 字）… && rm -rf /srv/danger',
+      'detail': overLimitCmd,
+      'detailKind': 'command',
+      'truncated': true,
+    });
+    await tester.pumpWidget(wrap(card(truncatedBash, []), Brightness.light));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('…（已省略 1200 字）…', findRichText: true), findsOneWidget);
+    expect(find.textContaining('rm -rf /srv/danger', findRichText: true), findsOneWidget);
+    expect(find.text('仅显示部分内容，允许前请在终端中核对完整内容。'), findsOneWidget);
+    expect(tester.widget<ApprovalRule>(find.widgetWithText(ApprovalRule, '仅显示部分内容，允许前请在终端中核对完整内容。')).warning, isTrue);
+    expect(
+      classifyTabCardApproval(
+        Session.fromJson({
+          'id': 's-over',
+          'title': 't',
+          'agent': 'claude',
+          'status': 'running',
+          'createdAt': 1,
+          'updatedAt': 1,
+          'approval': truncatedBash.toJson(),
+        }),
+        streamMounted: true,
+        mobile: false,
+      ),
+      isA<TabCardOpenToHandle>(),
+    );
+
+    // 3. 團隊審批卡（TeamApprovalCard）使用同一份事件內容：301 字完整顯示結尾，超限命令與 MCP 截斷皆顯示「仅显示部分内容」。
+    final teamEvent301 = syntheticApprovalEvent(teamId: 't1', sessionId: 's1', approval: claude301);
+    await tester.pumpWidget(
+      wrap(
+        SingleChildScrollView(
+          child: TeamApprovalCard(
+            event: teamEvent301,
+            agent: 'claude',
+            approving: null,
+            onDecide: (_, {message, answers, option, persist = false}) {},
+            onOpenSession: () {},
+          ),
+        ),
+        Brightness.light,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('rm -rf ./build-cache', findRichText: true), findsOneWidget);
+    expect(find.textContaining('仅显示部分内容'), findsNothing);
+
+    final teamEventOver = syntheticApprovalEvent(teamId: 't1', sessionId: 's1', approval: truncatedBash);
+    await tester.pumpWidget(
+      wrap(
+        SingleChildScrollView(
+          child: TeamApprovalCard(
+            event: teamEventOver,
+            agent: 'codex',
+            approving: null,
+            onDecide: (_, {message, answers, option, persist = false}) {},
+            onOpenSession: () {},
+          ),
+        ),
+        Brightness.light,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('rm -rf /srv/danger', findRichText: true), findsOneWidget);
+    expect(find.text('仅显示部分内容，允许前请在终端中核对完整内容。'), findsOneWidget);
+
+    // 4. 檔案差異與 MCP 參數截斷：顯示說明灰「仅显示部分内容，完整内容请在终端中查看。」且結尾可見。
+    final truncatedMcp = Approval.fromJson({
+      'id': 'mcp-over',
+      'tool': 'mcp__db__query',
+      'summary': 'db · query',
+      'fields': [
+        {'name': 'sql', 'value': 'SELECT a, b …（已省略 850 字）… DROP TABLE secrets;'},
+      ],
+      'truncated': true,
+    });
+    await tester.pumpWidget(wrap(card(truncatedMcp, []), Brightness.light));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('DROP TABLE secrets;'), findsOneWidget);
+    expect(find.text('仅显示部分内容，完整内容请在终端中查看。'), findsOneWidget);
+    expect(tester.widget<ApprovalRule>(find.widgetWithText(ApprovalRule, '仅显示部分内容，完整内容请在终端中查看。')).warning, isFalse);
   });
 }
 

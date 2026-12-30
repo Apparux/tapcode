@@ -20,7 +20,7 @@ import 'package:material_ui/material_ui.dart' show SelectionArea;
 import '../../api/models.dart';
 import '../../cli/agy_permissions.dart';
 import '../../cli/index.dart' show cliOf;
-import '../../logic/approval_flow.dart' show ApprovalDecide, Decision, optionDecision;
+import '../../logic/approval_flow.dart' show ApprovalDecide, Decision, optionDecision, summaryPreviewsDetail;
 import '../../logic/cli_menu.dart' show MenuKind;
 import '../../logic/transcript.dart' show ToolStep, toolLabel;
 import '../../plugins/composer_addons.dart' show prepareSendWith;
@@ -977,9 +977,16 @@ class _WaitingCardState extends State<WaitingCard> {
 /// 會話頁與團隊頁共用；區分內容不全與無法核對字元。Ctrl+G 只展開 CLI 預覽。[expand]：卡片上有「查看完整命令」（會話頁照
 /// 等待區域的選項給），展開預覽的提示指到這顆按鈕，不叫你到終端去按。
 Widget? screenDetailHint(Approval approval, {bool expand = false}) {
-  if (!approval.screen || approval.questions.isNotEmpty) return null;
-  // 不是檔案類就當成命令：執行內核日後多了別的命令類分類，也不會漏掉提示。
+  if (approval.questions.isNotEmpty) return null;
   final tool = approval.tool.toLowerCase();
+  if (!approval.screen) {
+    if (!approval.truncated) return null;
+    final isCommand = approval.detailKind == 'command' || tool == 'bash' || tool == 'command';
+    return isCommand
+        ? const ApprovalRule(text: '仅显示部分内容，允许前请在终端中核对完整内容。', warning: true)
+        : const ApprovalRule(text: '仅显示部分内容，完整内容请在终端中查看。');
+  }
+  // 不是檔案類就當成命令：執行內核日後多了別的命令類分類，也不會漏掉提示。
   final file = approval.detailKind == 'diff' || tool == 'edit' || tool == 'create file' || tool == 'file access';
   if (!file) {
     if (approval.commandWarning == 'whitespace') {
@@ -1814,9 +1821,7 @@ class _ToolLine extends StatelessWidget {
 /// （改由內容自己寫）。
 String? _reasonOf(Approval approval) {
   final detail = (approval.detail ?? '').trim(), summary = approval.summary.trim();
-  if (detail.isEmpty || summary.isEmpty) return null;
-  final said = summary.endsWith('…') ? summary.substring(0, summary.length - 1) : summary;
-  if (detail.startsWith(said)) return null;
+  if (detail.isEmpty || summary.isEmpty || summaryPreviewsDetail(summary, detail)) return null;
   return approval.tool == 'Bash' ? summary : '${toolLabel(approval.tool)} $summary';
 }
 
@@ -1826,13 +1831,13 @@ String? _reasonOf(Approval approval) {
   if (approval.tool != 'Bash' || (approval.detailKind ?? 'command') != 'command') return null;
   final summary = approval.summary.trim(), detail = (approval.detail ?? '').trim();
   if (detail.isEmpty) return summary.isEmpty ? null : (command: summary, reason: null);
-  final said = summary.endsWith('…') ? summary.substring(0, summary.length - 1) : summary;
-  if (detail.startsWith('# ') && said.isNotEmpty && !detail.startsWith(said)) {
+  final previews = summaryPreviewsDetail(summary, detail);
+  if (detail.startsWith('# ') && summary.isNotEmpty && !previews) {
     return (command: summary, reason: detail.substring(2).trim());
   }
   final at = detail.lastIndexOf('\n\n# ');
   if (at > 0) return (command: detail.substring(0, at).trimRight(), reason: detail.substring(at + 4).trim());
-  return (command: detail, reason: said.isEmpty || detail.startsWith(said) ? null : summary);
+  return (command: detail, reason: previews ? null : summary);
 }
 
 class _Tool extends StatelessWidget {

@@ -41,7 +41,9 @@ const IDLE_GRACE_MS: u64 = 15_000;
 pub const SCREEN_CLEAR_GRACE_MS: u64 = 1_200;
 /// 畫面確認「曾經離開」的最短連續缺席時間（毫秒）：用來區分同一請求的重畫半幀與下一次同指紋請求。
 pub const SCREEN_LEAVE_CONFIRM_MS: u64 = 300;
+const SUMMARY_CHARS: usize = 300;
 const DETAIL_CHARS: usize = 4000;
+const WRITE_PREVIEW_LINES: usize = 60;
 
 /// 你在網頁上的決定。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -637,12 +639,46 @@ impl ScreenPrompt {
 
     /// 轉換為與 hook 審批同構的 `Approval` 卡片視圖（`drive: false`，由後端核對指紋後直接代按）。
     pub fn to_approval(&self, id: &str, at: u64) -> Approval {
+        let (summary, summary_clipped) = clip_inline(&self.summary, SUMMARY_CHARS);
+        let (detail, detail_clipped) = match self.detail.as_deref() {
+            Some(text) => {
+                let (clipped, was_clipped) = clip_text(text, DETAIL_CHARS);
+                (Some(clipped), was_clipped)
+            }
+            None => (None, false),
+        };
+        let mut fields_clipped = false;
+        let fields = self
+            .fields
+            .iter()
+            .map(|f| {
+                let (value, was_clipped) = clip_lines_and_chars(&f.value, 8, 600);
+                fields_clipped |= was_clipped;
+                Field {
+                    name: f.name.clone(),
+                    value,
+                }
+            })
+            .collect();
+        let content_truncated = self.truncated
+            || detail_clipped
+            || fields_clipped
+            || (detail.is_none() && summary_clipped);
+        let option_ok = |opt: &ScreenOption| {
+            self.option_available(opt)
+                && !(content_truncated
+                    && self.tool == "Command"
+                    && matches!(
+                        opt.role,
+                        Some(ScreenOptionRole::AllowSession | ScreenOptionRole::Persist)
+                    ))
+        };
         let options = if self.is_question {
             Vec::new()
         } else {
             self.options
                 .iter()
-                .filter(|opt| self.option_available(opt))
+                .filter(|opt| option_ok(opt))
                 .map(|opt| ApprovalOption {
                     index: opt.index,
                     label: opt.label.clone(),
@@ -654,22 +690,22 @@ impl ScreenPrompt {
         Approval {
             id: id.to_string(),
             tool: self.tool.clone(),
-            summary: clip(&self.summary, 300),
-            detail: self.detail.as_deref().map(|text| clip(text, DETAIL_CHARS)),
-            detail_kind: self.detail.as_ref().and(self.detail_kind),
-            fields: self.fields.clone(),
+            summary,
+            detail_kind: detail.as_ref().and(self.detail_kind),
+            detail,
+            fields,
             session_rule: self.session_rule.clone().filter(|_| {
-                self.options.iter().any(|o| {
-                    o.role == Some(ScreenOptionRole::AllowSession) && self.option_available(o)
-                })
+                self.options
+                    .iter()
+                    .any(|o| o.role == Some(ScreenOptionRole::AllowSession) && option_ok(o))
             }),
             questions: self.questions.clone(),
             options,
             screen_fingerprint: Some(self.fingerprint.clone()),
             supports_amend: self.supports_amend && !self.is_question,
             skippable: self.skippable && self.is_question,
-            truncated: self.truncated || self.command_warning.is_some(),
-            command_warning: if self.truncated {
+            truncated: !self.is_question && (content_truncated || self.command_warning.is_some()),
+            command_warning: if content_truncated {
                 None
             } else {
                 self.command_warning
@@ -736,7 +772,7 @@ pub struct Approval {
     /// 終端畫面提問是否支援跳過（「不回答」）。
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub skippable: bool,
-    /// 終端畫面上的命令或差異是否僅顯示部分內容。
+    /// 卡片上的命令、改動或參數是否因超出顯示上限（或終端畫面裁切）而僅顯示部分內容。
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1001,6 +1037,172 @@ fn clip(text: &str, limit: usize) -> String {
     }
 }
 
+fn head_lines_char_limit(text: &str, max_lines: usize) -> usize {
+    if max_lines == 0 {
+        return 0;
+    }
+    let mut newlines = 0usize;
+    for (count, ch) in text.chars().enumerate() {
+        if ch == '\n' {
+            newlines += 1;
+            if newlines == max_lines {
+                return count;
+            }
+        }
+    }
+    text.chars().count()
+}
+
+fn tail_lines_char_limit(text: &str, max_lines: usize) -> usize {
+    if max_lines == 0 {
+        return 0;
+    }
+    let trimmed = text.strip_suffix('\n').unwrap_or(text);
+    let trailing_nl = usize::from(trimmed.len() != text.len());
+    let mut newlines = 0usize;
+    for (count, ch) in trimmed.chars().rev().enumerate() {
+        if ch == '\n' {
+            newlines += 1;
+            if newlines == max_lines {
+                return count + trailing_nl;
+            }
+        }
+    }
+    text.chars().count()
+}
+
+/// 保留開頭與結尾、中間標示精確省略字數的截斷（`head_len + omitted + tail_len == total` 且輸出不超過 `limit`）。
+fn clip_middle_bounded(
+    text: &str,
+    limit: usize,
+    multiline: bool,
+    max_head: usize,
+    max_tail: usize,
+) -> (String, bool) {
+    let total = text.chars().count();
+    if total <= limit && max_head >= total && max_tail >= total {
+        return (text.to_string(), false);
+    }
+    let worst_marker = if multiline {
+        format!("\n…（已省略 {total} 字）…\n")
+    } else {
+        format!(" …（已省略 {total} 字）… ")
+    };
+    if limit <= worst_marker.chars().count() + 2 {
+        let only: String = text.chars().take(limit.saturating_sub(1)).collect();
+        return (format!("{only}…"), true);
+    }
+
+    let slice_ends = |head_len: usize, tail_len: usize| -> (&str, &str) {
+        let head_end = text
+            .char_indices()
+            .nth(head_len)
+            .map(|(idx, _)| idx)
+            .unwrap_or(text.len());
+        let tail_start = text
+            .char_indices()
+            .nth(total - tail_len)
+            .map(|(idx, _)| idx)
+            .unwrap_or(0);
+        (&text[..head_end], &text[tail_start..])
+    };
+    let make_marker = |head: &str, tail: &str, omitted: usize| -> String {
+        if multiline {
+            let pre = if head.is_empty() || head.ends_with('\n') {
+                ""
+            } else {
+                "\n"
+            };
+            let post = if tail.is_empty() || tail.starts_with('\n') {
+                ""
+            } else {
+                "\n"
+            };
+            format!("{pre}…（已省略 {omitted} 字）…{post}")
+        } else {
+            format!(" …（已省略 {omitted} 字）… ")
+        }
+    };
+
+    let mut marker_len = worst_marker.chars().count();
+    for _ in 0..6 {
+        let keep = limit.saturating_sub(marker_len);
+        let mut head_len = (keep / 2).min(max_head);
+        let tail_len = (keep - head_len).min(max_tail);
+        if head_len + tail_len < keep {
+            head_len = (keep - tail_len).min(max_head);
+        }
+        let omitted = total - head_len - tail_len;
+        let (head, tail) = slice_ends(head_len, tail_len);
+        let marker = make_marker(head, tail, omitted);
+        let actual_len = marker.chars().count();
+        if actual_len == marker_len && head_len + actual_len + tail_len <= limit {
+            return (format!("{head}{marker}{tail}"), true);
+        }
+        marker_len = actual_len;
+    }
+
+    let keep = limit.saturating_sub(worst_marker.chars().count());
+    let mut head_len = (keep / 2).min(max_head);
+    let tail_len = (keep - head_len).min(max_tail);
+    if head_len + tail_len < keep {
+        head_len = (keep - tail_len).min(max_head);
+    }
+    let omitted = total - head_len - tail_len;
+    let (head, tail) = slice_ends(head_len, tail_len);
+    let marker = make_marker(head, tail, omitted);
+    (format!("{head}{marker}{tail}"), true)
+}
+
+fn clip_inline(text: &str, limit: usize) -> (String, bool) {
+    let total = text.chars().count();
+    clip_middle_bounded(text, limit, false, total, total)
+}
+
+fn clip_text(text: &str, limit: usize) -> (String, bool) {
+    let total = text.chars().count();
+    clip_middle_bounded(text, limit, text.contains('\n'), total, total)
+}
+
+/// 同時受行數與字數上限約束時，保留首尾並標示省略行數或省略字數。
+fn clip_lines_and_chars(text: &str, max_rows: usize, max_chars: usize) -> (String, bool) {
+    let lines: Vec<&str> = text.lines().collect();
+    let total_chars = text.chars().count();
+    if lines.len() <= max_rows && total_chars <= max_chars {
+        return (text.to_string(), false);
+    }
+    if lines.len() > max_rows && total_chars <= max_chars {
+        let head_rows = (max_rows + 1) / 2;
+        let tail_rows = max_rows / 2;
+        let omitted_rows = lines.len() - head_rows - tail_rows;
+        let joined = format!(
+            "{}\n…（已省略 {omitted_rows} 行）…\n{}",
+            lines[..head_rows].join("\n"),
+            lines[lines.len() - tail_rows..].join("\n")
+        );
+        if joined.chars().count() <= max_chars {
+            return (joined, true);
+        }
+    }
+    let (max_head, max_tail) = if lines.len() > max_rows {
+        let head_rows = (max_rows + 1) / 2;
+        let tail_rows = max_rows / 2;
+        (
+            head_lines_char_limit(text, head_rows),
+            tail_lines_char_limit(text, tail_rows),
+        )
+    } else {
+        (total_chars, total_chars)
+    };
+    clip_middle_bounded(
+        text,
+        max_chars,
+        text.contains('\n') || lines.len() > 1,
+        max_head,
+        max_tail,
+    )
+}
+
 fn relative(path: &str, cwd: Option<&str>) -> String {
     if let Some(cwd) = cwd.filter(|cwd| !cwd.is_empty()) {
         if cfg!(windows) || (crate::winpath::is_absolute(path) && crate::winpath::is_absolute(cwd))
@@ -1032,7 +1234,24 @@ pub fn describe(id: &str, input: &Value, at: u64) -> Approval {
     let tool = input["tool_name"].as_str().unwrap_or("工具").to_string();
     let args = &input["tool_input"];
     let cwd = input["cwd"].as_str();
-    let (summary, detail, kind, fields) = view_of(&tool, args, cwd);
+    let questions = questions_of(&tool, args);
+    let (raw_summary, raw_detail, kind, fields, mut truncated) = view_of(&tool, args, cwd);
+    let (summary, summary_clipped) = clip_inline(&raw_summary, SUMMARY_CHARS);
+    let detail = if matches!(tool.as_str(), "Bash" | "Write") {
+        raw_detail
+    } else {
+        raw_detail.map(|detail| {
+            let (clipped, detail_clipped) = clip_text(&detail, DETAIL_CHARS);
+            truncated |= detail_clipped;
+            clipped
+        })
+    };
+    if detail.is_none() && summary_clipped {
+        truncated = true;
+    }
+    if !questions.is_empty() {
+        truncated = false;
+    }
     let suggestions = input["permission_suggestions"].as_array();
     let session_rule = suggestions
         .map(|list| {
@@ -1071,11 +1290,11 @@ pub fn describe(id: &str, input: &Value, at: u64) -> Approval {
         .filter(|text| !text.is_empty());
     Approval {
         id: id.to_string(),
-        questions: questions_of(&tool, args),
+        questions,
         tool,
-        summary: clip(&summary, 300),
+        summary,
         detail_kind: detail.as_ref().and(kind),
-        detail: detail.map(|detail| clip(&detail, DETAIL_CHARS)),
+        detail,
         fields,
         session_rule,
         options: Vec::new(),
@@ -1083,7 +1302,7 @@ pub fn describe(id: &str, input: &Value, at: u64) -> Approval {
         supports_amend: false,
         skippable: false,
         command_warning: None,
-        truncated: false,
+        truncated,
         sandbox_bypass: false,
         lead: None,
         tool_use_id: None,
@@ -1092,10 +1311,10 @@ pub fn describe(id: &str, input: &Value, at: u64) -> Approval {
     }
 }
 
-type View = (String, Option<String>, Option<DetailKind>, Vec<Field>);
+type View = (String, Option<String>, Option<DetailKind>, Vec<Field>, bool);
 
-/// 各種工具的卡片：一行的摘要、詳細內容與它的寫法、參數。沒有專門寫法的工具一項一行列出全部參數，
-/// 不再印成一行 JSON。
+/// 各種工具的卡片：一行的摘要、詳細內容與它的寫法、參數，以及內容是否已被截斷。沒有專門寫法的工具
+/// 一項一行列出全部參數，不再印成一行 JSON。
 fn view_of(tool: &str, args: &Value, cwd: Option<&str>) -> View {
     let text = |key: &str| args[key].as_str().unwrap_or_default();
     let some = |text: &str| Some(text.trim().to_string()).filter(|text| !text.is_empty());
@@ -1104,14 +1323,34 @@ fn view_of(tool: &str, args: &Value, cwd: Option<&str>) -> View {
         "Bash" => {
             let command = text("command");
             let first = command.lines().next().unwrap_or_default().to_string();
-            let mut detail = (command.contains('\n')).then(|| command.to_string());
-            if let Some(description) = some(text("description")) {
-                detail = Some(match detail {
-                    Some(command) => format!("{command}\n\n# {description}"),
-                    None => format!("# {description}"),
-                });
-            }
-            (first, detail, Some(DetailKind::Command), Vec::new())
+            let (body, mut truncated) =
+                if command.contains('\n') || command.chars().count() > SUMMARY_CHARS {
+                    let (clipped, was_clipped) = clip_text(command, DETAIL_CHARS);
+                    (Some(clipped), was_clipped)
+                } else {
+                    (None, false)
+                };
+            let detail = match (body, some(text("description"))) {
+                (Some(cmd), Some(description)) => {
+                    let (desc, desc_clipped) = clip_text(&description, SUMMARY_CHARS * 2);
+                    truncated |= desc_clipped;
+                    Some(format!("{cmd}\n\n# {desc}"))
+                }
+                (Some(cmd), None) => Some(cmd),
+                (None, Some(description)) => {
+                    let (desc, desc_clipped) = clip_text(&description, DETAIL_CHARS);
+                    truncated |= desc_clipped;
+                    Some(format!("# {desc}"))
+                }
+                (None, None) => None,
+            };
+            (
+                first,
+                detail,
+                Some(DetailKind::Command),
+                Vec::new(),
+                truncated,
+            )
         }
         "Edit" => {
             let mut fields = Vec::new();
@@ -1123,6 +1362,7 @@ fn view_of(tool: &str, args: &Value, cwd: Option<&str>) -> View {
                 diff(text("old_string"), text("new_string")),
                 Some(DetailKind::Diff),
                 fields,
+                false,
             )
         }
         "MultiEdit" => {
@@ -1143,59 +1383,77 @@ fn view_of(tool: &str, args: &Value, cwd: Option<&str>) -> View {
                 (!parts.is_empty()).then(|| parts.join("\n")),
                 Some(DetailKind::Diff),
                 vec![field("改动", &format!("{} 处", edits.len()))],
+                false,
             )
         }
         "Write" => {
             let content = text("content");
-            let head: Vec<&str> = content.lines().take(60).collect();
+            let (preview, truncated) = if content.is_empty() {
+                (None, false)
+            } else {
+                let (clipped, was_clipped) =
+                    clip_lines_and_chars(content, WRITE_PREVIEW_LINES, DETAIL_CHARS);
+                (Some(clipped), was_clipped)
+            };
             (
                 relative(text("file_path"), cwd),
-                (!head.is_empty()).then(|| head.join("\n")),
+                preview,
                 Some(DetailKind::Text),
                 vec![field("行数", &format!("{} 行", content.lines().count()))],
+                truncated,
             )
         }
-        "NotebookEdit" => (
-            relative(text("notebook_path"), cwd),
-            some(text("new_source")),
-            Some(DetailKind::Text),
-            picked(&["cell_id", "cell_type", "edit_mode"]),
-        ),
+        "NotebookEdit" => {
+            let (fields, truncated) = picked(&["cell_id", "cell_type", "edit_mode"]);
+            (
+                relative(text("notebook_path"), cwd),
+                some(text("new_source")),
+                Some(DetailKind::Text),
+                fields,
+                truncated,
+            )
+        }
         "Read" => {
             let path = relative(text("file_path"), cwd);
-            (path, None, None, picked(&["offset", "limit", "pages"]))
+            let (fields, truncated) = picked(&["offset", "limit", "pages"]);
+            (path, None, None, fields, truncated)
         }
-        "Grep" => (
-            text("pattern").to_string(),
-            None,
-            None,
-            fields_except(args, &["pattern"]),
-        ),
-        "Glob" => (text("pattern").to_string(), None, None, picked(&["path"])),
-        "LS" => (relative(text("path"), cwd), None, None, Vec::new()),
+        "Grep" => {
+            let (fields, truncated) = fields_except(args, &["pattern"]);
+            (text("pattern").to_string(), None, None, fields, truncated)
+        }
+        "Glob" => {
+            let (fields, truncated) = picked(&["path"]);
+            (text("pattern").to_string(), None, None, fields, truncated)
+        }
+        "LS" => (relative(text("path"), cwd), None, None, Vec::new(), false),
         "WebFetch" => (
             text("url").to_string(),
             some(text("prompt")),
             Some(DetailKind::Text),
             Vec::new(),
+            false,
         ),
-        "WebSearch" => (
-            text("query").to_string(),
-            None,
-            None,
-            picked(&["allowed_domains", "blocked_domains"]),
-        ),
-        "Agent" | "Task" => (
-            text("description").to_string(),
-            some(text("prompt")),
-            Some(DetailKind::Markdown),
-            picked(&["subagent_type", "model"]),
-        ),
+        "WebSearch" => {
+            let (fields, truncated) = picked(&["allowed_domains", "blocked_domains"]);
+            (text("query").to_string(), None, None, fields, truncated)
+        }
+        "Agent" | "Task" => {
+            let (fields, truncated) = picked(&["subagent_type", "model"]);
+            (
+                text("description").to_string(),
+                some(text("prompt")),
+                Some(DetailKind::Markdown),
+                fields,
+                truncated,
+            )
+        }
         "ExitPlanMode" => (
             "退出计划模式，按这个计划开始做".to_string(),
             some(text("plan")),
             Some(DetailKind::Markdown),
             Vec::new(),
+            false,
         ),
         // Codex 的改動（*** Begin Patch … *** End Patch，放在 command 裡）：檔案當摘要，內容照改動畫。
         "apply_patch" => {
@@ -1209,7 +1467,7 @@ fn view_of(tool: &str, args: &Value, cwd: Option<&str>) -> View {
                 1 => files[0].clone(),
                 count => format!("{} 等 {count} 个文件", files[0]),
             };
-            (summary, body, Some(DetailKind::Diff), Vec::new())
+            (summary, body, Some(DetailKind::Diff), Vec::new(), false)
         }
         "AskUserQuestion" | "request_user_input" => {
             let questions = args["questions"].as_array().cloned().unwrap_or_default();
@@ -1251,6 +1509,7 @@ fn view_of(tool: &str, args: &Value, cwd: Option<&str>) -> View {
                 (!body.is_empty()).then(|| body.join("\n\n")),
                 Some(DetailKind::Markdown),
                 Vec::new(),
+                false,
             )
         }
         "TodoWrite" => {
@@ -1274,19 +1533,24 @@ fn view_of(tool: &str, args: &Value, cwd: Option<&str>) -> View {
                 (!body.is_empty()).then(|| body.join("\n")),
                 Some(DetailKind::Text),
                 Vec::new(),
+                false,
             )
         }
-        "Skill" => (
-            ["skill", "name", "command"]
-                .into_iter()
-                .map(text)
-                .find(|value| !value.is_empty())
-                .unwrap_or_default()
-                .to_string(),
-            None,
-            None,
-            fields_except(args, &["skill", "name", "command"]),
-        ),
+        "Skill" => {
+            let (fields, truncated) = fields_except(args, &["skill", "name", "command"]);
+            (
+                ["skill", "name", "command"]
+                    .into_iter()
+                    .map(text)
+                    .find(|value| !value.is_empty())
+                    .unwrap_or_default()
+                    .to_string(),
+                None,
+                None,
+                fields,
+                truncated,
+            )
+        }
         _ => {
             let summary = match tool.strip_prefix("mcp__") {
                 Some(rest) => match rest.split_once("__") {
@@ -1295,7 +1559,8 @@ fn view_of(tool: &str, args: &Value, cwd: Option<&str>) -> View {
                 },
                 None => String::new(),
             };
-            (summary, None, None, fields_except(args, &[]))
+            let (fields, truncated) = fields_except(args, &[]);
+            (summary, None, None, fields, truncated)
         }
     }
 }
@@ -1430,19 +1695,11 @@ fn field_name(key: &str) -> String {
     .to_string()
 }
 
-/// 參數的值：字串照原樣（太長的截斷），數字與布林照寫，字串陣列用頓號接起來，其他照縮排的 JSON。
-fn field_value(value: &Value) -> String {
-    let lines = |text: &str, rows: usize, chars: usize| {
-        let head: Vec<&str> = text.lines().take(rows).collect();
-        let more = text.lines().count() > rows;
-        clip(
-            &format!("{}{}", head.join("\n"), if more { "\n…" } else { "" }),
-            chars,
-        )
-    };
+/// 參數的值：字串照原樣（太長的保留首尾截斷並回傳是否截斷），數字與布林照寫，字串陣列用頓號接起來，其他照縮排的 JSON。
+fn field_value(value: &Value) -> (String, bool) {
     match value {
-        Value::String(text) => lines(text, 8, 600),
-        Value::Array(items) if items.iter().all(Value::is_string) => clip(
+        Value::String(text) => clip_lines_and_chars(text, 8, 600),
+        Value::Array(items) if items.iter().all(Value::is_string) => clip_inline(
             &items
                 .iter()
                 .filter_map(Value::as_str)
@@ -1450,12 +1707,12 @@ fn field_value(value: &Value) -> String {
                 .join("、"),
             600,
         ),
-        Value::Array(_) | Value::Object(_) => lines(
+        Value::Array(_) | Value::Object(_) => clip_lines_and_chars(
             &serde_json::to_string_pretty(value).unwrap_or_default(),
             12,
             1200,
         ),
-        other => other.to_string(),
+        other => (other.to_string(), false),
     }
 }
 
@@ -1470,32 +1727,43 @@ fn blank(value: &Value) -> bool {
     }
 }
 
-/// 列出這幾項參數（有給的才列）。
-fn fields_of(args: &Value, keys: &[&str]) -> Vec<Field> {
-    keys.iter()
+/// 列出這幾項參數（有給的才列），並回傳是否有任一值因過長被截斷。
+fn fields_of(args: &Value, keys: &[&str]) -> (Vec<Field>, bool) {
+    let mut truncated = false;
+    let fields = keys
+        .iter()
         .filter_map(|key| {
             let value = args.get(*key).filter(|value| !blank(value))?;
-            Some(field(&field_name(key), &field_value(value)))
+            let (text, was_clipped) = field_value(value);
+            truncated |= was_clipped;
+            Some(field(&field_name(key), &text))
         })
-        .collect()
+        .collect();
+    (fields, truncated)
 }
 
-/// 列出全部參數（不含已經當成摘要的那幾項），最多 FIELD_LIMIT 項。
-fn fields_except(args: &Value, skip: &[&str]) -> Vec<Field> {
+/// 列出全部參數（不含已經當成摘要的那幾項），最多 FIELD_LIMIT 項，並回傳是否有截斷。
+fn fields_except(args: &Value, skip: &[&str]) -> (Vec<Field>, bool) {
     let Some(map) = args.as_object() else {
-        return Vec::new();
+        return (Vec::new(), false);
     };
+    let mut truncated = false;
     let mut fields: Vec<Field> = map
         .iter()
         .filter(|(key, value)| !skip.contains(&key.as_str()) && !blank(value))
-        .map(|(key, value)| field(&field_name(key), &field_value(value)))
+        .map(|(key, value)| {
+            let (text, was_clipped) = field_value(value);
+            truncated |= was_clipped;
+            field(&field_name(key), &text)
+        })
         .collect();
     if fields.len() > FIELD_LIMIT {
         let rest = fields.len() - FIELD_LIMIT;
         fields.truncate(FIELD_LIMIT);
         fields.push(field("…", &format!("还有 {rest} 项")));
+        truncated = true;
     }
-    fields
+    (fields, truncated)
 }
 
 /// 拒絕時你說的理由最多留多少字。
@@ -3405,5 +3673,258 @@ mod tests {
             assert_eq!(hook_reply(data.path(), "not-a-session", &bytes), None);
             assert_eq!(hook_reply(data.path(), &session, b"{broken"), None);
         }
+    }
+
+    #[test]
+    fn long_single_line_command_places_full_text_in_detail_without_truncating_at_301_chars() {
+        let tail = " && rm -rf ./build-cache";
+        let prefix = "echo ";
+        let filler = "a".repeat(301 - prefix.len() - tail.len());
+        let cmd_301 = format!("{prefix}{filler}{tail}");
+        assert_eq!(cmd_301.chars().count(), 301);
+
+        // Claude Code 單行 301 字命令（無說明與有說明各一例）。
+        let plain = describe(
+            "c-301",
+            &json!({
+                "tool_name": "Bash",
+                "tool_input": { "command": cmd_301 },
+            }),
+            1,
+        );
+        assert!(!plain.truncated, "301 字命令在 detail 內完整呈現，不標截斷");
+        assert_eq!(plain.detail.as_deref(), Some(cmd_301.as_str()));
+        assert_eq!(plain.detail_kind, Some(DetailKind::Command));
+        assert!(plain.summary.chars().count() <= SUMMARY_CHARS);
+        assert!(plain.summary.starts_with("echo aaa"));
+        assert!(plain.summary.ends_with(tail));
+        assert!(plain.summary.contains("…（已省略 "));
+
+        // Codex 單行 301 字命令附 description：detail 同時帶完整命令與註解說明，結尾完整可見。
+        let with_desc = describe(
+            "cx-301",
+            &json!({
+                "tool_name": "Bash",
+                "tool_input": {
+                    "command": cmd_301,
+                    "description": "May I clean the build cache?"
+                },
+            }),
+            2,
+        );
+        assert!(!with_desc.truncated);
+        assert_eq!(
+            with_desc.detail.as_deref(),
+            Some(format!("{cmd_301}\n\n# May I clean the build cache?").as_str())
+        );
+        assert!(with_desc.summary.ends_with(tail));
+
+        // 300 字以內的短命令維持原有結構（無說明時 detail 為 None，有說明時 detail 僅為 `# 說明`）。
+        let cmd_300 = "x".repeat(300);
+        let exact_300 = describe(
+            "c-300",
+            &json!({
+                "tool_name": "Bash",
+                "tool_input": { "command": cmd_300, "description": "短命令" },
+            }),
+            3,
+        );
+        assert!(!exact_300.truncated);
+        assert_eq!(exact_300.summary, cmd_300);
+        assert_eq!(exact_300.detail.as_deref(), Some("# 短命令"));
+    }
+
+    #[test]
+    fn over_limit_commands_diffs_writes_mcp_fields_and_agy_screens_keep_tail_and_mark_truncated() {
+        let tail = " && rm -rf /srv/danger-tail";
+        // 1. 超過 4,000 字的單行命令（帶長說明亦不得把命令結尾擠掉）。
+        let single_5000 = format!("echo {}{tail}", "b".repeat(5000));
+        let single = describe(
+            "c-5000",
+            &json!({
+                "tool_name": "Bash",
+                "tool_input": {
+                    "command": single_5000,
+                    "description": "Rebuild environment"
+                },
+            }),
+            1,
+        );
+        assert!(single.truncated);
+        let single_detail = single.detail.as_deref().unwrap();
+        assert!(single_detail.starts_with("echo bbb"));
+        assert!(single_detail.contains("…（已省略 "));
+        assert!(single_detail.contains(&format!("{tail}\n\n# Rebuild environment")));
+
+        // 2. 超過 4,000 字的多行命令。
+        let multi_cmd = format!(
+            "set -euo pipefail\n{}\nrm -rf /srv/final-step",
+            (0..220)
+                .map(|i| format!("echo preparing-step-number-{i:04}-padding"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        assert!(multi_cmd.chars().count() > DETAIL_CHARS);
+        let multi = describe(
+            "c-multi",
+            &json!({
+                "tool_name": "Bash",
+                "tool_input": { "command": multi_cmd },
+            }),
+            2,
+        );
+        assert!(multi.truncated);
+        let multi_detail = multi.detail.as_deref().unwrap();
+        assert!(multi_detail.chars().count() <= DETAIL_CHARS);
+        assert!(multi_detail.starts_with("set -euo pipefail\n"));
+        assert!(multi_detail.contains("\n…（已省略 "));
+        assert!(multi_detail.ends_with("rm -rf /srv/final-step"));
+
+        // 3. 檔案差異（Edit 與 Codex apply_patch）超過 4,000 字：標示 truncated 並保留尾端改動。
+        let big_patch = format!(
+            "*** Begin Patch\n*** Update File: src/lib.rs\n{}\n-safe_call();\n+dangerous_tail_call();\n*** End Patch",
+            (0..220)
+                .map(|i| format!("+let line_{i:04} = \"padding_value_for_patch\";"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        let patch_view = describe(
+            "cx-patch",
+            &json!({
+                "tool_name": "apply_patch",
+                "cwd": "/work",
+                "tool_input": { "command": big_patch },
+            }),
+            3,
+        );
+        assert!(patch_view.truncated);
+        let patch_detail = patch_view.detail.as_deref().unwrap();
+        assert!(patch_detail.starts_with("@@ 修改 src/lib.rs"));
+        assert!(patch_detail.contains("\n…（已省略 "));
+        assert!(patch_detail.ends_with("+ dangerous_tail_call();"));
+
+        // 4. Write 超過 60 行：保留首尾行、標示省略行數並設 truncated。
+        let big_write = (1..=80)
+            .map(|i| format!("line-{i:03}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let write_view = describe(
+            "c-write",
+            &json!({
+                "tool_name": "Write",
+                "cwd": "/work",
+                "tool_input": { "file_path": "/work/run.sh", "content": big_write },
+            }),
+            4,
+        );
+        assert!(write_view.truncated);
+        let write_detail = write_view.detail.as_deref().unwrap();
+        assert!(write_detail.starts_with("line-001\n"));
+        assert!(write_detail.contains("…（已省略 20 行）…"));
+        assert!(write_detail.ends_with("\nline-080"));
+
+        // 5. MCP 參數值過長或參數項數超過上限：保留尾端並設 truncated。
+        let long_sql = format!(
+            "SELECT {} FROM audit; DROP TABLE secrets;",
+            "col,".repeat(200)
+        );
+        let mcp_val = describe(
+            "mcp-1",
+            &json!({
+                "tool_name": "mcp__db__query",
+                "tool_input": { "sql": long_sql },
+            }),
+            5,
+        );
+        assert!(mcp_val.truncated);
+        assert!(mcp_val.fields[0].value.starts_with("SELECT col,"));
+        assert!(mcp_val.fields[0].value.contains("…（已省略 "));
+        assert!(mcp_val.fields[0].value.ends_with("DROP TABLE secrets;"));
+
+        let mut many_args = serde_json::Map::new();
+        for i in 0..25 {
+            many_args.insert(format!("k{i:02}"), json!(format!("v{i}")));
+        }
+        let mcp_many = describe(
+            "mcp-2",
+            &json!({
+                "tool_name": "mcp__svc__bulk",
+                "tool_input": Value::Object(many_args),
+            }),
+            6,
+        );
+        assert!(mcp_many.truncated);
+        assert_eq!(mcp_many.fields.last().unwrap().value, "还有 5 项");
+
+        // 6. Antigravity 終端畫面審批超過 DETAIL_CHARS 時：保留結尾、標示 truncated 並移除持久允許選項。
+        let agy_long = ScreenPrompt {
+            fingerprint: "fp-agy-long".into(),
+            tool: "Command".into(),
+            summary: single_5000.clone(),
+            detail: Some(single_5000),
+            detail_kind: Some(DetailKind::Command),
+            fields: Vec::new(),
+            session_rule: Some("Command(echo *)".into()),
+            questions: Vec::new(),
+            options: vec![
+                ScreenOption {
+                    index: 0,
+                    number: 1,
+                    label: "Yes, run command".into(),
+                    selected: true,
+                    checked: None,
+                    write_in: false,
+                    role: Some(ScreenOptionRole::Allow),
+                    persist: false,
+                    prefix_unclear: false,
+                    visible: true,
+                },
+                ScreenOption {
+                    index: 1,
+                    number: 2,
+                    label: "Yes, and always allow in this conversation for commands that start with 'echo'".into(),
+                    selected: false,
+                    checked: None,
+                    write_in: false,
+                    role: Some(ScreenOptionRole::AllowSession),
+                    persist: false,
+                    prefix_unclear: false,
+                    visible: true,
+                },
+                ScreenOption {
+                    index: 2,
+                    number: 3,
+                    label: "No, cancel".into(),
+                    selected: false,
+                    checked: None,
+                    write_in: false,
+                    role: Some(ScreenOptionRole::Deny),
+                    persist: false,
+                    prefix_unclear: false,
+                    visible: true,
+                },
+            ],
+            cursor: 0,
+            is_question: false,
+            multi_select: false,
+            skippable: false,
+            supports_amend: true,
+            amend_mode: false,
+            write_in_mode: false,
+            truncated: false,
+            command_warning: None,
+            sandbox_bypass: false,
+            collapsed_counts: (0, 0),
+            record_backed: false,
+            incomplete_screen: false,
+        }
+        .to_approval("agy-1", 7);
+        assert!(agy_long.truncated);
+        assert!(agy_long.session_rule.is_none());
+        assert_eq!(
+            agy_long.options.iter().map(|o| o.index).collect::<Vec<_>>(),
+            vec![0, 2]
+        );
+        assert!(agy_long.detail.as_deref().unwrap().ends_with(tail));
     }
 }

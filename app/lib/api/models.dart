@@ -608,7 +608,7 @@ class Approval {
   /// 終端畫面的提問可以不回答（跳過）。
   final bool skippable;
 
-  /// 終端畫面只顯示了命令或差異的一部分（卡片上的內容不完整）。
+  /// 卡片上的命令、改動或參數因超出顯示上限（或終端畫面裁切）而僅顯示部分內容。
   final bool truncated;
   final String? commandWarning;
 
