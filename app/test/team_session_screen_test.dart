@@ -1459,10 +1459,10 @@ void main() {
     expect(identical(tester.state(find.byType(WorkDock)), dockBefore), isTrue);
     expect(tester.widget<LivePill>(find.byType(LivePill)).elsewhereLabel, '对话');
     expect(find.bySemanticsLabel(RegExp('查看对话中的当前进展')), findsOneWidget);
-    // 看不到對話的最後一行：命令改寫在膠囊上。
+    // 膠囊內容固定：另一分頁只標示「对话」，前面的內容與本分頁相同，不改寫當前執行的命令。
     expect(
       find.descendant(of: find.byType(LivePill), matching: find.textContaining('cargo test --lib', findRichText: true)),
-      findsWidgets,
+      findsNothing,
     );
 
     // 點擊膠囊切回「对话」：同一實例仍在，不再標示。
@@ -1660,10 +1660,10 @@ void main() {
     expect(tester.widget<LivePill>(find.byType(LivePill)).elsewhereLabel, '对话');
     expect(find.bySemanticsLabel(RegExp('查看对话中的当前进展')), findsOneWidget);
     expect(find.descendant(of: find.byType(LivePill), matching: find.text('对话')), findsAtLeastNWidgets(1));
-    // 看不到對話的最後一行：命令改寫在膠囊上。
+    // 膠囊內容固定：另一分頁前面的內容與本分頁相同，不改寫當前執行的命令。
     expect(
       find.descendant(of: find.byType(LivePill), matching: find.textContaining('npm ls', findRichText: true)),
-      findsWidgets,
+      findsNothing,
     );
     expect(tester.widget<Composer>(find.byType(Composer)).flatTop, isTrue);
 

@@ -265,7 +265,24 @@ class TracePanel extends StatelessWidget {
   }
 }
 
-/// 從 [since] 起過了多久，每秒更新一次。不到一秒、或時間對不上（超過一天）時不寫。
+/// 從 [since] 到 [now] 已經過的整秒用時文字（0 秒起，按整秒進位，不提前在半秒處進位，首秒內顯示 `0s` 而非小數秒）。
+String liveElapsedText(int since, int now) {
+  final spent = now - since;
+  final wholeSecondsMs = ((spent < 0 ? 0 : (spent > 0x10000000000000 ? 0x10000000000000 : spent)) ~/ 1000) * 1000;
+  return duration(wholeSecondsMs);
+}
+
+/// 距離 [since] 的下一個整秒進位還差多久：讓同一輪的工作膠囊與對話最後一行在同一毫秒同步跳秒。
+Duration nextLiveElapsedTick(int since, int now) {
+  final spent = now - since;
+  if (spent < 0) {
+    final rem = (-spent) % 1000;
+    return Duration(milliseconds: rem == 0 ? 1000 : rem);
+  }
+  return Duration(milliseconds: 1000 - (spent % 1000));
+}
+
+/// 從 [since] 起過了多久，每秒對齊整秒進位更新一次。不到一秒、或時間對不上（超過一天）時不寫。
 class TraceElapsed extends StatefulWidget {
   const TraceElapsed({super.key, required this.since, required this.builder});
 
@@ -279,12 +296,28 @@ class TraceElapsed extends StatefulWidget {
 class _TraceElapsedState extends State<TraceElapsed> {
   Timer? _timer;
 
+  void _scheduleNext() {
+    _timer?.cancel();
+    _timer = null;
+    final now = clock.now().millisecondsSinceEpoch;
+    if (now - widget.since >= 86400000) return;
+    _timer = Timer(nextLiveElapsedTick(widget.since, now), () {
+      if (!mounted) return;
+      setState(() {});
+      _scheduleNext();
+    });
+  }
+
   @override
   void initState() {
     super.initState();
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() {});
-    });
+    _scheduleNext();
+  }
+
+  @override
+  void didUpdateWidget(covariant TraceElapsed oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.since != widget.since) _scheduleNext();
   }
 
   @override
@@ -295,8 +328,9 @@ class _TraceElapsedState extends State<TraceElapsed> {
 
   @override
   Widget build(BuildContext context) {
-    final spent = clock.now().millisecondsSinceEpoch - widget.since;
+    final now = clock.now().millisecondsSinceEpoch;
+    final spent = now - widget.since;
     if (spent < 1000 || spent >= 86400000) return const SizedBox.shrink();
-    return widget.builder(context, duration(spent));
+    return widget.builder(context, liveElapsedText(widget.since, now));
   }
 }

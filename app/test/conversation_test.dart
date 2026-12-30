@@ -3,6 +3,7 @@
 // （一般的底，失敗時框淡紅、字紅，長的收成 10 行）。
 import 'dart:typed_data';
 
+import 'package:clock/clock.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -917,36 +918,36 @@ void main() {
     expect(tester.getRect(same).top, closeTo(before, 0.5));
   });
 
-  testWidgets('CLI 在工作：底部浮著工作中的膠囊，剛開始的一秒多不寫用時；點了回到最新', (tester) async {
+  testWidgets('CLI 在工作：底部浮著工作膠囊，第 0 秒起顯示用時且不寫「工作中」；等待與壓縮顯示對應狀態；點了回到最新', (tester) async {
     await phone(tester);
-    final now = testNow;
     var taps = 0;
-    await tester.pumpWidget(
-      wrap(
-        Center(
-          child: LivePill(agent: 'claude', model: 'Opus 5.5', since: now, onTap: () => taps++),
+    await withClock(Clock.fixed(DateTime.fromMillisecondsSinceEpoch(testNow)), () async {
+      await tester.pumpWidget(
+        wrap(
+          Center(
+            child: LivePill(agent: 'claude', model: 'Opus 5.5', since: testNow, onTap: () => taps++),
+          ),
+          Brightness.light,
         ),
-        Brightness.light,
-      ),
-    );
-    expect(find.text('Opus 5.5'), findsWidgets);
-    expect(find.text('工作中'), findsWidgets);
-    // 用時先藏著（位置留著）。
-    expect(tester.widget<Visibility>(find.byType(Visibility).first).visible, isFalse);
-    await tester.tap(find.byType(LivePill));
-    expect(taps, 1);
-    // 停下來等子代理：寫等誰回來。
-    await tester.pumpWidget(
-      wrap(
-        Center(
-          child: LivePill(agent: 'claude', status: '等 2 个子代理回来', since: now - 5000, onTap: () {}),
+      );
+      expect(find.text('Opus 5.5'), findsWidgets);
+      expect(find.text('工作中'), findsNothing);
+      expect(find.text('0s'), findsWidgets);
+      await tester.tap(find.byType(LivePill));
+      expect(taps, 1);
+      // 停下來等子代理：寫「等待中」與用時。
+      await tester.pumpWidget(
+        wrap(
+          Center(
+            child: LivePill(agent: 'claude', model: 'Opus 5.5', status: '等待中', since: testNow - 5000, onTap: () {}),
+          ),
+          Brightness.light,
         ),
-        Brightness.light,
-      ),
-    );
-    expect(find.text('等 2 个子代理回来'), findsWidgets);
-    expect(tester.widget<Visibility>(find.byType(Visibility).first).visible, isTrue);
-    await tester.pumpWidget(const SizedBox());
+      );
+      expect(find.text('等待中'), findsWidgets);
+      expect(find.text('5s'), findsWidgets);
+      await tester.pumpWidget(const SizedBox());
+    });
   });
 
   test('金額照網頁端的寫法', () {

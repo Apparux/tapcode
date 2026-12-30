@@ -3228,7 +3228,6 @@ class _ConversationState extends State<Conversation> {
             context,
             timeline: timeline,
             sharedLive: showLivePill,
-            told: live,
             teamPill: teamPill,
             background: background,
             barBottom: barBottom,
@@ -3433,19 +3432,23 @@ class _ConversationState extends State<Conversation> {
         : -8 * px;
   }
 
-  /// 對話區底部的工作膠囊、後台命令膠囊與團隊工作膠囊（空狀態與有內容的對話共用同一份實作）。[told] 是對話最後那一行已經
-  /// 寫著正在做什麼與用了多久：看得到它時膠囊只寫模型與「工作中」（或「等待中」），往上翻、看不到時才改寫目前的動作與用時。
+  /// 對話區底部的工作膠囊、後台命令膠囊與團隊工作膠囊（空狀態與有內容的對話共用同一份實作）。
+  /// 工作膠囊內容固定、不隨捲動位置改變：依序顯示角色、模型（含思考強度與 Fast）、等待子代理時的「等待中」或壓縮上下文時的「压缩中」及用時。
   List<Widget> _pillOverlays(
     BuildContext context, {
     required Timeline timeline,
     required bool sharedLive,
-    bool told = false,
     required Widget Function(double maxWidth)? teamPill,
     required List<BackgroundTask>? background,
     required double barBottom,
   }) {
     final status = timeline.status;
     final model = turnModel(status?.model);
+    final pillStatus = widget.compacting
+        ? '压缩中'
+        : (widget.waiting != null || widget.reconnecting != null)
+        ? '等待中'
+        : null;
     return [
       if (sharedLive)
         Positioned(
@@ -3457,32 +3460,18 @@ class _ConversationState extends State<Conversation> {
               key: widget.petStage?.barKey,
               child: PetPill(
                 stage: widget.petStage,
-                child: ValueListenableBuilder(
-                  valueListenable: _away,
-                  builder: (context, reading, _) {
-                    final quiet = told && !reading.away && widget.liveElsewhereLabel == null;
-                    // 停下來等子代理、壓縮上下文時不寫「工作中」：等什麼寫在對話最後那一行。
-                    final doing = !quiet
-                        ? _doing(timeline).label
-                        : _waitingText == null
-                        ? null
-                        : '等待中';
-                    return LivePill(
-                      key: widget.livePillKey,
-                      // 同「后台在跑」與團隊工作膠囊：對話區扣掉兩側與「回到最新」圓鈕，避免長文案壓到按鈕。
-                      maxWidth: math.max(0.0, box.maxWidth + 32 - 104),
-                      agent: widget.agent,
-                      // 正在壓縮上下文優先顯示壓縮狀態；其次是停下來等子代理（「等 2 个子代理回来」）。
-                      status: doing,
-                      timed: !quiet,
-                      model: model,
-                      effort: status?.effort == null ? null : (effortLabels[status!.effort] ?? status.effort),
-                      fast: status?.speed == 'fast',
-                      since: timeline.lastPromptAt,
-                      elsewhereLabel: widget.liveElsewhereLabel,
-                      onTap: widget.onLiveElsewhere ?? _toLatest,
-                    );
-                  },
+                child: LivePill(
+                  key: widget.livePillKey,
+                  // 同「后台在跑」與團隊工作膠囊：對話區扣掉兩側與「回到最新」圓鈕，避免長文案壓到按鈕。
+                  maxWidth: math.max(0.0, box.maxWidth + 32 - 104),
+                  agent: widget.agent,
+                  status: pillStatus,
+                  model: model,
+                  effort: status?.effort == null ? null : (effortLabels[status!.effort] ?? status.effort),
+                  fast: status?.speed == 'fast',
+                  since: timeline.lastPromptAt,
+                  elsewhereLabel: widget.liveElsewhereLabel,
+                  onTap: widget.onLiveElsewhere ?? _toLatest,
                 ),
               ),
             ),
@@ -8603,8 +8592,8 @@ class _Recap extends StatelessWidget {
   }
 }
 
-/// 工作中的膠囊（`.chat-live`）：吉祥物走路（沒有吉祥物的 CLI 是會呼吸的點）、「Opus 5.5 工作中 · 12s」，一道紫光從左
-/// 掃到右。點了回到最新。剛開始的一秒多不寫用時（位置先留著，時間出現時膠囊不變寬）。
+/// 工作中的膠囊（`.chat-live`）：吉祥物走路（沒有吉祥物的 CLI 是會呼吸的點）、模型（含思考強度與 Fast）、等待／壓縮狀態與第 0 秒起的用時
+/// （例如「Opus 5.6 高 · 12s」），一道光從左掃到右；內容固定不隨捲動位置改變，點了回到最新或切換到對應分頁。
 class LivePill extends StatefulWidget {
   const LivePill({
     super.key,
@@ -8614,7 +8603,6 @@ class LivePill extends StatefulWidget {
     this.fast = false,
     this.since,
     this.status,
-    this.timed = true,
     this.elsewhereLabel,
     this.maxWidth,
     required this.onTap,
@@ -8625,19 +8613,16 @@ class LivePill extends StatefulWidget {
   final String? effort;
   final bool fast;
 
-  /// 這一輪從什麼時候開始（最後一次提問）。
+  /// 這一輪從什麼時候開始（最後一次提問）；為 null 時不顯示用時且不留空位。
   final int? since;
 
-  /// 目前的動作，或先停下來等什麼（「等 2 个子代理回来」）；沒有時是「工作中」。
+  /// 停下來等待子代理（「等待中」）或壓縮上下文（「压缩中」）；一般工作時為 null（不寫「工作中」與目前動作）。
   final String? status;
-
-  /// 寫不寫用時：對話最後那一行看得到時由它寫，兩個同時跳秒會搶走注意力。
-  final bool timed;
 
   /// 統籌這一輪屬於另一個分頁時的簡短來源標示（如「团队动态」「对话」）；本分頁或一般會話為 null。
   final String? elsewhereLabel;
 
-  /// 膠囊最寬不得超過此值（手機上扣掉兩側與「回到最新」圓鈕），避免超長文案蓋住按鈕。
+  /// 膠囊最寬不得超過此值（扣掉兩側與「回到最新」圓鈕），放不下時保留用時與分頁標示，模型名稱以省略號截斷。
   final double? maxWidth;
   final VoidCallback onTap;
 
@@ -8646,15 +8631,34 @@ class LivePill extends StatefulWidget {
 }
 
 class _LivePillState extends State<LivePill> with TickerProviderStateMixin {
-  // 掃過的光 2.4 秒一趟；吉祥物 2 秒走一圈；用時每秒更新。
+  // 掃過的光 2.4 秒一趟；吉祥物 2 秒走一圈；用時對齊 since 的整秒邊界與對話最後一行同步跳秒。
   late final _glint = AnimationController(vsync: this, duration: const Duration(milliseconds: 2400))..repeat();
   late final _walk = AnimationController(vsync: this, duration: const Duration(seconds: 2))..repeat();
   Timer? _clock;
 
+  void _scheduleClock() {
+    _clock?.cancel();
+    _clock = null;
+    final since = widget.since;
+    if (since == null) return;
+    final now = clock.now().millisecondsSinceEpoch;
+    _clock = Timer(nextLiveElapsedTick(since, now), () {
+      if (!mounted) return;
+      setState(() {});
+      _scheduleClock();
+    });
+  }
+
   @override
   void initState() {
     super.initState();
-    _clock = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
+    _scheduleClock();
+  }
+
+  @override
+  void didUpdateWidget(covariant LivePill oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.since != widget.since) _scheduleClock();
   }
 
   @override
@@ -8698,19 +8702,15 @@ class _LivePillState extends State<LivePill> with TickerProviderStateMixin {
     TextStyle base,
     TextStyle modelStyle,
     InlineSpan? modelSpan,
-    String statusText,
+    String? statusText,
     TextStyle statusStyle,
-    bool pending,
-    String timeText,
+    String? timeText,
     TextStyle timeStyle,
     String? elsewhereLabel,
     TextStyle? elsewhereStyle,
   })
   _wordSpecs(TapColors c, int now, {Color? tint}) {
     final since = widget.since;
-    final pending = since == null || now - since <= 1500;
-    // 上限 2^52 直接寫數值：網頁版的位移只有 32 位元，`1 << 52` 會變成 0。
-    final time = duration(since == null ? 0 : (now - since).clamp(0, 0x10000000000000));
     final base = TapText.sans(11.6071, height: 16.8304, color: tint ?? c.fg2);
     // 主題的掛勾樣式：模型名稱是 `[data-part="label"]`（`.work-model`），用時是 `[data-part="time"]`（`.live-time`），都在
     // 膠囊（live-capsule）裡。
@@ -8736,14 +8736,16 @@ class _LivePillState extends State<LivePill> with TickerProviderStateMixin {
                 ),
             ],
           );
-    final statusText = widget.status ?? '工作中';
+    final rawStatus = widget.status?.trim();
+    final statusText = (rawStatus == null || rawStatus.isEmpty) ? null : rawStatus;
     final statusStyle = base.copyWith(fontWeight: tapWeight(FontWeight.w500));
-    final timeText = PartText.text(timePart, time);
+    final timeText = since == null ? null : PartText.text(timePart, liveElapsedText(since, now));
     final timeStyle = PartText.style(
       timePart,
       base.copyWith(color: tint ?? c.mutedFg, fontFeatures: const [FontFeature.tabularFigures()]),
     );
-    final elsewhereLabel = widget.elsewhereLabel;
+    final rawElsewhere = widget.elsewhereLabel?.trim();
+    final elsewhereLabel = (rawElsewhere == null || rawElsewhere.isEmpty) ? null : rawElsewhere;
     final elsewhereStyle = elsewhereLabel == null
         ? null
         : base.copyWith(fontWeight: tapWeight(FontWeight.w500), color: tint ?? c.brand);
@@ -8753,7 +8755,6 @@ class _LivePillState extends State<LivePill> with TickerProviderStateMixin {
       modelSpan: modelSpan,
       statusText: statusText,
       statusStyle: statusStyle,
-      pending: pending,
       timeText: timeText,
       timeStyle: timeStyle,
       elsewhereLabel: elsewhereLabel,
@@ -8761,70 +8762,75 @@ class _LivePillState extends State<LivePill> with TickerProviderStateMixin {
     );
   }
 
-  /// 放不下時依序省略：先拿掉模型名稱（含思考強度與 Fast），再由狀態文字省略號截斷；用時與分頁標示一律完整顯示、字級不縮小。
-  bool _fitsModel(TapColors c, int now, double maxTextWidth) {
-    final spec = _wordSpecs(c, now);
-    final modelSpan = spec.modelSpan;
-    if (modelSpan == null) return false;
-    if (!maxTextWidth.isFinite) return true;
-    final scaler = MediaQuery.textScalerOf(context);
-    var width = _measureSpan(modelSpan, scaler) + 8;
-    width += _measureSpan(TextSpan(text: spec.statusText, style: spec.statusStyle), scaler);
-    // 用時段以 Visibility(maintainSize: true) 始終佔位。
-    if (widget.timed) width += 8 + 3 + 8 + _measureSpan(TextSpan(text: spec.timeText, style: spec.timeStyle), scaler);
-    if (spec.elsewhereLabel case final target?) {
-      width += 8 + 3 + 6 + _measureSpan(TextSpan(text: target, style: spec.elsewhereStyle), scaler) + 2 + 11;
-    }
-    return width <= maxTextWidth + 0.5;
-  }
-
-  Widget _words(TapColors c, int now, {Color? tint, required bool showModel, required bool bounded}) {
+  Widget _words(TapColors c, int now, {Color? tint, required double maxTextWidth}) {
     final spec = _wordSpecs(c, now, tint: tint);
-    final statusWidget = Text(
-      spec.statusText,
-      style: spec.statusStyle,
-      maxLines: 1,
-      softWrap: false,
-      overflow: bounded ? TextOverflow.ellipsis : TextOverflow.visible,
+    final bounded = maxTextWidth.isFinite;
+    var hasModel = spec.modelSpan != null;
+    final hasStatus = spec.statusText != null;
+    final hasTime = spec.timeText != null;
+    final hasElsewhere = spec.elsewhereLabel != null;
+
+    if (bounded && hasModel) {
+      final scaler = MediaQuery.textScalerOf(context);
+      var fixedWithModel = 0.0;
+      if (hasStatus) {
+        fixedWithModel += 8 + _measureSpan(TextSpan(text: spec.statusText, style: spec.statusStyle), scaler);
+      }
+      if (hasTime) {
+        fixedWithModel += 8 + 3 + 8 + _measureSpan(TextSpan(text: spec.timeText, style: spec.timeStyle), scaler);
+      }
+      if (hasElsewhere) {
+        fixedWithModel +=
+            8 + 3 + 6 + _measureSpan(TextSpan(text: spec.elsewhereLabel, style: spec.elsewhereStyle), scaler) + 2 + 11;
+      }
+      final minEllipsis = _measureSpan(TextSpan(text: '…', style: spec.modelStyle), scaler);
+      // 僅當固定後段（狀態＋用時＋分頁標示）連一個省略號都容納不下時（例如 320px 極窄屏同時出現四段），才退讓模型欄位以避免溢位。
+      if (fixedWithModel + minEllipsis > maxTextWidth + 0.5) {
+        hasModel = false;
+      }
+    }
+
+    Widget dot() => Container(
+      width: 3,
+      height: 3,
+      decoration: BoxDecoration(color: tint ?? c.mutedFg.withValues(alpha: 0.55), shape: BoxShape.circle),
     );
+
+    final modelWidget = hasModel
+        ? Text.rich(
+            spec.modelSpan!,
+            style: spec.modelStyle,
+            maxLines: 1,
+            softWrap: false,
+            overflow: bounded ? TextOverflow.ellipsis : TextOverflow.visible,
+          )
+        : null;
+    final statusWidget = hasStatus
+        ? Text(
+            spec.statusText!,
+            style: spec.statusStyle,
+            maxLines: 1,
+            softWrap: false,
+            overflow: !hasModel && bounded ? TextOverflow.ellipsis : TextOverflow.visible,
+          )
+        : null;
+
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (showModel && spec.modelSpan != null) ...[
-          Text.rich(spec.modelSpan!, style: spec.modelStyle, maxLines: 1, softWrap: false),
-          const SizedBox(width: 8),
+        if (modelWidget != null) ...[
+          if (bounded) Flexible(fit: FlexFit.loose, child: modelWidget) else modelWidget,
+          if (hasStatus) const SizedBox(width: 8),
         ],
-        if (bounded) Flexible(fit: FlexFit.loose, child: statusWidget) else statusWidget,
-        if (widget.timed) ...[
-          const SizedBox(width: 8),
-          Visibility(
-            visible: !spec.pending,
-            maintainSize: true,
-            maintainAnimation: true,
-            maintainState: true,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 3,
-                  height: 3,
-                  decoration: BoxDecoration(color: tint ?? c.mutedFg.withValues(alpha: 0.55), shape: BoxShape.circle),
-                ),
-                const SizedBox(width: 8),
-                Text(spec.timeText, style: spec.timeStyle, maxLines: 1, softWrap: false),
-              ],
-            ),
-          ),
+        if (statusWidget != null)
+          if (!hasModel && bounded) Flexible(fit: FlexFit.loose, child: statusWidget) else statusWidget,
+        if (hasTime) ...[
+          if (hasModel || hasStatus) ...[const SizedBox(width: 8), dot(), const SizedBox(width: 8)],
+          Text(spec.timeText!, style: spec.timeStyle, maxLines: 1, softWrap: false),
         ],
-        if (spec.elsewhereLabel case final target?) ...[
-          const SizedBox(width: 8),
-          Container(
-            width: 3,
-            height: 3,
-            decoration: BoxDecoration(color: tint ?? c.mutedFg.withValues(alpha: 0.55), shape: BoxShape.circle),
-          ),
-          const SizedBox(width: 6),
-          Text(target, style: spec.elsewhereStyle, maxLines: 1, softWrap: false),
+        if (hasElsewhere) ...[
+          if (hasModel || hasStatus || hasTime) ...[const SizedBox(width: 8), dot(), const SizedBox(width: 6)],
+          Text(spec.elsewhereLabel!, style: spec.elsewhereStyle, maxLines: 1, softWrap: false),
           const SizedBox(width: 2),
           TapIconView(TapIcon.chevronRight, size: 11, color: tint ?? c.brand),
         ],
@@ -8832,14 +8838,12 @@ class _LivePillState extends State<LivePill> with TickerProviderStateMixin {
     );
   }
 
-  String _semanticLabel(int now) {
-    final since = widget.since;
-    final pending = since == null || now - since <= 1500;
-    final time = duration(since == null ? 0 : (now - since).clamp(0, 0x10000000000000));
+  /// 讀屏標籤保留「工作中」（或「等待中」「压缩中」），不包含每秒變動的用時，避免 liveRegion 每秒重報。
+  String get _semanticLabel {
     final elsewhereLabel = widget.elsewhereLabel;
     final action = elsewhereLabel == null ? '回到最新' : '查看$elsewhereLabel中的当前进展';
     final modelText = widget.model == null ? null : [widget.model!, ?widget.effort, if (widget.fast) 'Fast'].join(' ');
-    return [action, ?modelText, widget.status ?? '工作中', if (widget.timed && !pending) time, ?elsewhereLabel].join('，');
+    return [action, ?modelText, widget.status ?? '工作中', ?elsewhereLabel].join('，');
   }
 
   @override
@@ -8847,7 +8851,7 @@ class _LivePillState extends State<LivePill> with TickerProviderStateMixin {
     final theme = TapTheme.of(context);
     final c = theme.colors;
     final dark = theme.dark;
-    final now = DateTime.now().millisecondsSinceEpoch;
+    final now = clock.now().millisecondsSinceEpoch;
     // 像素小圖關掉時是原本會呼吸的圓點（`.live-dot`）。
     final mascot = ViewPrefs.mascotsOf(context) ? cliOf(widget.agent)?.mascot : null;
     return FocusTap(
@@ -8856,10 +8860,10 @@ class _LivePillState extends State<LivePill> with TickerProviderStateMixin {
       child: Semantics(
         liveRegion: true,
         button: true,
-        label: _semanticLabel(now),
+        label: _semanticLabel,
         child: GestureDetector(
           onTap: widget.onTap,
-          // 視覺文字會依寬度省略或截斷，排除子層語意以確保讀屏始終念出完整標籤且保留點擊語意。
+          // 視覺文字會依寬度截斷，排除子層語意以確保讀屏始終念出穩定完整標籤且保留點擊語意。
           child: ExcludeSemantics(
             // 主題的掛勾樣式（`[data-part="live-capsule"]`）：底、框、陰影、毛玻璃；裡面的字與吉祥物照核心的。
             child: ThemePart(
@@ -8891,9 +8895,12 @@ class _LivePillState extends State<LivePill> with TickerProviderStateMixin {
       current: c.fg,
       gradient: gradient,
     );
-    Widget glintWords({required bool showModel, required bool bounded}) => Stack(
+    final spec = _wordSpecs(c, now);
+    final hasWords =
+        spec.modelSpan != null || spec.statusText != null || spec.timeText != null || spec.elsewhereLabel != null;
+    Widget glintWords(double maxTextWidth) => Stack(
       children: [
-        _words(c, now, showModel: showModel, bounded: bounded),
+        _words(c, now, maxTextWidth: maxTextWidth),
         Positioned.fill(
           child: AnimatedBuilder(
             animation: _glint,
@@ -8909,7 +8916,7 @@ class _LivePillState extends State<LivePill> with TickerProviderStateMixin {
               child: child,
             ),
             child: ExcludeSemantics(
-              child: _words(c, now, tint: mix(c.brand, 0.6, c.fg), showModel: showModel, bounded: bounded),
+              child: _words(c, now, tint: mix(c.brand, 0.6, c.fg), maxTextWidth: maxTextWidth),
             ),
           ),
         ),
@@ -8923,7 +8930,7 @@ class _LivePillState extends State<LivePill> with TickerProviderStateMixin {
           radius: surface.radius ?? radius,
           child: Container(
             constraints: widget.maxWidth == null ? null : BoxConstraints(maxWidth: widget.maxWidth!),
-            padding: const EdgeInsets.fromLTRB(13, 7, 16, 7),
+            padding: EdgeInsets.fromLTRB(13, 7, hasWords ? 16 : 13, 7),
             decoration: part.isEmpty
                 ? BoxDecoration(
                     borderRadius: radius,
@@ -8949,18 +8956,17 @@ class _LivePillState extends State<LivePill> with TickerProviderStateMixin {
                   )
                 else
                   _Breath(color: c.brandFill),
-                const SizedBox(width: 9),
-                // 一道紫光：上面疊一份紫色的整行，只露出一扇從左走到右的窗（窗寬是字寬的 40%，兩邊淡出）。
-                if (bounded)
-                  Flexible(
-                    fit: FlexFit.loose,
-                    child: LayoutBuilder(
-                      builder: (context, textBox) =>
-                          glintWords(showModel: _fitsModel(c, now, textBox.maxWidth), bounded: true),
-                    ),
-                  )
-                else
-                  glintWords(showModel: widget.model != null, bounded: false),
+                if (hasWords) ...[
+                  const SizedBox(width: 9),
+                  // 一道紫光：上面疊一份紫色的整行，只露出一扇從左走到右的窗（窗寬是字寬的 40%，兩邊淡出）。
+                  if (bounded)
+                    Flexible(
+                      fit: FlexFit.loose,
+                      child: LayoutBuilder(builder: (context, textBox) => glintWords(textBox.maxWidth)),
+                    )
+                  else
+                    glintWords(double.infinity),
+                ],
               ],
             ),
           ),
