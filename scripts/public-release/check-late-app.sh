@@ -25,7 +25,7 @@ elif [[ $rc -ne 1 ]]; then
   {
     echo
     echo "> [!WARNING]"
-    echo "> $message。"
+    echo "> ${message}。"
   } >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
   echo "::warning::$message" >&2
 fi

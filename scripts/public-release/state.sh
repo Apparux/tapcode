@@ -98,7 +98,7 @@ remote_line_tags() {
   fi
   if [[ $code != 200 ]]; then
     rm -f "$tmp"
-    echo "无法读取远端标签列表（HTTP $code）" >&2
+    echo "无法读取远端标签列表（HTTP ${code}）" >&2
     return 2
   fi
   entries=$(node -e '
@@ -282,7 +282,7 @@ guard_unplanned_app_before_publish() {
   local ch=${1:-} target_commit=${2:-} late_app='' rc=0
   late_app=$(find_unplanned_app "$ch" "$target_commit") || rc=$?
   if [[ $rc -eq 0 && -n $late_app ]]; then
-    fail "同一提交上又推送了 $late_app，请对这次运行选择「Re-run all jobs」（不要选 Re-run failed jobs），重跑后两边会一起打包、核准一次并同时公开"
+    fail "同一提交上又推送了 ${late_app}，请对这次运行选择「Re-run all jobs」（不要选 Re-run failed jobs），重跑后两边会一起打包、核准一次并同时公开"
   elif [[ $rc -ne 1 ]]; then
     fail "无法检查同一提交上是否有后推送的客户端标签，已停止发布"
   fi

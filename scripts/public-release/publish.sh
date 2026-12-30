@@ -290,7 +290,7 @@ fi
 if [[ $need_app == true ]]; then
   if [[ $need_core == true ]]; then
     [[ $APP_MIN_CORE == "$CORE_VERSION" ]] ||
-      fail "客户端需要的执行内核（core-$APP_MIN_CORE）与本次发布的执行内核（core-$CORE_VERSION）不一致"
+      fail "客户端需要的执行内核（core-${APP_MIN_CORE}）与本次发布的执行内核（core-${CORE_VERSION}）不一致"
   else
     wait_for_core "$APP_MIN_CORE"
     check_tag "app-$APP_VERSION"

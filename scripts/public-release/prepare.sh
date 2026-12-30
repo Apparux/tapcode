@@ -60,7 +60,7 @@ case ${GITHUB_EVENT_NAME:-} in
 esac
 if ! git merge-base --is-ancestor "$commit" refs/remotes/origin/main; then
   [[ $rehearsal == true ]] || fail "要发布的提交不在 main 上：$commit"
-  echo "::warning::演练的提交不在 main 上（$commit）；推送标签正式发布时提交必须在 main 上" >&2
+  echo "::warning::演练的提交不在 main 上（${commit}）；推送标签正式发布时提交必须在 main 上" >&2
 fi
 [[ -f release-source.json || ${REPO_PRIVATE:-false} == true ]] || fail "缺少 release-source.json：请先同步源代码"
 
@@ -233,7 +233,7 @@ else
       publish_app=false
       sync_core=false
       sync_app=false
-      echo "::notice::同一个提交上已有标签 $delegated_to，本次 $tag 由 $delegated_to 的运行一并打包、核准并同时公开" >&2
+      echo "::notice::同一个提交上已有标签 ${delegated_to}，本次 $tag 由 $delegated_to 的运行一并打包、核准并同时公开" >&2
     else
       publish_app=true
       sync_app=true
@@ -374,9 +374,9 @@ if [[ $rehearsal == true || $publish_core == true || $publish_app == true || -n 
     fi
     rm -f "$pol_json"
     if [[ $allowed == false ]]; then
-      fail "release 环境的标签规则未允许 $tag（请在 Settings → Environments → release → Deployment branches and tags 同时允许 core-* 与 app-*）"
+      fail "release 环境的标签规则未允许 ${tag}（请在 Settings → Environments → release → Deployment branches and tags 同时允许 core-* 与 app-*）"
     elif [[ $allowed != true ]]; then
-      echo "::warning::无法确认 release 环境的标签规则是否允许 $tag（HTTP $pol_code）；若环境未允许该标签，核准步骤会被 GitHub 拒绝" >&2
+      echo "::warning::无法确认 release 环境的标签规则是否允许 ${tag}（HTTP ${pol_code}）；若环境未允许该标签，核准步骤会被 GitHub 拒绝" >&2
     fi
   fi
 fi
