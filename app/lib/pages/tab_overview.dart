@@ -28,6 +28,7 @@ import '../ui/controls.dart' show TouchHitPad;
 import '../ui/float_portal.dart' show RouteBackScope;
 import '../ui/icon.dart';
 import '../ui/key_focus.dart';
+import '../ui/state_mark.dart' show BusyCaret;
 import '../ui/theme_part.dart';
 import '../ui/title_tip.dart';
 import '../ui/toast.dart' show showToast;
@@ -2313,7 +2314,7 @@ class _TabDigestCardState extends State<_TabDigestCard> {
   }
 }
 
-class _CardStatusMark extends StatefulWidget {
+class _CardStatusMark extends StatelessWidget {
   const _CardStatusMark({required this.mark, required this.px, required this.c, required this.reducedMotion});
 
   final TabCardMark mark;
@@ -2322,111 +2323,20 @@ class _CardStatusMark extends StatefulWidget {
   final bool reducedMotion;
 
   @override
-  State<_CardStatusMark> createState() => _CardStatusMarkState();
-}
-
-class _CardStatusMarkState extends State<_CardStatusMark> with SingleTickerProviderStateMixin {
-  AnimationController? _spin;
-
-  @override
-  void initState() {
-    super.initState();
-    _syncSpin();
-  }
-
-  @override
-  void didUpdateWidget(covariant _CardStatusMark oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    _syncSpin();
-  }
-
-  void _syncSpin() {
-    final shouldSpin = widget.mark == TabCardMark.working && !widget.reducedMotion;
-    if (shouldSpin) {
-      _spin ??= AnimationController(vsync: this, duration: const Duration(milliseconds: 1150))..repeat();
-    } else {
-      _spin?.dispose();
-      _spin = null;
-    }
-  }
-
-  @override
-  void dispose() {
-    _spin?.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final px = widget.px;
-    final c = widget.c;
-    return switch (widget.mark) {
-      TabCardMark.waiting => Container(
-        width: 8 * px,
-        height: 8 * px,
-        decoration: BoxDecoration(color: c.warning, shape: BoxShape.circle),
-      ),
-      TabCardMark.unread => Container(
-        width: 6 * px,
-        height: 6 * px,
-        decoration: BoxDecoration(color: c.brand, shape: BoxShape.circle),
-      ),
-      TabCardMark.working => SizedBox.square(
-        dimension: 12 * px,
-        child: _spin == null
-            ? CustomPaint(
-                painter: _WorkArcPainter(trackColor: c.borderStrong, arcColor: c.fg, strokeWidth: 1.5 * px, angle: 0),
-              )
-            : AnimatedBuilder(
-                animation: _spin!,
-                builder: (context, _) => CustomPaint(
-                  painter: _WorkArcPainter(
-                    trackColor: c.borderStrong,
-                    arcColor: c.fg,
-                    strokeWidth: 1.5 * px,
-                    angle: _spin!.value * math.pi * 2,
-                  ),
-                ),
-              ),
-      ),
-      TabCardMark.none => const SizedBox.shrink(),
-    };
-  }
-}
-
-class _WorkArcPainter extends CustomPainter {
-  const _WorkArcPainter({
-    required this.trackColor,
-    required this.arcColor,
-    required this.strokeWidth,
-    required this.angle,
-  });
-
-  final Color trackColor;
-  final Color arcColor;
-  final double strokeWidth;
-  final double angle;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final center = Offset(size.width / 2, size.height / 2);
-    final radius = (size.width - strokeWidth) / 2;
-    final track = Paint()
-      ..color = trackColor
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = strokeWidth;
-    final arc = Paint()
-      ..color = arcColor
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = strokeWidth
-      ..strokeCap = StrokeCap.round;
-    canvas.drawCircle(center, radius, track);
-    canvas.drawArc(Rect.fromCircle(center: center, radius: radius), angle - math.pi / 2, math.pi * 0.62, false, arc);
-  }
-
-  @override
-  bool shouldRepaint(_WorkArcPainter oldDelegate) =>
-      oldDelegate.angle != angle || oldDelegate.trackColor != trackColor || oldDelegate.arcColor != arcColor;
+  Widget build(BuildContext context) => switch (mark) {
+    TabCardMark.waiting => Container(
+      width: 8 * px,
+      height: 8 * px,
+      decoration: BoxDecoration(color: c.warning, shape: BoxShape.circle),
+    ),
+    TabCardMark.unread => Container(
+      width: 6 * px,
+      height: 6 * px,
+      decoration: BoxDecoration(color: c.brand, shape: BoxShape.circle),
+    ),
+    TabCardMark.working => BusyCaret(size: 12 * px, staticOnly: reducedMotion),
+    TabCardMark.none => const SizedBox.shrink(),
+  };
 }
 
 class _CardCloseButton extends StatefulWidget {
