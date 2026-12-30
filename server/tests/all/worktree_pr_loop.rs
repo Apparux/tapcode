@@ -126,6 +126,9 @@ doc = {
     "reviewDecision": "REVIEW_REQUIRED",
     "baseRefName": base,
     "headRefName": head,
+    "isCrossRepository": False,
+    "headRepositoryOwner": {"login": "Owner"},
+    "headRepository": {"name": "Repo"},
     "mergeStateStatus": "DRAFT" if draft == "true" else "CLEAN",
     "statusCheckRollup": [
         {
@@ -326,7 +329,16 @@ async fn worktree_setup_file_create_pr_lifecycle_and_github_issues_end_to_end() 
         "#!/bin/sh\nif [ \"${1:-}\" = \"--version\" ]; then echo '2.1.152'; exit 0; fi\necho ready\nexit 0\n",
     );
 
-    // 建立裸遠端與主專案倉庫（將 https://github.com/Owner/Repo.git 的 push 導向本機裸倉庫）。
+    // 建立裸遠端與主專案倉庫（透過本機假 ssh 命令將 git@github.com:Owner/Repo.git 導向本機裸倉庫，
+    // 使 `git remote get-url --push --all origin` 仍維持真實 GitHub 遠端網址）。
+    let fake_ssh = scratch.path().join("fake-ssh.sh");
+    write_executable(
+        &fake_ssh,
+        &format!(
+            "#!/bin/sh\nset -eu\nshift\ncmd=$(printf '%s' \"$1\" | cut -d' ' -f1)\nexec \"$cmd\" '{}'\n",
+            bare_remote.to_str().unwrap()
+        ),
+    );
     run_git(&bare_remote, &["init", "-q", "--bare"]);
     run_git(&project_dir, &["init", "-q", "-b", "main"]);
     run_git(&project_dir, &["config", "user.name", "Tester"]);
@@ -337,28 +349,11 @@ async fn worktree_setup_file_create_pr_lifecycle_and_github_issues_end_to_end() 
     run_git(&project_dir, &["config", "commit.gpgsign", "false"]);
     run_git(
         &project_dir,
-        &[
-            "remote",
-            "add",
-            "origin",
-            "https://github.com/Owner/Repo.git",
-        ],
+        &["config", "core.sshCommand", fake_ssh.to_str().unwrap()],
     );
     run_git(
         &project_dir,
-        &[
-            "config",
-            &format!("url.{}.pushInsteadOf", bare_remote.to_str().unwrap()),
-            "https://github.com/Owner/Repo.git",
-        ],
-    );
-    run_git(
-        &project_dir,
-        &[
-            "config",
-            &format!("url.{}.insteadOf", bare_remote.to_str().unwrap()),
-            "https://local-mirror.invalid/",
-        ],
+        &["remote", "add", "origin", "git@github.com:Owner/Repo.git"],
     );
     fs::write(
         project_dir.join(".gitignore"),
