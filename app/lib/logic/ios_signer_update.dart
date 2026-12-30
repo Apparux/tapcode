@@ -294,10 +294,12 @@ String? iosSignerFailureText(String? code) => switch (code?.trim()) {
 /// 簽名階段的可讀中文說明。
 String formatIosSignerPhase(String? phase, {int? estimatedSeconds}) {
   final step = switch (phase?.trim()) {
-    'queued' || 'pending' || 'dispatching' => '正在排队等待签名…',
+    'queue' || 'queued' || 'pending' || 'dispatching' => '正在排队等待签名…',
+    'preparing' => '正在准备签名环境…',
     'downloading' || 'fetching' => '正在拉取未签名安装包…',
     'signing' => '正在签名安装包…',
-    'uploading' || 'publishing' => '正在生成安装清单…',
+    'packaging' => '正在重新打包…',
+    'uploading' || 'publishing' => '正在上传已签名的安装包…',
     final other? when other.isNotEmpty && !RegExp(r'^[a-z0-9_-]+$').hasMatch(other) => other,
     _ => '正在签名安装包…',
   };

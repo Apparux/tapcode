@@ -133,6 +133,17 @@ void main() {
       expect(formatIosSignerCurrentVersion('app-dev-0.0.31'), 'app-dev-0.0.31');
     });
 
+    test('formatIosSignerPhase：服務的每個階段都有自己的說明，未知階段不顯示原文代碼', () {
+      final texts = [
+        for (final phase in const ['queue', 'preparing', 'downloading', 'signing', 'packaging', 'uploading'])
+          formatIosSignerPhase(phase),
+      ];
+      expect(texts.toSet().length, texts.length);
+      expect(texts, everyElement(isNot(matches(RegExp('[a-z]')))));
+      expect(formatIosSignerPhase('new_phase'), isNot(contains('new_phase')));
+      expect(formatIosSignerPhase('queue', estimatedSeconds: 30), endsWith('（预计约 30 秒）'));
+    });
+
     test('normalizeIosSignerBaseUrl：只接受 HTTPS，拒絕 HTTP、帳密、查詢參數與片段並去掉尾斜線', () {
       expect(normalizeIosSignerBaseUrl('https://sign.example.com/').toString(), 'https://sign.example.com');
       expect(
