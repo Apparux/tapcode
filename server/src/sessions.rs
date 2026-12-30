@@ -490,6 +490,8 @@ pub struct Runtime {
     /// 是我們結束它的（结束、隐藏、删除、重新连接）：程序結束時馬上記成結束，不必等著看後端是不是
     /// 也在關（見讀取執行緒的收尾）。
     pub ending: AtomicBool,
+    /// 讀取執行緒已收屍或收到保管程序的結束通知時立即寫入退出碼（早於本機終端 500 毫秒停機觀察窗與資料庫更新）。
+    reaped_exit: std::sync::OnceLock<Option<u32>>,
     /// 為節省記憶體而休眠結束：程序退出保存狀態時一併標記 `hibernated = true`。
     pub hibernating: AtomicBool,
     /// 保管程序拿著這個 CLI（見 holder.rs）：調大小、後端要關時斷開都經它；本機開的終端沒有。
@@ -4332,6 +4334,7 @@ impl Manager {
             cli_extra: Default::default(),
             step: Default::default(),
             ending: AtomicBool::new(false),
+            reaped_exit: Default::default(),
             hibernating: AtomicBool::new(false),
             held: Mutex::new(held),
             held_ack: Default::default(),
@@ -4588,6 +4591,7 @@ impl Manager {
             cli_extra: Default::default(),
             step: Default::default(),
             ending: AtomicBool::new(false),
+            reaped_exit: Default::default(),
             hibernating: AtomicBool::new(false),
             held: Mutex::new(None),
             held_ack: Default::default(),
@@ -5611,6 +5615,7 @@ impl Pump {
         let Ended::Exited { code, local } = ended else {
             return;
         };
+        let _ = runtime.reaped_exit.set(code);
         // 本機開的終端，後端正在關（部署、重啟）時被結束的：不記成結束，資料庫裡留著「執行中」，
         // 下次啟動時標成這次重啟停掉的（頁面提示一鍵恢復）。systemd 會同時送信號給整組程序，CLI
         // 可能比後端先收到：不是我們自己結束的，就等一下下看後端是不是也在關。
@@ -5818,6 +5823,45 @@ fn stored_entry(
 }
 
 impl Runtime {
+    /// 子程序這一刻是否仍在執行（未收屍、非殭屍態、PID 未被重用）：
+    /// 供重新連接在判定成功前直接覆核，避免程序剛退出而 `info.status` 尚未更新時誤判成功。
+    pub(super) fn process_running(&self) -> bool {
+        if self.reaped_exit.get().is_some() || self.info.lock().unwrap().status != "running" {
+            return false;
+        }
+        let Some(pid) = self.pid else {
+            return true;
+        };
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let Some(proc) = crate::system::process(pid) else {
+                return false;
+            };
+            if proc.zombie {
+                return false;
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(root) = &self.guard_root {
+                if proc.start != root.identity.start_ticks {
+                    return false;
+                }
+            }
+            true
+        }
+        #[cfg(windows)]
+        {
+            crate::system::alive(pid)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        {
+            let _ = pid;
+            true
+        }
+    }
+
+    pub(super) fn reaped_exit(&self) -> Option<Option<u32>> {
+        self.reaped_exit.get().copied()
+    }
     pub fn snapshot(&self) -> Value {
         let mut value = serde_json::to_value(self.info.lock().unwrap().clone()).unwrap_or_default();
         // 團隊成員席位的記憶體上限狀態（團隊頁照它標「未受内存上限保护」；見 teams/member_limits.rs）。
@@ -9543,6 +9587,7 @@ mod tests {
             cli_extra: Default::default(),
             step: Default::default(),
             ending: AtomicBool::new(false),
+            reaped_exit: Default::default(),
             hibernating: AtomicBool::new(false),
             held: Mutex::new(None),
             held_ack: Default::default(),
@@ -13653,6 +13698,7 @@ mod tests {
             cli_extra: Default::default(),
             step: Default::default(),
             ending: AtomicBool::new(false),
+            reaped_exit: Default::default(),
             hibernating: AtomicBool::new(false),
             held: Mutex::new(None),
             held_ack: Default::default(),
@@ -14068,6 +14114,7 @@ mod tests {
             cli_extra: Default::default(),
             step: Default::default(),
             ending: AtomicBool::new(false),
+            reaped_exit: Default::default(),
             hibernating: AtomicBool::new(false),
             held: Mutex::new(None),
             held_ack: Default::default(),

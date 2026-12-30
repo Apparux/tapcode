@@ -1076,10 +1076,13 @@ impl Manager {
         let _ = self.finish(runtime, self.attempt(runtime, false));
     }
 
-    fn statusline_ready(&self, id: &str) -> bool {
+    fn statusline_ready(&self, id: &str, since: u64) -> bool {
         let Some(line) = self.statusline(id) else {
             return false;
         };
+        if !line["at"].as_u64().is_some_and(|at| at >= since) {
+            return false;
+        }
         match self.agent_of(id).and_then(|agent| Kind::of(&agent).cli()) {
             Some(cli) => cli.statusline_ready(&line),
             None => line.is_object(),
@@ -1532,6 +1535,7 @@ impl Manager {
             return Err(error);
         }
         drop(gate);
+        let launch_started = now();
         let created = match self.create_with_options(request, options) {
             Ok(created) => created,
             Err(error) => {
@@ -1566,10 +1570,19 @@ impl Manager {
         let start = now();
         let mut first_output_at = None;
         while let Some(next) = &next {
-            let exited = {
+            let mut exited = {
                 let info = next.info.lock().unwrap();
                 (info.status != "running").then_some(info.exit_code)
             };
+            if exited.is_none() && !next.process_running() {
+                let _ = wait_exit(next, KILL_MS);
+                let info = next.info.lock().unwrap();
+                exited = Some(if info.status != "running" {
+                    info.exit_code
+                } else {
+                    next.reaped_exit().flatten()
+                });
+            }
             if let Some(code) = exited {
                 if window.is_some() {
                     // 接替程序啟動即退出：保留診斷紀錄，但「恢復」不能再次套上失敗的覆寫。
@@ -1593,7 +1606,10 @@ impl Manager {
             let current = now();
             let elapsed = current.saturating_sub(start);
             if elapsed >= HEALTH_MS {
-                break;
+                if next.process_running() {
+                    break;
+                }
+                continue;
             }
             let has_output = next
                 .activity
@@ -1607,8 +1623,11 @@ impl Manager {
             if elapsed >= HEALTH_MIN_MS {
                 let stable_output = first_output_at
                     .is_some_and(|first| current.saturating_sub(first) >= HEALTH_OUTPUT_MS);
-                if self.statusline_ready(&created.id) || stable_output {
-                    break;
+                if self.statusline_ready(&created.id, launch_started) || stable_output {
+                    if next.process_running() {
+                        break;
+                    }
+                    continue;
                 }
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -5156,5 +5175,112 @@ while read -r line; do :; done
             ],
             &[],
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exited_replacement_before_status_settles_is_caught_with_exit_code() {
+        let fixture = fixture();
+        let manager = &fixture.manager;
+        let _shutdown = ShutdownOnDrop(manager);
+        let fake = fixture.directory.path().join("bin/agy");
+        // 300ms 崩潰加上本機終端 500ms 停機觀察窗會超過首筆輸出後 600ms 的穩定存活門檻；
+        // 健康檢查必須向子程序／收屍紀錄覆核仍在執行，不得在 info.status 尚未改為 exited 前誤判成功。
+        fs::write(
+            &fake,
+            "#!/bin/sh\n\
+             if [ \"$1\" = --version ]; then echo 1.5.26; exit 0; fi\n\
+             case \" $* \" in *\" --crash-300ms \"*) printf 'booting...\\n'; sleep 0.3; exit 4;; esac\n\
+             exec /bin/cat\n",
+        )
+        .unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        let ready_deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while let Err(err) = std::process::Command::new(&fake)
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+        {
+            if err.kind() != std::io::ErrorKind::ExecutableFileBusy
+                || std::time::Instant::now() >= ready_deadline
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        manager.set_executable("agy", fake.to_str()).unwrap();
+        let session = manager
+            .create(Launch {
+                agent: "agy".into(),
+                ..launch_request(&fixture)
+            })
+            .unwrap();
+        fixture
+            .runtime(&session.id)
+            .input_at
+            .store(0, Ordering::Relaxed);
+
+        let status_dir = fixture.directory.path().join("statusline");
+        fs::create_dir_all(&status_dir).unwrap();
+        fs::write(
+            status_dir.join(format!("{}.json", session.id)),
+            json!({"product": "antigravity", "agent_state": "idle", "at": now()}).to_string(),
+        )
+        .unwrap();
+
+        manager
+            .set_launch(
+                "agy",
+                LaunchConfig {
+                    env: vec![],
+                    args: vec!["--crash-300ms".into()],
+                },
+            )
+            .unwrap();
+        let error = manager
+            .reconnect(&session.id)
+            .err()
+            .expect("已退出的替換程序即使 info.status 尚在停機觀察窗內也不得被誤判為重連成功")
+            .to_string();
+        assert!(
+            error.contains("一启动就结束了（退出码 4）"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn statusline_ready_requires_timestamp_not_older_than_replacement_launch() {
+        let fixture = fixture();
+        let manager = &fixture.manager;
+        let _shutdown = ShutdownOnDrop(manager);
+        let session = start(&fixture);
+        let status_dir = fixture.directory.path().join("statusline");
+        fs::create_dir_all(&status_dir).unwrap();
+        let path = status_dir.join(format!("{}.json", session.id));
+
+        fs::write(&path, json!({"model": {"id": "opus"}}).to_string()).unwrap();
+        assert!(
+            !manager.statusline_ready(&session.id, 1_000),
+            "缺少時間戳的狀態檔不可視為新程序已就緒"
+        );
+
+        fs::write(
+            &path,
+            json!({"model": {"id": "opus"}, "at": 999}).to_string(),
+        )
+        .unwrap();
+        assert!(
+            !manager.statusline_ready(&session.id, 1_000),
+            "早於替換程序啟動時刻的舊狀態檔不可視為已就緒"
+        );
+
+        fs::write(
+            &path,
+            json!({"model": {"id": "opus"}, "at": 1_000}).to_string(),
+        )
+        .unwrap();
+        assert!(manager.statusline_ready(&session.id, 1_000));
     }
 }
