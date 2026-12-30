@@ -400,13 +400,10 @@ class Prefs extends ChangeNotifier {
   };
   set fontWeight(String weight) => _set('fontWeight', weight == 'regular' ? null : weight);
 
-  /// 電腦上對話欄的寬度（沒選過是适中；選了哪一種都記下來，預設再變時不受影響）與會話裡另外開的終端放在哪裡（右侧栏、
-  /// 对话下面）。
-  String get chatWidth => switch (_values['chatWidth']) {
-    final String value when value == 'wide' || value == 'full' => value,
-    _ => 'readable',
-  };
-  set chatWidth(String width) => _set('chatWidth', width);
+  /// 電腦上對話欄的寬度（預設跟隨頁面，以前存過舊值的讀取時換算為跟隨頁面；選過較寬的不變）與會話裡另外開的終端放在哪裡
+  /// （右侧栏、对话下面）。
+  String get chatWidth => _values['chatWidth'] == 'wide' ? 'wide' : 'full';
+  set chatWidth(String width) => _set('chatWidth', width == 'wide' ? 'wide' : 'full');
   String get shellDock => _values['shellDock'] == 'bottom' ? 'bottom' : 'side';
   set shellDock(String dock) => _set('shellDock', dock == 'side' ? null : dock);
 

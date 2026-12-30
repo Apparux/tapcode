@@ -37,13 +37,10 @@ String fontNote(FontChoice font, {required bool system, required bool web, bool 
 double chatTextSize(int chatSize, int uiSize) => chatSize * 13 / uiSize;
 
 /// 對話欄多寬（styles.css 的 `--column`）：[session] 是 `.session` 的內容寬度（不含並排的右側欄與預覽），[px] 是一個
-/// CSS 像素在這裡多大（滑鼠操作時是 13/14）。跟隨頁面（full）取會話區的 78%，至少 760、最寬 1180；適中 760；較寬 1040。
+/// CSS 像素在這裡多大（滑鼠操作時是 13/14）。跟隨頁面（full，預設）取會話區的 78%，至少 760、最寬 1180；較寬（wide）1040。
 /// 對話、輸入卡再各自跟自己的寬度取小的（CSS 的 `min(100%, …)`）。
-double chatColumn(double session, String width, {double px = 1}) => switch (width) {
-  'readable' => 760 * px,
-  'wide' => 1040 * px,
-  _ => (session * 0.78).clamp(760 * px, 1180 * px),
-};
+double chatColumn(double session, String width, {double px = 1}) =>
+    width == 'wide' ? 1040 * px : (session * 0.78).clamp(760 * px, 1180 * px);
 
 /// 一塊寬 [width] 的區域裡，內容限寬 [column]、置中時左右各留多少（至少 [least]，沒有限寬時就是它）。
 double columnInset(double width, double? column, {double least = 0}) {
@@ -63,7 +60,7 @@ class ViewPrefsData {
     this.mascots = true,
     this.weave = false,
     this.weaveCloth = true,
-    this.chatWidth = 'readable',
+    this.chatWidth = 'full',
     this.shellDock = 'side',
     this.agentDefaultContextWindows = const {},
   });
@@ -96,7 +93,7 @@ class ViewPrefsData {
   final bool weave;
   final bool weaveCloth;
 
-  /// 電腦上對話欄的寬度（readable、wide、full）與另開的終端放哪裡（side、bottom）。
+  /// 電腦上對話欄的寬度（full、wide）與另開的終端放哪裡（side、bottom）。
   final String chatWidth;
   final String shellDock;
 

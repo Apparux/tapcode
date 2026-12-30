@@ -70,7 +70,7 @@ const sections = <SectionId, SectionMeta>{
       SettingItem('ui-weight', '字重', 'font weight zizhong 粗细 加粗 发虚 模糊'),
       SettingItem('chat-size', '对话字号', 'chat size'),
       SettingItem('chat-font', '对话字体', 'chat font 宋体 衬线'),
-      SettingItem('chat-width', '对话宽度', 'chat width 适中 较宽 跟随页面'),
+      SettingItem('chat-width', '对话宽度', 'chat width 跟随页面 较宽'),
       SettingItem('term-size', '终端字号', 'terminal size 双指'),
       SettingItem('mono-font', '等宽字体', 'mono font terminal 终端字体 代码'),
       SettingItem('weave', '织线', 'weave ribbon cloth 编织 布面 织带 团队流程'),
