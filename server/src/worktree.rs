@@ -2133,4 +2133,128 @@ mod tests {
             .unwrap_or_default()
             .contains("构建准备失败"));
     }
+
+    #[test]
+    fn git_exclude_preserves_non_utf8_and_permissions_and_skips_on_read_errors() {
+        let (directory, root) = repository();
+        let exclude_path = root.join(".git/info/exclude");
+        std::fs::create_dir_all(exclude_path.parent().unwrap()).unwrap();
+
+        // 寫入含非 UTF-8 位元組且無結尾換行的既有內容，並設定特定權限。
+        let initial_bytes: &[u8] = b"# \xff\xfe custom comment\n*.orig";
+        std::fs::write(&exclude_path, initial_bytes).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&exclude_path, std::fs::Permissions::from_mode(0o640))
+                .unwrap();
+        }
+
+        std::fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+        std::fs::write(
+            root.join("tap-code.json"),
+            serde_json::json!({
+                "worktree": {
+                    "link": ["node_modules"]
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let wt = create_with_store(&root, "wt-exclude", None, None).unwrap();
+        assert_eq!(wt.linked, vec!["node_modules"]);
+
+        let after_first = std::fs::read(&exclude_path).unwrap();
+        assert!(
+            after_first.starts_with(initial_bytes),
+            "原有非 UTF-8 內容必須逐位元組保留"
+        );
+        let tail = std::str::from_utf8(&after_first[initial_bytes.len()..]).unwrap();
+        assert_eq!(tail, "\n# Tap-Code worktree shared links\n/node_modules\n");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&exclude_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o640, "附加寫入不得覆蓋原有檔案權限");
+        }
+
+        // 重複附加同一路徑不重複寫入。
+        setup::append_git_exclude_entries(&exclude_path, &["node_modules".into()], |p| {
+            std::fs::read(p)
+        });
+        assert_eq!(std::fs::read(&exclude_path).unwrap(), after_first);
+
+        // 非 NotFound 的讀取錯誤（例如權限拒絕或 I/O 失敗）：不得清空或覆寫既有檔案。
+        setup::append_git_exclude_entries(&exclude_path, &["vendor".into()], |_| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "permission denied",
+            ))
+        });
+        assert_eq!(
+            std::fs::read(&exclude_path).unwrap(),
+            after_first,
+            "讀取失敗時不得覆寫或清空 exclude"
+        );
+
+        let _ = directory;
+    }
+
+    #[test]
+    fn apply_worktree_setup_reads_only_main_project_config_without_worktree_fallback() {
+        let (directory, root) = repository();
+        let store_dir = directory.path().join("store");
+        std::fs::create_dir_all(&store_dir).unwrap();
+        let store = Store::open(&store_dir).unwrap();
+
+        std::fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+        std::fs::write(root.join("node_modules/pkg/index.js"), "ok\n").unwrap();
+
+        // 在另一個分支 feature-with-cfg 提交一份帶 setup 的 tap-code.json，但主目錄（main）沒有 tap-code.json。
+        run(&root, &["checkout", "-q", "-b", "feature-with-cfg"]).unwrap();
+        let branch_cfg = serde_json::json!({
+            "worktree": {
+                "link": ["node_modules"],
+                "setup": ["echo branch-only > .branch-setup"]
+            }
+        })
+        .to_string();
+        commit(&root, "tap-code.json", &branch_cfg, "branch tap-code.json");
+        run(&root, &["checkout", "-q", "main"]).unwrap();
+        assert!(!root.join("tap-code.json").exists());
+
+        // 以 feature-with-cfg 為基底建立 worktree：簽出的 worktree 內有 tap-code.json，但主目錄沒有，
+        // 必須與 GET/PUT/trust 接口一致只看主目錄，不得套用 worktree 內的配置或卡在 untrusted。
+        let wt = create_with_store(
+            &root,
+            "wt-from-branch",
+            Some("feature-with-cfg"),
+            Some(&store),
+        )
+        .unwrap();
+        assert!(wt.dir().join("tap-code.json").is_file());
+        assert!(wt.linked.is_empty());
+        assert_eq!(wt.setup_state, None);
+        assert!(!wt.dir().join(".branch-setup").exists());
+    }
+
+    #[test]
+    fn windows_setup_command_wraps_raw_arg_preserving_inner_double_quotes() {
+        let cmd = r#""C:\Program Files\nodejs\npm.cmd" run prepare -- --title="hello world""#;
+        let (flags, raw) = setup::windows_setup_cmd_args(cmd);
+        assert_eq!(flags, ["/d", "/s", "/c"]);
+        assert_eq!(raw, format!("\"{cmd}\""));
+        assert!(!raw.contains(r#"\""#), "不得把內部雙引號跳脫為反斜線引號");
+        // cmd.exe /d /s /c 剝除首尾各一個雙引號後，還原出的命令必須與原字串逐字相同。
+        assert_eq!(
+            raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')),
+            Some(cmd)
+        );
+    }
 }

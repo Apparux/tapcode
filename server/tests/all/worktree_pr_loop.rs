@@ -514,7 +514,8 @@ async fn worktree_setup_file_create_pr_lifecycle_and_github_issues_end_to_end() 
         0o600
     );
 
-    // 4. 錯誤的 commandsHash 回 409；正確的 commandsHash 附帶 sessionId 立即補跑 setup 並更新狀態為 ok。
+    // 4. 錯誤的 commandsHash 回 409；sessionId 無效、不屬於該專案或沒有可用 worktree 時失敗且不得寫入信任；
+    //    全部核對通過後才寫入信任並立即補跑 setup 更新狀態為 ok。
     let (bad_status, _) = request_raw(
         &client,
         &auth,
@@ -528,6 +529,114 @@ async fn worktree_setup_file_create_pr_lifecycle_and_github_issues_end_to_end() 
     .await;
     assert_eq!(bad_status, StatusCode::CONFLICT);
     assert!(!wt_path.join(".wt-setup-done").exists());
+
+    let plain_session = request_ok(
+        &client,
+        &auth,
+        Method::POST,
+        backend.api("/sessions"),
+        Some(json!({
+            "projectId": project_id,
+            "agent": "claude",
+            "title": "无 worktree 的普通会话"
+        })),
+    )
+    .await;
+    let plain_session_id = plain_session["id"].as_str().unwrap();
+
+    let (no_wt_status, _) = request_raw(
+        &client,
+        &auth,
+        Method::POST,
+        backend.api(&format!("/projects/{project_id}/worktree/setup-trust")),
+        Some(json!({
+            "commandsHash": commands_hash,
+            "sessionId": plain_session_id
+        })),
+    )
+    .await;
+    assert_eq!(no_wt_status, StatusCode::NOT_FOUND);
+    let still_untrusted = request_ok(
+        &client,
+        &auth,
+        Method::GET,
+        backend.api(&format!("/projects/{project_id}/worktree/setup")),
+        None,
+    )
+    .await;
+    assert_eq!(
+        still_untrusted["trusted"],
+        json!(false),
+        "會話沒有 worktree 時不得提前寫入信任"
+    );
+
+    let (bad_uuid_status, _) = request_raw(
+        &client,
+        &auth,
+        Method::POST,
+        backend.api(&format!("/projects/{project_id}/worktree/setup-trust")),
+        Some(json!({
+            "commandsHash": commands_hash,
+            "sessionId": "not-a-valid-uuid"
+        })),
+    )
+    .await;
+    assert_eq!(bad_uuid_status, StatusCode::NOT_FOUND);
+    let still_untrusted_after_uuid = request_ok(
+        &client,
+        &auth,
+        Method::GET,
+        backend.api(&format!("/projects/{project_id}/worktree/setup")),
+        None,
+    )
+    .await;
+    assert_eq!(still_untrusted_after_uuid["trusted"], json!(false));
+
+    let other_proj = request_ok(
+        &client,
+        &auth,
+        Method::POST,
+        backend.api("/projects"),
+        Some(json!({
+            "name": "OtherProject",
+            "path": non_gh_dir.to_str().unwrap()
+        })),
+    )
+    .await;
+    let other_proj_id = other_proj["id"].as_str().unwrap();
+    let other_proj_session = request_ok(
+        &client,
+        &auth,
+        Method::POST,
+        backend.api("/sessions"),
+        Some(json!({
+            "projectId": other_proj_id,
+            "agent": "claude",
+            "title": "其他项目的会话"
+        })),
+    )
+    .await;
+    let (wrong_proj_status, _) = request_raw(
+        &client,
+        &auth,
+        Method::POST,
+        backend.api(&format!("/projects/{project_id}/worktree/setup-trust")),
+        Some(json!({
+            "commandsHash": commands_hash,
+            "sessionId": other_proj_session["id"].as_str().unwrap()
+        })),
+    )
+    .await;
+    assert_eq!(wrong_proj_status, StatusCode::BAD_REQUEST);
+    let still_untrusted_after_wrong_proj = request_ok(
+        &client,
+        &auth,
+        Method::GET,
+        backend.api(&format!("/projects/{project_id}/worktree/setup")),
+        None,
+    )
+    .await;
+    assert_eq!(still_untrusted_after_wrong_proj["trusted"], json!(false));
 
     let ok_trust = request_ok(
         &client,
@@ -900,18 +1009,7 @@ async fn worktree_setup_file_create_pr_lifecycle_and_github_issues_end_to_end() 
     assert_eq!(issues_filtered["issues"][0]["number"], json!(101));
     assert_eq!(issues_filtered["issues"][0]["state"], json!("CLOSED"));
 
-    let non_gh_proj = request_ok(
-        &client,
-        &auth,
-        Method::POST,
-        backend.api("/projects"),
-        Some(json!({
-            "name": "GitLabRepo",
-            "path": non_gh_dir.to_str().unwrap()
-        })),
-    )
-    .await;
-    let non_gh_id = non_gh_proj["id"].as_str().unwrap();
+    let non_gh_id = other_proj_id;
     let unavail_body = request_ok(
         &client,
         &auth,
@@ -937,4 +1035,74 @@ async fn worktree_setup_file_create_pr_lifecycle_and_github_issues_end_to_end() 
         serde_json::from_str(&fs::read_to_string(project_dir.join("tap-code.json")).unwrap())
             .unwrap();
     assert!(raw_tap_json.get("worktree").is_none(), "{raw_tap_json}");
+
+    // 14. HTTP 連線在環境準備期間中斷後，後端仍會把會話建立完成並透過 WebSocket 推送到會話清單。
+    let disc_started = scratch.path().join("http-disc-started");
+    let disc_release = scratch.path().join("http-disc-release");
+    let _ = request_ok(
+        &client,
+        &auth,
+        Method::PUT,
+        backend.api(&format!("/projects/{project_id}/worktree/setup")),
+        Some(json!({
+            "link": [],
+            "copy": [],
+            "setup": [format!(
+                "touch '{}' && while [ ! -f '{}' ]; do sleep 0.02; done",
+                disc_started.to_str().unwrap(),
+                disc_release.to_str().unwrap()
+            )],
+            "trustSetup": true
+        })),
+    )
+    .await;
+
+    let post_url = backend.api("/sessions");
+    let auth_copy = auth.clone();
+    let proj_copy = project_id.clone();
+    let inflight = tokio::spawn(async move {
+        let short_client = reqwest::Client::new();
+        let payload = json!({
+            "projectId": proj_copy,
+            "agent": "claude",
+            "title": "连接中断仍建完的会话",
+            "worktree": {
+                "name": "feat-http-disconnect",
+                "base": "main"
+            }
+        });
+        let _ = short_client
+            .post(post_url)
+            .header("authorization", auth_copy)
+            .header("content-type", "application/json")
+            .body(payload.to_string())
+            .send()
+            .await;
+    });
+
+    let wait_deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !disc_started.exists() {
+        assert!(
+            std::time::Instant::now() < wait_deadline,
+            "timed out waiting for http-disc-started"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
+    // 中斷客戶端 HTTP 請求連線，接著放行初始化命令。
+    inflight.abort();
+    let _ = inflight.await;
+    fs::write(&disc_release, "done").unwrap();
+
+    let pushed_session = until_match(&mut ws, "session", |m| {
+        m["session"]["title"] == "连接中断仍建完的会话"
+    })
+    .await;
+    assert_eq!(
+        pushed_session["session"]["worktree"]["name"],
+        json!("feat-http-disconnect")
+    );
+    assert_eq!(
+        pushed_session["session"]["worktree"]["setupState"],
+        json!("ok")
+    );
 }

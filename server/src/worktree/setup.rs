@@ -613,6 +613,14 @@ fn kill_setup_child(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
+/// 組裝 Windows `cmd.exe` 初始化命令的開關與 `raw_arg` 字串。
+/// `cmd.exe /d /s /c` 會固定剝除最外層的一對雙引號並原樣保留命令內部的雙引號，
+/// 不得經一般 `Command::arg` 將 `"` 跳脫為 `\"`。
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) fn windows_setup_cmd_args(cmd: &str) -> ([&'static str; 3], String) {
+    (["/d", "/s", "/c"], format!("\"{cmd}\""))
+}
+
 fn run_setup_commands(dest_dir: &Path, commands: &[String]) -> Result<(), String> {
     let deadline = Instant::now() + SETUP_TIMEOUT;
     for cmd in commands {
@@ -631,8 +639,9 @@ fn run_setup_commands(dest_dir: &Path, commands: &[String]) -> Result<(), String
         let mut command = {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let (flags, raw) = windows_setup_cmd_args(cmd);
             let mut c = Command::new("cmd.exe");
-            c.args(["/d", "/s", "/c", cmd]);
+            c.args(flags).raw_arg(raw);
             c.creation_flags(CREATE_NO_WINDOW);
             c
         };
@@ -720,7 +729,8 @@ fn run_setup_commands(dest_dir: &Path, commands: &[String]) -> Result<(), String
     Ok(())
 }
 
-/// 在已建立的 `worktree` 內套用 `link`、`copy` 與受信任保護的 `setup`；任何步驟失敗只記警告與狀態，不中斷 worktree 建立。
+/// 在已建立的 `worktree` 內依專案主目錄的 `tap-code.json` 套用 `link`、`copy` 與受信任保護的 `setup`；
+/// 只讀取專案主目錄的配置（與讀取、修改及信任授權接口一致），任何步驟失敗只記警告與狀態，不中斷 worktree 建立。
 pub fn apply_worktree_setup(main_repo_root: &Path, worktree: &mut Worktree, store: Option<&Store>) {
     let source_dir = if worktree.prefix.is_empty() {
         main_repo_root.to_path_buf()
@@ -730,22 +740,12 @@ pub fn apply_worktree_setup(main_repo_root: &Path, worktree: &mut Worktree, stor
     let wt_root = PathBuf::from(&worktree.path);
     let dest_dir = worktree.dir();
 
-    let source_cfg = source_dir.join("tap-code.json");
-    let dest_cfg = dest_dir.join("tap-code.json");
-    let cfg_dir = if source_cfg.is_file() {
-        &source_dir
-    } else if dest_cfg.is_file() {
-        &dest_dir
-    } else {
-        return;
-    };
-
-    let config = match read_project_config(cfg_dir) {
+    let config = match read_project_config(&source_dir) {
         Ok(config) => config,
         Err(err) => {
             crate::log_warn!(
                 "读取 worktree 配置失败（{}）：{err}",
-                cfg_dir.join("tap-code.json").display()
+                source_dir.join("tap-code.json").display()
             );
             return;
         }
@@ -909,32 +909,63 @@ fn ensure_git_exclude_for_links(main_repo_root: &Path, repo_rels: &[String]) {
         }
     };
     let info_dir = common_dir.join("info");
-    if fs::create_dir_all(&info_dir).is_err() {
+    if let Err(err) = fs::create_dir_all(&info_dir) {
+        crate::log_warn!("建立 git info 目录失败（{}）：{err}", info_dir.display());
         return;
     }
     let exclude_path = info_dir.join("exclude");
-    let existing = fs::read_to_string(&exclude_path).unwrap_or_default();
-    let existing_lines: HashSet<&str> = existing.lines().map(str::trim).collect();
+    append_git_exclude_entries(&exclude_path, repo_rels, |path| fs::read(path));
+}
+
+pub(crate) fn append_git_exclude_entries<F>(
+    exclude_path: &Path,
+    repo_rels: &[String],
+    read_bytes: F,
+) where
+    F: FnOnce(&Path) -> std::io::Result<Vec<u8>>,
+{
+    const HEADER: &[u8] = b"# Tap-Code worktree shared links";
+    let existing = match read_bytes(exclude_path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(err) => {
+            crate::log_warn!("读取 git exclude 失败（{}）：{err}", exclude_path.display());
+            return;
+        }
+    };
+    let existing_lines: HashSet<&[u8]> = existing
+        .split(|&b| b == b'\n')
+        .map(<[u8]>::trim_ascii)
+        .collect();
     let mut additions = Vec::new();
     for rel in repo_rels {
         let pattern = format!("/{}", rel.trim_matches('/'));
-        if pattern.len() > 1 && !existing_lines.contains(pattern.as_str()) {
+        if pattern.len() > 1 && !existing_lines.contains(pattern.as_bytes()) {
             additions.push(pattern);
         }
     }
     if additions.is_empty() {
         return;
     }
-    let mut updated = existing;
-    if !updated.is_empty() && !updated.ends_with('\n') {
-        updated.push('\n');
+    let has_header = existing_lines.contains(HEADER);
+    let mut suffix = Vec::new();
+    if !existing.is_empty() && !existing.ends_with(b"\n") {
+        suffix.push(b'\n');
     }
-    if !updated.contains("# Tap-Code worktree shared links") {
-        updated.push_str("# Tap-Code worktree shared links\n");
+    if !has_header {
+        suffix.extend_from_slice(HEADER);
+        suffix.push(b'\n');
     }
     for pat in additions {
-        updated.push_str(&pat);
-        updated.push('\n');
+        suffix.extend_from_slice(pat.as_bytes());
+        suffix.push(b'\n');
     }
-    let _ = fs::write(&exclude_path, updated);
+    if let Err(err) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(exclude_path)
+        .and_then(|mut file| file.write_all(&suffix))
+    {
+        crate::log_warn!("写入 git exclude 失败（{}）：{err}", exclude_path.display());
+    }
 }

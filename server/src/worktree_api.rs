@@ -316,6 +316,38 @@ async fn trust_setup(
                 }),
             ));
         }
+        let resolved_session = if let Some(session_id) = request
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if Uuid::parse_str(session_id).is_err() {
+                return Err(missing("会话不存在"));
+            }
+            let live = state.sessions.live.lock().unwrap().get(session_id).cloned();
+            let info: SessionInfo = match &live {
+                Some(runtime) => runtime.info.lock().unwrap().clone(),
+                None => state
+                    .store
+                    .session(session_id)
+                    .map_err(|_| missing("会话不存在"))?,
+            };
+            if info.project_id != id {
+                return Err(Failure(
+                    StatusCode::BAD_REQUEST,
+                    json!({"error": "会话不属于该项目"}),
+                ));
+            }
+            let wt = info
+                .worktree
+                .filter(|wt| wt.live() && wt.exists())
+                .ok_or_else(|| missing("会话没有可用的 worktree"))?;
+            Some((session_id.to_string(), live, wt))
+        } else {
+            None
+        };
+
         let key = worktree::canonical_project_key(&project_path);
         if !config.setup.is_empty() {
             state
@@ -324,39 +356,13 @@ async fn trust_setup(
                 .map_err(Failure::from)?;
         }
 
-        let Some(session_id) = request
-            .session_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
+        let Some((session_id, live, mut wt)) = resolved_session else {
             return Ok(TrustSetupReply {
                 trusted: true,
                 setup_state: None,
                 setup_error: None,
             });
         };
-        if Uuid::parse_str(session_id).is_err() {
-            return Err(missing("会话不存在"));
-        }
-        let live = state.sessions.live.lock().unwrap().get(session_id).cloned();
-        let info: SessionInfo = match &live {
-            Some(runtime) => runtime.info.lock().unwrap().clone(),
-            None => state
-                .store
-                .session(session_id)
-                .map_err(|_| missing("会话不存在"))?,
-        };
-        if info.project_id != id {
-            return Err(Failure(
-                StatusCode::BAD_REQUEST,
-                json!({"error": "会话不属于该项目"}),
-            ));
-        }
-        let mut wt = info
-            .worktree
-            .filter(|wt| wt.live() && wt.exists())
-            .ok_or_else(|| missing("会话没有可用的 worktree"))?;
 
         let main_repo_root = worktree::git(&project_path, &["rev-parse", "--show-toplevel"])
             .map(|out| PathBuf::from(out.trim()))
@@ -376,7 +382,7 @@ async fn trust_setup(
         } else {
             let mut stored = state
                 .store
-                .session(session_id)
+                .session(&session_id)
                 .map_err(|_| missing("会话不存在"))?;
             stored.worktree = Some(wt);
             state.store.update_session(&stored).map_err(Failure::from)?;
