@@ -9347,7 +9347,7 @@ fn leader_briefing(
         "- 记录需求与批次：team requirement add/set｜team batch open/set；分派时可带 --requirement <R> --batch <B> --rework-of <T> [--report <路径>]（返工自动附审查报告原文，含返工结论行时自动登记审查结果），或用 team task set 补登归类。".into(),
         "- 阶段与依赖：带需求的新任务须指定 --stage <阶段>（方案、开发、审查、整合验证、交付、其他；审查用 --review-of <T>，返工沿用原阶段），可选 --after <T>、--next \"下一步\"；另可用 team step add/skip、team depend add。".into(),
         "- 流程关卡：提交方案确认用 team gate open --requirement <R> --title \"标题\" --file <路径>（取消自愿确认用 team gate cancel --id <D> [--release]，用户已在对话决定时用 team gate resolve --id <D> --revision <N> --option <o1|o2|o3> [--comment/--member] 补记，查询用 team gate list）；连续退回达上限会自动开启返工关卡。".into(),
-        "- 整合与交付：批次进入整合后用 team verify <名称> --batch <B> 验证（只算该批本轮整合，上一轮的结果须再要求一次）；发布、部署或验收后用 team deliver --requirement <R> [--batch <B>] --kind released|deployed|accepted --ref <版本或提交> 记录交付。".into(),
+        "- 整合与交付：批次进入整合后用 team verify <名称> --batch <B> 验证（只算该批本轮整合，上一轮的结果须再要求一次）；合入后将无改动的成员工作树切为分离 HEAD，并以 git branch -D 删除已合入的来源与整合分支（含前序返工分支）；发布、部署或验收后用 team deliver --requirement <R> [--batch <B>] --kind released|deployed|accepted --ref <版本或提交> 记录交付。".into(),
         "- 记录审查结果：team review-result --task <编号> --report <路径> [--reason \"原因\"]（自动读报告结论行，或传 --must/--should/--optional/--verdict，详见 --help）。".into(),
         if notify {
             format!(
