@@ -1,10 +1,12 @@
 // iOS 開發版應用內直連自建 HTTPS 簽名服務更新的純邏輯、安全約束、完整狀態流轉與手機淺／深色截圖測試。
+import 'dart:async' show Completer;
 import 'dart:convert';
 import 'dart:io' show Directory, File, Platform;
 import 'dart:ui' as ui;
 
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoTextField;
 import 'package:flutter/foundation.dart' show TargetPlatform, debugDefaultTargetPlatformOverride;
+import 'package:flutter/gestures.dart' show TapGestureRecognizer;
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -753,11 +755,365 @@ void main() {
       servers.dispose();
       prefs.dispose();
     });
+
+    testWidgets('手動點擊檢查帶 sync: true 並顯示「正在同步…」與「刚刚已同步」；開啟頁面自動檢查、定時輪詢、更新與安裝均不帶 sync', (tester) async {
+      final installBodies = <Map<String, dynamic>>[];
+      Completer<void>? manualGate;
+      var serverState = 'available';
+      final syncedAt = DateTime.now().toUtc().toIso8601String();
+
+      _setupEnv(
+        ownVersion: 'dev-0.0.31',
+        onHttp: (req) async {
+          if (req.url.path == '/health') {
+            return _jsonResp(req, {
+              'ok': true,
+              'contract': 'v2',
+              'capabilities': ['install', 'builds', 'install-sync'],
+            });
+          }
+          if (req.url.path == '/v2/projects/tap-dev/install') {
+            final decoded = jsonDecode(req is http.Request ? req.body : '{}') as Map<String, dynamic>;
+            installBodies.add(decoded);
+            if (manualGate != null) {
+              await manualGate.future;
+            }
+            if (decoded['start'] == true && serverState == 'available') {
+              serverState = 'preparing';
+            }
+            final syncPayload = decoded['sync'] == true ? {'status': 'synced', 'at': syncedAt} : null;
+            if (serverState == 'preparing') {
+              return _jsonResp(req, {
+                'state': 'preparing',
+                'order': 'newer',
+                'job_id': 'job_sync_1',
+                'phase': 'signing',
+                'target': {
+                  'version_id': 'v32',
+                  'version': 'app-dev-0.0.32',
+                  'published_at': '2026-12-31T10:20:00Z',
+                  'size': 45088768,
+                },
+                'sync': ?syncPayload,
+              });
+            }
+            if (serverState == 'ready') {
+              final manifest = Uri.encodeQueryComponent('https://sign.example.com/v2/manifest/v32.plist');
+              return _jsonResp(req, {
+                'state': 'ready',
+                'order': 'newer',
+                'install_url': 'itms-services://?action=download-manifest&url=$manifest',
+                'target': {
+                  'version_id': 'v32',
+                  'version': 'app-dev-0.0.32',
+                  'published_at': '2026-12-31T10:20:00Z',
+                  'size': 45088768,
+                },
+                'sync': ?syncPayload,
+              });
+            }
+            return _jsonResp(req, {
+              'state': 'available',
+              'order': 'newer',
+              'target': {
+                'version_id': 'v32',
+                'version': 'app-dev-0.0.32',
+                'published_at': '2026-12-31T10:20:00Z',
+                'size': 45088768,
+              },
+              'sync': ?syncPayload,
+            });
+          }
+          return _jsonResp(req, {'error': 'not_found'}, status: 404);
+        },
+      );
+
+      final prefs = Prefs.memory({
+        'clientUpdateChannel': 'dev',
+        'iosSignerUrl': 'https://sign.example.com',
+        'iosSignerProjectId': 'tap-dev',
+        'iosSignerProjectName': 'Tap Code',
+      });
+      final servers = Servers(MemoryStore(null, null, null, 'tok_sync'));
+      await servers.load();
+
+      await _pumpAbout(tester, prefs: prefs, servers: servers);
+
+      // 1. 開啟頁面的自動檢查：不帶 sync，亦不顯示舊版服務延遲提示。
+      expect(installBodies, hasLength(1));
+      expect(installBodies.single.containsKey('sync'), isFalse);
+      expect(find.byKey(const ValueKey('ios-signer-legacy-sync-note')), findsNothing);
+
+      // 2. 手動點擊「重新检查」：請求帶 sync: true；期間按鈕顯示「正在同步…」並停用（連點不會發出第二次請求）。
+      manualGate = Completer<void>();
+      await tester.tap(find.byKey(const ValueKey('ios-signer-check-btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.text('正在同步…'), findsOneWidget);
+      expect(installBodies, hasLength(2));
+      expect(installBodies.last, {'current_version': 'app-dev-0.0.31', 'start': false, 'sync': true});
+
+      // 停用期間再點一次不會多送請求。
+      await tester.tap(find.byKey(const ValueKey('ios-signer-check-btn')), warnIfMissed: false);
+      await tester.pump();
+      expect(installBodies, hasLength(2));
+
+      manualGate.complete();
+      manualGate = null;
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('正在同步…'), findsNothing);
+      expect(find.textContaining('刚刚已同步'), findsOneWidget);
+
+      // 3. 點擊「更新」（start: true）不帶 sync。
+      await tester.tap(find.byKey(const ValueKey('ios-signer-update-btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(installBodies.last, {'current_version': 'app-dev-0.0.31', 'start': true});
+      expect(installBodies.last.containsKey('sync'), isFalse);
+
+      // 4. 5 秒定時輪詢進度不帶 sync。
+      serverState = 'ready';
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(installBodies.last, {'current_version': 'app-dev-0.0.31', 'start': false});
+      expect(installBodies.last.containsKey('sync'), isFalse);
+
+      // 5. 點擊「安装」不帶 sync。
+      await tester.tap(find.byKey(const ValueKey('ios-signer-install-btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(installBodies.last, {'current_version': 'app-dev-0.0.31', 'start': true});
+      expect(installBodies.last.containsKey('sync'), isFalse);
+
+      await tester.pumpWidget(const SizedBox());
+      servers.dispose();
+      prefs.dispose();
+    });
+
+    testWidgets('舊版簽名服務未宣告 install-sync 時不送 sync 欄位，並顯示 15 分鐘延遲提示；同步失敗時保留版本資訊並顯示原因', (tester) async {
+      var advertiseInstallSync = false;
+      var syncCode = 'token_forbidden';
+      final installBodies = <Map<String, dynamic>>[];
+
+      _setupEnv(
+        ownVersion: 'dev-0.0.31',
+        onHttp: (req) async {
+          if (req.url.path == '/health') {
+            return _jsonResp(req, {
+              'ok': true,
+              'contract': 'v2',
+              'capabilities': advertiseInstallSync ? ['install', 'builds', 'install-sync'] : ['install'],
+            });
+          }
+          if (req.url.path == '/v2/projects/tap-dev/install') {
+            final decoded = jsonDecode(req is http.Request ? req.body : '{}') as Map<String, dynamic>;
+            installBodies.add(decoded);
+            if (!advertiseInstallSync && decoded.containsKey('sync')) {
+              return _jsonResp(req, {'error': 'unexpected_field', 'field': 'sync'}, status: 400);
+            }
+            return _jsonResp(req, {
+              'state': 'available',
+              'order': 'newer',
+              'target': {
+                'version_id': 'v32',
+                'version': 'app-dev-0.0.32',
+                'published_at': '2026-12-31T10:20:00Z',
+                'size': 45088768,
+                'notes': '支持检查时同步与更新日志排版。',
+              },
+              if (decoded['sync'] == true) 'sync': {'status': 'failed', 'at': '2026-12-31T10:30:00Z', 'code': syncCode},
+            });
+          }
+          return _jsonResp(req, {'error': 'not_found'}, status: 404);
+        },
+      );
+
+      final prefs = Prefs.memory({
+        'clientUpdateChannel': 'dev',
+        'iosSignerUrl': 'https://sign.example.com',
+        'iosSignerProjectId': 'tap-dev',
+        'iosSignerProjectName': 'Tap Code',
+      });
+      final servers = Servers(MemoryStore(null, null, null, 'tok_legacy'));
+      await servers.load();
+
+      await _pumpAbout(tester, prefs: prefs, servers: servers);
+
+      // 1. 舊服務：自動檢查與手動點擊「重新检查」均不送 sync，不會觸發 400，且顯示延遲提示。
+      expect(find.text('签名服务版本较旧，新版本可能延迟约 15 分钟显示'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('ios-signer-check-btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(installBodies, hasLength(2));
+      expect(installBodies.every((b) => !b.containsKey('sync')), isTrue);
+      expect(find.text('目标版本 app-dev-0.0.32'), findsOneWidget);
+
+      // 2. 服務升級支援 install-sync，但同步 GitHub 失敗：保留目標版本與「更新」按鈕，另顯示對應中文原因。
+      advertiseInstallSync = true;
+      syncCode = 'token_forbidden';
+      await tester.tap(find.byKey(const ValueKey('ios-signer-check-btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(installBodies.last['sync'], isTrue);
+      expect(find.byKey(const ValueKey('ios-signer-legacy-sync-note')), findsNothing);
+      expect(find.text('目标版本 app-dev-0.0.32'), findsOneWidget);
+      expect(find.byKey(const ValueKey('ios-signer-update-btn')), findsOneWidget);
+      expect(find.text('同步 GitHub 失败：服务端 GitHub 访问令牌无效或权限不足'), findsOneWidget);
+
+      // 驗證各固定錯誤碼皆對應平實書面中文、不含英文代碼。
+      for (final code in const [
+        'token_missing',
+        'token_forbidden',
+        'repository_not_found',
+        'rate_limited',
+        'timeout',
+        'other',
+      ]) {
+        final msg = iosSignerSyncFailureText(code);
+        expect(msg, startsWith('同步 GitHub 失败：'));
+        expect(msg, isNot(contains(code)));
+      }
+
+      await tester.pumpWidget(const SizedBox());
+      servers.dispose();
+      prefs.dispose();
+    });
+
+    testWidgets('更新日誌排版：中英文切換與 prefs.changelogLang 同步、無英文時隱藏切換、長說明預設收合、HTML 與非 https 連結不生效', (tester) async {
+      const bilingualMaliciousNotes = '''
+### Changelog
+
+## dev-0.0.32 · Dec 31
+- Trigger **immediate GitHub sync** via `install-sync` ([guide](https://github.com/tapaixx/Tap-Code))
+- Blocked [script](javascript:alert(1)), [plain](http://evil.example/x), ![pixel](https://evil.example/p.png), and <script>alert(1)</script>
+
+### 更新日志
+
+## dev-0.0.32 · 12月31日
+- 检查更新时立即触发 **GitHub 同步**（`install-sync`），参见[文档](https://github.com/tapaixx/Tap-Code)
+- 已拦截 [脚本链接](javascript:alert(1))、[明文链接](http://evil.example/x)、[安装协议](itms-services://?action=download-manifest)、![追踪图片](https://evil.example/p.png) 与 <img src=x onerror=alert(1)>
+- 第三项改进说明
+- 第四项改进说明
+- 第五项折叠说明
+- 第六项折叠说明
+''';
+      var currentNotes = bilingualMaliciousNotes;
+
+      final launched = _setupEnv(
+        ownVersion: 'dev-0.0.31',
+        onHttp: (req) async {
+          if (req.url.path == '/health') {
+            return _jsonResp(req, {
+              'ok': true,
+              'contract': 'v2',
+              'capabilities': ['install', 'builds', 'install-sync'],
+            });
+          }
+          if (req.url.path == '/v2/projects/tap-dev/install') {
+            return _jsonResp(req, {
+              'state': 'available',
+              'order': 'newer',
+              'target': {
+                'version_id': 'v32',
+                'version': 'app-dev-0.0.32',
+                'published_at': '2026-12-31T10:20:00Z',
+                'size': 45088768,
+                'notes': currentNotes,
+              },
+            });
+          }
+          return _jsonResp(req, {'error': 'not_found'}, status: 404);
+        },
+      );
+
+      final prefs = Prefs.memory({
+        'clientUpdateChannel': 'dev',
+        'iosSignerUrl': 'https://sign.example.com',
+        'iosSignerProjectId': 'tap-dev',
+        'iosSignerProjectName': 'Tap Code',
+      });
+      final servers = Servers(MemoryStore(null, null, null, 'tok_notes'));
+      await servers.load();
+
+      await _pumpAbout(tester, prefs: prefs, servers: servers);
+
+      // 1. 顯示日期、中英文切換與長說明預設收合（第 5、6 項先收起，「更新」按鈕在手機可視範圍內）。
+      expect(find.text('更新日志 · 12月31日'), findsOneWidget);
+      expect(find.text('中文'), findsOneWidget);
+      expect(find.text('English'), findsOneWidget);
+      expect(find.text('展开全部更新说明（共 6 项）'), findsOneWidget);
+      expect(find.textContaining('第五项折叠说明', findRichText: true), findsNothing);
+      final paneRect = tester.getRect(find.byKey(const ValueKey('ios-signer-pane')));
+      final updateBtnRect = tester.getRect(find.byKey(const ValueKey('ios-signer-update-btn')));
+      expect(updateBtnRect.bottom - paneRect.top, lessThanOrEqualTo(460));
+
+      // 2. 驗證不可信內容：整個日誌區塊不含任何 Image 元件；只有唯一合法的 https://github.com/tapaixx/Tap-Code 具點擊辨識器。
+      final notesScope = find.byKey(const ValueKey('ios-signer-release-notes'));
+      expect(find.descendant(of: notesScope, matching: find.byType(Image)), findsNothing);
+      final richTexts = tester.widgetList<RichText>(find.descendant(of: notesScope, matching: find.byType(RichText)));
+      final activeLinks = <TextSpan>[];
+      for (final rt in richTexts) {
+        rt.text.visitChildren((span) {
+          if (span is TextSpan && span.recognizer != null) activeLinks.add(span);
+          return true;
+        });
+      }
+      expect(activeLinks.map((s) => s.text).toList(), ['文档']);
+      (activeLinks.single.recognizer! as TapGestureRecognizer).onTap!();
+      await tester.pump();
+      expect(launched, [Uri.parse('https://github.com/tapaixx/Tap-Code')]);
+
+      // 展開後可見全部 6 項，再點可收起。
+      await tapText(tester, '展开全部更新说明（共 6 项）');
+      expect(find.textContaining('第六项折叠说明', findRichText: true), findsOneWidget);
+      await tapText(tester, '收起更新说明');
+      expect(find.textContaining('第六项折叠说明', findRichText: true), findsNothing);
+
+      // 3. 切換至 English：與 prefs.changelogLang 同步更新。
+      await tapText(tester, 'English');
+      expect(prefs.changelogLang, 'en');
+      expect(find.text('更新日志 · Dec 31'), findsOneWidget);
+      expect(find.textContaining('immediate GitHub sync', findRichText: true), findsOneWidget);
+
+      // 外部（原本的更新日誌區塊）更改 prefs.changelogLang 時亦同步切回中文。
+      prefs.changelogLang = 'zh';
+      await tester.pump();
+      expect(find.text('更新日志 · 12月31日'), findsOneWidget);
+
+      // 4. 沒有英文段落時，不顯示「中文／English」切換。
+      currentNotes = '## dev-0.0.32 · 12月31日\n- 仅有中文更新说明，不包含英文段落';
+      await tester.tap(find.byKey(const ValueKey('ios-signer-check-btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('更新日志 · 12月31日'), findsOneWidget);
+      expect(find.text('English'), findsNothing);
+
+      await tester.pumpWidget(const SizedBox());
+      servers.dispose();
+      prefs.dispose();
+    });
   });
 
   if (Platform.environment['EXPORT_IOS_SIGNER_SHOTS'] == '1') {
     group('匯出手機淺色與深色截圖', () {
       final outDir = Platform.environment['IOS_SIGNER_SHOTS_DIR'] ?? 'build/ios-signer-shots';
+
+      const bilingualSampleNotes = '''
+### Changelog
+
+## dev-0.0.32 · Dec 31
+- Trigger **immediate GitHub sync** on manual check (`install-sync`)
+- Format release notes with inline Markdown and [release guide](https://github.com/tapaixx/Tap-Code)
+- Retain up to 16,000 characters so bilingual sections stay complete
+
+### 更新日志
+
+## dev-0.0.32 · 12月31日
+- 点击检查更新时立即触发 **GitHub 同步**（`install-sync`）
+- 更新说明改用日志排版，支持行内格式与[发布指南](https://github.com/tapaixx/Tap-Code)
+- 保留完整双语发布说明，不再截断中文段落
+''';
 
       Future<void> saveShot(WidgetTester tester, GlobalKey key, String filename) async {
         final boundary = key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
@@ -773,10 +1129,14 @@ void main() {
         WidgetTester tester, {
         required Brightness brightness,
         required String filename,
-        required bool configured,
-        Map<String, dynamic>? installPayload,
-        bool openSetupSheet = false,
+        bool supportsInstallSync = true,
+        String lang = 'zh',
+        bool holdManualSync = false,
+        bool triggerManualSync = false,
+        Map<String, dynamic>? syncOverride,
       }) async {
+        Completer<void>? gate;
+        final nowIso = DateTime.now().toUtc().toIso8601String();
         _setupEnv(
           ownVersion: 'dev-0.0.31',
           onHttp: (req) async {
@@ -784,19 +1144,26 @@ void main() {
               return _jsonResp(req, {
                 'ok': true,
                 'contract': 'v2',
-                'capabilities': ['install', 'builds'],
+                'capabilities': supportsInstallSync ? ['install', 'builds', 'install-sync'] : ['install'],
               });
             }
-            if (req.url.path == '/v2/projects') {
+            if (req.url.path.endsWith('/install')) {
+              final decoded = jsonDecode(req is http.Request ? req.body : '{}') as Map<String, dynamic>;
+              if (gate != null) {
+                await gate.future;
+              }
               return _jsonResp(req, {
-                'projects': [
-                  {'id': 'tap-code-dev', 'name': 'Tap Code 开发版', 'bundle_id': 'com.tap-code.ios'},
-                  {'id': 'tap-code-lab', 'name': 'Tap Code 实验构建', 'bundle_id': 'com.tap-code.ios'},
-                ],
+                'state': 'available',
+                'order': 'newer',
+                'target': {
+                  'version_id': 'v32',
+                  'version': 'app-dev-0.0.32',
+                  'published_at': '2026-12-31T10:20:00Z',
+                  'size': 45088768,
+                  'notes': bilingualSampleNotes,
+                },
+                if (decoded['sync'] == true) 'sync': syncOverride ?? {'status': 'synced', 'at': nowIso},
               });
-            }
-            if (req.url.path.endsWith('/install') && installPayload != null) {
-              return _jsonResp(req, installPayload);
             }
             return _jsonResp(req, {'error': 'not_found'}, status: 404);
           },
@@ -816,13 +1183,12 @@ void main() {
           'clientDevEnabled': true,
           'clientDevRepo': 'example/tap-code',
           'clientUpdateChannel': 'dev',
-          if (configured) ...{
-            'iosSignerUrl': 'https://sign.example.com',
-            'iosSignerProjectId': 'tap-code-dev',
-            'iosSignerProjectName': 'Tap Code 开发版',
-          },
+          'changelogLang': lang == 'en' ? 'en' : null,
+          'iosSignerUrl': 'https://sign.example.com',
+          'iosSignerProjectId': 'tap-code-dev',
+          'iosSignerProjectName': 'Tap Code 开发版',
         });
-        final servers = Servers(MemoryStore(null, null, 'ghp_dev', configured ? 'tok_preview' : null));
+        final servers = Servers(MemoryStore(null, null, 'ghp_dev', 'tok_preview'));
         await servers.load();
 
         tester.view.devicePixelRatio = 2.0;
@@ -858,16 +1224,22 @@ void main() {
         await tester.ensureVisible(find.byKey(const ValueKey('ios-signer-pane')));
         await tester.pump(const Duration(milliseconds: 100));
 
-        if (openSetupSheet) {
-          await tester.tap(find.byKey(const ValueKey('ios-signer-setup-btn')));
-          await tester.pumpAndSettle();
-          await _enterInput(tester, const ValueKey('ios-signer-url-input'), 'https://sign.example.com');
-          await _enterInput(tester, const ValueKey('ios-signer-token-input'), 'signer_token_demo');
-          await tester.tap(find.byKey(const ValueKey('ios-signer-save-btn')));
-          await tester.pumpAndSettle();
+        if (holdManualSync) {
+          gate = Completer<void>();
+          await tester.tap(find.byKey(const ValueKey('ios-signer-check-btn')));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 80));
+        } else if (triggerManualSync) {
+          await tester.tap(find.byKey(const ValueKey('ios-signer-check-btn')));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 150));
         }
 
         await saveShot(tester, rootKey, filename);
+        if (gate != null && !gate.isCompleted) {
+          gate.complete();
+          await tester.pump();
+        }
         await tester.pumpWidget(const SizedBox());
         servers.dispose();
         prefs.dispose();
@@ -876,86 +1248,51 @@ void main() {
       for (final brightness in Brightness.values) {
         final tone = brightness == Brightness.light ? 'light' : 'dark';
 
-        testWidgets('截圖 1：尚未設定簽名服務（$tone）', (tester) async {
+        testWidgets('截圖 1：手動檢查同步中（$tone）', (tester) async {
           await captureScene(
             tester,
             brightness: brightness,
-            filename: '01-unconfigured-phone-$tone.png',
-            configured: false,
+            filename: '01-syncing-phone-$tone.png',
+            holdManualSync: true,
           );
         });
 
-        testWidgets('截圖 2：右側推入設定簽名服務與選擇專案（$tone）', (tester) async {
+        testWidgets('截圖 2：有新版本且顯示中文日誌排版（$tone）', (tester) async {
           await captureScene(
             tester,
             brightness: brightness,
-            filename: '02-setup-sheet-phone-$tone.png',
-            configured: false,
-            openSetupSheet: true,
+            filename: '02-available-zh-phone-$tone.png',
+            lang: 'zh',
+            triggerManualSync: true,
           );
         });
 
-        testWidgets('截圖 3：檢查到新版本與更新說明（$tone）', (tester) async {
+        testWidgets('截圖 3：有新版本且切換為英文日誌排版（$tone）', (tester) async {
           await captureScene(
             tester,
             brightness: brightness,
-            filename: '03-available-phone-$tone.png',
-            configured: true,
-            installPayload: const {
-              'state': 'available',
-              'order': 'newer',
-              'target': {
-                'version_id': 'v32',
-                'version': 'app-dev-0.0.32',
-                'published_at': '2026-12-30T14:20:00Z',
-                'size': 45088768,
-                'notes': '手机对话轮次标示移至波浪缩影左下方，并支持应用内直接签名更新。',
-              },
-            },
+            filename: '03-available-en-phone-$tone.png',
+            lang: 'en',
+            triggerManualSync: true,
           );
         });
 
-        testWidgets('截圖 4：簽名進行中（$tone）', (tester) async {
+        testWidgets('截圖 4：同步失敗但保留現有版本資訊與原因（$tone）', (tester) async {
           await captureScene(
             tester,
             brightness: brightness,
-            filename: '04-preparing-phone-$tone.png',
-            configured: true,
-            installPayload: const {
-              'state': 'preparing',
-              'order': 'newer',
-              'job_id': 'job_32',
-              'phase': 'signing',
-              'estimated_seconds': 20,
-              'target': {
-                'version_id': 'v32',
-                'version': 'app-dev-0.0.32',
-                'published_at': '2026-12-30T14:20:00Z',
-                'size': 45088768,
-                'notes': '手机对话轮次标示移至波浪缩影左下方，并支持应用内直接签名更新。',
-              },
-            },
+            filename: '04-sync-failed-phone-$tone.png',
+            triggerManualSync: true,
+            syncOverride: const {'status': 'failed', 'at': '2026-12-31T10:30:00Z', 'code': 'token_forbidden'},
           );
         });
 
-        testWidgets('截圖 5：簽名就緒可安裝與關閉應用提示（$tone）', (tester) async {
+        testWidgets('截圖 5：舊版簽名服務顯示延遲提示（$tone）', (tester) async {
           await captureScene(
             tester,
             brightness: brightness,
-            filename: '05-ready-install-phone-$tone.png',
-            configured: true,
-            installPayload: const {
-              'state': 'ready',
-              'order': 'newer',
-              'install_url': 'itms-services://?action=download-manifest&url=https%3A%2F%2Fsign.example.com%2Fv2%2Fmanifest%2Fv32.plist',
-              'target': {
-                'version_id': 'v32',
-                'version': 'app-dev-0.0.32',
-                'published_at': '2026-12-30T14:20:00Z',
-                'size': 45088768,
-                'notes': '手机对话轮次标示移至波浪缩影左下方，并支持应用内直接签名更新。',
-              },
-            },
+            filename: '05-legacy-service-phone-$tone.png',
+            supportsInstallSync: false,
           );
         });
       }

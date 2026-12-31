@@ -957,6 +957,51 @@ List<({bool item, String text})> noteLines(String? notes) {
 /// 按版本分段後的更新日誌：[version] 為版本號（例如 `0.1.0-preview.467`），[date] 為發布日期（若有），[items] 為變更條目。
 typedef ReleaseNoteSection = ({String version, String? date, String heading, List<String> items});
 
+/// 判斷更新說明原文是否同時包含中英文內容（獨立的 `### Changelog` 與 `### 更新日志` 段落，或舊版中英縮排雙行格式），
+/// 供介面決定是否顯示「中文／English」切換控制項；僅單一語言或空白時回傳 false。
+bool hasBilingualReleaseNotes(String? raw) {
+  final trimmed = (raw ?? '').trim();
+  if (trimmed.isEmpty) return false;
+  final lines = trimmed.split(RegExp(r'\r?\n'));
+  int? enIdx;
+  int? zhIdx;
+  for (var i = 0; i < lines.length; i++) {
+    final line = lines[i].trim();
+    if (enIdx == null && RegExp(r'^###\s+Changelog\s*$', caseSensitive: false).hasMatch(line)) {
+      enIdx = i;
+    } else if (zhIdx == null && RegExp(r'^###\s+更新日志\s*$').hasMatch(line)) {
+      zhIdx = i;
+    }
+  }
+  String sliceSection(int start) {
+    final buf = <String>[];
+    for (var j = start + 1; j < lines.length; j++) {
+      if (lines[j].trim().startsWith('### ')) break;
+      buf.add(lines[j]);
+    }
+    return buf.join('\n').trim();
+  }
+
+  if (enIdx != null && zhIdx != null) {
+    return sliceSection(enIdx).isNotEmpty && sliceSection(zhIdx).isNotEmpty;
+  }
+  if (enIdx != null || zhIdx != null) {
+    return false;
+  }
+  final zh = parseReleaseSections(trimmed, fallbackVersion: '_', lang: 'zh');
+  final en = parseReleaseSections(trimmed, fallbackVersion: '_', lang: 'en');
+  if (zh.isEmpty || en.isEmpty || zh.length != en.length) return false;
+  for (var i = 0; i < zh.length; i++) {
+    final a = zh[i].items;
+    final b = en[i].items;
+    if (a.length != b.length) return true;
+    for (var j = 0; j < a.length; j++) {
+      if (a[j] != b[j]) return true;
+    }
+  }
+  return false;
+}
+
 /// 將後端回傳的 Markdown 更新說明解析成按版本分段的結構化清單。
 /// 若沒有 `## ` 標頭（例如單版平鋪說明），以 [fallbackVersion] 歸納成單一段落。
 /// 指定 [lang]（`'zh'` 或 `'en'`）時，自獨立段落或舊版中英雙行格式擷取純單語條目；未指定時保留雙行相容格式。

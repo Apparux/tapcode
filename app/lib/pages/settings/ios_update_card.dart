@@ -29,6 +29,7 @@ import '../../ui/key_focus.dart';
 import '../../ui/metric_cards.dart' show MetricPill, MetricTone;
 import '../../ui/sheet.dart' show showSheet;
 import 'parts.dart';
+import 'release_notes.dart' show EmbeddedReleaseNotes;
 import 'settings.dart' show SettingsScope;
 
 /// iOS 用戶端更新方式卡片：開發版頂部顯示「应用内签名更新」，下方並列「添加到 SideStore / AltStore」與「下载安装包」。
@@ -579,12 +580,16 @@ class _IosDevInAppSignerPaneState extends State<_IosDevInAppSignerPane> with Wid
   var _tokenChecked = false;
   var _hasToken = false;
   var _checking = false;
+  var _syncing = false;
   var _starting = false;
   var _installing = false;
   var _appForeground = true;
   var _tickerActive = true;
   var _reqSeq = 0;
   IosSignerInstallResult? _result;
+  bool? _supportsInstallSync;
+  String? _lastSyncedAt;
+  String? _syncFailureMessage;
   String? _error;
   Timer? _pollTimer;
 
@@ -597,6 +602,7 @@ class _IosDevInAppSignerPaneState extends State<_IosDevInAppSignerPane> with Wid
       _tickerActive &&
       _isConfigured &&
       !_checking &&
+      !_syncing &&
       !_starting &&
       !_installing &&
       _result?.state == IosSignerInstallState.preparing;
@@ -637,6 +643,9 @@ class _IosDevInAppSignerPaneState extends State<_IosDevInAppSignerPane> with Wid
       _cancelPoll();
       ++_reqSeq;
       _result = null;
+      _supportsInstallSync = null;
+      _lastSyncedAt = null;
+      _syncFailureMessage = null;
       _error = null;
       unawaited(_initTokenAndCheck());
     }
@@ -705,7 +714,7 @@ class _IosDevInAppSignerPaneState extends State<_IosDevInAppSignerPane> with Wid
   }
 
   Future<void> _pollStatus() async {
-    if (!_isConfigured || _checking || _starting || _installing) return;
+    if (!_isConfigured || _checking || _syncing || _starting || _installing) return;
     await _queryInstall(start: false, verifyCapabilities: false, initialCheck: false);
   }
 
@@ -713,6 +722,7 @@ class _IosDevInAppSignerPaneState extends State<_IosDevInAppSignerPane> with Wid
     required bool start,
     required bool verifyCapabilities,
     required bool initialCheck,
+    bool manualSync = false,
   }) async {
     final seq = ++_reqSeq;
     _cancelPoll();
@@ -720,6 +730,9 @@ class _IosDevInAppSignerPaneState extends State<_IosDevInAppSignerPane> with Wid
       setState(() {
         if (start) {
           _starting = true;
+        } else if (manualSync) {
+          _syncing = true;
+          _syncFailureMessage = null;
         } else if (initialCheck || _result == null || _error != null) {
           _checking = true;
         }
@@ -733,6 +746,7 @@ class _IosDevInAppSignerPaneState extends State<_IosDevInAppSignerPane> with Wid
         setState(() {
           _hasToken = false;
           _checking = false;
+          _syncing = false;
           _starting = false;
           _result = null;
           _error = '访问令牌不存在，请重新设置签名服务';
@@ -745,16 +759,40 @@ class _IosDevInAppSignerPaneState extends State<_IosDevInAppSignerPane> with Wid
         projectId: widget.prefs.iosSignerProjectId,
         ownVersion: widget.ownVersion,
         start: start,
+        sync: manualSync,
         verifyCapabilities: verifyCapabilities,
       );
       if (!mounted || seq != _reqSeq) return;
       setState(() {
         _result = res;
+        if (res.supportsInstallSync != null) {
+          _supportsInstallSync = res.supportsInstallSync;
+        }
+        if (res.sync case final syncInfo?) {
+          switch (syncInfo.status) {
+            case IosSignerSyncStatus.synced:
+            case IosSignerSyncStatus.recent:
+              _lastSyncedAt = syncInfo.at ?? DateTime.now().toUtc().toIso8601String();
+              _syncFailureMessage = null;
+            case IosSignerSyncStatus.skipped:
+              _syncFailureMessage = null;
+            case IosSignerSyncStatus.failed:
+              _syncFailureMessage = iosSignerSyncFailureText(syncInfo.code);
+          }
+        }
         _error = null;
       });
     } on IosSignerException catch (e) {
       if (!mounted || seq != _reqSeq) return;
-      setState(() => _error = e.message);
+      setState(() {
+        if (e.supportsInstallSync != null) {
+          _supportsInstallSync = e.supportsInstallSync;
+        }
+        if (e.sync case final syncInfo? when syncInfo.status == IosSignerSyncStatus.failed) {
+          _syncFailureMessage = iosSignerSyncFailureText(syncInfo.code);
+        }
+        _error = e.message;
+      });
     } catch (_) {
       if (!mounted || seq != _reqSeq) return;
       setState(() => _error = '请求签名服务失败，请稍后重试');
@@ -762,6 +800,7 @@ class _IosDevInAppSignerPaneState extends State<_IosDevInAppSignerPane> with Wid
       if (mounted && seq == _reqSeq) {
         setState(() {
           _checking = false;
+          _syncing = false;
           _starting = false;
         });
         _syncPollTimer();
@@ -771,7 +810,7 @@ class _IosDevInAppSignerPaneState extends State<_IosDevInAppSignerPane> with Wid
 
   /// 每次按「安装」都先重新呼叫 `/install` 取得新的短效安裝連結（15 分鐘失效），並核對 `itms-services://` 與同主機 HTTPS。
   Future<void> _installNow() async {
-    if (_installing || _checking || _starting) return;
+    if (_installing || _checking || _syncing || _starting) return;
     final seq = ++_reqSeq;
     _cancelPoll();
     setState(() {
@@ -836,6 +875,11 @@ class _IosDevInAppSignerPaneState extends State<_IosDevInAppSignerPane> with Wid
       builder: (_) => _IosSignerSetupSheet(prefs: widget.prefs, servers: widget.servers, hasSavedToken: _hasToken),
     );
     if (!mounted || saved != true) return;
+    setState(() {
+      _supportsInstallSync = null;
+      _lastSyncedAt = null;
+      _syncFailureMessage = null;
+    });
     await _initTokenAndCheck();
   }
 
@@ -848,9 +892,13 @@ class _IosDevInAppSignerPaneState extends State<_IosDevInAppSignerPane> with Wid
     setState(() {
       _hasToken = false;
       _checking = false;
+      _syncing = false;
       _starting = false;
       _installing = false;
       _result = null;
+      _supportsInstallSync = null;
+      _lastSyncedAt = null;
+      _syncFailureMessage = null;
       _error = null;
     });
   }
@@ -960,7 +1008,10 @@ class _IosDevInAppSignerPaneState extends State<_IosDevInAppSignerPane> with Wid
     final target = res?.target;
     final publishedText = _formatPublishedAt(target?.publishedAt);
     final sizeText = target == null ? null : _formatSize(target.size);
-    final metaParts = <String>[if (publishedText != null) '发布于 $publishedText', ?sizeText];
+    final syncTimeText = formatIosSignerSyncTime(_lastSyncedAt);
+    final metaParts = <String>[if (publishedText != null) '发布于 $publishedText', ?sizeText, ?syncTimeText];
+    final legacySyncUnsupported = _supportsInstallSync == false;
+    final actionBusy = _syncing || _starting || _installing;
 
     return Padding(
       key: const ValueKey('ios-signer-pane'),
@@ -991,7 +1042,15 @@ class _IosDevInAppSignerPaneState extends State<_IosDevInAppSignerPane> with Wid
               Text('$host · $projectTitle', style: TapText.mono(11.1429, height: 16.5, color: c.mutedFg)),
             ],
           ),
-          if (_checking)
+          if (legacySyncUnsupported)
+            Text(
+              key: const ValueKey('ios-signer-legacy-sync-note'),
+              iosSignerLegacySyncDelayMessage,
+              style: TapText.sans(11.1429, height: 16.0, color: c.mutedFg),
+            ),
+          if (_syncFailureMessage case final syncErr? when syncErr.isNotEmpty)
+            _SignerNoticeBox(key: const ValueKey('ios-signer-sync-failed-box'), message: syncErr, destructive: true),
+          if (_checking && !_syncing)
             Row(
               spacing: 8 * k,
               children: [
@@ -1007,31 +1066,39 @@ class _IosDevInAppSignerPaneState extends State<_IosDevInAppSignerPane> with Wid
               children: [
                 TapButton(
                   key: const ValueKey('ios-signer-retry-btn'),
-                  label: '重新检查',
+                  label: _syncing ? '正在同步…' : '重新检查',
                   icon: TapIcon.refreshCw,
                   iconSize: 13,
                   small: true,
                   primary: true,
-                  onPressed: () => unawaited(_queryInstall(start: false, verifyCapabilities: true, initialCheck: true)),
+                  spin: _syncing,
+                  onPressed: _syncing
+                      ? null
+                      : () => unawaited(
+                          _queryInstall(start: false, verifyCapabilities: true, initialCheck: true, manualSync: true),
+                        ),
                 ),
                 TapButton(
                   key: const ValueKey('ios-signer-edit-btn'),
                   label: '更改设置',
                   small: true,
-                  onPressed: () => unawaited(_openSetupSheet()),
+                  onPressed: _syncing ? null : () => unawaited(_openSetupSheet()),
                 ),
                 TapButton(
                   key: const ValueKey('ios-signer-clear-btn'),
                   label: '清除设置',
                   small: true,
-                  onPressed: () => unawaited(_clearSetup()),
+                  onPressed: _syncing ? null : () => unawaited(_clearSetup()),
                 ),
               ],
             ),
           ] else if (res != null) ...[
             if (res.state == IosSignerInstallState.upToDate) ...[
               Text(
-                target != null && target.version.isNotEmpty ? '当前已是最新开发版（${target.version}）' : '当前已是最新开发版',
+                [
+                  target != null && target.version.isNotEmpty ? '当前已是最新开发版（${target.version}）' : '当前已是最新开发版',
+                  ?syncTimeText,
+                ].join(' · '),
                 style: TapText.sans(11.6071, height: 17.5, color: c.mutedFg),
               ),
               Wrap(
@@ -1040,24 +1107,28 @@ class _IosDevInAppSignerPaneState extends State<_IosDevInAppSignerPane> with Wid
                 children: [
                   TapButton(
                     key: const ValueKey('ios-signer-check-btn'),
-                    label: '检查更新',
+                    label: _syncing ? '正在同步…' : '检查更新',
                     icon: TapIcon.refreshCw,
                     iconSize: 13,
                     small: true,
-                    onPressed: () =>
-                        unawaited(_queryInstall(start: false, verifyCapabilities: true, initialCheck: true)),
+                    spin: _syncing,
+                    onPressed: actionBusy
+                        ? null
+                        : () => unawaited(
+                            _queryInstall(start: false, verifyCapabilities: true, initialCheck: true, manualSync: true),
+                          ),
                   ),
                   TapButton(
                     key: const ValueKey('ios-signer-edit-btn'),
                     label: '更改设置',
                     small: true,
-                    onPressed: () => unawaited(_openSetupSheet()),
+                    onPressed: actionBusy ? null : () => unawaited(_openSetupSheet()),
                   ),
                   TapButton(
                     key: const ValueKey('ios-signer-clear-btn'),
                     label: '清除设置',
                     small: true,
-                    onPressed: () => unawaited(_clearSetup()),
+                    onPressed: actionBusy ? null : () => unawaited(_clearSetup()),
                   ),
                 ],
               ),
@@ -1091,9 +1162,20 @@ class _IosDevInAppSignerPaneState extends State<_IosDevInAppSignerPane> with Wid
                         ],
                       ),
                       if (metaParts.isNotEmpty)
-                        Text(metaParts.join(' · '), style: TapText.sans(11.1429, height: 16.5, color: c.mutedFg)),
+                        Text(
+                          key: const ValueKey('ios-signer-version-meta'),
+                          metaParts.join(' · '),
+                          style: TapText.sans(11.1429, height: 16.5, color: c.mutedFg),
+                        ),
                       if (target.notes case final notes? when notes.isNotEmpty)
-                        Text(notes, style: TapText.sans(11.6071, height: 17.5, color: c.fg2)),
+                        EmbeddedReleaseNotes(
+                          key: const ValueKey('ios-signer-release-notes'),
+                          notes: notes,
+                          fallbackVersion: target.version,
+                          channel: 'dev',
+                          lang: widget.prefs.changelogLang,
+                          onLangChanged: (next) => widget.prefs.changelogLang = next,
+                        ),
                     ],
                   ),
                 ),
@@ -1110,31 +1192,39 @@ class _IosDevInAppSignerPaneState extends State<_IosDevInAppSignerPane> with Wid
                       small: true,
                       primary: true,
                       spin: _starting,
-                      onPressed: _starting
+                      onPressed: actionBusy
                           ? null
                           : () => unawaited(_queryInstall(start: true, verifyCapabilities: false, initialCheck: false)),
                     ),
                     TapButton(
                       key: const ValueKey('ios-signer-check-btn'),
-                      label: '重新检查',
+                      label: _syncing ? '正在同步…' : '重新检查',
                       icon: TapIcon.refreshCw,
                       iconSize: 13,
                       small: true,
-                      onPressed: _starting
+                      spin: _syncing,
+                      onPressed: actionBusy
                           ? null
-                          : () => unawaited(_queryInstall(start: false, verifyCapabilities: true, initialCheck: true)),
+                          : () => unawaited(
+                              _queryInstall(
+                                start: false,
+                                verifyCapabilities: true,
+                                initialCheck: true,
+                                manualSync: true,
+                              ),
+                            ),
                     ),
                     TapButton(
                       key: const ValueKey('ios-signer-edit-btn'),
                       label: '更改设置',
                       small: true,
-                      onPressed: _starting ? null : () => unawaited(_openSetupSheet()),
+                      onPressed: actionBusy ? null : () => unawaited(_openSetupSheet()),
                     ),
                     TapButton(
                       key: const ValueKey('ios-signer-clear-btn'),
                       label: '清除设置',
                       small: true,
-                      onPressed: _starting ? null : () => unawaited(_clearSetup()),
+                      onPressed: actionBusy ? null : () => unawaited(_clearSetup()),
                     ),
                   ],
                 )
@@ -1188,29 +1278,37 @@ class _IosDevInAppSignerPaneState extends State<_IosDevInAppSignerPane> with Wid
                       small: true,
                       primary: true,
                       spin: _installing,
-                      onPressed: _installing ? null : () => unawaited(_installNow()),
+                      onPressed: actionBusy ? null : () => unawaited(_installNow()),
                     ),
                     TapButton(
                       key: const ValueKey('ios-signer-check-btn'),
-                      label: '重新检查',
+                      label: _syncing ? '正在同步…' : '重新检查',
                       icon: TapIcon.refreshCw,
                       iconSize: 13,
                       small: true,
-                      onPressed: _installing
+                      spin: _syncing,
+                      onPressed: actionBusy
                           ? null
-                          : () => unawaited(_queryInstall(start: false, verifyCapabilities: true, initialCheck: true)),
+                          : () => unawaited(
+                              _queryInstall(
+                                start: false,
+                                verifyCapabilities: true,
+                                initialCheck: true,
+                                manualSync: true,
+                              ),
+                            ),
                     ),
                     TapButton(
                       key: const ValueKey('ios-signer-edit-btn'),
                       label: '更改设置',
                       small: true,
-                      onPressed: _installing ? null : () => unawaited(_openSetupSheet()),
+                      onPressed: actionBusy ? null : () => unawaited(_openSetupSheet()),
                     ),
                     TapButton(
                       key: const ValueKey('ios-signer-clear-btn'),
                       label: '清除设置',
                       small: true,
-                      onPressed: _installing ? null : () => unawaited(_clearSetup()),
+                      onPressed: actionBusy ? null : () => unawaited(_clearSetup()),
                     ),
                   ],
                 ),
@@ -1232,21 +1330,39 @@ class _IosDevInAppSignerPaneState extends State<_IosDevInAppSignerPane> with Wid
                       small: true,
                       primary: true,
                       spin: _starting,
-                      onPressed: _starting
+                      onPressed: actionBusy
                           ? null
                           : () => unawaited(_queryInstall(start: true, verifyCapabilities: false, initialCheck: false)),
+                    ),
+                    TapButton(
+                      key: const ValueKey('ios-signer-check-btn'),
+                      label: _syncing ? '正在同步…' : '重新检查',
+                      icon: TapIcon.refreshCw,
+                      iconSize: 13,
+                      small: true,
+                      spin: _syncing,
+                      onPressed: actionBusy
+                          ? null
+                          : () => unawaited(
+                              _queryInstall(
+                                start: false,
+                                verifyCapabilities: true,
+                                initialCheck: true,
+                                manualSync: true,
+                              ),
+                            ),
                     ),
                     TapButton(
                       key: const ValueKey('ios-signer-edit-btn'),
                       label: '更改设置',
                       small: true,
-                      onPressed: _starting ? null : () => unawaited(_openSetupSheet()),
+                      onPressed: actionBusy ? null : () => unawaited(_openSetupSheet()),
                     ),
                     TapButton(
                       key: const ValueKey('ios-signer-clear-btn'),
                       label: '清除设置',
                       small: true,
-                      onPressed: _starting ? null : () => unawaited(_clearSetup()),
+                      onPressed: actionBusy ? null : () => unawaited(_clearSetup()),
                     ),
                   ],
                 ),
@@ -1259,24 +1375,29 @@ class _IosDevInAppSignerPaneState extends State<_IosDevInAppSignerPane> with Wid
               children: [
                 TapButton(
                   key: const ValueKey('ios-signer-check-btn'),
-                  label: '检查更新',
+                  label: _syncing ? '正在同步…' : '检查更新',
                   icon: TapIcon.refreshCw,
                   iconSize: 13,
                   small: true,
                   primary: true,
-                  onPressed: () => unawaited(_queryInstall(start: false, verifyCapabilities: true, initialCheck: true)),
+                  spin: _syncing,
+                  onPressed: _syncing
+                      ? null
+                      : () => unawaited(
+                          _queryInstall(start: false, verifyCapabilities: true, initialCheck: true, manualSync: true),
+                        ),
                 ),
                 TapButton(
                   key: const ValueKey('ios-signer-edit-btn'),
                   label: '更改设置',
                   small: true,
-                  onPressed: () => unawaited(_openSetupSheet()),
+                  onPressed: _syncing ? null : () => unawaited(_openSetupSheet()),
                 ),
                 TapButton(
                   key: const ValueKey('ios-signer-clear-btn'),
                   label: '清除设置',
                   small: true,
-                  onPressed: () => unawaited(_clearSetup()),
+                  onPressed: _syncing ? null : () => unawaited(_clearSetup()),
                 ),
               ],
             ),

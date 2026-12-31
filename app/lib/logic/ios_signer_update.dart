@@ -26,6 +26,9 @@ const Duration iosSignerPollInterval = Duration(seconds: 5);
 /// 服務版本過舊（未宣告 `install` 能力）時的固定提示文字。
 const String iosSignerOutdatedMessage = '签名服务版本过旧，请先更新';
 
+/// 服務支援 `install` 但尚未支援檢查時立即同步（未宣告 `install-sync` 能力）時的提示文字。
+const String iosSignerLegacySyncDelayMessage = '签名服务版本较旧，新版本可能延迟约 15 分钟显示';
+
 /// 判斷目前執行環境是否應顯示 iOS 開發版應用內簽名更新：
 /// 僅限非網頁版的 iOS 平台，且 App 自身編入的發佈頻道為 `dev`（不依使用者在選單切換的目標頻道）。
 bool isIosDevInAppUpdateSupported({
@@ -50,10 +53,12 @@ String? formatIosSignerCurrentVersion(String ownVersion) {
 enum IosSignerErrorKind { address, token, network, outdatedService, project, signing }
 
 class IosSignerException implements Exception {
-  const IosSignerException(this.kind, this.message);
+  const IosSignerException(this.kind, this.message, {this.supportsInstallSync, this.sync});
 
   final IosSignerErrorKind kind;
   final String message;
+  final bool? supportsInstallSync;
+  final IosSignerSyncInfo? sync;
 
   @override
   String toString() => message;
@@ -182,6 +187,38 @@ IosSignerProject? resolveAutoSelectedIosProject(
 /// `POST /v2/projects/{id}/install` 的五種狀態。
 enum IosSignerInstallState { upToDate, available, preparing, ready, failed }
 
+/// 主動要求同步時的執行狀態。
+enum IosSignerSyncStatus { synced, recent, skipped, failed }
+
+/// `POST /v2/projects/{id}/install` 帶 `sync: true` 時回傳的同步結果。
+@immutable
+class IosSignerSyncInfo {
+  const IosSignerSyncInfo({required this.status, this.at, this.code});
+
+  static IosSignerSyncInfo? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final status = switch ((raw['status'] as String? ?? '').trim()) {
+      'synced' => IosSignerSyncStatus.synced,
+      'recent' => IosSignerSyncStatus.recent,
+      'skipped' => IosSignerSyncStatus.skipped,
+      'failed' => IosSignerSyncStatus.failed,
+      _ => null,
+    };
+    if (status == null) return null;
+    final atRaw = (raw['at'] as String?)?.trim();
+    final codeRaw = (raw['code'] as String?)?.trim();
+    return IosSignerSyncInfo(
+      status: status,
+      at: (atRaw != null && atRaw.isNotEmpty) ? atRaw : null,
+      code: (codeRaw != null && codeRaw.isNotEmpty) ? codeRaw : null,
+    );
+  }
+
+  final IosSignerSyncStatus status;
+  final String? at;
+  final String? code;
+}
+
 /// 目標版本資訊。
 @immutable
 class IosSignerTarget {
@@ -222,9 +259,11 @@ class IosSignerInstallResult {
     this.expiresAt,
     this.code,
     this.message,
+    this.sync,
+    this.supportsInstallSync,
   });
 
-  factory IosSignerInstallResult.fromJson(Map<String, dynamic> json) {
+  factory IosSignerInstallResult.fromJson(Map<String, dynamic> json, {bool? supportsInstallSync}) {
     final rawState = (json['state'] as String? ?? '').trim();
     final state = switch (rawState) {
       'up_to_date' => IosSignerInstallState.upToDate,
@@ -247,6 +286,8 @@ class IosSignerInstallResult {
       expiresAt: _nonEmpty(json['expires_at']),
       code: _nonEmpty(json['code']),
       message: _nonEmpty(json['message']),
+      sync: IosSignerSyncInfo.fromJson(json['sync']),
+      supportsInstallSync: supportsInstallSync,
     );
   }
 
@@ -266,6 +307,8 @@ class IosSignerInstallResult {
   final String? expiresAt;
   final String? code;
   final String? message;
+  final IosSignerSyncInfo? sync;
+  final bool? supportsInstallSync;
 }
 
 /// 將服務端傳回的訊息去除可能意外出現的權杖與控制字元後再顯示。
@@ -290,6 +333,36 @@ String? iosSignerFailureText(String? code) => switch (code?.trim()) {
   'dispatch_failed' => '签名任务未能启动，请稍后重试',
   _ => null,
 };
+
+/// 同步失敗時，將服務端回傳的固定錯誤碼對應為簡體中文書面說明（絕不直接顯示上游原始訊息）。
+String iosSignerSyncFailureText(String? code) => switch (code?.trim()) {
+  'token_missing' => '同步 GitHub 失败：服务端尚未配置 GitHub 访问令牌',
+  'token_forbidden' => '同步 GitHub 失败：服务端 GitHub 访问令牌无效或权限不足',
+  'repository_not_found' => '同步 GitHub 失败：未找到项目关联的 GitHub 仓库，或令牌无读取权限',
+  'rate_limited' => '同步 GitHub 失败：GitHub 接口请求次数已达上限，请稍后重试',
+  'timeout' => '同步 GitHub 失败：连接 GitHub 超时，已显示当前缓存版本',
+  _ => '同步 GitHub 失败：暂时无法从 GitHub 获取最新发布，已显示当前缓存版本',
+};
+
+/// 將最近一次成功同步的 ISO 時間格式化為版本資訊行尾標記（不到 1 分鐘顯示「刚刚已同步」）。
+String? formatIosSignerSyncTime(String? rawIso, {DateTime? now}) {
+  if (rawIso == null || rawIso.trim().isEmpty) return null;
+  final dt = DateTime.tryParse(rawIso.trim())?.toLocal();
+  if (dt == null) return '刚刚已同步';
+  final ref = (now ?? DateTime.now()).toLocal();
+  final diff = ref.difference(dt);
+  if (diff.inSeconds < 60 && diff.inSeconds >= -60) {
+    return '刚刚已同步';
+  }
+  String two(int n) => n.toString().padLeft(2, '0');
+  if (dt.year == ref.year && dt.month == ref.month && dt.day == ref.day) {
+    return '${two(dt.hour)}:${two(dt.minute)} 已同步';
+  }
+  if (dt.year == ref.year) {
+    return '${two(dt.month)}-${two(dt.day)} ${two(dt.hour)}:${two(dt.minute)} 已同步';
+  }
+  return '${dt.year}-${two(dt.month)}-${two(dt.day)} ${two(dt.hour)}:${two(dt.minute)} 已同步';
+}
 
 /// 簽名階段的可讀中文說明。
 String formatIosSignerPhase(String? phase, {int? estimatedSeconds}) {
@@ -402,8 +475,8 @@ class IosSignerClient {
     throw const IosSignerException(IosSignerErrorKind.address, '签名服务重定向次数过多，请检查服务地址');
   }
 
-  /// 檢查 `GET /health`：確認此位址是 `v2` 簽名服務且具備 `install` 能力。
-  static Future<void> _verifyHealth(http.Client client, Uri baseUri) async {
+  /// 檢查 `GET /health`：確認此位址是 `v2` 簽名服務且具備 `install` 能力，並回報是否支援 `install-sync`。
+  static Future<({bool supportsInstallSync})> _verifyHealth(http.Client client, Uri baseUri) async {
     final resp = await _sendSameHost(client, baseUri: baseUri, method: 'GET', subPath: '/health');
     if (resp.statusCode != 200) {
       throw const IosSignerException(IosSignerErrorKind.address, '该地址不是受支持的签名服务，请核对服务地址');
@@ -422,6 +495,8 @@ class IosSignerClient {
     if (!hasInstall) {
       throw const IosSignerException(IosSignerErrorKind.outdatedService, iosSignerOutdatedMessage);
     }
+    final hasInstallSync = caps.any((item) => item == 'install-sync');
+    return (supportsInstallSync: hasInstallSync);
   }
 
   /// 儲存設定前的兩步驗證：
@@ -471,13 +546,15 @@ class IosSignerClient {
   }
 
   /// 呼叫 `POST /v2/projects/{id}/install` 檢查更新、啟動簽名或重新換取最新安裝連結。
-  /// [verifyCapabilities] 為 true 時先核對 `/health` 的 `install` 能力；轮询期間僅在狀態碼為 404/405/501 時回查 `/health`。
+  /// [verifyCapabilities] 為 true 時先核對 `/health` 的 `install` 與 `install-sync` 能力；
+  /// [sync] 為 true 時（僅手動點擊檢查），先確認 `/health` 宣告 `install-sync` 才送出 `sync: true`，舊服務不送此欄以避免 400。
   static Future<IosSignerInstallResult> checkOrInstall({
     required String baseUrl,
     required String token,
     required String projectId,
     required String ownVersion,
     required bool start,
+    bool sync = false,
     bool verifyCapabilities = false,
   }) async {
     final baseUri = normalizeIosSignerBaseUrl(baseUrl);
@@ -487,14 +564,20 @@ class IosSignerClient {
       throw const IosSignerException(IosSignerErrorKind.project, '尚未选择签名项目，请重新设置签名服务');
     }
     final currentTag = formatIosSignerCurrentVersion(ownVersion);
-    // 嚴格只送 current_version 與 start，不指定識別碼與鑰匙圈群組，保留固定鑰匙圈群組。
-    final body = <String, Object?>{'current_version': ?currentTag, 'start': start};
 
     final client = _createClient();
     try {
-      if (verifyCapabilities) {
-        await _verifyHealth(client, baseUri);
+      bool? supportsInstallSync;
+      if (verifyCapabilities || sync) {
+        final health = await _verifyHealth(client, baseUri);
+        supportsInstallSync = health.supportsInstallSync;
       }
+      // 嚴格只送受允許的欄位，不指定識別碼與鑰匙圈群組；僅在服務明確宣告 install-sync 時才送 sync: true。
+      final body = <String, Object?>{
+        'current_version': ?currentTag,
+        'start': start,
+        if (sync && supportsInstallSync == true) 'sync': true,
+      };
       final resp = await _sendSameHost(
         client,
         baseUri: baseUri,
@@ -507,7 +590,7 @@ class IosSignerClient {
         throw const IosSignerException(IosSignerErrorKind.token, '访问令牌无效或已失效，请在设置中更新令牌');
       }
       if (resp.statusCode == 404 || resp.statusCode == 405 || resp.statusCode == 501) {
-        if (!verifyCapabilities) {
+        if (supportsInstallSync == null) {
           await _verifyHealth(client, baseUri);
         }
         if (resp.statusCode == 404) {
@@ -522,9 +605,9 @@ class IosSignerClient {
         throw IosSignerException(IosSignerErrorKind.signing, '签名服务响应格式有误（HTTP ${resp.statusCode}）');
       }
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
-        final (serverCode, serverMsg) = switch (decoded) {
-          final Map body => (body['error'], body['message']),
-          _ => (null, null),
+        final (serverCode, serverMsg, rawSync) = switch (decoded) {
+          final Map body => (body['error'], body['message'], body['sync']),
+          _ => (null, null, null),
         };
         throw IosSignerException(
           IosSignerErrorKind.signing,
@@ -534,12 +617,17 @@ class IosSignerClient {
                 secret: cleanToken,
                 fallback: '请求签名服务失败（HTTP ${resp.statusCode}）',
               ),
+          supportsInstallSync: supportsInstallSync,
+          sync: IosSignerSyncInfo.fromJson(rawSync),
         );
       }
       if (decoded is! Map) {
         throw const IosSignerException(IosSignerErrorKind.signing, '签名服务响应格式有误');
       }
-      final parsed = IosSignerInstallResult.fromJson(decoded.cast<String, dynamic>());
+      final parsed = IosSignerInstallResult.fromJson(
+        decoded.cast<String, dynamic>(),
+        supportsInstallSync: supportsInstallSync,
+      );
       final known = parsed.state == IosSignerInstallState.failed ? iosSignerFailureText(parsed.code) : null;
       if (known != null || parsed.message != null) {
         return IosSignerInstallResult(
@@ -553,6 +641,8 @@ class IosSignerClient {
           expiresAt: parsed.expiresAt,
           code: parsed.code,
           message: known ?? sanitizeIosSignerMessage(parsed.message, secret: cleanToken, fallback: '签名失败，请稍后重试'),
+          sync: parsed.sync,
+          supportsInstallSync: parsed.supportsInstallSync,
         );
       }
       return parsed;

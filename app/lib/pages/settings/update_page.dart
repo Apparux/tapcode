@@ -4,7 +4,6 @@ import 'dart:async';
 
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoTextField;
 import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform, visibleForTesting;
-import 'package:flutter/gestures.dart' show TapGestureRecognizer;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData, TextCapitalization;
 import 'package:material_ui/material_ui.dart' show SelectableText;
 import 'package:flutter/widgets.dart';
@@ -15,7 +14,6 @@ import '../../api/events.dart' show Link;
 import '../../logic/backend_info.dart';
 import '../../logic/compat.dart';
 import '../../logic/github_client_releases.dart' show clientReleasePageUrl;
-import '../../logic/release_notes_links.dart';
 import '../../logic/settings_nav.dart' show agentLabel;
 import '../../logic/servers.dart' show systemText;
 import '../../logic/update.dart';
@@ -47,6 +45,7 @@ import '../../ui/ui_scale.dart' show UiScale;
 import '../local_service.dart';
 import 'ios_update_card.dart';
 import 'parts.dart';
+import 'release_notes.dart';
 import 'settings.dart';
 import 'update_all_banner.dart';
 
@@ -900,10 +899,11 @@ class _NativeClientUpdateSectionState extends State<_NativeClientUpdateSection> 
                 ],
               ),
 
-            _ReleaseNotesSection(
+            ReleaseNotesSection(
               title: '客户端更新日志',
               collapsible: true,
               checkButtonLabel: '检查客户端更新',
+              defaultReleasePageUrl: _releasesPageUrl,
               releasePageUrl: releasePageUrl,
               sections: noteSections,
               installedVersion: version.isEmpty ? null : version,
@@ -1597,10 +1597,11 @@ class _WebClientUpdateSectionState extends State<_WebClientUpdateSection> {
               ],
             ),
             if (rollback != null) _rollbackSection(feed, rollback, busy: busy),
-            _ReleaseNotesSection(
+            ReleaseNotesSection(
               title: '网页客户端更新日志',
               collapsible: true,
               checkButtonLabel: '检查更新',
+              defaultReleasePageUrl: _releasesPageUrl,
               releasePageUrl: (latest?.page?.isNotEmpty ?? false) ? latest!.page! : _releasesPageUrl,
               sections: noteSections,
               installedVersion: installedVer.isEmpty ? null : installedVer,
@@ -4333,7 +4334,8 @@ class _UpdatePageState extends State<_ServiceDetails> {
               final lang = _controller.prefs.changelogLang;
               final notesText = latest?.releaseNotesForLang(lang);
               final sections = parseReleaseSections(notesText, fallbackVersion: latest?.version, lang: lang);
-              return _ReleaseNotesSection(
+              return ReleaseNotesSection(
+                defaultReleasePageUrl: _releasesPageUrl,
                 sections: sections,
                 installedVersion: installed.version,
                 latestVersion: latest?.version,
@@ -5234,123 +5236,10 @@ class _Compare extends StatelessWidget {
 }
 
 /// 一條更新記錄：第一行是簡體中文，接著的續行（英文）用說明灰寫在下面；舊的單語記錄只有一行。
-/// 感謝語後緊接的 `@帳號` 轉為可點擊連結（連至 GitHub 主頁），其餘字樣維持純文字。
-Widget _noteText(String text, TextStyle style, Color secondary) =>
-    _NoteText(text: text, style: style, secondary: secondary);
+Widget _noteText(String text, TextStyle style, Color secondary) => buildReleaseNoteItemText(text, style, secondary);
 
 @visibleForTesting
 Widget buildReleaseNoteText(String text, TextStyle style, Color secondary) => _noteText(text, style, secondary);
-
-class _NoteText extends StatefulWidget {
-  const _NoteText({required this.text, required this.style, required this.secondary});
-
-  final String text;
-  final TextStyle style;
-  final Color secondary;
-
-  @override
-  State<_NoteText> createState() => _NoteTextState();
-}
-
-class _NoteTextState extends State<_NoteText> {
-  final _recognizers = <TapGestureRecognizer>[];
-  late List<ReleaseNotePart> _firstParts;
-  List<ReleaseNotePart>? _restParts;
-
-  @override
-  void initState() {
-    super.initState();
-    _rebuildSegments();
-  }
-
-  @override
-  void didUpdateWidget(_NoteText old) {
-    super.didUpdateWidget(old);
-    if (old.text != widget.text) _rebuildSegments();
-  }
-
-  @override
-  void dispose() {
-    _disposeRecognizers();
-    super.dispose();
-  }
-
-  void _disposeRecognizers() {
-    for (final recognizer in _recognizers) {
-      recognizer.dispose();
-    }
-    _recognizers.clear();
-  }
-
-  void _rebuildSegments() {
-    _disposeRecognizers();
-    final cut = widget.text.indexOf('\n');
-    if (cut < 0) {
-      _firstParts = parseReleaseNoteThanks(widget.text);
-      _restParts = null;
-    } else {
-      _firstParts = parseReleaseNoteThanks(widget.text.substring(0, cut));
-      _restParts = parseReleaseNoteThanks(widget.text.substring(cut));
-    }
-    void bind(List<ReleaseNotePart> parts) {
-      for (final part in parts) {
-        final url = part.url;
-        if (url == null) continue;
-        _recognizers.add(
-          TapGestureRecognizer()
-            ..onTap = () {
-              if (mounted) openUrl(context, url);
-            },
-        );
-      }
-    }
-
-    bind(_firstParts);
-    if (_restParts != null) bind(_restParts!);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final rest = _restParts;
-    if (_recognizers.isEmpty) {
-      if (rest == null) return Text(widget.text, style: widget.style);
-      final cut = widget.text.indexOf('\n');
-      return Text.rich(
-        TextSpan(
-          text: widget.text.substring(0, cut),
-          style: widget.style,
-          children: [
-            TextSpan(
-              text: widget.text.substring(cut),
-              style: widget.style.copyWith(color: widget.secondary),
-            ),
-          ],
-        ),
-      );
-    }
-
-    final linkColor = TapTheme.colorsOf(context).link;
-    var linkIndex = 0;
-
-    List<InlineSpan> spansOf(List<ReleaseNotePart> parts, TextStyle base) => [
-      for (final part in parts)
-        if (part.url != null)
-          TextSpan(
-            text: part.text,
-            style: base.copyWith(color: linkColor, decoration: TextDecoration.underline, decorationColor: linkColor),
-            recognizer: _recognizers[linkIndex++],
-          )
-        else
-          TextSpan(text: part.text, style: base),
-    ];
-
-    final children = <InlineSpan>[
-      ...spansOf(_firstParts, widget.style),
-      if (rest != null) ...spansOf(rest, widget.style.copyWith(color: widget.secondary)),
-    ];
-    return Text.rich(TextSpan(style: widget.style, children: children));
-  }
-}
 
 /// 更新說明（`.update-notes`）：一行一項，太長時在框裡捲；跨多個版本時每段寫版本標題，只有一個版本時不寫標題。
 class _Notes extends StatelessWidget {
@@ -5682,205 +5571,6 @@ class _LogDetailsState extends State<_LogDetails> {
             ),
           ),
       ],
-    );
-  }
-}
-
-/// 獨立的「更新日志（Release Notes）」區塊：不論目前是否有待安裝更新，皆可按版本分段瀏覽最新與歷史變更說明。
-class _ReleaseNotesSection extends StatefulWidget {
-  const _ReleaseNotesSection({
-    this.title = '更新日志',
-    this.collapsible = false,
-    this.checkButtonLabel = '检查更新',
-    this.releasePageUrl,
-    required this.sections,
-    required this.installedVersion,
-    required this.latestVersion,
-    required this.hasNewer,
-    required this.channel,
-    this.lang = 'zh',
-    this.onLangChanged,
-  });
-
-  final String title;
-  final bool collapsible;
-  final String checkButtonLabel;
-  final String? releasePageUrl;
-  final List<ReleaseNoteSection> sections;
-  final String? installedVersion;
-  final String? latestVersion;
-  final bool hasNewer;
-  final String channel;
-  final String lang;
-  final ValueChanged<String>? onLangChanged;
-
-  @override
-  State<_ReleaseNotesSection> createState() => _ReleaseNotesSectionState();
-}
-
-class _ReleaseNotesSectionState extends State<_ReleaseNotesSection> {
-  static const _initialLimit = 1;
-  var _expanded = false;
-  var _open = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = TapTheme.colorsOf(context);
-    final k = cssPx(context);
-    final total = widget.sections.length;
-    final visible = _expanded || total <= _initialLimit
-        ? widget.sections
-        : widget.sections.take(_initialLimit).toList();
-    final hiddenCount = total - visible.length;
-    final pageUrl = widget.releasePageUrl ?? _releasesPageUrl;
-    final note = total > 0
-        ? '${channelName(widget.channel)}最近 $total 个版本的发布说明'
-        : '点击「${widget.checkButtonLabel}」后即可获取该频道的更新日志。';
-
-    final bodyChildren = <Widget>[
-      if (widget.onLangChanged != null)
-        SettingRow(
-          title: '显示语言',
-          trailing: SettingsSeg<String>(
-            label: '${widget.title}语言',
-            value: widget.lang,
-            options: const [('zh', '中文'), ('en', 'English')],
-            onChanged: widget.onLangChanged,
-          ),
-        ),
-      if (visible.isEmpty)
-        Padding(
-          padding: EdgeInsets.symmetric(horizontal: setX * k, vertical: 14 * k),
-          child: Text(
-            '暂无可显示的更新日志，请点击上方「${widget.checkButtonLabel}」获取最新版本说明。',
-            style: TapText.sans(12.0714, height: 18.5, color: c.mutedFg),
-          ),
-        )
-      else ...[
-        for (final (index, section) in visible.indexed)
-          _ReleaseNoteEntry(
-            section: section,
-            channel: widget.channel,
-            isCurrent: widget.installedVersion != null && section.version == widget.installedVersion,
-            isLatestNewer: widget.hasNewer && index == 0 && section.version == widget.latestVersion,
-          ),
-        if (total > _initialLimit)
-          SettingsEntry(
-            title: _expanded ? '收起较早版本' : '展开其余 $hiddenCount 个历史版本',
-            icon: _expanded ? TapIcon.chevronUp : TapIcon.chevronDown,
-            onTap: () => setState(() => _expanded = !_expanded),
-          ),
-      ],
-      SettingsEntry(title: '在 GitHub 查看全部发布说明', icon: TapIcon.externalLink, onTap: () => openUrl(context, pageUrl)),
-    ];
-
-    if (widget.collapsible) {
-      return SettingsSection(
-        children: [
-          SettingsEntry(
-            title: widget.title,
-            meta: [if (total > 0) '${channelName(widget.channel)} · $total 个版本'],
-            icon: _open ? TapIcon.chevronUp : TapIcon.chevronDown,
-            onTap: () => setState(() => _open = !_open),
-          ),
-          if (_open) ...bodyChildren,
-        ],
-      );
-    }
-
-    return SettingsSection(title: widget.title, note: note, children: bodyChildren);
-  }
-}
-
-class _ReleaseNoteEntry extends StatelessWidget {
-  const _ReleaseNoteEntry({
-    required this.section,
-    required this.channel,
-    required this.isCurrent,
-    required this.isLatestNewer,
-  });
-
-  final ReleaseNoteSection section;
-  final String channel;
-  final bool isCurrent;
-  final bool isLatestNewer;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = TapTheme.colorsOf(context);
-    final k = cssPx(context);
-    final itemStyle = TapText.sans(11.8, height: 18.2, color: c.fg2);
-    return Padding(
-      padding: EdgeInsets.fromLTRB(setX * k, 12 * k, setX * k, 12 * k),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            spacing: 6 * k,
-            children: [
-              Expanded(
-                child: Row(
-                  spacing: 6 * k,
-                  children: [
-                    Flexible(
-                      child: Text(
-                        section.version.isNotEmpty
-                            ? versionWithKind(section.version, channel: channel)
-                            : section.heading,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TapText.mono(12.2, height: 18.0, weight: FontWeight.w600, color: c.fg),
-                      ),
-                    ),
-                    if (isCurrent)
-                      _VersionBadge(label: '当前版本', color: c.brand, bg: c.brandSoft)
-                    else if (isLatestNewer)
-                      _VersionBadge(label: '新版本', color: c.success, bg: mix(c.success, 0.14, c.bg)),
-                  ],
-                ),
-              ),
-              if (section.date case final date? when date.isNotEmpty)
-                Text(date, style: TapText.sans(11.1429, height: 16.5, color: c.mutedFg)),
-            ],
-          ),
-          SizedBox(height: 6 * k),
-          for (final (idx, item) in section.items.indexed)
-            Padding(
-              padding: EdgeInsets.only(top: idx > 0 ? 3.5 * k : 0),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SizedBox(
-                    width: 13 * k,
-                    child: Text('•', style: itemStyle.copyWith(color: c.mutedFg)),
-                  ),
-                  Expanded(child: _noteText(item, itemStyle, c.mutedFg)),
-                ],
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-class _VersionBadge extends StatelessWidget {
-  const _VersionBadge({required this.label, required this.color, required this.bg});
-
-  final String label;
-  final Color color;
-  final Color bg;
-
-  @override
-  Widget build(BuildContext context) {
-    final k = cssPx(context);
-    return Container(
-      padding: EdgeInsets.symmetric(horizontal: 6 * k, vertical: 1.5 * k),
-      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(TapSizes.radiusPill)),
-      child: Text(
-        label,
-        style: TapText.sans(10.2, height: 14.0, weight: FontWeight.w500, color: color),
-      ),
     );
   }
 }

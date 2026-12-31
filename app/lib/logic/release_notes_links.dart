@@ -92,3 +92,191 @@ int _skipSpaces(String text, int index) {
   }
   return i;
 }
+
+/// 更新日誌單行行內排版片段：
+/// - 支援 `**粗體**`、`` `行內程式碼` ``、`[文字](https://…)` 與感謝語後的 `@帳號`；
+/// - 外部內容一律視為不可信：連結僅允許 `https://`（不含帳密與控制字元），其餘協定降為純文字；
+/// - Markdown 圖片 `![alt](url)` 一律不載入圖片、不產生連結，僅保留純文字 `alt`；
+/// - 原始 HTML 標籤不解析，維持純文字顯示。
+typedef ReleaseNoteInlineSpan = ({String text, bool bold, bool code, String? url});
+
+/// 驗證更新日誌中的超連結網址：僅允許具備有效主機且不含帳密的 `https://` 網址。
+String? sanitizeReleaseNoteHttpsUrl(String rawUrl) {
+  final trimmed = rawUrl.trim();
+  if (trimmed.isEmpty || RegExp(r'[\s\x00-\x1F\x7F]').hasMatch(trimmed)) {
+    return null;
+  }
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null ||
+      !uri.hasScheme ||
+      uri.scheme.toLowerCase() != 'https' ||
+      uri.host.trim().isEmpty ||
+      uri.userInfo.isNotEmpty) {
+    return null;
+  }
+  return uri.toString();
+}
+
+/// 解析單行更新說明為行內片段清單。
+List<ReleaseNoteInlineSpan> parseReleaseNoteInline(String text, {bool bold = false}) {
+  if (text.isEmpty) return const [];
+  final out = <ReleaseNoteInlineSpan>[];
+  final plainBuf = StringBuffer();
+
+  void flushPlain() {
+    if (plainBuf.isEmpty) return;
+    final chunk = plainBuf.toString();
+    plainBuf.clear();
+    for (final part in parseReleaseNoteThanks(chunk)) {
+      if (part.text.isEmpty) continue;
+      out.add((text: part.text, bold: bold, code: false, url: part.url));
+    }
+  }
+
+  var i = 0;
+  while (i < text.length) {
+    final unit = text.codeUnitAt(i);
+
+    // 1. 行內程式碼：`code` 或 ``code``（內部不解析任何連結或格式）。
+    if (unit == 0x60 /* ` */ ) {
+      var tickEnd = i;
+      while (tickEnd < text.length && text.codeUnitAt(tickEnd) == 0x60) {
+        tickEnd++;
+      }
+      final tickLen = tickEnd - i;
+      final closeIdx = _findClosingBackticks(text, tickEnd, tickLen);
+      if (closeIdx >= 0) {
+        var codeText = text.substring(tickEnd, closeIdx);
+        if (codeText.length >= 2 && codeText.startsWith(' ') && codeText.endsWith(' ') && codeText.trim().isNotEmpty) {
+          codeText = codeText.substring(1, codeText.length - 1);
+        }
+        if (codeText.isNotEmpty) {
+          flushPlain();
+          out.add((text: codeText, bold: bold, code: true, url: null));
+          i = closeIdx + tickLen;
+          continue;
+        }
+      }
+      plainBuf.write(text.substring(i, tickEnd));
+      i = tickEnd;
+      continue;
+    }
+
+    // 2. Markdown 圖片 `![alt](target)`：先於連結匹配，絕不載入圖片亦不轉成連結。
+    if (unit == 0x21 /* ! */ && i + 1 < text.length && text.codeUnitAt(i + 1) == 0x5B /* [ */ ) {
+      final parsed = _matchBracketLink(text, i + 1);
+      if (parsed != null) {
+        flushPlain();
+        if (parsed.label.trim().isNotEmpty) {
+          out.add((text: parsed.label.trim(), bold: bold, code: false, url: null));
+        }
+        i = parsed.nextIndex;
+        continue;
+      }
+    }
+
+    // 3. Markdown 連結 `[label](target)`：僅 `https://` 可點擊，其餘協定降為純文字。
+    if (unit == 0x5B /* [ */ ) {
+      final parsed = _matchBracketLink(text, i);
+      if (parsed != null) {
+        flushPlain();
+        final safeUrl = sanitizeReleaseNoteHttpsUrl(parsed.target);
+        var label = parsed.label;
+        var linkBold = bold;
+        if (label.length > 4 && label.startsWith('**') && label.endsWith('**')) {
+          label = label.substring(2, label.length - 2);
+          linkBold = true;
+        }
+        final display = label.isNotEmpty ? label : (safeUrl ?? '');
+        if (display.isNotEmpty) {
+          out.add((text: display, bold: linkBold, code: false, url: safeUrl));
+        }
+        i = parsed.nextIndex;
+        continue;
+      }
+    }
+
+    // 4. 粗體 `**text**`（內部可再含行內程式碼、連結與感謝帳號）。
+    if (!bold && unit == 0x2A /* * */ && i + 1 < text.length && text.codeUnitAt(i + 1) == 0x2A) {
+      final closeIdx = text.indexOf('**', i + 2);
+      if (closeIdx > i + 2) {
+        flushPlain();
+        out.addAll(parseReleaseNoteInline(text.substring(i + 2, closeIdx), bold: true));
+        i = closeIdx + 2;
+        continue;
+      }
+    }
+
+    plainBuf.writeCharCode(unit);
+    i++;
+  }
+
+  flushPlain();
+  return out;
+}
+
+int _findClosingBackticks(String text, int from, int tickLen) {
+  var pos = from;
+  while (pos < text.length) {
+    final idx = text.indexOf('`', pos);
+    if (idx < 0) return -1;
+    var runEnd = idx;
+    while (runEnd < text.length && text.codeUnitAt(runEnd) == 0x60) {
+      runEnd++;
+    }
+    if (runEnd - idx == tickLen) return idx;
+    pos = runEnd;
+  }
+  return -1;
+}
+
+({String label, String target, int nextIndex})? _matchBracketLink(String text, int openBracket) {
+  var depth = 0;
+  var closeBracket = -1;
+  for (var i = openBracket; i < text.length; i++) {
+    final ch = text.codeUnitAt(i);
+    if (ch == 0x5C /* \ */ && i + 1 < text.length) {
+      i++;
+      continue;
+    }
+    if (ch == 0x5B /* [ */ ) {
+      depth++;
+    } else if (ch == 0x5D /* ] */ ) {
+      depth--;
+      if (depth == 0) {
+        closeBracket = i;
+        break;
+      }
+    }
+  }
+  if (closeBracket < 0 || closeBracket + 1 >= text.length || text.codeUnitAt(closeBracket + 1) != 0x28 /* ( */ ) {
+    return null;
+  }
+  var parenDepth = 0;
+  var closeParen = -1;
+  for (var j = closeBracket + 1; j < text.length; j++) {
+    final ch = text.codeUnitAt(j);
+    if (ch == 0x28 /* ( */ ) {
+      parenDepth++;
+    } else if (ch == 0x29 /* ) */ ) {
+      parenDepth--;
+      if (parenDepth == 0) {
+        closeParen = j;
+        break;
+      }
+    }
+  }
+  if (closeParen < 0) return null;
+  final label = text.substring(openBracket + 1, closeBracket);
+  var rawTarget = text.substring(closeBracket + 2, closeParen).trim();
+  // 支援 `<https://...>` 或尾端附帶 `"title"` 的標準 Markdown 連結寫法。
+  if (rawTarget.length >= 2 && rawTarget.startsWith('<') && rawTarget.endsWith('>')) {
+    rawTarget = rawTarget.substring(1, rawTarget.length - 1).trim();
+  } else {
+    final titleCut = RegExp(r'''\s+(?:"[^"]*"|'[^']*')\s*$''').firstMatch(rawTarget);
+    if (titleCut != null) {
+      rawTarget = rawTarget.substring(0, titleCut.start).trim();
+    }
+  }
+  return (label: label, target: rawTarget, nextIndex: closeParen + 1);
+}
