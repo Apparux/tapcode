@@ -1,10 +1,14 @@
 #!/usr/bin/env node
-// 对话页工作中自动展开最新步骤的预览与回归验证（电脑／手机 × 浅色／深色）：
+// 对话页工作中自动展开最新步骤与思考收进步骤的预览与回归验证（电脑／手机 × 浅色／深色）：
 // - 01-工作中-少于上限：工作中步骤数未超过上限时直接展开全部步骤。
 // - 02-工作中-超过上限：超过电脑 8 列、手机 5 列（含展开命令组内的命令）时顶端收为「前面 N 步」，点击后列出全部。
 // - 03-步骤之间插入说明：步骤之后写出过渡说明文字时，最新这一段步骤保持展开不跳动。
 // - 04-本轮结束后：当前轮完成后自动收为一行摘要。
-// --baseline 模式仅在目前旧版构建上截取同一工作情境的对照图（00-改前对照-工作中）。
+// - 05-codex-工作中：Codex 思考与步骤频繁交错时合在同一段步骤内，每段思考单行显示标题、重复纯标题去重，点击展开全文。
+// - 06-codex-做完：Codex 一轮完成后整段思考与步骤收为一行摘要。
+// - 07-codex-已中断：Codex 中断没有最后回答的一轮，思考与步骤一并收为一行摘要，不再摊在外面。
+// --baseline 模式在旧版构建上截取 Codex 工作中、做完、已中断三种情境的改前对照图。
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { click, enableSemantics, find, normalize, run, screenText, sleep, until, waitText } from './kit.mjs';
@@ -13,9 +17,237 @@ const BASELINE = process.argv.includes('--baseline');
 process.argv = process.argv.filter((arg) => arg !== '--baseline');
 
 const PROMPT = '排查账单导出接口在大客户月份超过 5 秒的原因，补上索引并验证分页查询';
+const CODEX_PROMPT = '核对账单导出慢查询并补上复合索引与分页回归测试';
 
 function claudeProjectDir(claudeDir, cwd) {
   return path.join(claudeDir, 'projects', cwd.replace(/[^A-Za-z0-9]/g, '-'));
+}
+
+function createCodexRolloutPath(codexHome, threadId) {
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const y = String(now.getUTCFullYear());
+  const m = pad(now.getUTCMonth() + 1);
+  const d = pad(now.getUTCDate());
+  const stamp = `${y}-${m}-${d}T${pad(now.getUTCHours())}-${pad(now.getUTCMinutes())}-${pad(now.getUTCSeconds())}`;
+  const dir = path.join(codexHome, 'sessions', y, m, d);
+  fs.mkdirSync(dir, { recursive: true });
+  return path.join(dir, `rollout-${stamp}-${threadId}.jsonl`);
+}
+
+function buildCodexRollout(threadId, cwd, phase) {
+  const baseMs = Date.now() - 22_000;
+  const lines = [];
+  const emit = (offsetMs, type, payload) => {
+    lines.push(
+      JSON.stringify({
+        timestamp: new Date(baseMs + offsetMs).toISOString(),
+        type,
+        payload,
+      }),
+    );
+  };
+
+  emit(0, 'session_meta', {
+    id: threadId,
+    cwd,
+    originator: 'codex_cli_rs',
+    cli_version: '0.170.0',
+    model_provider: 'openai',
+  });
+  emit(100, 'turn_context', {
+    cwd,
+    model: 'gpt-5.4',
+    effort: 'high',
+    approval_policy: 'on-request',
+    sandbox_policy: { type: 'workspace-write' },
+  });
+  emit(200, 'event_msg', { type: 'task_started', turn_id: 'turn-1' });
+  emit(250, 'event_msg', { type: 'user_message', message: CODEX_PROMPT });
+  emit(260, 'response_item', {
+    type: 'message',
+    role: 'user',
+    content: [{ type: 'input_text', text: CODEX_PROMPT }],
+  });
+
+  // 1. 长思考（含粗体标题与多段分析、连续空行）
+  emit(2400, 'event_msg', {
+    type: 'item_completed',
+    item: {
+      type: 'Reasoning',
+      id: 'r1',
+      summary_text: [
+        '**排查账单导出慢查询入口**\n\n\n先阅读 `src/export/orders.ts` 与数据库表结构，确认按租户与账期过滤时是否缺少复合索引，导致百万行明细退化为全表扫描。\n\n\n同时检查分页游标在跨月边界的排序稳定性。',
+      ],
+      raw_content: [],
+    },
+  });
+  emit(2600, 'response_item', {
+    type: 'function_call',
+    name: 'exec_command',
+    call_id: 'call_1',
+    arguments: JSON.stringify({ cmd: "sed -n '1,90p' src/export/orders.ts" }),
+  });
+  emit(3600, 'event_msg', {
+    type: 'item_completed',
+    item: {
+      type: 'CommandExecution',
+      id: 'call_1',
+      command: "sed -n '1,90p' src/export/orders.ts",
+      aggregated_output: 'export async function exportOrderLines(tenantId, period, cursor) { ... }',
+      exit_code: 0,
+      status: 'completed',
+      parsed_cmd: [{ type: 'read', cmd: "sed -n '1,90p' src/export/orders.ts", name: 'orders.ts', path: 'src/export/orders.ts' }],
+    },
+  });
+  emit(3620, 'response_item', {
+    type: 'function_call_output',
+    call_id: 'call_1',
+    output: 'Process exited with code 0\nOutput:\nexport async function exportOrderLines(tenantId, period, cursor) { ... }\n',
+  });
+
+  // 2. 连续两段思考（合并为一列并显示最新标题）
+  emit(5100, 'event_msg', {
+    type: 'item_completed',
+    item: {
+      type: 'Reasoning',
+      id: 'r2',
+      summary_text: [
+        '**检查现有表结构**\n\n表上目前只有主键索引，没有覆盖账期过滤列。',
+        '**核对复合索引字段顺序**\n\n将 `(tenant_id, period, id)` 组合为复合索引即可同时满足等值过滤与游标排序。',
+      ],
+      raw_content: [],
+    },
+  });
+  emit(5300, 'response_item', {
+    type: 'function_call',
+    name: 'exec_command',
+    call_id: 'call_2',
+    arguments: JSON.stringify({ cmd: "sed -n '1,80p' src/db/schema.sql" }),
+  });
+  emit(6200, 'event_msg', {
+    type: 'item_completed',
+    item: {
+      type: 'CommandExecution',
+      id: 'call_2',
+      command: "sed -n '1,80p' src/db/schema.sql",
+      aggregated_output: 'CREATE TABLE billing_order_lines (...);',
+      exit_code: 0,
+      status: 'completed',
+      parsed_cmd: [{ type: 'read', cmd: "sed -n '1,80p' src/db/schema.sql", name: 'schema.sql', path: 'src/db/schema.sql' }],
+    },
+  });
+  emit(6220, 'response_item', {
+    type: 'function_call_output',
+    call_id: 'call_2',
+    output: 'Process exited with code 0\nOutput:\nCREATE TABLE billing_order_lines (...);\n',
+  });
+
+  // 3. 只有粗体标题、没有内文的思考 + 紧接命令使用同一句做说明（去重不重复列）
+  emit(7500, 'event_msg', {
+    type: 'item_completed',
+    item: {
+      type: 'Reasoning',
+      id: 'r3',
+      summary_text: ['**验证索引迁移与慢查询执行计划**'],
+      raw_content: [],
+    },
+  });
+  emit(7700, 'response_item', {
+    type: 'function_call',
+    name: 'exec_command',
+    call_id: 'call_3',
+    arguments: JSON.stringify({ cmd: 'npm run db:explain' }),
+  });
+  emit(9100, 'event_msg', {
+    type: 'item_completed',
+    item: {
+      type: 'CommandExecution',
+      id: 'call_3',
+      command: 'npm run db:explain',
+      aggregated_output: 'Index Scan using idx_order_lines_tenant_period (0.42..12.80)',
+      exit_code: 0,
+      status: 'completed',
+      parsed_cmd: [{ type: 'unknown', cmd: 'npm run db:explain' }],
+    },
+  });
+  emit(9120, 'response_item', {
+    type: 'function_call_output',
+    call_id: 'call_3',
+    output: 'Process exited with code 0\nOutput:\nIndex Scan using idx_order_lines_tenant_period (0.42..12.80)\n',
+  });
+
+  // 4. 下一段带内文的思考 + 最后一个测试命令
+  emit(10600, 'event_msg', {
+    type: 'item_completed',
+    item: {
+      type: 'Reasoning',
+      id: 'r4',
+      summary_text: [
+        '**运行分页导出回归测试**\n\n执行计划已切换为复合索引扫描，最后跑完分页边界单测确认五万条导出耗时。',
+      ],
+      raw_content: [],
+    },
+  });
+  emit(10900, 'response_item', {
+    type: 'function_call',
+    name: 'exec_command',
+    call_id: 'call_4',
+    arguments: JSON.stringify({ cmd: 'npm test -- src/export/orders.test.ts' }),
+  });
+
+  if (phase === 'working') {
+    return `${lines.join('\n')}\n`;
+  }
+
+  emit(12400, 'event_msg', {
+    type: 'item_completed',
+    item: {
+      type: 'CommandExecution',
+      id: 'call_4',
+      command: 'npm test -- src/export/orders.test.ts',
+      aggregated_output: 'PASS src/export/orders.test.ts (8 tests)',
+      exit_code: 0,
+      status: 'completed',
+      parsed_cmd: [{ type: 'unknown', cmd: 'npm test -- src/export/orders.test.ts' }],
+    },
+  });
+  emit(12420, 'response_item', {
+    type: 'function_call_output',
+    call_id: 'call_4',
+    output: 'Process exited with code 0\nOutput:\nPASS src/export/orders.test.ts (8 tests)\n',
+  });
+
+  if (phase === 'interrupted') {
+    emit(13200, 'event_msg', {
+      type: 'item_completed',
+      item: {
+        type: 'Reasoning',
+        id: 'r5',
+        summary_text: ['**准备整理五万行基准对比报告**\n\n汇总优化前后的查询计划与耗时数据。'],
+        raw_content: [],
+      },
+    });
+    emit(13800, 'event_msg', { type: 'turn_aborted', reason: 'interrupted' });
+    return `${lines.join('\n')}\n`;
+  }
+
+  // phase === 'finished'
+  const answer =
+    '已完成账单导出慢查询治理：\n\n' +
+    '- 为 `billing_order_lines` 新增 `(tenant_id, period, id)` 复合索引，消除全表扫描\n' +
+    '- 游标分页在跨月与同秒边界下顺序稳定，8 项回归测试全部通过';
+  emit(13500, 'event_msg', {
+    type: 'item_completed',
+    item: {
+      type: 'AgentMessage',
+      id: 'm_final',
+      content: [{ type: 'Text', text: answer }],
+      phase: 'final_answer',
+    },
+  });
+  emit(13800, 'event_msg', { type: 'task_complete', turn_id: 'turn-1' });
+  return `${lines.join('\n')}\n`;
 }
 
 function buildJsonl(sessionId, cwd, phase) {
@@ -199,14 +431,14 @@ await run(async ({ backend, eachView }) => {
     name: 'billing-service',
     path: backend.dirs.project,
   });
+
+  // 1) Claude 会话（原有自动展开与上限场景）
   const session = await backend.api('POST', '/sessions', {
     projectId: project.id,
     agent: 'claude',
     title: '优化账单导出接口查询延迟',
   });
   await until('会话启动空闲', async () => (await backend.live(session.id))?.cli?.state === 'idle', 60000);
-
-  // 通过假 CLI 的「一直工作」进入真实运行中状态并绑定记录文件
   await backend.api('POST', `/sessions/${session.id}/queue`, { text: '一直工作' });
   const liveSession = await until(
     '会话进入工作中并绑定对话记录',
@@ -218,10 +450,40 @@ await run(async ({ backend, eachView }) => {
   );
   const agentSessionId = liveSession.agentSessionId;
   await backend.api('PATCH', `/sessions/${session.id}`, { title: '优化账单导出接口查询延迟' });
-  await sleep(500);
+  await sleep(400);
 
   const file = path.join(claudeProjectDir(backend.dirs.claude, backend.dirs.project), `${agentSessionId}.jsonl`);
-  await until('记录文件存在', () => fs.existsSync(file));
+  await until('Claude 记录文件存在', () => fs.existsSync(file));
+
+  // 2) Codex 工作中会话（先写完整轮次以空闲启动，再经「一直工作」进入 busy 并换上进行中 rollout）
+  const codexWorkingThread = randomUUID();
+  const codexWorkingFile = createCodexRolloutPath(backend.dirs.codex, codexWorkingThread);
+  fs.writeFileSync(codexWorkingFile, buildCodexRollout(codexWorkingThread, backend.dirs.project, 'finished'));
+  const codexWorking = await backend.api('POST', '/sessions', {
+    projectId: project.id,
+    agent: 'codex',
+    args: ['resume', codexWorkingThread],
+    title: '导出慢查询治理',
+  });
+  await until('Codex 工作中会话启动空闲', async () => (await backend.live(codexWorking.id))?.cli?.state === 'idle', 60000);
+  await backend.api('POST', `/sessions/${codexWorking.id}/queue`, { text: '一直工作' });
+  await until('Codex 会话进入工作中', async () => (await backend.live(codexWorking.id))?.cli?.state === 'busy', 25000);
+  await sleep(300);
+  fs.writeFileSync(codexWorkingFile, buildCodexRollout(codexWorkingThread, backend.dirs.project, 'working'));
+  await backend.api('PATCH', `/sessions/${codexWorking.id}`, { title: '导出慢查询治理' });
+
+  // 3) Codex 已停止会话（保持 idle，用于测试「做完」与「中断」两种状态）
+  const codexIdleThread = randomUUID();
+  const codexIdleFile = createCodexRolloutPath(backend.dirs.codex, codexIdleThread);
+  fs.writeFileSync(codexIdleFile, buildCodexRollout(codexIdleThread, backend.dirs.project, 'finished'));
+  const codexIdle = await backend.api('POST', '/sessions', {
+    projectId: project.id,
+    agent: 'codex',
+    args: ['resume', codexIdleThread],
+    title: '导出慢查询治理',
+  });
+  await until('Codex 静态会话启动空闲', async () => (await backend.live(codexIdle.id))?.cli?.state === 'idle', 60000);
+  await backend.api('PATCH', `/sessions/${codexIdle.id}`, { title: '导出慢查询治理' });
 
   const applyPhase = async (phase, busy = true) => {
     setRegistryStatus(backend.dirs.claude, busy ? 'busy' : 'idle');
@@ -237,15 +499,13 @@ await run(async ({ backend, eachView }) => {
     );
   };
 
-  const ensureChatView = async (page, view, reload = false) => {
-    if (reload) {
-      await page.reload();
-      await page.waitForSelector('flutter-view', { timeout: 30000 });
-      await sleep(900);
-      await enableSemantics(page);
-    } else {
-      await sleep(600);
-    }
+  const gotoSessionChat = async (page, view, targetSessionId) => {
+    const base = page.url().split('#')[0];
+    await page.goto(`${base}#/s/${targetSessionId}`);
+    await page.reload();
+    await page.waitForSelector('flutter-view', { timeout: 30000 });
+    await sleep(950);
+    await enableSemantics(page);
     const chatTab = await find(page, '对话', { role: 'button', exact: true, timeout: 2500 }).catch(() => null);
     if (chatTab) {
       await click(page, view, '对话', { role: 'button', exact: true });
@@ -263,16 +523,31 @@ await run(async ({ backend, eachView }) => {
   };
 
   if (BASELINE) {
-    await applyPhase('short', true);
     await eachView(
       async ({ page, view, shoot }) => {
         await sanitizeHost(page);
-        await ensureChatView(page, view, true);
-        await waitText(page, '排查账单导出接口');
-        await sleep(900);
-        await shoot('00-改前对照-工作中');
+
+        // 1. 改前 Codex 工作中
+        await gotoSessionChat(page, view, codexWorking.id);
+        await waitText(page, '核对账单导出慢查询');
+        await sleep(700);
+        await shoot('00-改前-codex-工作中');
+
+        // 2. 改前 Codex 做完
+        fs.writeFileSync(codexIdleFile, buildCodexRollout(codexIdleThread, backend.dirs.project, 'finished'));
+        await gotoSessionChat(page, view, codexIdle.id);
+        await waitText(page, '已完成账单导出慢查询治理');
+        await sleep(700);
+        await shoot('00-改前-codex-做完');
+
+        // 3. 改前 Codex 中断（无最终回答，思考全部摊在外面）
+        fs.writeFileSync(codexIdleFile, buildCodexRollout(codexIdleThread, backend.dirs.project, 'interrupted'));
+        await gotoSessionChat(page, view, codexIdle.id);
+        await waitText(page, '已中断本轮对话');
+        await sleep(700);
+        await shoot('00-改前-codex-已中断');
       },
-      { open: { hash: `#/s/${session.id}` } },
+      { open: { hash: `#/s/${codexWorking.id}` } },
     );
     return;
   }
@@ -282,9 +557,9 @@ await run(async ({ backend, eachView }) => {
       await sanitizeHost(page);
       const has = (text, want) => text.includes(normalize(want));
 
-      // 1. 工作中（少于上限：4 步直接展开）
+      // 1. Claude 工作中（少于上限：4 步直接展开）
       await applyPhase('short', true);
-      await ensureChatView(page, view, true);
+      await gotoSessionChat(page, view, session.id);
       await waitText(page, '分析账单明细慢查询执行计划');
       await sleep(500);
       const shortText = await screenText(page);
@@ -292,9 +567,9 @@ await run(async ({ backend, eachView }) => {
       check('少于上限时不出现前面 N 步', !has(shortText, '前面'));
       await shoot('01-工作中-少于上限');
 
-      // 2. 工作中（超过上限：电脑显示「前面 3 步」+ 8 列，手机显示「前面 6 步」+ 5 列）
+      // 2. Claude 工作中（超过上限：电脑显示「前面 3 步」+ 8 列，手机显示「前面 6 步」+ 5 列）
       await applyPhase('capped', true);
-      await ensureChatView(page, view, true);
+      await gotoSessionChat(page, view, session.id);
       const capLabel = view.mobile ? '前面 6 步' : '前面 3 步';
       await waitText(page, capLabel);
       await sleep(500);
@@ -303,14 +578,13 @@ await run(async ({ backend, eachView }) => {
       check('展开命令组内的命令计入列数', has(cappedText, '验证五万条明细导出耗时'));
       await shoot('02-工作中-超过上限');
 
-      // 点击「前面 N 步」展开全部
       await click(page, view, capLabel, { role: 'button', exact: true });
       await waitText(page, 'src/config/database.ts');
       check('点击前面 N 步后列出全部步骤', !has(await screenText(page), capLabel));
 
       // 3. 步骤之间插入说明文字时保持展开
       await applyPhase('prose', true);
-      await ensureChatView(page, view, true);
+      await gotoSessionChat(page, view, session.id);
       await waitText(page, '已定位慢查询来自');
       await sleep(500);
       const proseText = await screenText(page);
@@ -319,12 +593,84 @@ await run(async ({ backend, eachView }) => {
 
       // 4. 这一轮结束后自动收成一行
       await applyPhase('finished', false);
-      await ensureChatView(page, view, true);
+      await gotoSessionChat(page, view, session.id);
       await waitText(page, '已完成账单导出接口的查询优化');
       await sleep(500);
       const doneText = await screenText(page);
       check('本轮结束后自动收为一行', !has(doneText, '应用账单复合索引迁移') && has(doneText, '已完成账单导出接口的查询优化'));
       await shoot('04-本轮结束后');
+
+      // 5. Codex 工作中：思考收进步骤清单单行显示、连续思考取最新标题、纯标题去重、手机列数优先留给步骤、点击展开全文
+      await gotoSessionChat(page, view, codexWorking.id);
+      if (view.mobile) {
+        await waitText(page, '运行分页导出回归测试');
+        await sleep(500);
+        const codexMobileCapText = await screenText(page);
+        check(
+          'Codex 工作中手机 5 列上限优先保留步骤并收起较早思考至「前面 1 步」',
+          has(codexMobileCapText, '前面 1 步') &&
+            has(codexMobileCapText, '运行分页导出回归测试') &&
+            !has(codexMobileCapText, '排查账单导出慢查询入口') &&
+            !has(codexMobileCapText, '最后跑完分页边界单测'),
+        );
+        await shoot('05-codex-工作中');
+
+        await click(page, view, '前面 1 步', { role: 'button', exact: true });
+        await waitText(page, '排查账单导出慢查询入口');
+        const unfoldedText = await screenText(page);
+        check(
+          '点击「前面 1 步」后展开较早思考且单行显示最新标题',
+          has(unfoldedText, '排查账单导出慢查询入口') &&
+            has(unfoldedText, '核对复合索引字段顺序') &&
+            !has(unfoldedText, '检查现有表结构') &&
+            !has(unfoldedText, '百万行明细退化为全表扫描'),
+        );
+      } else {
+        await waitText(page, '排查账单导出慢查询入口');
+        await sleep(500);
+        const codexWorkText = await screenText(page);
+        check(
+          'Codex 工作中思考收进步骤单行显示且不露出折叠内文',
+          has(codexWorkText, '排查账单导出慢查询入口') &&
+            has(codexWorkText, '核对复合索引字段顺序') &&
+            !has(codexWorkText, '检查现有表结构') &&
+            !has(codexWorkText, '百万行明细退化为全表扫描'),
+        );
+        await shoot('05-codex-工作中');
+      }
+
+      // 点击第一列长思考展开全文
+      await click(page, view, '排查账单导出慢查询入口');
+      await waitText(page, '百万行明细退化为全表扫描');
+      await sleep(350);
+      check('点击思考列后展开完整正文', has(await screenText(page), '跨月边界的排序稳定性'));
+      await shoot('05b-codex-工作中-展开思考');
+
+      // 6. Codex 做完：整段思考与步骤收为一行
+      fs.writeFileSync(codexIdleFile, buildCodexRollout(codexIdleThread, backend.dirs.project, 'finished'));
+      await gotoSessionChat(page, view, codexIdle.id);
+      await waitText(page, '已完成账单导出慢查询治理');
+      await sleep(500);
+      const codexDoneText = await screenText(page);
+      check(
+        'Codex 做完后思考与步骤一起收起',
+        has(codexDoneText, '已完成账单导出慢查询治理') && !has(codexDoneText, '排查账单导出慢查询入口'),
+      );
+      await shoot('06-codex-做完');
+
+      // 7. Codex 中断：没有最终回答的一轮，思考也跟着步骤一起收成一行，不再摊在外面
+      fs.writeFileSync(codexIdleFile, buildCodexRollout(codexIdleThread, backend.dirs.project, 'interrupted'));
+      await gotoSessionChat(page, view, codexIdle.id);
+      await waitText(page, '已中断本轮对话');
+      await sleep(500);
+      const codexAbortText = await screenText(page);
+      check(
+        'Codex 中断后思考跟着步骤一起收起不外露',
+        has(codexAbortText, '已中断本轮对话') &&
+          !has(codexAbortText, '排查账单导出慢查询入口') &&
+          !has(codexAbortText, '准备整理五万行基准对比报告'),
+      );
+      await shoot('07-codex-已中断');
     },
     { open: { hash: `#/s/${session.id}` } },
   );

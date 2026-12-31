@@ -231,11 +231,15 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
     }
 
-    testWidgets('電腦：一句話的寫在「思考」後面，跟它同一行；分段的直接顯示內容', (tester) async {
+    testWidgets('電腦：預設也收成一行（顯示粗體標題或第一句，與「思考」同一行），點擊才展開內容', (tester) async {
       await open(tester, '先看现有的排序写法。', desk: true);
       expect(tester.getRect(find.text('先看现有的排序写法。')).center.dy, closeTo(tester.getRect(find.text('思考')).center.dy, 2));
       await tester.pumpWidget(const SizedBox());
       await open(tester, '**排序写法**\n\n按最近的动静排列。', desk: true);
+      expect(tester.getRect(find.text('排序写法')).center.dy, closeTo(tester.getRect(find.text('思考')).center.dy, 2));
+      expect(find.textContaining('按最近的动静排列', findRichText: true), findsNothing);
+      await tester.tap(find.text('排序写法'));
+      await tester.pump(const Duration(milliseconds: 200));
       final body = find.textContaining('按最近的动静排列', findRichText: true);
       expect(tester.getRect(body.first).top, greaterThan(tester.getRect(find.text('思考')).bottom - 1));
     });

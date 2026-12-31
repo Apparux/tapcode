@@ -53,9 +53,12 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(traceButton());
     await tester.pumpAndSettle();
-    // 電腦上展開記錄就看得到思考的內容，那一列寫著用時。
+    // 展開步驟記錄後，思考預設為單行（寫第一句與用時），點擊後才以緊湊排版展開全文。
     expect(find.text('思考'), findsOneWidget);
+    expect(find.text('第一段思考。'), findsOneWidget);
     expect(find.text('2s'), findsWidgets);
+    await tester.tap(find.text('思考'));
+    await tester.pumpAndSettle();
     final blocks = tester.widgetList<MarkdownView>(find.byType(MarkdownView)).toList();
     expect(blocks.singleWhere((block) => block.text == thought).compact, isTrue);
     expect(blocks.singleWhere((block) => block.text == '回复正文。').compact, isFalse);

@@ -1,6 +1,8 @@
 // 對話裡步驟清單的幾條規則：這一輪還在不在進行、哪一組命令是最新的、命令組展開了沒有、收著時後面寫什麼。
 // 對應 web/src/Conversation.tsx 的 Conversation（`live`）、Steps（`latest` 怎麼給）與 CommandGroup（`open`、
 // `described`）；網頁端寫在元件裡，沒有 vitest 案例，測試在 test/logic/steps_test.dart。
+import 'dart:math' as math;
+
 import 'transcript.dart';
 
 /// 這一輪還在進行（網頁端 Conversation 的 `live`）：會話在跑，CLI 在工作、先停下來等子代理（[waiting]，CLI 的狀態是
@@ -151,7 +153,8 @@ typedef VisibleStepEntry = ({int index, StepEntry entry, List<ToolStep>? shownSt
 typedef StepRowsSlice = ({int hiddenSteps, List<VisibleStepEntry> entries});
 
 /// 依 [maxRows] 由新到舊保留最近的步驟列；展開中的命令組按組內命令逐條計入列數，超出部分收進 [hiddenSteps]。
-/// [maxRows] 為 null 時不限制列數，完整列出全部項目。
+/// 思考列不算步驟：隱藏的思考不計入 [hiddenSteps]，且自動展開時列數優先留給步驟（步驟填不滿時空出的列數給思考，否則
+/// 思考最多佔用四分之一、至少 1 列），避免整個畫面都被思考填滿。[maxRows] 為 null 時不限制列數，完整列出全部項目。
 StepRowsSlice sliceStepEntries(
   List<StepEntry> entries, {
   required int? maxRows,
@@ -163,14 +166,40 @@ StepRowsSlice sliceStepEntries(
       entries: [for (final (index, entry) in entries.indexed) (index: index, entry: entry, shownSteps: null)],
     );
   }
+  var toolRows = 0;
+  var thoughtRows = 0;
+  for (final (index, entry) in entries.indexed) {
+    switch (entry) {
+      case SingleStep(:final step):
+        step is ThinkingStep ? thoughtRows++ : toolRows++;
+      case CommandGroup(:final steps):
+        toolRows += isGroupOpen(index, entry) ? steps.length : 1;
+    }
+  }
+  if (toolRows + thoughtRows <= maxRows) {
+    return (
+      hiddenSteps: 0,
+      entries: [for (final (index, entry) in entries.indexed) (index: index, entry: entry, shownSteps: null)],
+    );
+  }
   var remaining = maxRows;
+  var thoughtRemaining = math.max(math.max(1, maxRows ~/ 4), maxRows - toolRows);
   var hiddenSteps = 0;
+  var hiddenThoughts = 0;
   final reversed = <VisibleStepEntry>[];
   for (var index = entries.length - 1; index >= 0; index--) {
     final entry = entries[index];
     switch (entry) {
-      case SingleStep():
-        if (remaining > 0) {
+      case SingleStep(:final step):
+        if (step is ThinkingStep) {
+          if (remaining > 0 && thoughtRemaining > 0) {
+            remaining--;
+            thoughtRemaining--;
+            reversed.add((index: index, entry: entry, shownSteps: null));
+          } else {
+            hiddenThoughts++;
+          }
+        } else if (remaining > 0) {
           remaining--;
           reversed.add((index: index, entry: entry, shownSteps: null));
         } else {
@@ -197,7 +226,31 @@ StepRowsSlice sliceStepEntries(
         }
     }
   }
-  return (hiddenSteps: hiddenSteps, entries: reversed.reversed.toList());
+  final visible = reversed.reversed.toList();
+  // 若步驟本身剛好塞進上限、但較早的思考因讓位而被收起，將最早的一項步驟一併收進「前面 N 步」，確保點擊即可展開全部記錄。
+  if (hiddenSteps == 0 && hiddenThoughts > 0) {
+    final oldestToolAt = visible.indexWhere(
+      (item) => item.entry is! SingleStep || (item.entry as SingleStep).step is ToolStep,
+    );
+    if (oldestToolAt >= 0) {
+      final oldest = visible[oldestToolAt];
+      switch (oldest.entry) {
+        case SingleStep():
+          visible.removeAt(oldestToolAt);
+          hiddenSteps = 1;
+        case CommandGroup(:final steps):
+          final currentShown = oldest.shownSteps ?? steps;
+          if (isGroupOpen(oldest.index, oldest.entry as CommandGroup) && currentShown.length > 1) {
+            visible[oldestToolAt] = (index: oldest.index, entry: oldest.entry, shownSteps: currentShown.sublist(1));
+            hiddenSteps = 1;
+          } else {
+            visible.removeAt(oldestToolAt);
+            hiddenSteps = currentShown.length;
+          }
+      }
+    }
+  }
+  return (hiddenSteps: hiddenSteps, entries: visible);
 }
 
 /// 一步都沒有的過程寫什麼：想了幾次、說了幾段（「思考 2　说明 1」）。有步驟、或兩樣都沒有時是空的。

@@ -4059,8 +4059,8 @@ class _ConversationState extends State<Conversation> {
       for (final item in items)
         switch (item) {
           StepsItem(:final steps) => steps,
-          ThoughtItem(:final key, :final at, :final text, :final ms, :final title) => [
-            ThinkingStep(key: key, at: at, text: text ?? '', ms: ms, title: title),
+          ThoughtItem(:final key, :final at, :final text, :final ms, :final title, :final summary) => [
+            ThinkingStep(key: key, at: at, text: text ?? '', ms: ms, title: title, summary: summary),
           ],
           _ => const <Step>[],
         },
@@ -5715,7 +5715,7 @@ class _Thought extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = TapTheme.colorsOf(context);
     final ms = item.ms;
-    final text = item.text?.trim() ?? '';
+    final text = normalizeThoughtText(item.text, title: item.title);
     final time = ms != null && ms >= 1000 ? '思考了 ${duration(ms)}' : null;
     final small = TapText.sans(11.1429, height: 17.2714, color: c.mutedFg);
     return Container(
@@ -5805,7 +5805,7 @@ class _FoldRow extends StatelessWidget {
     final steps = [
       if (!open && weave != null)
         for (final item in items)
-          if (item is StepsItem) ...item.steps,
+          if (item is StepsItem) ...item.steps.whereType<ToolStep>(),
     ];
     final woven = steps.length >= _Ribbon.least;
     if (images == null && !woven) return row;
@@ -6011,6 +6011,7 @@ class _Steps extends StatelessWidget {
     final steps = item.steps;
     final toolSteps = steps.whereType<ToolStep>().toList();
     final summary = summarizeSteps(toolSteps, live: live);
+    final quiet = toolSteps.isEmpty ? quietFoldSummary([item]) : '';
     final times = [
       for (final step in steps) ...[step.at, if (step is ToolStep) step.result?.at],
     ].whereType<int>().toList();
@@ -6037,10 +6038,10 @@ class _Steps extends StatelessWidget {
       open: open,
       live: doing != null,
       onToggle: () => onToggle(!open),
-      label: _traceLabel(summary, time: doing == null ? time : null, doing: doing?.label),
+      label: _traceLabel(summary, time: doing == null ? time : null, doing: doing?.label, quiet: quiet),
       tip: _traceTip(summary),
       children: doing == null
-          ? _traceSummary(context, summary, time: time)
+          ? _traceSummary(context, summary, time: time, quiet: quiet)
           : [
               // 展開後目前的動作就在清單裡，這一行改寫到現在為止做了幾次什麼。
               if (open && summary.actions.isNotEmpty)
@@ -6054,8 +6055,8 @@ class _Steps extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (weave case final dyes? when !bare && steps.length >= _Ribbon.least)
-          _Ribbon(steps, dyes: dyes, live: live, onTap: () => onToggle(!open)),
+        if (weave case final dyes? when !bare && toolSteps.length >= _Ribbon.least)
+          _Ribbon(toolSteps, dyes: dyes, live: live, onTap: () => onToggle(!open)),
         if (!bare)
           if (open && canCollapse) _Shown(id: item.key, shown: heads, child: head) else head,
         if (open)
@@ -6083,13 +6084,10 @@ class _Steps extends StatelessWidget {
                       onFileAt: onFileAt,
                     ),
                     SingleStep(:final step) => switch (step) {
-                      // 手機先收成一行，縱向空間讓給正文與關鍵的步驟。
                       ThinkingStep() => _ThinkingRow(
                         step,
-                        expanded: groups[step.key] ?? (!mobile && !_briefThought(step.text)),
-                        onExpand: (open) => onGroup(step.key, open),
-                        full: tools.contains(step.key),
-                        onToggleText: () => onTool(step.key),
+                        expanded: tools.contains(step.key),
+                        onToggle: () => onTool(step.key),
                         onFileAt: onFileAt,
                       ),
                       ToolStep() when agentTools.contains(step.name) => Padding(
@@ -7471,28 +7469,13 @@ class _CommandRun extends StatelessWidget {
   }
 }
 
-/// 一句話就說完的思考：直接寫在「思考」後面，不另起一行。
-bool _briefThought(String text) {
-  final trimmed = text.trim();
-  return trimmed.length <= 50 && !trimmed.contains('\n');
-}
-
-/// 步驟裡的一段思考（ThinkingRow）：「思考了 Xs」，內容淡淡地接在下面。
+/// 步驟清單裡的一列思考（ThinkingRow）：平常固定佔一行（寫粗體標題或第一句，過長省略），點擊展開不限行數的緊湊全文。
 class _ThinkingRow extends StatelessWidget {
-  const _ThinkingRow(
-    this.step, {
-    required this.expanded,
-    required this.onExpand,
-    required this.full,
-    required this.onToggleText,
-    this.onFileAt,
-  });
+  const _ThinkingRow(this.step, {required this.expanded, required this.onToggle, this.onFileAt});
 
   final ThinkingStep step;
   final bool expanded;
-  final ValueChanged<bool> onExpand;
-  final bool full;
-  final VoidCallback onToggleText;
+  final VoidCallback onToggle;
   final void Function(String path, int? line, int? endLine)? onFileAt;
 
   @override
@@ -7500,24 +7483,27 @@ class _ThinkingRow extends StatelessWidget {
     final c = TapTheme.colorsOf(context);
     final touch = UiScale.touchOf(context);
     final ms = step.ms;
-    final text = step.text.trim();
-    final hit = ChatFindScope.of(context)?.hitsBlock((key: step.key, text: text, markdown: true)) ?? false;
-    final show = expanded || hit;
+    final body = normalizeThoughtText(step.text, title: step.title);
+    final summary = thoughtSummaryLine(step.text, title: step.title, summary: step.summary);
+    final hit =
+        body.isNotEmpty && (ChatFindScope.of(context)?.hitsBlock((key: step.key, text: body, markdown: true)) ?? false);
+    final show = (expanded || hit) && body.isNotEmpty;
+    final canToggle = body.isNotEmpty && !hit;
     return Padding(
       padding: EdgeInsets.symmetric(horizontal: 6, vertical: touch ? 0 : 2),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           FocusTap(
-            onTap: text.isEmpty || hit ? null : () => onExpand(!show),
+            onTap: canToggle ? onToggle : null,
             radius: TapSizes.radiusXs * 6 / 5,
             child: Semantics(
               container: true,
-              button: text.isNotEmpty,
-              expanded: text.isEmpty ? null : show,
+              button: body.isNotEmpty,
+              expanded: body.isEmpty ? null : show,
               child: NoSelectTap(
                 behavior: HitTestBehavior.opaque,
-                onTap: text.isEmpty || hit ? null : () => onExpand(!show),
+                onTap: canToggle ? onToggle : null,
                 child: Container(
                   constraints: BoxConstraints(minHeight: touch ? 26 : 22 * 13 / 14),
                   padding: touch ? const EdgeInsets.symmetric(vertical: 2) : EdgeInsets.zero,
@@ -7528,11 +7514,10 @@ class _ThinkingRow extends StatelessWidget {
                       Text('思考', style: TapText.sans(11.1429, height: 15.0429, color: c.fg2)),
                       const SizedBox(width: 6),
                       Expanded(
-                        child: show
+                        child: show || summary.isEmpty
                             ? const SizedBox.shrink()
                             : Text(
-                                // 第一行多半是 Markdown 的粗體標題，這裡只寫字。
-                                text.split('\n').first.replaceAll('**', ''),
+                                summary,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TapText.sans(11.1429, color: c.mutedFg),
@@ -7545,12 +7530,13 @@ class _ThinkingRow extends StatelessWidget {
               ),
             ),
           ),
-          if (show && text.isNotEmpty)
+          if (show)
             _ProcessText(
-              text,
+              body,
               block: step.key,
-              open: full,
-              onToggle: onToggleText,
+              open: true,
+              onToggle: onToggle,
+              unlimited: true,
               compact: true,
               fade: sunkOf(c),
               onFileAt: onFileAt,
@@ -8503,6 +8489,7 @@ class _ProcessText extends StatelessWidget {
     required this.onToggle,
     this.lines = 3,
     this.characters = 1200,
+    this.unlimited = false,
     this.recap = false,
     this.compact = false,
     this.fade,
@@ -8515,6 +8502,7 @@ class _ProcessText extends StatelessWidget {
   final VoidCallback onToggle;
   final int lines;
   final int characters;
+  final bool unlimited;
   final bool recap;
   final bool compact;
   final Color? fade;
@@ -8541,7 +8529,7 @@ class _ProcessText extends StatelessWidget {
         color: recap ? c.fg2 : c.mutedFg,
         onFileAt: onFileAt,
         codeBlockTools: true,
-        excerpt: hit
+        excerpt: unlimited || hit
             ? null
             : (
                 characters: characters,

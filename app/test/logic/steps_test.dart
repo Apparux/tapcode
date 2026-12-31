@@ -276,5 +276,43 @@ void main() {
       expect(pushedOut.hiddenSteps, 6);
       expect(pushedOut.entries.length, 8);
     });
+
+    test('思考不算步驟：前面 N 步只計工具步數，且自動展開列數優先留給步驟', () {
+      ThinkingStep think(int i) => ThinkingStep(key: 'th$i', text: '**思考 $i**\n\n细节 $i');
+      // 10 個工具步與 10 段思考交錯（共 20 列）。
+      final interleaved = groupCommands([
+        for (var i = 1; i <= 10; i++) ...[think(i), read(i)],
+      ]);
+
+      // 電腦上限 8 列：至少 6 列留給步驟、思考最多 2 列；「前面 N 步」只算被收起的 4 個工具步（10 - 6 = 4）。
+      final desk = sliceStepEntries(interleaved, maxRows: desktopAutoStepRows, isGroupOpen: (_, _) => false);
+      expect(desk.entries.length, 8);
+      final deskTools = desk.entries.where((e) => (e.entry as SingleStep).step is ToolStep).toList();
+      final deskThoughts = desk.entries.where((e) => (e.entry as SingleStep).step is ThinkingStep).toList();
+      expect(deskTools.length, 6);
+      expect(deskThoughts.length, 2);
+      expect(desk.hiddenSteps, 4);
+
+      // 手機上限 5 列：至少 4 列留給步驟、思考最多 1 列；「前面 N 步」只算被收起的 6 個工具步（10 - 4 = 6）。
+      final phone = sliceStepEntries(interleaved, maxRows: mobileAutoStepRows, isGroupOpen: (_, _) => false);
+      expect(phone.entries.length, 5);
+      final phoneTools = phone.entries.where((e) => (e.entry as SingleStep).step is ToolStep).toList();
+      final phoneThoughts = phone.entries.where((e) => (e.entry as SingleStep).step is ThinkingStep).toList();
+      expect(phoneTools.length, 4);
+      expect(phoneThoughts.length, 1);
+      expect(phone.hiddenSteps, 6);
+
+      // 4 個工具步加 3 段思考（共 7 列 > 手機 5 列）：較早的思考因讓位被收起時，將最早 1 步一併收進「前面 1 步」，避免隱藏思考無法點開。
+      final sevenRows = groupCommands([think(1), read(1), think(2), read(2), think(3), read(3), read(4)]);
+      final phoneSeven = sliceStepEntries(sevenRows, maxRows: mobileAutoStepRows, isGroupOpen: (_, _) => false);
+      expect(phoneSeven.hiddenSteps, 1);
+      expect(phoneSeven.entries.length, 4);
+
+      // 3 個工具步加 3 段思考（共 6 列 > 手機 5 列）：步驟只用 3 列，空出的列數留給思考；只有最早的思考與最早 1 步收起。
+      final sixRows = groupCommands([think(1), read(1), think(2), read(2), think(3), read(3)]);
+      final phoneSix = sliceStepEntries(sixRows, maxRows: mobileAutoStepRows, isGroupOpen: (_, _) => false);
+      expect(phoneSix.hiddenSteps, 1);
+      expect([for (final item in phoneSix.entries) (item.entry as SingleStep).step.key], ['th2', 'r2', 'th3', 'r3']);
+    });
   });
 }
