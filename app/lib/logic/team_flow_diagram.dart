@@ -750,6 +750,8 @@ class FlowProjectedCard {
   const FlowProjectedCard({
     required this.primary,
     this.pairedTask,
+    this.reviewedTaskCode,
+    this.priorTaskCodes = const [],
     this.reworkRoundCount = 1,
     this.reworkReturnCount = 0,
     this.cumulativeDurationMs,
@@ -764,6 +766,12 @@ class FlowProjectedCard {
 
   /// 合成審查卡配對的審查任務節點（`reviewOf == verdict.of && ownerId == verdict.ownerId`）。
   final FlowDiagramNode? pairedTask;
+
+  /// 審查節點或審查任務對應的被審任務編號（合成審查卡在卡面主要顯示此編號，詳情同時列出審查任務編號）。
+  final String? reviewedTaskCode;
+
+  /// 多輪返工任務在此輪之前的歷輪任務編號（按輪次由舊到新，供步驟詳情列出以便按舊編號查找）。
+  final List<String> priorTaskCodes;
 
   /// 此任務在返工鏈中的輪次（1 表示無返工或首輪）。
   final int reworkRoundCount;
@@ -797,6 +805,26 @@ class FlowProjectedCard {
   String get displayStage => isSynthesizedReview ? pairedTask!.stage : primary.stage;
 
   String? get displayOwnerId => primary.ownerId ?? pairedTask?.ownerId;
+
+  /// 節點卡面上主要顯示的任務編號：
+  /// - 合成審查卡主要顯示被審任務編號（缺失時退回審查任務自身編號）；
+  /// - 一般任務卡顯示自身 `taskCode`；
+  /// - 合入、驗證、等待、未合成的獨立驗收等非任務節點為 null。
+  String? get displayTaskCode {
+    if (isSynthesizedReview) {
+      return reviewedTaskCode ?? pairedTask?.taskCode;
+    }
+    if (primary.kind == 'task') return primary.taskCode;
+    return null;
+  }
+
+  /// 合成審查卡配對的審查任務自身編號（當與 [displayTaskCode] 不同時，供步驟詳情一併列出）。
+  String? get pairedReviewTaskCode {
+    if (!isSynthesizedReview) return null;
+    final code = pairedTask?.taskCode;
+    if (code == null || code.isEmpty || code == displayTaskCode) return null;
+    return code;
+  }
 
   /// 查詢此卡對應的 `details`（優先精確命中選中 ID，其次主 ID，再其次配對任務 ID）。
   FlowDiagramNodeDetail? resolveDetail(Map<String, FlowDiagramNodeDetail> details, {String? selectedNodeId}) {
@@ -909,10 +937,23 @@ List<FlowDisplayBlock> projectFlowDiagramBlocks(
     }
   }
 
+  String? taskCodeForRef(String? refNodeId) {
+    if (refNodeId == null || refNodeId.isEmpty) return null;
+    return byId[refNodeId]?.taskCode;
+  }
+
+  final priorCodesByTaskId = <String, List<String>>{};
   final returnIndexByVerdictId = <String, int>{};
   for (final entry in chainTasksByRoot.entries) {
     var retIdx = 0;
+    final seenCodes = <String>[];
     for (final t in entry.value) {
+      if (seenCodes.isNotEmpty) {
+        priorCodesByTaskId[t.id] = List<String>.unmodifiable(seenCodes);
+      }
+      if (t.taskCode != null && t.taskCode!.isNotEmpty) {
+        seenCodes.add(t.taskCode!);
+      }
       for (final v in verdictByTargetTask[t.id] ?? const <FlowDiagramNode>[]) {
         if (v.state == 'rework') {
           retIdx++;
@@ -924,13 +965,20 @@ List<FlowDisplayBlock> projectFlowDiagramBlocks(
 
   FlowProjectedCard makeBaseCard(FlowDiagramNode node) {
     if (node.kind == 'review') {
+      final paired = pairedTaskForVerdict[node.id];
       return FlowProjectedCard(
         primary: node,
-        pairedTask: pairedTaskForVerdict[node.id],
+        pairedTask: paired,
+        reviewedTaskCode: taskCodeForRef(node.ofNodeId ?? paired?.reviewOf),
         returnIndex: returnIndexByVerdictId[node.id],
       );
     }
-    return FlowProjectedCard(primary: node, reworkRoundCount: node.round ?? 1);
+    return FlowProjectedCard(
+      primary: node,
+      reviewedTaskCode: node.kind == 'task' ? taskCodeForRef(node.reviewOf) : null,
+      priorTaskCodes: priorCodesByTaskId[node.id] ?? const [],
+      reworkRoundCount: node.round ?? 1,
+    );
   }
 
   // 標記在折疊態下被收進最新輪代表卡、或附掛到並行鏈分支尾端的節點 ID。
@@ -982,6 +1030,8 @@ List<FlowDisplayBlock> projectFlowDiagramBlocks(
         }
         collapsedReplacementAtRoot[rootId] = FlowProjectedCard(
           primary: latestTask,
+          reviewedTaskCode: taskCodeForRef(latestTask.reviewOf),
+          priorTaskCodes: priorCodesByTaskId[latestTask.id] ?? const [],
           reworkRoundCount: latestTask.round ?? chainTasks.length,
           reworkReturnCount: totalReturns,
           cumulativeDurationMs: hasDur ? totalDur : null,
@@ -993,6 +1043,8 @@ List<FlowDisplayBlock> projectFlowDiagramBlocks(
         // 單線返工鏈（如場景 `e`）：前序輪次隱藏，最新輪留在原位並攜帶折疊歷史與累計耗時。
         collapsedReplacementAtRoot[latestTask.id] = FlowProjectedCard(
           primary: latestTask,
+          reviewedTaskCode: taskCodeForRef(latestTask.reviewOf),
+          priorTaskCodes: priorCodesByTaskId[latestTask.id] ?? const [],
           reworkRoundCount: latestTask.round ?? chainTasks.length,
           reworkReturnCount: totalReturns,
           cumulativeDurationMs: hasDur ? totalDur : null,
@@ -1012,6 +1064,8 @@ List<FlowDisplayBlock> projectFlowDiagramBlocks(
         trailing.add(
           FlowProjectedCard(
             primary: t,
+            reviewedTaskCode: taskCodeForRef(t.reviewOf),
+            priorTaskCodes: priorCodesByTaskId[t.id] ?? const [],
             reworkRoundCount: t.round ?? (i + 1),
             reworkReturnCount: totalReturns,
             chainRootId: rootId,
@@ -1025,6 +1079,8 @@ List<FlowDisplayBlock> projectFlowDiagramBlocks(
       }
       collapsedReplacementAtRoot[rootId] = FlowProjectedCard(
         primary: chainTasks.first,
+        reviewedTaskCode: taskCodeForRef(chainTasks.first.reviewOf),
+        priorTaskCodes: priorCodesByTaskId[chainTasks.first.id] ?? const [],
         reworkRoundCount: chainTasks.first.round ?? 1,
         reworkReturnCount: totalReturns,
         chainRootId: rootId,
@@ -1199,6 +1255,7 @@ enum FlowSummaryItemTone { running, success, warning, danger, quota, neutral }
 class FlowRequirementSummaryItem {
   const FlowRequirementSummaryItem({
     required this.nodeId,
+    this.taskCode,
     required this.at,
     required this.title,
     this.detail,
@@ -1208,6 +1265,7 @@ class FlowRequirementSummaryItem {
   });
 
   final String nodeId;
+  final String? taskCode;
   final int at;
   final String title;
   final String? detail;
@@ -1312,6 +1370,7 @@ List<FlowRequirementSummaryItem> buildRequirementSummaryItems(
           items.add(
             FlowRequirementSummaryItem(
               nodeId: n.id,
+              taskCode: n.taskCode,
               at: at,
               title: '${flowStageLabel(n.stage)}进行中：${cleanFlowInlineText(n.title)}',
               detail: ownerName,
@@ -1324,6 +1383,7 @@ List<FlowRequirementSummaryItem> buildRequirementSummaryItems(
           items.add(
             FlowRequirementSummaryItem(
               nodeId: n.id,
+              taskCode: n.taskCode,
               at: at,
               title: '额度已用尽：${cleanFlowInlineText(n.title)}',
               detail: [?ownerName, ?reset].isEmpty ? null : [?ownerName, ?reset].join(' · '),
@@ -1334,6 +1394,7 @@ List<FlowRequirementSummaryItem> buildRequirementSummaryItems(
           items.add(
             FlowRequirementSummaryItem(
               nodeId: n.id,
+              taskCode: n.taskCode,
               at: at,
               title: '${flowStageLabel(n.stage)}异常：${cleanFlowInlineText(n.title)}',
               detail: _cleanOptionalInline(n.result) ?? ownerName,
@@ -1347,6 +1408,7 @@ List<FlowRequirementSummaryItem> buildRequirementSummaryItems(
           items.add(
             FlowRequirementSummaryItem(
               nodeId: n.id,
+              taskCode: n.taskCode,
               at: at,
               title: '${flowStageLabel(n.stage)}$roundLabel：$cleanedResult',
               detail: ownerName,
@@ -1357,6 +1419,7 @@ List<FlowRequirementSummaryItem> buildRequirementSummaryItems(
           );
         }
       case 'review':
+        final reviewedCode = n.ofNodeId != null ? selected.nodeById[n.ofNodeId!]?.taskCode : null;
         if (n.state == 'rework') {
           reworkSeq++;
           final must = n.counts?.must ?? 0;
@@ -1365,6 +1428,7 @@ List<FlowRequirementSummaryItem> buildRequirementSummaryItems(
           items.add(
             FlowRequirementSummaryItem(
               nodeId: n.id,
+              taskCode: reviewedCode,
               at: at,
               title: '第 $reworkSeq 次退回',
               detail: parts.isEmpty ? ownerName : parts.join(' · '),
@@ -1375,6 +1439,7 @@ List<FlowRequirementSummaryItem> buildRequirementSummaryItems(
           items.add(
             FlowRequirementSummaryItem(
               nodeId: n.id,
+              taskCode: reviewedCode,
               at: at,
               title: '审查通过',
               detail: _cleanOptionalInline(n.reason) ?? ownerName,

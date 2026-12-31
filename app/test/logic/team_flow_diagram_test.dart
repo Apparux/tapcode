@@ -549,4 +549,53 @@ final b = 2;
     expect(cleanFlowInlineText('### 完成 **夜间护眼** 与 `palette.dart` 适配'), '完成 夜间护眼 与 palette.dart 适配');
     expect(cleanFlowInlineText('## 结论\n- 修复 `toc` 锚点\n- 补齐 **回归测试**'), '结论 修复 toc 锚点 补齐 回归测试');
   });
+
+  test('FlowProjectedCard 與需求摘要：任務卡編號、返工前序編號、合成審查卡雙編號與非任務節點無編號', () {
+    final snapC = _sample(samples, 'c');
+    final selC = snapC.selected!;
+    final collapsedBlocks = projectFlowDiagramBlocks(selC, asOf: snapC.asOf);
+    final parallelRow = collapsedBlocks.whereType<FlowRowBlock>().firstWhere((b) => b.cards.length == 2);
+    final quotaCard = parallelRow.cards[0];
+    final reworkHead = parallelRow.cards[1];
+    expect(quotaCard.displayTaskCode, 'T6');
+    expect(reworkHead.displayTaskCode, 'T11');
+    expect(reworkHead.priorTaskCodes, ['T7', 'T9']);
+
+    // 合成審查卡（review:22 + task:T12）卡面主要顯示被審任務編號 T11，並保留審查任務自身編號 T12 供詳情一併呈現。
+    final synthReview = reworkHead.trailingChainCards.single;
+    expect(synthReview.isSynthesizedReview, isTrue);
+    expect(synthReview.displayTaskCode, 'T11');
+    expect(synthReview.pairedReviewTaskCode, 'T12');
+
+    // 展開返工歷史後，每一輪顯示自己的編號，且各自記錄其前序編號。
+    final expandedBlocks = projectFlowDiagramBlocks(selC, asOf: snapC.asOf, expandedChainRoots: const {'task:T7'});
+    final expParallel = expandedBlocks.whereType<FlowRowBlock>().firstWhere((b) => b.cards.length == 2);
+    final round1 = expParallel.cards[1];
+    expect(round1.displayTaskCode, 'T7');
+    expect(round1.priorTaskCodes, isEmpty);
+    final chainTasks = [
+      for (final c in round1.trailingChainCards)
+        if (c.primary.kind == 'task') c,
+    ];
+    expect([for (final c in chainTasks) c.displayTaskCode], ['T9', 'T11']);
+    expect(chainTasks[0].priorTaskCodes, ['T7']);
+    expect(chainTasks[1].priorTaskCodes, ['T7', 'T9']);
+
+    // 非任務節點（wait、verify、merge）不產生任務編號。
+    final snapD = _sample(samples, 'd');
+    final expD = projectFlowDiagramBlocks(snapD.selected!, asOf: snapD.asOf, prefixExpanded: true);
+    final foldedCards = expD.whereType<FlowFoldedPrefixBlock>().single.cards;
+    for (final c in foldedCards) {
+      if (c.primary.kind == 'task') {
+        expect(c.displayTaskCode, isNotNull);
+      } else {
+        expect(c.displayTaskCode, isNull, reason: '${c.primary.kind} 节点无任务编号');
+      }
+    }
+
+    // 本需求摘要：單筆任務與審查帶對應任務編號，關卡與批次聚合列為 null。
+    final summaryA = buildRequirementSummaryItems(_sample(samples, 'a'));
+    expect(summaryA.where((it) => it.nodeId == 'task:T2').single.taskCode, 'T2');
+    expect(summaryA.where((it) => it.nodeId == 'wait:D14').single.taskCode, isNull);
+  });
 }

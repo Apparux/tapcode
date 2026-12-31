@@ -334,6 +334,7 @@ class _FlowDiagramCanvasPane extends StatelessWidget {
                     index: i,
                     twoCols: twoCols,
                     inSideLoop: true,
+                    availColumnWidth: math.max(0.0, availW - sideGutter),
                   );
                   final lowerWidget = _buildDisplayBlock(
                     context,
@@ -343,6 +344,7 @@ class _FlowDiagramCanvasPane extends StatelessWidget {
                     index: i + 1,
                     twoCols: twoCols,
                     inSideLoop: true,
+                    availColumnWidth: math.max(0.0, availW - sideGutter),
                   );
                   bodyChildren.add(
                     _SideReturnLoopPair(
@@ -357,6 +359,12 @@ class _FlowDiagramCanvasPane extends StatelessWidget {
                   continue;
                 }
 
+                final isSingleNonGate =
+                    curBlock is FlowRowBlock && curBlock.cards.length == 1 && !curBlock.cards.single.primary.isOpenWait;
+                final blockAvailW = math.max(0.0, availW - sideGutter);
+                final effectiveCardW = (isSingleNonGate && mobile && sideGutter == 0 && twoCols)
+                    ? math.min(blockAvailW, 304 * k)
+                    : blockAvailW;
                 final builtBlock = _buildDisplayBlock(
                   context,
                   selected,
@@ -365,9 +373,8 @@ class _FlowDiagramCanvasPane extends StatelessWidget {
                   index: i,
                   twoCols: twoCols,
                   inSideLoop: false,
+                  availColumnWidth: effectiveCardW,
                 );
-                final isSingleNonGate =
-                    curBlock is FlowRowBlock && curBlock.cards.length == 1 && !curBlock.cards.single.primary.isOpenWait;
                 bodyChildren.add(padForSideLoop(isSingleNonGate ? wrapMobileSingleTrunk(builtBlock) : builtBlock));
                 i++;
               }
@@ -445,7 +452,9 @@ class _FlowDiagramCanvasPane extends StatelessWidget {
     required int index,
     required bool twoCols,
     required bool inSideLoop,
+    required double availColumnWidth,
   }) {
+    final k = cssPx(context);
     switch (block) {
       case FlowFoldedPrefixBlock():
         if (!block.expanded) {
@@ -480,18 +489,29 @@ class _FlowDiagramCanvasPane extends StatelessWidget {
                 : _OriginPromptBox(selected: selected, reqRow: reqRow, utcOffsetMinutes: utcOffsetMinutes),
             for (final card in block.cards) ...[
               _VerticalFlowArrow(compact: mobile),
-              _buildSingleCardOrGate(context, selected, card),
+              _buildSingleCardOrGate(context, selected, card, cardMaxWidth: availColumnWidth),
             ],
           ],
         );
       case FlowRowBlock():
         if (block.cards.length == 1) {
-          return _buildSingleCardOrGate(context, selected, block.cards.single);
+          return _buildSingleCardOrGate(context, selected, block.cards.single, cardMaxWidth: availColumnWidth);
         }
         if (block.cards.length == 2) {
-          return _buildTwoParallelColumns(context, selected, block.cards[0], block.cards[1], twoCols: twoCols);
+          return _buildTwoParallelColumns(
+            context,
+            selected,
+            block.cards[0],
+            block.cards[1],
+            twoCols: twoCols,
+            availColumnWidth: availColumnWidth,
+          );
         }
         final denseParallel = mobile ? block.cards.length >= 4 : block.cards.length >= 5;
+        final groupPadH = (mobile ? 6.5 : (denseParallel ? 10.0 : 11.0)) * k;
+        final groupColGap = (mobile ? 6.0 : 10.0) * k;
+        final groupInnerW = math.max(0.0, availColumnWidth - 2 * groupPadH);
+        final eachCardW = twoCols ? math.max(0.0, (groupInnerW - groupColGap) * 0.5) : groupInnerW;
         // 3..10+ 項同時進行（如場景 `d` 的 10 項並行）：桌面與手機預設皆為雙列等高分組網格（系統字體大幅放大時自動退回單列），零水平溢出。
         return _MultiParallelGroupBox(
           cards: block.cards,
@@ -508,6 +528,7 @@ class _FlowDiagramCanvasPane extends StatelessWidget {
             allowTwoLineTitle: true,
             stretchInRow: twoCols,
             compactVertical: denseParallel,
+            cardMaxWidth: eachCardW,
             expandedHistory: card.chainRootId != null && controller.expandedChainRoots.contains(card.chainRootId),
             onToggleHistory: card.chainRootId == null ? null : () => controller.toggleChainHistory(card.chainRootId!),
             utcOffsetMinutes: utcOffsetMinutes,
@@ -518,7 +539,12 @@ class _FlowDiagramCanvasPane extends StatelessWidget {
     }
   }
 
-  Widget _buildSingleCardOrGate(BuildContext context, FlowDiagramSelected selected, FlowProjectedCard card) {
+  Widget _buildSingleCardOrGate(
+    BuildContext context,
+    FlowDiagramSelected selected,
+    FlowProjectedCard card, {
+    double? cardMaxWidth,
+  }) {
     final n = card.primary;
     final k = cssPx(context);
 
@@ -602,6 +628,7 @@ class _FlowDiagramCanvasPane extends StatelessWidget {
       selected: card.matchesSelection(controller.selectedNodeId),
       mobile: mobile,
       allowTwoLineTitle: mobile,
+      cardMaxWidth: cardMaxWidth,
       expandedHistory: expanded,
       onToggleHistory: card.chainRootId == null ? null : () => controller.toggleChainHistory(card.chainRootId!),
       utcOffsetMinutes: utcOffsetMinutes,
@@ -622,6 +649,7 @@ class _FlowDiagramCanvasPane extends StatelessWidget {
               selected: prior.matchesSelection(controller.selectedNodeId),
               mobile: mobile,
               allowTwoLineTitle: mobile,
+              cardMaxWidth: cardMaxWidth,
               utcOffsetMinutes: utcOffsetMinutes,
               onTap: () => onSelectNode(prior.primary.id, prior.displayTitle),
               onOpenVerify: onOpenVerify,
@@ -642,6 +670,7 @@ class _FlowDiagramCanvasPane extends StatelessWidget {
     FlowProjectedCard left,
     FlowProjectedCard right, {
     required bool twoCols,
+    required double availColumnWidth,
   }) {
     final k = cssPx(context);
     final c = TapTheme.colorsOf(context);
@@ -657,6 +686,7 @@ class _FlowDiagramCanvasPane extends StatelessWidget {
           (tc) => tc.primary.kind == 'review' && tc.primary.state == 'rework',
         );
         final branchInset = branchHasLoop ? 12.0 * k : 0.0;
+        final fallbackCardW = math.max(0.0, availColumnWidth - branchInset);
         final col = Padding(
           padding: EdgeInsets.only(right: branchInset),
           child: Column(
@@ -670,6 +700,7 @@ class _FlowDiagramCanvasPane extends StatelessWidget {
                 selected: head.matchesSelection(controller.selectedNodeId),
                 mobile: true,
                 allowTwoLineTitle: true,
+                cardMaxWidth: fallbackCardW,
                 expandedHistory: headExpanded,
                 onToggleHistory: head.chainRootId == null
                     ? null
@@ -688,6 +719,7 @@ class _FlowDiagramCanvasPane extends StatelessWidget {
                   selected: tc.matchesSelection(controller.selectedNodeId),
                   mobile: true,
                   allowTwoLineTitle: true,
+                  cardMaxWidth: fallbackCardW,
                   utcOffsetMinutes: utcOffsetMinutes,
                   onTap: () => onSelectNode(tc.primary.id, tc.displayTitle),
                   onOpenVerify: onOpenVerify,
@@ -745,11 +777,13 @@ class _FlowDiagramCanvasPane extends StatelessWidget {
       );
     }
 
-    final allowTopTwoLines = mobile || left.reworkRoundCount > 1 || right.reworkRoundCount > 1;
+    const allowTopTwoLines = true;
     final rightHasReturnLoop = right.trailingChainCards.any(
       (tc) => tc.primary.kind == 'review' && tc.primary.state == 'rework',
     );
     final rightInset = rightHasReturnLoop ? (mobile ? 11.0 : 12.0) * k : 0.0;
+
+    final singleBranchColW = math.max(0.0, (availColumnWidth - colGap) * 0.5);
 
     // 手機端雙欄分支：使用實測子樹高度（不經 IntrinsicHeight 估算，避免 Wrap 換行估算誤差導致下緣重疊），
     // 各分支節點內容靠上對齊、依自身自然高度收束，較短分支自底邊直接畫垂直線連至下方匯合支架。
@@ -759,6 +793,7 @@ class _FlowDiagramCanvasPane extends StatelessWidget {
         double rightPad = 0,
         bool drawReturnLoop = false,
       }) {
+        final branchCardW = math.max(0.0, singleBranchColW - rightPad);
         final headExpanded = head.chainRootId != null && controller.expandedChainRoots.contains(head.chainRootId);
         final nodesCol = Column(
           mainAxisSize: MainAxisSize.min,
@@ -775,6 +810,7 @@ class _FlowDiagramCanvasPane extends StatelessWidget {
               stretchInRow: false,
               compactStatus: true,
               compactVertical: !bothSimpleSingleCards,
+              cardMaxWidth: branchCardW,
               expandedHistory: headExpanded,
               onToggleHistory: head.chainRootId == null ? null : () => controller.toggleChainHistory(head.chainRootId!),
               utcOffsetMinutes: utcOffsetMinutes,
@@ -798,6 +834,7 @@ class _FlowDiagramCanvasPane extends StatelessWidget {
                 stretchInRow: false,
                 compactStatus: true,
                 compactVertical: true,
+                cardMaxWidth: branchCardW,
                 utcOffsetMinutes: utcOffsetMinutes,
                 onTap: () => onSelectNode(tc.primary.id, tc.displayTitle),
                 onOpenVerify: onOpenVerify,
@@ -924,7 +961,7 @@ class _FlowDiagramCanvasPane extends StatelessWidget {
               card: tc,
               selected: tc.matchesSelection(controller.selectedNodeId),
               mobile: mobile,
-              allowTwoLineTitle: mobile,
+              allowTwoLineTitle: true,
               compactVertical: mobile,
               utcOffsetMinutes: utcOffsetMinutes,
               onTap: () => onSelectNode(tc.primary.id, tc.displayTitle),
@@ -1334,6 +1371,7 @@ class _FlowStepNodeCard extends StatefulWidget {
     this.stretchInRow = false,
     this.compactStatus = false,
     this.compactVertical = false,
+    this.cardMaxWidth,
     this.expandedHistory = false,
     this.onToggleHistory,
     this.utcOffsetMinutes,
@@ -1350,6 +1388,7 @@ class _FlowStepNodeCard extends StatefulWidget {
   final bool stretchInRow;
   final bool compactStatus;
   final bool compactVertical;
+  final double? cardMaxWidth;
   final bool expandedHistory;
   final VoidCallback? onToggleHistory;
   final int? utcOffsetMinutes;
@@ -1483,6 +1522,7 @@ class _FlowStepNodeCardState extends State<_FlowStepNodeCard> {
     }
 
     final changes = (n.state == 'done') ? n.changes : null;
+    final taskCode = card.displayTaskCode;
 
     if (widget.mobile) {
       return _buildMobileCompactNode(
@@ -1493,6 +1533,7 @@ class _FlowStepNodeCardState extends State<_FlowStepNodeCard> {
         touch: touch,
         card: card,
         n: n,
+        taskCode: taskCode,
         ownerId: ownerId,
         owner: owner,
         secondLineMeta: secondLineMeta,
@@ -1518,7 +1559,13 @@ class _FlowStepNodeCardState extends State<_FlowStepNodeCard> {
       child: Semantics(
         button: true,
         selected: widget.selected,
-        label: [stageBadgeText, card.displayTitle, ?ownerFullSemantics, statusText].join('，'),
+        label: [
+          stageBadgeText,
+          if (taskCode != null) '任务 $taskCode',
+          card.displayTitle,
+          ?ownerFullSemantics,
+          statusText,
+        ].join('，'),
         onTap: widget.onTap,
         excludeSemantics: true,
         child: MouseRegion(
@@ -1544,7 +1591,7 @@ class _FlowStepNodeCardState extends State<_FlowStepNodeCard> {
                 mainAxisAlignment: widget.stretchInRow ? MainAxisAlignment.spaceBetween : MainAxisAlignment.start,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // 第 1 區：階段標籤 + 標題（並排窄卡最多兩行、第二行才省略）
+                  // 第 1 區：階段標籤 + 標題（並排窄卡最多兩行、第二行才省略）+ 右側說明灰等寬任務編號（永不截斷）
                   Padding(
                     padding: EdgeInsets.only(bottom: (widget.compactVertical ? 2.5 : 4.5) * k),
                     child: Row(
@@ -1575,6 +1622,20 @@ class _FlowStepNodeCardState extends State<_FlowStepNodeCard> {
                             style: TapText.sans(12.8, height: 18.0, weight: FontWeight.w700, color: c.fg),
                           ),
                         ),
+                        if (!widget.mobile && taskCode != null)
+                          Padding(
+                            padding: EdgeInsets.only(top: widget.allowTwoLineTitle ? 1.5 * k : 0),
+                            child: Text(
+                              taskCode,
+                              maxLines: 1,
+                              style: TapText.mono(
+                                11.4,
+                                height: 15.0,
+                                weight: FontWeight.w500,
+                                color: c.mutedFg,
+                              ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                            ),
+                          ),
                         if (widget.mobile)
                           Padding(
                             padding: EdgeInsets.only(top: widget.allowTwoLineTitle ? 2.5 * k : 0),
@@ -1588,7 +1649,7 @@ class _FlowStepNodeCardState extends State<_FlowStepNodeCard> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     spacing: (widget.compactVertical ? 2.0 : 4.5) * k,
                     children: [
-                      // 第 2 行：成員色點 + 姓名 + CLI + 模型（嚴格單行）
+                      // 第 2 行：成員色點 + 姓名 + CLI + 模型（嚴格單行，窄卡依序省 CLI、模型）
                       SizedBox(
                         height: (widget.compactVertical ? 16.0 : 17.0) * k,
                         child: Row(
@@ -1630,7 +1691,7 @@ class _FlowStepNodeCardState extends State<_FlowStepNodeCard> {
                             else
                               Expanded(
                                 child: Text(
-                                  n.taskCode ?? baseStage,
+                                  baseStage,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TapText.sans(11.4, height: 16.0, color: c.mutedFg),
@@ -1774,6 +1835,7 @@ class _FlowStepNodeCardState extends State<_FlowStepNodeCard> {
     required bool touch,
     required FlowProjectedCard card,
     required FlowDiagramNode n,
+    required String? taskCode,
     required String? ownerId,
     required FlowDiagramMember? owner,
     required String? secondLineMeta,
@@ -1791,6 +1853,7 @@ class _FlowStepNodeCardState extends State<_FlowStepNodeCard> {
     required bool isRunning,
   }) {
     final String shortStatus;
+    String? durYieldStatus;
     if (isReworkReview) {
       final idxLabel = card.returnIndex != null ? '第 ${card.returnIndex} 次退回' : '审查退回';
       shortStatus = '✕ $idxLabel';
@@ -1799,19 +1862,26 @@ class _FlowStepNodeCardState extends State<_FlowStepNodeCard> {
           ? formatFlowClock(n.quota!.resetsAt!, utcOffsetMinutes: widget.utcOffsetMinutes)
           : null;
       shortStatus = ['■ 额度用尽', ?rc].join(' ');
+      if (rc != null) durYieldStatus = '■ 额度用尽';
     } else if (isRunning) {
       shortStatus = durText != null ? '● 进行中 $durText' : '● 进行中';
+      if (durText != null) durYieldStatus = '● 进行中';
     } else if (n.state == 'failed') {
       shortStatus = durText != null ? '✕ 未通过 $durText' : '✕ 未通过';
+      if (durText != null) durYieldStatus = '✕ 未通过';
     } else if (n.state == 'blocked' || n.state == 'interrupted') {
       shortStatus = durText != null ? '已暂停 $durText' : '已暂停';
+      if (durText != null) durYieldStatus = '已暂停';
     } else if (card.cumulativeDurationMs != null && n.state == 'done') {
       final prefix = (card.reworkReturnCount == 0 || card.trailingChainCards.isEmpty) ? '✓ ' : '';
       shortStatus = durText != null ? '$prefix累计 $durText' : '$prefix已完成';
+      if (durText != null) durYieldStatus = '$prefix已完成';
     } else if (n.isCompletedCleanly) {
       shortStatus = durText != null ? '✓ $durText' : '✓ 已完成';
+      if (durText != null) durYieldStatus = '✓';
     } else {
       shortStatus = [n.state, ?durText].join(' ');
+      if (durText != null) durYieldStatus = n.state;
     }
 
     final ownerLabel = owner?.name ?? ((secondLineMeta != null && secondLineMeta.isNotEmpty) ? secondLineMeta : null);
@@ -1837,7 +1907,13 @@ class _FlowStepNodeCardState extends State<_FlowStepNodeCard> {
           container: true,
           button: true,
           selected: widget.selected,
-          label: [stageBadgeText, card.displayTitle, ?ownerLabel, statusText].join('，'),
+          label: [
+            stageBadgeText,
+            if (taskCode != null) '任务 $taskCode',
+            card.displayTitle,
+            ?ownerLabel,
+            statusText,
+          ].join('，'),
           onTap: widget.onTap,
           excludeSemantics: true,
           child: NoSelectTap(
@@ -1887,11 +1963,48 @@ class _FlowStepNodeCardState extends State<_FlowStepNodeCard> {
                   ),
                   Builder(
                     builder: (context) {
+                      final codeStyle = TapText.mono(
+                        metaSize,
+                        height: 15.2,
+                        weight: FontWeight.w500,
+                        color: c.mutedFg,
+                      ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]);
                       final ownerStyle = TapText.sans(metaSize, height: 15.2, color: c.mutedFg);
                       final stStyle = TapText.sans(metaSize, height: 15.2, weight: FontWeight.w600, color: statusColor);
-                      final shownStatus = (widget.stretchInRow || widget.compactVertical || widget.compactStatus)
+                      var shownStatus = (widget.stretchInRow || widget.compactVertical || widget.compactStatus)
                           ? shortStatus
                           : statusText;
+
+                      // 寬度不足時先讓耗時讓位，確保任務編號完整露出且不把第二行多擠出一行。
+                      final cardMaxW = widget.cardMaxWidth;
+                      if (taskCode != null && durYieldStatus != null && cardMaxW != null && cardMaxW.isFinite) {
+                        final innerW = math.max(0.0, cardMaxW - 2 * padH - 2 * borderW);
+                        final baseStyle = DefaultTextStyle.of(context).style;
+                        final scaler = MediaQuery.textScalerOf(context);
+                        final dir = Directionality.of(context);
+                        double measure(String s, TextStyle st) {
+                          final tp = TextPainter(
+                            text: TextSpan(text: s, style: baseStyle.merge(st)),
+                            maxLines: 1,
+                            textDirection: dir,
+                            textScaler: scaler,
+                          )..layout(maxWidth: double.infinity);
+                          final w = tp.width;
+                          tp.dispose();
+                          return w;
+                        }
+
+                        final codeW = measure(taskCode, codeStyle);
+                        final ownerW = ownerLabel == null
+                            ? 0.0
+                            : math.min(136 * k, (owner != null ? 10.0 * k : 0.0) + measure(ownerLabel, ownerStyle));
+                        final gap = 4.5 * k;
+                        final prefixW = codeW + gap + (ownerLabel != null ? (ownerW + gap) : 0.0);
+                        if (prefixW + measure(shownStatus, stStyle) > innerW &&
+                            prefixW + measure(durYieldStatus, stStyle) <= innerW) {
+                          shownStatus = durYieldStatus;
+                        }
+                      }
 
                       Widget? trailingAction;
                       if (hasHistoryBtn) {
@@ -1912,12 +2025,13 @@ class _FlowStepNodeCardState extends State<_FlowStepNodeCard> {
                       }
 
                       // 採用原生支援 IntrinsicHeight 的 Wrap（不使用 LayoutBuilder）：
-                      // 寬度足夠時「● 成员名  状态时间」同行緊湊排布；窄屏（如 360 寬）或系統字體放大時自動換成兩小行，零截斷、不縮字。
+                      // 任務編號置於成員名稱之前且永不截斷；窄屏或系統字體放大時自動換成小行，零溢出、不縮字。
                       return Wrap(
                         spacing: 4.5 * k,
                         runSpacing: 1.5 * k,
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
+                          if (taskCode != null) Text(taskCode, maxLines: 1, style: codeStyle),
                           if (ownerLabel != null)
                             ConstrainedBox(
                               constraints: BoxConstraints(maxWidth: 136 * k),

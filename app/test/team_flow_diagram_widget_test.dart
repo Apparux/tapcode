@@ -94,10 +94,11 @@ Widget _wrapApp(
   bool mobile = false,
   Size size = const Size(1280, 860),
   EdgeInsets padding = EdgeInsets.zero,
+  TextScaler textScaler = TextScaler.noScaling,
 }) {
   final brightness = dark ? Brightness.dark : Brightness.light;
   return MediaQuery(
-    data: MediaQueryData(size: size, padding: padding, viewPadding: padding),
+    data: MediaQueryData(size: size, padding: padding, viewPadding: padding, textScaler: textScaler),
     child: MaterialApp(
       debugShowCheckedModeBanner: false,
       theme: ThemeData(brightness: brightness, fontFamily: testSans),
@@ -109,7 +110,15 @@ Widget _wrapApp(
             brightness: brightness,
             pack: builtinClaudePack,
             child: Builder(
-              builder: (context) => ColoredBox(color: TapTheme.colorsOf(context).sessionBg, child: inner!),
+              builder: (context) => ColoredBox(
+                color: TapTheme.colorsOf(context).sessionBg,
+                child: textScaler == TextScaler.noScaling
+                    ? inner!
+                    : MediaQuery(
+                        data: MediaQuery.of(context).copyWith(textScaler: textScaler),
+                        child: inner!,
+                      ),
+              ),
             ),
           ),
         ),
@@ -3483,5 +3492,168 @@ final applied = applyReadingPalette(signature: kNightReadingFallbackSignature);
       await tester.pump();
       expect(dashScroll.offset, greaterThan(0.0), reason: '统计页应支持滚轮向下滚动');
     }
+  });
+
+  testWidgets('節點卡任務編號：桌面與手機雙欄、返工多輪展開、審查合併卡雙編號、大字級不截斷不溢出、非任務節點不變', (tester) async {
+    bool textNotTruncated(Finder textFinder) {
+      final ro = tester.renderObject(textFinder);
+      if (ro is RenderParagraph) return !ro.didExceedMaxLines;
+      return true;
+    }
+
+    // 1. 桌面端（1280×860）：單欄與雙欄並排皆直接顯示完整任務編號、讀屏標籤在標題前帶「任务 Txx」、右側摘要顯示編號。
+    await tester.binding.setSurfaceSize(const Size(1280, 860));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final ctrlA = TeamFlowDiagramController(api: FakeApi(), teamId: 'demo', initialSnapshot: _sample(samples, 'a'));
+    addTearDown(ctrlA.dispose);
+
+    await tester.pumpWidget(_wrapApp(TeamFlowDiagramView(controller: ctrlA, visible: false, utcOffsetMinutes: 480)));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+
+    for (final (nodeId, code, title) in [
+      ('task:T1', 'T1', '拟定配色与切换方案'),
+      ('task:T2', 'T2', '主题令牌与样式实现'),
+      ('task:T3', 'T3', '切换与阅读页适配'),
+    ]) {
+      final cardFinder = find.byKey(ValueKey('flow-node:$nodeId'));
+      expect(cardFinder, findsOneWidget);
+      final codeFinder = find.descendant(of: cardFinder, matching: find.text(code));
+      expect(codeFinder, findsOneWidget, reason: '桌面卡片 $nodeId 应直接显示 $code');
+      expect(textNotTruncated(codeFinder), isTrue, reason: '$code 不可被截断');
+      final semHandle = tester.ensureSemantics();
+      try {
+        expect(find.bySemanticsLabel(RegExp('任务 $code，$title')), findsWidgets, reason: '读屏标签须在名称前加上「任务 $code」');
+      } finally {
+        semHandle.dispose();
+      }
+    }
+
+    // 右側「本需求摘要」有對應任務的那一列顯示編號；點開步驟詳情標題旁顯示編號且處於可選取區域內。
+    ctrlA.selectNode(null);
+    await tester.pump();
+    expect(find.text('T2'), findsAtLeastNWidgets(2), reason: '流程图卡片与右侧摘要列表均显示 T2');
+
+    // 2. 返工多輪與審查合併卡（場景 c）：收合時顯示當前輪 T11、詳情列出前序 T7、T9；展開歷史每輪顯示自身編號；
+    //    審查合併卡（review:22 + task:T12）卡面顯示被審任務編號 T11，點開詳情同時列出 T11 與审查任务 T12。
+    final ctrlC = TeamFlowDiagramController(api: FakeApi(), teamId: 'demo', initialSnapshot: _sample(samples, 'c'));
+    addTearDown(ctrlC.dispose);
+
+    await tester.pumpWidget(_wrapApp(TeamFlowDiagramView(controller: ctrlC, visible: false, utcOffsetMinutes: 480)));
+    await tester.pump();
+
+    final t11Card = find.byKey(const ValueKey('flow-node:task:T11'));
+    final review22Card = find.byKey(const ValueKey('flow-node:review:22'));
+    expect(find.descendant(of: t11Card, matching: find.text('T11')), findsOneWidget);
+    expect(
+      find.descendant(of: review22Card, matching: find.text('T11')),
+      findsOneWidget,
+      reason: '审查合并卡主要显示被审任务编号',
+    );
+
+    // 點開返工第 3 輪 T11 的步驟詳情：顯示 T11 與「前序 T7、T9」，且被 SelectionArea 包裹可選取複製。
+    ctrlC.selectNode('task:T11');
+    await tester.pump();
+    expect(find.text('步骤详情 · T11'), findsOneWidget);
+    expect(find.byKey(const ValueKey('flow-detail-code-notes')), findsOneWidget);
+    expect(find.textContaining('前序 T7、T9'), findsOneWidget);
+    expect(
+      find.ancestor(of: find.byKey(const ValueKey('flow-detail-code-notes')), matching: find.byType(SelectionArea)),
+      findsWidgets,
+    );
+
+    // 點開審查合併卡 review:22 的步驟詳情：同時列出被審任務 T11 與審查任務 T12。
+    ctrlC.selectNode('review:22');
+    await tester.pump();
+    expect(find.text('步骤详情 · T11'), findsOneWidget);
+    expect(find.textContaining('审查任务 T12'), findsOneWidget);
+
+    // 展開返工歷史：T7、T9、T11 每一輪各自顯示自己的編號。
+    await tester.tap(find.byKey(const ValueKey('flow-chain-toggle:task:T7')));
+    await tester.pump();
+    for (final (nid, code) in [('task:T7', 'T7'), ('task:T9', 'T9'), ('task:T11', 'T11')]) {
+      final cf = find.byKey(ValueKey('flow-node:$nid'));
+      expect(cf, findsOneWidget);
+      expect(find.descendant(of: cf, matching: find.text(code)), findsOneWidget);
+    }
+
+    // 3. 沒有編號的節點（場景 d 展開後的合入、驗證、等待）：不顯示多餘編號，畫面維持原樣。
+    final ctrlD = TeamFlowDiagramController(api: FakeApi(), teamId: 'demo', initialSnapshot: _sample(samples, 'd'));
+    addTearDown(ctrlD.dispose);
+    ctrlD.togglePrefixExpanded();
+    await tester.pumpWidget(_wrapApp(TeamFlowDiagramView(controller: ctrlD, visible: false, utcOffsetMinutes: 480)));
+    await tester.pump();
+    final verifyNode = ctrlD.snapshot!.selected!.nodes.firstWhere((n) => n.kind == 'verify');
+    final mergeNode = ctrlD.snapshot!.selected!.nodes.firstWhere((n) => n.kind == 'merge');
+    for (final sysNode in [verifyNode, mergeNode]) {
+      final sysCard = find.byKey(ValueKey('flow-node:${sysNode.id}'));
+      expect(sysCard, findsOneWidget);
+      expect(find.descendant(of: sysCard, matching: find.textContaining(RegExp(r'^T\d+$'))), findsNothing);
+    }
+
+    // 4. 手機雙欄（390×844）與大字級（1.6x，含五字元長編號）：編號置於成員名前、完整顯示無截斷、零溢出。
+    final rawA = jsonDecode(jsonEncode(samples['a'])) as Map<String, Object?>;
+    final selNodes = ((rawA['selected'] as Map)['nodes'] as List).cast<Map<String, Object?>>();
+    for (final n in selNodes) {
+      if (n['id'] == 'task:T2') n['taskCode'] = 'T0088';
+      if (n['id'] == 'task:T3') n['taskCode'] = 'T0089';
+    }
+    final longCodeSnap = FlowDiagramSnapshot.fromJson(rawA);
+
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    final ctrlPhone = TeamFlowDiagramController(api: FakeApi(), teamId: 'demo', initialSnapshot: longCodeSnap);
+    addTearDown(ctrlPhone.dispose);
+
+    await tester.pumpWidget(
+      _wrapApp(
+        TeamFlowDiagramView(controller: ctrlPhone, visible: false, utcOffsetMinutes: 480),
+        mobile: true,
+        size: const Size(390, 844),
+      ),
+    );
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    for (final (nid, code, ownerName) in [('task:T2', 'T0088', '后端开发'), ('task:T3', 'T0089', '前端开发')]) {
+      final cardF = find.byKey(ValueKey('flow-node:$nid'));
+      final codeF = find.descendant(of: cardF, matching: find.text(code));
+      expect(codeF, findsOneWidget);
+      expect(textNotTruncated(codeF), isTrue);
+      // 手機端任務編號位於成員名稱左側（或換行上方）。
+      final ownerF = find.descendant(of: cardF, matching: find.text(ownerName));
+      expect(tester.getTopLeft(codeF).dx, lessThanOrEqualTo(tester.getTopLeft(ownerF).dx));
+    }
+
+    // 大字級 1.6x（手機與桌面）：編號仍完整顯示且零溢出，右側摘要在超窄／超大字級放不下時自動省略編號。
+    await tester.pumpWidget(
+      _wrapApp(
+        TeamFlowDiagramView(controller: ctrlPhone, visible: false, utcOffsetMinutes: 480),
+        mobile: true,
+        size: const Size(390, 844),
+        textScaler: const TextScaler.linear(1.6),
+      ),
+    );
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.text('T0088'), findsOneWidget);
+    expect(textNotTruncated(find.text('T0088')), isTrue);
+
+    await tester.binding.setSurfaceSize(const Size(1280, 860));
+    final ctrlDeskLarge = TeamFlowDiagramController(api: FakeApi(), teamId: 'demo', initialSnapshot: longCodeSnap);
+    addTearDown(ctrlDeskLarge.dispose);
+    await tester.pumpWidget(
+      _wrapApp(
+        TeamFlowDiagramView(controller: ctrlDeskLarge, visible: false, utcOffsetMinutes: 480),
+        size: const Size(1280, 860),
+        textScaler: const TextScaler.linear(1.8),
+      ),
+    );
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    final deskT2Card = find.byKey(const ValueKey('flow-node:task:T2'));
+    expect(find.descendant(of: deskT2Card, matching: find.text('T0088')), findsOneWidget);
+    expect(textNotTruncated(find.descendant(of: deskT2Card, matching: find.text('T0088'))), isTrue);
+    // 右側摘要欄（寬 304）在 1.8x 大字級下剩餘標題寬不足，自動省略摘要列的 T0088（放不下時不寫），僅卡片上保留 1 處。
+    expect(find.text('T0088'), findsOneWidget);
   });
 }

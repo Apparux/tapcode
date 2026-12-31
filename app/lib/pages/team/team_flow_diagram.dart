@@ -1141,7 +1141,7 @@ class _FlowActionBtnState extends State<_FlowActionBtn> {
   }
 }
 
-/// 顯示「成員名 · CLI · 模型」：寬度充裕時完整呈現三項；寬度不足或手機端時先省略 CLI 名稱、保留模型名稱，
+/// 顯示「成員名 · CLI · 模型」：寬度充裕時完整呈現三項；寬度不足時依序省略 CLI 名稱、模型名稱，
 /// 並透過 [TitleTip] 與無障礙語意提供完整資訊。
 class _MemberAgentModelText extends StatelessWidget {
   const _MemberAgentModelText({
@@ -1174,23 +1174,30 @@ class _MemberAgentModelText extends StatelessWidget {
       child: LayoutBuilder(
         builder: (context, constraints) {
           var shown = omitAgentAlways ? compact : full;
-          if (!omitAgentAlways &&
-              model != null &&
-              model!.isNotEmpty &&
-              full != compact &&
-              constraints.maxWidth.isFinite) {
+          if (constraints.maxWidth.isFinite) {
             final effectiveStyle = DefaultTextStyle.of(context).style.merge(style);
-            final tp = TextPainter(
-              text: TextSpan(text: full, style: effectiveStyle),
-              maxLines: 1,
-              ellipsis: '…',
-              textDirection: Directionality.of(context),
-              textScaler: MediaQuery.textScalerOf(context),
-            )..layout(maxWidth: math.max(0.0, constraints.maxWidth - 2.0));
-            if (tp.didExceedMaxLines) {
+            final dir = Directionality.of(context);
+            final scaler = MediaQuery.textScalerOf(context);
+            final avail = math.max(0.0, constraints.maxWidth - 2.0);
+            bool exceeds(String s) {
+              final tp = TextPainter(
+                text: TextSpan(text: s, style: effectiveStyle),
+                maxLines: 1,
+                ellipsis: '…',
+                textDirection: dir,
+                textScaler: scaler,
+              )..layout(maxWidth: avail);
+              final did = tp.didExceedMaxLines;
+              tp.dispose();
+              return did;
+            }
+
+            if (!omitAgentAlways && shown != compact && exceeds(shown)) {
               shown = compact;
             }
-            tp.dispose();
+            if (shown != ownerName && exceeds(shown)) {
+              shown = ownerName;
+            }
           }
           final textWidget = Text(shown, maxLines: 1, overflow: TextOverflow.ellipsis, style: style);
           if (!includeSemantics || shown == full) return textWidget;
