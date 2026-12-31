@@ -179,10 +179,6 @@ void main() {
       expect(resolveSettingTarget('localDevice'), const SettingSectionTarget(SectionId.device));
       expect(resolveSettingTarget('local-device'), const SettingSectionTarget(SectionId.device));
       expect(resolveSettingTarget('remember'), const SettingSectionTarget(SectionId.device, itemId: 'remember'));
-      expect(
-        resolveSettingTarget('preview-bridge'),
-        const SettingSectionTarget(SectionId.input, itemId: 'preview-bridge'),
-      );
       expect(resolveSettingTarget('logout'), const SettingSectionTarget(SectionId.device, itemId: 'logout'));
       expect(
         resolveSettingTarget('notify-channels'),
@@ -269,7 +265,6 @@ void main() {
       expect(_firsts(searchSettings('局域网访问')), [(SectionId.lan, 'lan-access')]);
       expect(_firsts(searchSettings('0.0.0.0')), [(SectionId.lan, 'lan-access')]);
       expect(searchSettings('tailscale').map((h) => h.id), contains(SectionId.lan));
-      expect(_firsts(searchSettings('标注')), [(SectionId.input, 'preview-bridge')]);
 
       // 搜大區說明裡的詞或伺服器名稱片段：不會整區列出。
       expect(searchSettings('影响', sections, 'tap-linux-prod'), isEmpty);

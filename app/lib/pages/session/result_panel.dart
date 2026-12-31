@@ -4,7 +4,7 @@
 // 還沒做的：「PR 与 CI」那一段（PullRequest.tsx，要伺服器上的 gh）；點測試記錄跳到對話裡那一步並展開（先切回對話、提示）。
 import 'package:flutter/widgets.dart';
 
-import '../../api/models.dart' show DevPort, Goal;
+import '../../api/models.dart' show Goal;
 import '../../logic/format.dart' show clock;
 import '../../logic/git.dart' show PullInfo;
 import '../../state/workspace.dart' show ServerSpace;
@@ -15,28 +15,17 @@ import '../../logic/usage.dart' show formatUsd;
 import '../../theme/theme.dart';
 import '../../ui/context_menu.dart' show MenuEntry, overlayRect, showContextMenu;
 import '../../ui/controls.dart' show Spinner, TapButton, TapTextButton, TouchHitPad, mix;
-import '../../ui/drop_menu.dart' show DropMenu, LevelHead;
 import '../../ui/form.dart' show cssPx;
 import '../../ui/icon.dart';
 import '../../ui/ui_scale.dart';
 import '../../ui/key_focus.dart';
-import 'dev_ports.dart' show devPortRows;
 import 'pull_request.dart' show PullSection;
 import 'goal.dart' show GoalChecks;
 import 'inspector_parts.dart' show InspIconButton;
 
 /// 交付卡上的動作（會話畫面給）。
 class ResultActions {
-  const ResultActions({
-    this.goal,
-    this.busy = false,
-    this.ports = const [],
-    this.onPreview,
-    this.onCheck,
-    this.onGoal,
-    this.onRevise,
-    this.onStep,
-  });
+  const ResultActions({this.goal, this.busy = false, this.onCheck, this.onGoal, this.onRevise, this.onStep});
 
   /// 你設定的目標（沒有時用 CLI 任務清單的自動目標）。
   final Goal? goal;
@@ -44,10 +33,6 @@ class ResultActions {
   /// 目標的請求送出中：條件先按不下。
   final bool busy;
 
-  /// 這個會話開著的開發伺服器：有的話寫「打开预览」，一個就直接打開，好幾個時從按鈕冒出「预览开发服务器」那一層
-  /// （網頁端 ResultPanel 的 onPreview(anchor)）。
-  final List<DevPort> ports;
-  final ValueChanged<int>? onPreview;
   final void Function(String condition, bool done)? onCheck;
 
   /// 設定或修改目標；draft 是先填好的內容（自動目標的「设为我的目标」）。
@@ -161,36 +146,6 @@ class _ResultPanelState extends State<ResultPanel> {
       flipY: rect.top - 4 * k,
       dropdown: true,
       items: entries,
-    );
-  }
-
-  /// 「打开预览」：一個連接埠直接打開；好幾個時在按鈕左緣往下 4 冒出右鍵選單樣子的「预览开发服务器」那一層（放不下往上翻，
-  /// 網頁端 DevPortMenu）。
-  Widget _previewButton(BuildContext context, ResultActions actions) {
-    final ports = actions.ports;
-    final onPreview = actions.onPreview;
-    Widget button(VoidCallback? onTap) =>
-        TapButton(label: '打开预览', icon: TapIcon.appWindow, iconSize: 15, small: true, onPressed: onTap);
-    if (onPreview == null || ports.length == 1) {
-      return button(onPreview == null ? null : () => onPreview(ports.first.port));
-    }
-    return DropMenu(
-      contextMenu: true,
-      dropdown: true,
-      back: '预览开发服务器',
-      place: (anchor) {
-        final px = cssPx(context);
-        return (x: anchor.left, y: anchor.bottom + 4 * px, flipY: anchor.top - 4 * px);
-      },
-      builder: (context, levels) => Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const LevelHead(back: '', title: '预览开发服务器', onBack: null),
-          devPortRows(context, levels, ports, onPreview),
-        ],
-      ),
-      anchor: (open, toggle) => button(toggle),
     );
   }
 
@@ -431,53 +386,53 @@ class _ResultPanelState extends State<ResultPanel> {
                     ),
                   ),
               ]),
-            Container(
-              padding: EdgeInsets.only(top: 12 * k),
-              decoration: BoxDecoration(
-                border: Border(
-                  top: BorderSide(color: c.border, width: 1 * k),
+            if (result.files.isNotEmpty || focus != null || (result.finished && failing > 0))
+              Container(
+                padding: EdgeInsets.only(top: 12 * k),
+                decoration: BoxDecoration(
+                  border: Border(
+                    top: BorderSide(color: c.border, width: 1 * k),
+                  ),
+                ),
+                child: Wrap(
+                  spacing: 8 * k,
+                  runSpacing: 8 * k,
+                  children: [
+                    if (result.files.isNotEmpty)
+                      TapButton(
+                        label: '查看 Diff',
+                        icon: TapIcon.fileDiff,
+                        iconSize: 15,
+                        small: true,
+                        onPressed: () => widget.onDiff(result.prompt),
+                      ),
+                    if (focus != null)
+                      TapButton(
+                        label: '查看测试',
+                        icon: TapIcon.listChecks,
+                        iconSize: 15,
+                        small: true,
+                        onPressed: () => actions.onStep?.call(focus.item, focus.key),
+                      ),
+                    // 測試沒過：把失敗的命令、退出碼與那幾行（還有沒勾的完成條件）放進輸入卡，你看過再送。
+                    if (result.finished && failing > 0)
+                      TapButton(
+                        label: '带上失败的测试继续',
+                        icon: TapIcon.wrench,
+                        iconSize: 15,
+                        small: true,
+                        onPressed: actions.onRevise == null
+                            ? null
+                            : () => actions.onRevise!(
+                                reviseDraft(result, [
+                                  for (final item in actions.goal?.conditions ?? const [])
+                                    if (!item.done) item.text,
+                                ]),
+                              ),
+                      ),
+                  ],
                 ),
               ),
-              child: Wrap(
-                spacing: 8 * k,
-                runSpacing: 8 * k,
-                children: [
-                  if (result.files.isNotEmpty)
-                    TapButton(
-                      label: '查看 Diff',
-                      icon: TapIcon.fileDiff,
-                      iconSize: 15,
-                      small: true,
-                      onPressed: () => widget.onDiff(result.prompt),
-                    ),
-                  if (actions.ports.isNotEmpty) _previewButton(context, actions),
-                  if (focus != null)
-                    TapButton(
-                      label: '查看测试',
-                      icon: TapIcon.listChecks,
-                      iconSize: 15,
-                      small: true,
-                      onPressed: () => actions.onStep?.call(focus.item, focus.key),
-                    ),
-                  // 測試沒過：把失敗的命令、退出碼與那幾行（還有沒勾的完成條件）放進輸入卡，你看過再送。
-                  if (result.finished && failing > 0)
-                    TapButton(
-                      label: '带上失败的测试继续',
-                      icon: TapIcon.wrench,
-                      iconSize: 15,
-                      small: true,
-                      onPressed: actions.onRevise == null
-                          ? null
-                          : () => actions.onRevise!(
-                              reviseDraft(result, [
-                                for (final item in actions.goal?.conditions ?? const [])
-                                  if (!item.done) item.text,
-                              ]),
-                            ),
-                    ),
-                ],
-              ),
-            ),
             Text(
               result.finished ? '测试结果来自 CLI 实际执行的命令与退出码；没有跑测试的写“未验证”。' : '这一轮还在进行，做完后这里会列出它改了什么、跑了哪些测试。',
               style: TapText.sans(10.6786, height: 16.0179, color: c.mutedFg),

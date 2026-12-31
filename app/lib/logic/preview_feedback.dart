@@ -340,8 +340,5 @@ String withFeedback(String draft, String text) {
 /// 草稿放這麼久沒動自動清掉（feedbackDrafts.ts 的 DRAFT_TTL：文字與截圖一樣）。
 const feedbackDraftTtl = Duration(days: 3);
 
-/// 開發伺服器預覽的標注草稿的鍵（網頁端 DevViewer 的 draftKey：會話與連接埠）。
-String devDraftKey(String session, int port) => '$session:$port';
-
 /// HTML 檔的標注草稿的鍵（FileAnnotator.tsx：`file:<會話>:<路徑>`）。
 String fileDraftKey(String session, String path) => 'file:$session:$path';

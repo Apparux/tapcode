@@ -640,10 +640,10 @@ void main() {
     expect(find.text('连接'), findsWidgets);
   });
 
-  testWidgets('设备与访问令牌统一管理扫码授权、记住登录、退出与设备列表；预览自动加载标注归入输入', (tester) async {
+  testWidgets('设备与访问令牌统一管理扫码授权、记住登录、退出与设备列表；输入页不再显示预览自动加载标注', (tester) async {
     await open(tester);
     await tapText(tester, '输入');
-    expect(find.text('预览自动加载标注'), findsOneWidget);
+    expect(find.text('预览自动加载标注'), findsNothing);
     await tester.tap(find.bySemanticsLabel('返回设置'));
     await tester.pumpAndSettle();
 

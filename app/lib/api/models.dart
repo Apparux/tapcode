@@ -811,23 +811,6 @@ class SessionReconnect {
   };
 }
 
-/// 會話的程序樹裡正在聽的連接埠（開發伺服器，見後端 devproxy.rs；網頁端 connection.ts 的 DevPort）。
-@immutable
-class DevPort {
-  const DevPort({required this.port, this.pid = 0, this.command = ''});
-
-  factory DevPort.fromJson(Json json) =>
-      DevPort(port: _int(json['port']) ?? 0, pid: _int(json['pid']) ?? 0, command: _as<String>(json['command']) ?? '');
-
-  final int port;
-  final int pid;
-
-  /// 程序名稱（node、python3…）。
-  final String command;
-
-  Json toJson() => {'port': port, 'pid': pid, 'command': command};
-}
-
 /// 目標的一條完成條件（網頁端 review.ts 的 GoalCondition）：你打勾才算完成。
 @immutable
 class GoalCondition {
@@ -899,7 +882,6 @@ class Session {
     this.topic,
     this.activity,
     this.queue = const [],
-    this.ports = const [],
     this.goal,
     this.seenAt,
     this.pinnedAt,
@@ -951,7 +933,6 @@ class Session {
     topic: _as<String>(json['topic']),
     activity: _parse(json['activity'], Activity.fromJson),
     queue: [for (final item in _list(json['queue'])) QueuedMessage.fromJson(item)],
-    ports: [for (final item in _list(json['ports'])) DevPort.fromJson(item)],
     goal: _parse(_map(json['review'])?['goal'], Goal.fromJson),
     seenAt: _int(json['seenAt']),
     pinnedAt: _int(json['pinnedAt']),
@@ -1048,9 +1029,6 @@ class Session {
 
   /// CLI 工作中送出、等這一輪結束再送的訊息（後端保管，各裝置同一份）。
   final List<QueuedMessage> queue;
-
-  /// 開著的開發伺服器（後端看到變了才隨會話快照推來，頁面不必問）。
-  final List<DevPort> ports;
 
   /// 你設定的目標（`review.goal`，見 lib/logic/review.dart）；沒有設定時是 null。
   final Goal? goal;
@@ -1168,7 +1146,6 @@ class Session {
     'topic': ?topic,
     'activity': ?activity?.toJson(),
     if (queue.isNotEmpty) 'queue': [for (final item in queue) item.toJson()],
-    if (ports.isNotEmpty) 'ports': [for (final item in ports) item.toJson()],
     if (goal != null) 'review': {'goal': goal!.toJson()},
     'seenAt': ?seenAt,
     'pinnedAt': ?pinnedAt,
@@ -1226,7 +1203,6 @@ class Session {
     Activity? activity,
     bool clearActivity = false,
     List<QueuedMessage>? queue,
-    List<DevPort>? ports,
     Goal? goal,
     bool clearGoal = false,
     int? seenAt,
@@ -1289,7 +1265,6 @@ class Session {
     topic: clearTopic ? null : (topic ?? this.topic),
     activity: clearActivity ? null : (activity ?? this.activity),
     queue: queue ?? this.queue,
-    ports: ports ?? this.ports,
     goal: clearGoal ? null : (goal ?? this.goal),
     seenAt: clearSeenAt ? null : (seenAt ?? this.seenAt),
     pinnedAt: clearPinnedAt ? null : (pinnedAt ?? this.pinnedAt),

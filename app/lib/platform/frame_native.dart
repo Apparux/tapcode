@@ -1,13 +1,11 @@
 // 原生的框：webview_flutter（iOS、macOS 是 WKWebView，自己會顯示 PDF：縮放、捲動、翻頁照系統的預設；Android 是系統的
 // WebView，不會顯示 PDF）。網頁照回應的 CSP 沙盒（server/src/preview.rs）落在不透明來源；App 的憑據存在鑰匙圈、請求自己帶，
 // WebView 拿不到。框裡換網址照上層的決定（FrameHost.onNavigate）。
-// 開發伺服器的預覽與 HTML 檔的標注（[FrameSpec.nested]）：後端只讓 iframe 裡打開開發伺服器的預覽（devproxy.rs 的
-// `embedded`），標注腳本只跟上一層說話，WebView 先載入一頁只有一個 iframe 的頁面（logic/dev_preview.dart 的
-// nestedFramePage），預覽在那個 iframe 裡。那一頁的來源（baseUrl）沒開標注時是預覽的來源（iframe 跟最外層同源，預覽的 cookie
-// 一定送得出去）；開了標注時是 Tap-Code 的來源（[FrameSpec.shellOrigin]：標注腳本只跟打開它的 Tap-Code 頁面說話，跟網頁端
-// 一樣，預覽跟 Tap-Code 要是同一個網站，cookie 才送得出去）。這一頁只轉 `tap-code:` 開頭的訊息與開了標注時標注腳本的訊息給
-// 上層（JavaScript 管道 [nestedFrameChannel]；框裡每一層都叫得到它，上層只認帶著這一頁鑰匙的），上層要送給預覽的經它的
-// `__tapPost` 只送給預覽的來源。其他的框不接 JavaScript 管道。
+// HTML 檔的標注（[FrameSpec.nested]）：標注腳本只跟上一層說話，WebView 先載入一頁只有一個 iframe 的頁面
+// （logic/file_preview.dart 的 nestedFramePage），預覽在那個 iframe 裡。那一頁的來源（baseUrl）是 Tap-Code 的來源
+// （[FrameSpec.shellOrigin]：標注腳本只跟打開它的 Tap-Code 頁面說話）。這一頁只轉開了標注時標注腳本的訊息給上層
+// （JavaScript 管道 [nestedFrameChannel]；框裡每一層都叫得到它，上層只認帶著這一頁鑰匙的），上層要送給預覽的經它的
+// `__tapPost` 送出。其他的框不接 JavaScript 管道。
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -18,7 +16,7 @@ import 'package:flutter/widgets.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_wkwebview/webview_flutter_wkwebview.dart';
 
-import '../logic/dev_preview.dart' show nestedFrameChannel, nestedFramePage, previewOrigin;
+import '../logic/file_preview.dart' show nestedFrameChannel, nestedFramePage, previewOrigin;
 import 'frame_spec.dart';
 
 /// 這台有沒有放網頁的框：WebView 的外掛在啟動時登記（iOS、macOS、Android）；Linux 上（元件測試）沒有。
@@ -73,7 +71,7 @@ class _NativeFrameState extends State<_NativeFrame> {
   /// 回呼一律經 widget 讀：外層重建時換了新的。
   FrameHost get _host => widget.spec.host;
 
-  /// 開發伺服器的預覽：外面那一頁還沒載入。WebView 載入它自己（loadHtmlString）那一次整個框的導覽照常放行，不問上層。
+  /// HTML 標注外殼頁還沒載入。WebView 載入它自己（loadHtmlString）那一次整個框的導覽照常放行，不問上層。
   var _shell = false;
 
   @override
@@ -156,9 +154,7 @@ class _NativeFrameState extends State<_NativeFrame> {
           final wrapped = jsonDecode(message.message);
           if (wrapped is! Map || wrapped['key'] != key) return;
           final data = wrapped['data'];
-          if (frameMessage(data)) {
-            onMessage(Map<String, Object?>.from(data as Map));
-          } else if (spec.bridge && bridgeMessage(data)) {
+          if (spec.bridge && bridgeMessage(data)) {
             final copy = Map<String, Object?>.from(data as Map);
             // 截圖：外面那一頁讀成 base64 轉過來，換回位元組。
             final png = copy.remove('png');

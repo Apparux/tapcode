@@ -2603,7 +2603,6 @@ bool _sameSessionExceptLastOutput(Session a, Session b) {
       a.topic == b.topic &&
       identical(a.activity?.attention, b.activity?.attention) &&
       identical(a.queue, b.queue) &&
-      identical(a.ports, b.ports) &&
       identical(a.goal, b.goal) &&
       a.seenAt == b.seenAt &&
       a.pinnedAt == b.pinnedAt &&

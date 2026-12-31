@@ -539,14 +539,6 @@ class _InspectorState extends State<Inspector> {
                 ? ResultActions(
                     goal: data.result.goal,
                     busy: data.result.busy,
-                    ports: data.result.ports,
-                    // 預覽是全屏的一層，畫在會話畫面上：先收起這一頁。
-                    onPreview: data.result.onPreview == null
-                        ? null
-                        : (port) {
-                            widget.onClose();
-                            data.result.onPreview!(port);
-                          },
                     onCheck: data.result.onCheck,
                     onGoal: data.result.onGoal,
                     onRevise: data.result.onRevise == null

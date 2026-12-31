@@ -451,30 +451,6 @@ class Prefs extends ChangeNotifier {
   double? get inspectorWideWidth => (_values['inspectorWideWidth'] as num?)?.toDouble();
   set inspectorWideWidth(double? width) => _set('inspectorWideWidth', width?.roundToDouble());
 
-  /// 電腦上開發伺服器的預覽停靠在對話右邊（網頁端的 prefs.previewDock，沒設過是停靠；false 是全屏）與停靠的寬度（CSS
-  /// 像素，拖動左緣調整；沒拖過是 null，照 560）。
-  bool get previewDock => _values['previewDock'] as bool? ?? true;
-  set previewDock(bool dock) => _set('previewDock', dock ? null : false);
-  double? get previewWidth => (_values['previewWidth'] as num?)?.toDouble();
-  set previewWidth(double? width) => _set('previewWidth', width?.roundToDouble());
-
-  /// 開發伺服器的預覽一打開就加標注腳本的專案（網頁端 previewFeedback.ts 的 bridgeRemembered：說明卡上勾的「这个项目以后
-  /// 打开预览时就加载」，記在這台裝置的 tap-code.preview-bridge.<專案>；設定的「设备与登录」與預覽的「···」都能關）。
-  Set<String> get previewBridges => switch (_values['previewBridges']) {
-    final List<Object?> ids => {...ids.whereType<String>()},
-    _ => const {},
-  };
-  bool bridgeRemembered(String? project) => project != null && project.isNotEmpty && previewBridges.contains(project);
-  void setBridgeRemembered(String project, bool on) {
-    final ids = {...previewBridges};
-    if (on ? !ids.add(project) : !ids.remove(project)) return;
-    _set('previewBridges', ids.isEmpty ? null : (ids.toList()..sort()));
-  }
-
-  /// 預覽上面一列「标注」第一次的說明已經按過「知道了」（網頁端的 tap-code.hint.annotate）。
-  bool get annotateHinted => _values['annotateHinted'] == true;
-  set annotateHinted(bool done) => _set('annotateHinted', done ? true : null);
-
   /// 電腦上看 diff 要不要左右對照（網頁端存在 localStorage 的 tap-code.diff-split）。
   bool get diffSplit => _values['diffSplit'] as bool? ?? false;
   set diffSplit(bool on) => _set('diffSplit', on);

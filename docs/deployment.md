@@ -240,14 +240,11 @@ Windows 版第一次安装：
 - 网址填写那台的页面地址（浏览器地址栏里的网址），本机执行内核须能访问它：同一台机器的另一份部署、Tailscale（`tailscale serve` 的 HTTPS 网址，或内网的 `http://100.x.x.x:端口`），或 HTTPS 反向代理。HTTPS 照内置的根证书验证，不支持自签名证书。
 - 配对码在那台的「设置 → 设备与登录 → 扫码登录新设备」取得，5 分钟内有效；有效期在那台允许时选择。那台的「已登录的设备」里显示为「<本机主机名> 上的 Tap-Code」，在那里退出或在本机移除这台服务器都会撤销它。
 - 连接有效期间，本机执行内核订阅那台的通知串流（`/api/v1/push/stream`）：那台的会话等你回应、一轮完成时，经本机送到已订阅推送的设备与 Mac 应用（标题前写是哪一台），本机有页面在眼前时不送。
-- 开发预览（`p<端口>.` 的子域名）暂不经本机转发。
 - 共享文件夹（「设置 → 共享文件夹」）默认开启：已配对的两台执行内核之间，一台可以把本机的文件夹共享给另一台；另一台取得副本、在副本里开会话，CLI 用 git 拉取与推送，推送经检查后写回原来的文件夹。另一台须以设备凭据连接：用配对码添加的服务器直接可用；粘贴访问凭据添加时，执行内核会自动与对方完成配对，对方版本过旧而无法配对时，需改用配对码添加；需要 git 2.26 以上，Windows 仅支持本机 NTFS 目录。没有共享也没有副本时，执行内核不开本机端点、不写文件、没有后台定时任务，只在服务器清单变化时向已配对的服务器登记一次。要关闭，在 `server.env` 写 `TAP_CODE_POOL=0`（`false`、`off`、`no` 也可以）后重启执行内核：相关接口一律返回 404，页面不显示入口。设置步骤与日常用法见[共享文件夹使用说明](shared-folders.md)。
 
 ## 反向代理
 
-执行内核自己提供客户端（`--static-dir`，`/assets/` 缓存一年、页面每次确认），反向代理只要把整个站点转给执行内核的监听地址，并保留 `Host`、`Origin` 与 WebSocket 升级。浏览器只连当前页面的 `/api/v1/…` 与同源 WS/WSS，不需要另外的 API 路由。
-
-在手机上预览开发服务器（会话里跑的 Vite 之类）用另一个主机名称：把第一段加上 `-<端口>`，例如 `tap.example.com` 的 5173 是 `tap-5173.example.com`。要用这个功能，就让这种主机名称也整个转给执行内核（泛域名的 DNS 与证书）；不用的话可以不管。
+执行内核自己提供客户端（`--static-dir`，`/assets/` 缓存一年、页面每次确认），反向代理只要把整个站点转给执行内核的监听地址，并保留 `Host`、`Origin` 与 WebSocket 升级。浏览器只连当前页面的 `/api/v1/…` 与同源 WS/WSS，不需要另外的 API 路由。此前为端口预览配置过泛域名转发的既有配置无需更改，不受影响。
 
 Traefik 跑在 Docker 里（路由标签挂在独立辅助容器上），执行内核以 `tap-code install --listen docker:proxy_net` 安装：
 
@@ -262,7 +259,7 @@ services:
     labels:
       traefik.enable: 'true'
       traefik.docker.network: proxy_net
-      traefik.http.routers.tap-code.rule: 'Host(`tap.example.com`) || HostRegexp(`^tap-[0-9]{4,5}[.]example[.]com$`)'
+      traefik.http.routers.tap-code.rule: 'Host(`tap.example.com`)'
       traefik.http.routers.tap-code.entrypoints: websecure
       traefik.http.routers.tap-code.tls: 'true'
       traefik.http.services.tap-code.loadbalancer.server.url: http://172.18.0.1:3001
@@ -277,14 +274,14 @@ networks:
 Caddy（同一台机器）：
 
 ```text
-tap.example.com, tap-5173.example.com {
+tap.example.com {
     reverse_proxy 127.0.0.1:3001
 }
 ```
 
 ### Flutter 网页版
 
-主要地址（`TAP_CODE_LISTEN`，默认 `127.0.0.1:3001`）直接提供 Flutter 网页版。页面来自发布包的 `app-web/`，API、WebSocket、开发预览与会话数据共用同一个执行内核。反向代理与原网址无需修改。
+主要地址（`TAP_CODE_LISTEN`，默认 `127.0.0.1:3001`）直接提供 Flutter 网页版。页面来自发布包的 `app-web/`，API、WebSocket 与会话数据共用同一个执行内核。反向代理与原网址无需修改。
 
 - 旧的 `TAP_CODE_APP_LISTEN`（例如 3002）如仍保留，也提供同一份 Flutter 页面，原 Flutter 网址继续可用。新部署不会开第二个地址，也不接受另指定；迁移时安装脚本列出旧网址，确认后才移除该设置，`--app-listen off` 也可以取消。
 - `TAP_CODE_MAIN_SITE` 与 `--main-site` 仅保留旧参数兼容；值为 `react` 也不会恢复旧网页。旧服务单元中的 `--static-dir .../current/web` 会寻找同层的 `app-web/`，无需重写服务单元。直接运行可显式指定 `--app-dir app/build/web`。
@@ -293,8 +290,6 @@ tap.example.com, tap-5173.example.com {
 - 中文与表情符号的后备字体由执行内核代理下载并缓存，浏览器只连接当前站点。Flutter 网页版使用固定字型资源，原生客户端保留字型选择。
 - 浏览器凭据、草稿与推送的旧数据接手逻辑保留。更新后会清除旧 React 页面缓存，不清除会话记录与未发送草稿。
 - 原先两个地址属于不同来源，登录与保存的偏好各自保留；不要求把旧 Flutter 地址迁回主要地址。
-
-开发预览仍按当前主机名称派生，例如 `tap.example.com` 的 5173 对应 `tap-5173.example.com`。如使用第二个主机名称，也须为它配置相应开发预览的 DNS、证书与反向代理。两个地址均提供相同的预览代理能力。
 
 旧 Swift 托管应用不再提供或构建。已有托管部署先运行 `migrate-launch-agent`，再使用 Flutter 客户端；`retire-app` 的识别与移除逻辑继续保留，避免误删 Flutter App 或其他部署。
 
@@ -480,7 +475,7 @@ cargo run --manifest-path server/Cargo.toml -- serve --app-dir app/build/web --b
 
 打开 `http://127.0.0.1:3001`。原生开发在 `app/` 执行 `flutter run -d macos`，网页开发执行 `flutter run -d chrome --web-hostname 127.0.0.1 --web-port 5173`，在登录页指定执行内核地址。Flutter 调试服务与执行内核分别运行；根目录 `npm run build` 仅构建共用标注脚本与插件资源。
 
-执行内核的静态目录只指向 Flutter 构建产物，不指向源码、访问凭据或数据目录。Tap-Code 自身的开发预览与标注仍使用原接口和一次性配对，`bridge/` 的标注脚本独立构建，不依赖 React。
+执行内核的静态目录只指向 Flutter 构建产物，不指向源码、访问凭据或数据目录。HTML 文件预览与标注仍使用原接口，`bridge/` 的标注脚本独立构建，不依赖 React。
 
 `--origin` 或 `TAP_CODE_ORIGINS` 可显式增加可信来源（完整协议、主机、端口，不带路径），REST/CORS/WS 使用同一规则。不要为了部署方便允许所有来源或监听所有网卡。
 

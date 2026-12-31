@@ -24,9 +24,10 @@ import '../../theme/theme.dart';
 import '../../ui/controls.dart' show Spinner;
 import '../../ui/form.dart' show cssPx;
 import '../../ui/icon.dart';
+import '../../ui/key_focus.dart';
+import '../../ui/title_tip.dart';
 import '../../ui/ui_scale.dart';
 import '../../ui/web_frame.dart';
-import 'dev_preview.dart' show DevIcon;
 import 'preview_feedback.dart';
 
 /// 開了標注的預覽要說明是從哪個來源打開的（後端照請求的 Origin 決定標注腳本只跟誰說話，見 server/src/devproxy.rs 的
@@ -363,5 +364,105 @@ class _FileAnnotatorState extends State<FileAnnotator> {
         },
       ),
     );
+  }
+}
+
+/// 標注頂欄的按鈕（`.dev-icon`）：36 見方（手機、觸控 44），說明灰的圖示；滑鼠移上去、開著（`is-on`）時淡灰底、主要字色；
+/// 按不下時淡（0.4）。
+class DevIcon extends StatefulWidget {
+  const DevIcon({
+    super.key,
+    required this.icon,
+    required this.size,
+    required this.label,
+    required this.onTap,
+    this.tip,
+    this.text,
+    this.back = false,
+    this.on = false,
+    this.big = false,
+  });
+
+  final TapIcon icon;
+  final double size;
+  final String label;
+  final String? tip;
+  final VoidCallback? onTap;
+  final String? text;
+  final bool back;
+  final bool on;
+  final bool big;
+
+  @override
+  State<DevIcon> createState() => _DevIconState();
+}
+
+class _DevIconState extends State<DevIcon> {
+  var _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = TapTheme.colorsOf(context);
+    final k = cssPx(context);
+    final enabled = widget.onTap != null;
+    final lit = widget.on || (_hover && enabled && !UiScale.touchOf(context));
+    final color = lit ? c.fg : c.fg2;
+    final side = (widget.big ? 44.0 : 36.0) * k;
+    final text = widget.text;
+    final content = text == null
+        ? Center(
+            child: TapIconView(widget.icon, size: widget.size * k, color: color),
+          )
+        : Row(
+            mainAxisSize: MainAxisSize.min,
+            spacing: widget.back ? 0 : 4 * k,
+            children: [
+              TapIconView(widget.icon, size: widget.size * k, color: color),
+              Text(text, maxLines: 1, softWrap: false, style: TapText.sans(12.0714, height: 18.1071, color: color)),
+            ],
+          );
+    final button = FocusTap(
+      onTap: widget.onTap,
+      radius: TapSizes.radiusSm * 9 / 8 * k,
+      unit: k,
+      child: Semantics(
+        button: true,
+        container: true,
+        enabled: enabled,
+        label: widget.label,
+        hint: widget.tip,
+        excludeSemantics: true,
+        child: MouseRegion(
+          cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+          onEnter: (_) => setState(() => _hover = true),
+          onExit: (_) => setState(() => _hover = false),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.onTap,
+            child: Opacity(
+              opacity: enabled ? 1 : 0.4,
+              child: AnimatedContainer(
+                duration: TapMotion.fast,
+                width: text == null ? side : null,
+                height: side,
+                padding: text == null
+                    ? null
+                    : widget.back
+                    ? EdgeInsets.fromLTRB(2 * k, 0, 8 * k, 0)
+                    : EdgeInsets.symmetric(horizontal: 10 * k),
+                decoration: BoxDecoration(
+                  color: lit ? c.muted : const Color(0x00000000),
+                  borderRadius: BorderRadius.circular(TapSizes.radiusSm * 9 / 8 * k),
+                ),
+                child: content,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final tip = widget.tip;
+    if (tip == null || tip.isEmpty) return button;
+    return TitleTip(message: tip, child: button);
   }
 }

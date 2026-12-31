@@ -1,13 +1,10 @@
-// 狀態列右邊的「更多」（⋯）點開的小框：開發伺服器、專案動作、設備、插件一列一項寫著現在的；開發伺服器點了就打開預覽，
-// 專案動作、設備、插件點進去是那一項的內容（左上返回，換層有過場）。輸入在另一台時預覽與插件點不到（會動到正在用的
-// 那台），設備照樣能看。對應 web/src/StatusMore.tsx 的 MorePanel、web/src/ActionsChip.tsx 的 ActionsMenu（在
-// actions_menu.dart）與 web/src/SessionDevices.tsx 的 DevicesPanel（statusPopover.css 的 .status-more-row、
-// .session-devices-list）；數字照網頁端量的（app/tool/spec/measure.mjs 的 status-more、status-actions*、status-plugins、devices
-// 情境）。內距、間隔、框線、圓角、圖示是寫死的 CSS 像素（電腦上乘 desktopPx），字級跟著介面大小。小框掛在狀態列裡：
-// 沒寫字色的字（裝置名稱、切換確認的兩句）照狀態列的說明灰。
+// 狀態列右邊的「更多」（⋯）點開的小框：專案動作、設備、插件一列一項寫著現在的；點進去是那一項的內容（左上返回，
+// 換層有過場）。輸入在另一台時插件點不到（會動到正在用的那台），設備照樣能看。對應 web/src/StatusMore.tsx 的 MorePanel、
+// web/src/ActionsChip.tsx 的 ActionsMenu（在 actions_menu.dart）與 web/src/SessionDevices.tsx 的 DevicesPanel
+// （statusPopover.css 的 .status-more-row、.session-devices-list）。內距、間隔、框線、圓角、圖示是寫死的 CSS 像素
+// （電腦上乘 desktopPx），字級跟著介面大小。小框掛在狀態列裡：沒寫字色的字（裝置名稱、切換確認的兩句）照狀態列的說明灰。
 // 電腦上狀態列擠的時候，本机、設備、插件那幾顆收進這裡：一樣一列一項，點進去是原本那個小框的內容。
-// 插件那一層在 plugin_menu.dart（本機的插件清單，可以直接開關，「管理插件」打開設定的插件市場）；預覽收起來時第一列換成
-// 「返回预览」（回到預覽，頁面還在原處，dev_preview.dart）。
+// 插件那一層在 plugin_menu.dart（本機的插件清單，可以直接開關，「管理插件」打開設定的插件市場）。
 import 'dart:async';
 
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
@@ -52,11 +49,7 @@ class MorePanel extends StatefulWidget {
     required this.onKick,
     required this.onClose,
     required this.onMissing,
-    this.ports = const [],
-    this.hidden,
-    this.onReturn,
     this.locked = false,
-    this.onPort,
     this.actions,
     this.plugins,
     this.addons = const [],
@@ -76,16 +69,8 @@ class MorePanel extends StatefulWidget {
   final bool mine;
   final bool reserved;
 
-  /// 會話開著的開發伺服器（會話結束了就沒有）：一個連接埠一列「预览开发服务器」，點了交給 [onPort]。
-  final List<int> ports;
-
-  /// 預覽收起來了（頁面還在原處）：那個連接埠；這時只有一列「返回预览」，點了交給 [onReturn]（網頁端 StatusMore 的 dev.hidden）。
-  final int? hidden;
-  final VoidCallback? onReturn;
-
-  /// 輸入在另一台：預覽與插件點不到，設備照樣能看。
+  /// 輸入在另一台：插件與更改目錄點不到，設備照樣能看。
   final bool locked;
-  final ValueChanged<int>? onPort;
 
   /// 專案動作；終端會話沒有，是 null。
   final MoreActions? actions;
@@ -212,7 +197,6 @@ class _MorePanelState extends State<MorePanel> {
   Widget _menu() {
     final summary = deviceSummary(widget.devices, widget.self);
     final file = _file;
-    final onPort = widget.onPort;
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -252,33 +236,6 @@ class _MorePanelState extends State<MorePanel> {
               widget.onClose();
             },
           ),
-        if (widget.hidden case final hidden?)
-          _MoreRow(
-            icon: TapIcon.appWindow,
-            brand: true,
-            label: '返回预览',
-            value: ':$hidden',
-            onTap: widget.locked || widget.onReturn == null
-                ? null
-                : () {
-                    widget.onClose();
-                    widget.onReturn!();
-                  },
-          )
-        else
-          for (final port in widget.ports)
-            _MoreRow(
-              icon: TapIcon.appWindow,
-              brand: true,
-              label: '预览开发服务器',
-              value: ':$port',
-              onTap: widget.locked || onPort == null
-                  ? null
-                  : () {
-                      widget.onClose();
-                      onPort(port);
-                    },
-            ),
         if (widget.actions != null)
           _MoreRow(
             icon: TapIcon.play,
@@ -398,7 +355,6 @@ class _MoreRow extends StatefulWidget {
     required this.value,
     required this.onTap,
     this.more = false,
-    this.brand = false,
   });
 
   final TapIcon icon;
@@ -406,7 +362,6 @@ class _MoreRow extends StatefulWidget {
   final String value;
   final VoidCallback? onTap;
   final bool more;
-  final bool brand;
 
   @override
   State<_MoreRow> createState() => _MoreRowState();
@@ -421,7 +376,7 @@ class _MoreRowState extends State<_MoreRow> {
     final c = TapTheme.colorsOf(context);
     final touch = UiScale.touchOf(context);
     final enabled = widget.onTap != null;
-    final accent = widget.brand ? c.brand : c.mutedFg;
+    final accent = c.mutedFg;
     final k = cssPx(context);
     return FocusTap(
       onTap: widget.onTap,
