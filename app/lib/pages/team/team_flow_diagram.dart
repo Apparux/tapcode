@@ -99,6 +99,7 @@ class TeamFlowDiagramView extends StatefulWidget {
     this.prefs,
     this.serverId,
     this.scroll,
+    this.timelineScroll,
     this.leaderControlAvailable = true,
     this.onTakeLeaderControl,
     this.onControlDenied,
@@ -123,6 +124,7 @@ class TeamFlowDiagramView extends StatefulWidget {
   final Prefs? prefs;
   final String? serverId;
   final ScrollController? scroll;
+  final ScrollController? timelineScroll;
   final bool leaderControlAvailable;
   final VoidCallback? onTakeLeaderControl;
   final ValueChanged<ApiError>? onControlDenied;
@@ -146,6 +148,7 @@ class TeamFlowDiagramView extends StatefulWidget {
 
 class _TeamFlowDiagramViewState extends State<TeamFlowDiagramView> {
   ScrollController? _ownScroll;
+  ScrollController? _ownTimelineScroll;
   final _railScroll = ScrollController();
   final _rightScroll = ScrollController();
   final _planComment = TextEditingController();
@@ -155,20 +158,26 @@ class _TeamFlowDiagramViewState extends State<TeamFlowDiagramView> {
   String? _selectedReworkCandidateId;
   bool _reworkPickerExpanded = false;
   String? _reworkGateWaitId;
+  bool _diagramOpened = false;
+  bool _timelineOpened = false;
 
   ScrollController get _canvasScroll => widget.scroll ?? (_ownScroll ??= ScrollController());
+  ScrollController get _timelineScroll => widget.timelineScroll ?? (_ownTimelineScroll ??= ScrollController());
 
   bool get _canTimeline => widget.timeline != null && widget.timeline!.supported;
   TeamFlowMode get _effectiveMode => _canTimeline ? widget.mode : TeamFlowMode.byRequirement;
+  bool get _isByTime => _effectiveMode == TeamFlowMode.byTime && widget.timeline != null;
 
   @override
   void initState() {
     super.initState();
+    _diagramOpened = !_isByTime;
+    _timelineOpened = _isByTime;
     final snap = widget.controller.snapshot;
     _planCommentWaitId = snap?.selected?.openPlanGate?.waitId;
     _reworkGateWaitId = snap?.selected?.openReworkGate?.waitId;
     widget.controller.addListener(_onControllerChanged);
-    widget.controller.setVisibleFor(this, widget.visible && _effectiveMode == TeamFlowMode.byRequirement);
+    widget.controller.setVisibleFor(this, widget.visible && !_isByTime);
   }
 
   @override
@@ -184,14 +193,18 @@ class _TeamFlowDiagramViewState extends State<TeamFlowDiagramView> {
       _selectedReworkCandidateId = null;
       _reworkPickerExpanded = false;
       _ensuredGateSignature = null;
+      _diagramOpened = !_isByTime;
+      _timelineOpened = _isByTime;
       widget.controller.addListener(_onControllerChanged);
+    } else if (oldWidget.timeline != widget.timeline) {
+      _timelineOpened = _isByTime;
     }
     if (!oldWidget.leaderControlAvailable &&
         widget.leaderControlAvailable &&
         widget.controller.waitFeedback?.needsControl == true) {
       widget.controller.clearWaitFeedback();
     }
-    widget.controller.setVisibleFor(this, widget.visible && _effectiveMode == TeamFlowMode.byRequirement);
+    widget.controller.setVisibleFor(this, widget.visible && !_isByTime);
   }
 
   @override
@@ -202,6 +215,7 @@ class _TeamFlowDiagramViewState extends State<TeamFlowDiagramView> {
     _railScroll.dispose();
     _rightScroll.dispose();
     _ownScroll?.dispose();
+    _ownTimelineScroll?.dispose();
     super.dispose();
   }
 
@@ -340,22 +354,83 @@ class _TeamFlowDiagramViewState extends State<TeamFlowDiagramView> {
 
   @override
   Widget build(BuildContext context) {
-    if (_effectiveMode == TeamFlowMode.byTime && widget.timeline != null) {
-      return TeamTimelineView(
-        key: ValueKey('team-flow-diagram-timeline:${widget.controller.teamId}'),
-        controller: widget.timeline!,
-        visible: widget.visible,
-        wide: !UiScale.mobileOf(context),
-        prefs: widget.prefs,
-        serverId: widget.serverId,
-        onOpenTask: widget.onOpenTask,
-        onOpenProcess: widget.onOpenProcess,
-        onOpenWait: widget.onOpenTimelineWait,
-        onOpenVerify: widget.onOpenVerify,
-        onOpenMember: widget.onOpenMember,
-      );
+    final isByTime = _isByTime;
+    if (isByTime) {
+      _timelineOpened = true;
+    } else {
+      _diagramOpened = true;
     }
+    final showDiagram = !isByTime || _diagramOpened;
+    final showTimeline = widget.timeline != null && (isByTime || _timelineOpened);
 
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        if (showDiagram)
+          Offstage(
+            key: const ValueKey('team-flow-pane:diagram'),
+            offstage: isByTime,
+            child: ExcludeFocus(
+              excluding: isByTime,
+              child: TickerMode(
+                enabled: widget.visible && !isByTime,
+                child: _buildRequirementBody(context, active: !isByTime),
+              ),
+            ),
+          ),
+        if (showTimeline)
+          Offstage(
+            key: const ValueKey('team-flow-pane:timeline'),
+            offstage: !isByTime,
+            child: ExcludeFocus(
+              excluding: !isByTime,
+              child: TickerMode(
+                enabled: widget.visible && isByTime,
+                child: _buildTimelineBody(context, active: isByTime),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildTimelineBody(BuildContext context, {required bool active}) {
+    final c = TapTheme.colorsOf(context);
+    return ColoredBox(
+      color: c.sessionBg,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final wide = constraints.maxWidth >= 760;
+          final k = cssPx(context);
+          return SingleChildScrollView(
+            key: PageStorageKey<String>('team-flow-timeline-scroll:${widget.controller.teamId}'),
+            controller: _timelineScroll,
+            padding: EdgeInsets.fromLTRB(12 * k, 8 * k, 12 * k, 20 * k),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 1180),
+                child: TeamTimelineView(
+                  key: ValueKey('team-flow-diagram-timeline:${widget.controller.teamId}'),
+                  controller: widget.timeline!,
+                  visible: widget.visible && active,
+                  wide: wide,
+                  prefs: widget.prefs,
+                  serverId: widget.serverId,
+                  onOpenTask: widget.onOpenTask,
+                  onOpenProcess: widget.onOpenProcess,
+                  onOpenWait: widget.onOpenTimelineWait,
+                  onOpenVerify: widget.onOpenVerify,
+                  onOpenMember: widget.onOpenMember,
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildRequirementBody(BuildContext context, {required bool active}) {
     final theme = TapTheme.of(context);
     final c = theme.colors;
     final k = cssPx(context);
@@ -365,12 +440,15 @@ class _TeamFlowDiagramViewState extends State<TeamFlowDiagramView> {
 
     if (snap == null) {
       if (ctrl.loading) {
-        return Center(
-          child: Text('正在读取需求流程…', style: TapText.sans(12.5, color: c.mutedFg)),
+        return _ScrollableCenteredState(
+          child: Padding(
+            padding: EdgeInsets.all(24 * k),
+            child: Text('正在读取需求流程…', style: TapText.sans(12.5, color: c.mutedFg)),
+          ),
         );
       }
       if (ctrl.error != null) {
-        return Center(
+        return _ScrollableCenteredState(
           child: Padding(
             padding: EdgeInsets.all(24 * k),
             child: Column(
@@ -402,7 +480,9 @@ class _TeamFlowDiagramViewState extends State<TeamFlowDiagramView> {
     }
 
     // 若當前需求有待使用者決定的關卡且收合前序步驟後仍超出視口（如超多步驟或矮視窗），首次開啟時自動捲至決定卡完整露出。
-    _scheduleEnsureOpenGateVisible(snap);
+    if (active) {
+      _scheduleEnsureOpenGateVisible(snap);
+    }
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -694,6 +774,32 @@ class _TeamFlowMobilePlanGateBarState extends State<TeamFlowMobilePlanGateBar> {
   }
 }
 
+class _ScrollableCenteredState extends StatelessWidget {
+  const _ScrollableCenteredState({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = TapTheme.colorsOf(context);
+    return ColoredBox(
+      color: c.sessionBg,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final minH = constraints.maxHeight.isFinite ? constraints.maxHeight : 0.0;
+          return SingleChildScrollView(
+            primary: false,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: minH),
+              child: Center(child: child),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
 class _EmptyRequirementsView extends StatelessWidget {
   const _EmptyRequirementsView({this.onOpenActivity, this.onOpenTasksInspector});
 
@@ -704,43 +810,40 @@ class _EmptyRequirementsView extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = TapTheme.colorsOf(context);
     final k = cssPx(context);
-    return ColoredBox(
+    return _ScrollableCenteredState(
       key: const ValueKey('team-flow-empty-requirements'),
-      color: c.sessionBg,
-      child: Center(
-        child: Padding(
-          padding: EdgeInsets.all(24 * k),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            spacing: 14 * k,
-            children: [
-              Text(
-                '暂无需求。未归入需求的任务可在「动态」或任务清单中查看。',
-                textAlign: TextAlign.center,
-                style: TapText.sans(13.0, height: 19.5, color: c.fg2),
-              ),
-              Wrap(
-                spacing: 10 * k,
-                runSpacing: 8 * k,
-                alignment: WrapAlignment.center,
-                children: [
-                  TapButton(
-                    key: const ValueKey('flow-empty-open-activity'),
-                    label: '查看动态',
-                    small: true,
-                    primary: true,
-                    onPressed: onOpenActivity,
-                  ),
-                  TapButton(
-                    key: const ValueKey('flow-empty-open-tasks'),
-                    label: '查看任务',
-                    small: true,
-                    onPressed: onOpenTasksInspector,
-                  ),
-                ],
-              ),
-            ],
-          ),
+      child: Padding(
+        padding: EdgeInsets.all(24 * k),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 14 * k,
+          children: [
+            Text(
+              '暂无需求。未归入需求的任务可在「动态」或任务清单中查看。',
+              textAlign: TextAlign.center,
+              style: TapText.sans(13.0, height: 19.5, color: c.fg2),
+            ),
+            Wrap(
+              spacing: 10 * k,
+              runSpacing: 8 * k,
+              alignment: WrapAlignment.center,
+              children: [
+                TapButton(
+                  key: const ValueKey('flow-empty-open-activity'),
+                  label: '查看动态',
+                  small: true,
+                  primary: true,
+                  onPressed: onOpenActivity,
+                ),
+                TapButton(
+                  key: const ValueKey('flow-empty-open-tasks'),
+                  label: '查看任务',
+                  small: true,
+                  onPressed: onOpenTasksInspector,
+                ),
+              ],
+            ),
+          ],
         ),
       ),
     );

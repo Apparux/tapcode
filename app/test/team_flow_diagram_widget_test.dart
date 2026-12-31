@@ -9,7 +9,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' show Tristate;
 
-import 'package:flutter/gestures.dart' show TapGestureRecognizer;
+import 'package:flutter/gestures.dart' show PointerScrollEvent, TapGestureRecognizer;
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/semantics.dart' show SemanticsAction;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
@@ -22,7 +22,7 @@ import 'package:tap_code/logic/team.dart' show TeamSummary;
 import 'package:tap_code/logic/team_dashboard.dart' show DashboardTab;
 import 'package:tap_code/logic/team_flow_diagram.dart';
 import 'package:tap_code/logic/team_session.dart' show LeaderTab;
-import 'package:tap_code/logic/team_timeline.dart' show TeamFlowMode;
+import 'package:tap_code/logic/team_timeline.dart' show TeamFlowMode, TimelineRange;
 import 'package:tap_code/pages/session/conversation.dart' show chatLatest;
 import 'package:tap_code/pages/sidebar.dart' show Sidebar;
 import 'package:tap_code/pages/team/team_dashboard.dart' show TeamDashboardView;
@@ -32,16 +32,22 @@ import 'package:tap_code/pages/team/team_lead_tabs.dart';
 import 'package:tap_code/pages/team/team_live.dart' show TeamStatusItems;
 import 'package:tap_code/pages/team/team_notice.dart' show TeamNoticeLine;
 import 'package:tap_code/platform/open_url.dart' show urlLauncher;
+import 'package:tap_code/state/prefs.dart' show Prefs;
 import 'package:tap_code/state/servers.dart' show MemoryStore, Server, Servers;
 import 'package:tap_code/state/team_dashboard.dart' show TeamDashboardController;
 import 'package:tap_code/state/team_flow_diagram.dart';
+import 'package:tap_code/state/team_timeline.dart' show TeamTimelineController;
 import 'package:tap_code/state/workspace.dart';
 import 'package:tap_code/theme/builtin_themes.dart' show builtinClaudePack;
 import 'package:tap_code/theme/theme.dart';
+import 'package:tap_code/ui/float_portal.dart' show FloatHost;
 import 'package:tap_code/ui/icon.dart' show TapIconView;
 import 'package:tap_code/ui/markdown.dart' show MarkdownCollapsibleRegion, MarkdownView;
+import 'package:tap_code/ui/option_menu.dart' show optionMenuKey;
 import 'package:tap_code/ui/title_tip.dart' show TitleTip;
 import 'package:tap_code/ui/ui_scale.dart';
+import 'package:tap_code/ui/view_prefs.dart' show ViewPrefs, ViewPrefsData;
+import 'package:tap_code/ui/weave/yarn_cloth.dart' show YarnCloth;
 
 import 'flutter_test_config.dart' show testSans;
 import 'reconnect_test.dart' show FakeApi;
@@ -3032,5 +3038,450 @@ final applied = applyReadingPalette(signature: kNightReadingFallbackSignature);
     expect(find.text('展开全文'), findsOneWidget, reason: '一万字说明默认处于收合状态');
     expect(tester.getRect(find.text('执行过程（1）')).bottom, lessThanOrEqualTo(860.0), reason: '收合后首屏仍可见执行过程');
     expect(sw.elapsedMilliseconds, lessThan(1000));
+  });
+
+  Map<String, Object?> buildSevenDayTimelineJson({required int nowMs, int revision = 1}) {
+    const min = 60 * 1000;
+    const hr = 60 * min;
+    final from = nowMs - 7 * 24 * hr;
+    final members = [
+      {'sessionId': 's-lead', 'name': '统筹', 'agent': 'claude', 'role': 'leader', 'colorIndex': null, 'left': false},
+      {'sessionId': 's-fe', 'name': '前端开发', 'agent': 'agy', 'role': 'member', 'colorIndex': 0, 'left': false},
+      {'sessionId': 's-be', 'name': '后端开发', 'agent': 'codex', 'role': 'member', 'colorIndex': 1, 'left': false},
+      {'sessionId': 's-fs', 'name': '全栈开发', 'agent': 'claude', 'role': 'member', 'colorIndex': 2, 'left': false},
+    ];
+    const memberIds = ['s-fe', 's-be', 's-fs'];
+    final segments = <Map<String, Object?>>[
+      {
+        'id': 'run-open-1',
+        'sessionId': 's-fe',
+        'taskId': 'task-live-1',
+        'taskCode': 'T29',
+        'title': '正在处理：时间线长列表滚动与布局边界核对',
+        'start': nowMs - 25 * min,
+        'open': true,
+        'taskStatus': 'running',
+      },
+      {
+        'id': 'run-open-2',
+        'sessionId': 's-be',
+        'taskId': 'task-live-2',
+        'taskCode': 'T28',
+        'title': '正在处理：会话快照增量推送校验',
+        'start': nowMs - 18 * min,
+        'open': true,
+        'taskStatus': 'running',
+      },
+    ];
+    for (var i = 1; i <= 26; i++) {
+      final hoursAgo = 3 + i * 5;
+      final start = nowMs - hoursAgo * hr;
+      final end = start + 42 * min;
+      final isOldest = i == 26;
+      segments.add({
+        'id': 'seg-$i',
+        'sessionId': memberIds[i % memberIds.length],
+        'taskId': 'task-$i',
+        'taskCode': 'T$i',
+        'title': isOldest ? '最早完成项：跨端离线快照与索引归档校验' : '已完成阶段项 #$i：列表滚动与筛选一致性检查',
+        'start': start,
+        'end': end,
+        'open': false,
+        'taskStatus': 'done',
+      });
+    }
+    return {
+      'schema': 1,
+      'teamId': 'demo',
+      'asOf': nowMs,
+      'revision': revision,
+      'lastSeq': 200 + revision,
+      'digest': 'sha256:seven-days-$revision',
+      'from': from,
+      'to': nowMs,
+      'earliest': from + 2 * hr,
+      'truncated': false,
+      'members': members,
+      'segments': segments,
+      'waits': const <Object?>[],
+      'verifies': [
+        {'id': 'v-1', 'name': '整套回归检查', 'status': 'passed', 'start': nowMs - 6 * hr, 'end': nowMs - 6 * hr + 4 * min},
+      ],
+      'marks': [
+        {'kind': 'batchMerged', 'ref': 'B1', 'title': '第一批改动合入主线', 'at': nowMs - 12 * hr},
+      ],
+    };
+  }
+
+  Future<void> settleWeave(WidgetTester tester) async {
+    for (var i = 0; i < 4; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+      await tester.pump(const Duration(milliseconds: 120));
+    }
+  }
+
+  // 時間線「正在进行」含脈動動畫（repeat），不可使用無上限的 pumpAndSettle。
+  Future<void> pumpTimeline(WidgetTester tester) async {
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+  }
+
+  for (final weaveOn in [true, false]) {
+    testWidgets('按时间经 TeamFlowDiagramView 桌面滚轮与手机滑动可卷到底且不遮挡（织布图=${weaveOn ? '开' : '关'}）', (tester) async {
+      final nowMs = DateTime.utc(2026, 12, 30, 12).millisecondsSinceEpoch;
+      final api = FakeApi()..answer = (_, _) => buildSevenDayTimelineJson(nowMs: nowMs);
+      final diagramCtrl = TeamFlowDiagramController(api: api, teamId: 'demo', initialSnapshot: _sample(samples, 'd'));
+      final timelineCtrl = TeamTimelineController(
+        api: api,
+        teamId: 'demo',
+        supported: true,
+        initialRange: TimelineRange.days7,
+      );
+      final prefs = Prefs.memory()..setTeamTimelineRange('demo', TimelineRange.days7.id);
+      final timelineScroll = ScrollController();
+      addTearDown(() {
+        timelineScroll.dispose();
+        timelineCtrl.dispose();
+        diagramCtrl.dispose();
+        prefs.dispose();
+      });
+
+      Widget buildStage({required bool mobile, required Size size}) {
+        return _wrapApp(
+          size: size,
+          mobile: mobile,
+          ViewPrefs(
+            data: ViewPrefsData.defaults(touch: mobile, weaveCloth: weaveOn),
+            child: FloatHost(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Container(
+                    key: const ValueKey('fixed-top-mode-bar'),
+                    height: 40,
+                    alignment: Alignment.centerRight,
+                    child: const Text('按需求｜按时间｜动态'),
+                  ),
+                  Expanded(
+                    child: TeamFlowDiagramView(
+                      controller: diagramCtrl,
+                      timeline: timelineCtrl,
+                      mode: TeamFlowMode.byTime,
+                      visible: true,
+                      prefs: prefs,
+                      timelineScroll: timelineScroll,
+                      utcOffsetMinutes: 480,
+                    ),
+                  ),
+                  Container(
+                    key: const ValueKey('fixed-bottom-composer'),
+                    height: 88,
+                    alignment: Alignment.centerLeft,
+                    child: const Text('发给团队输入框'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      }
+
+      // 1. 桌面端（1280×860）：滑鼠滾輪可捲動至最底部，頂欄固定，最後一項完整露在輸入卡上方。
+      await tester.binding.setSurfaceSize(const Size(1280, 860));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(buildStage(mobile: false, size: const Size(1280, 860)));
+      await tester.pump();
+      if (weaveOn) {
+        await settleWeave(tester);
+        expect(find.byType(YarnCloth), findsOneWidget);
+      } else {
+        await pumpTimeline(tester);
+        expect(find.byType(YarnCloth), findsNothing);
+      }
+      expect(tester.takeException(), isNull);
+      expect(timelineScroll.hasClients, isTrue);
+      expect(timelineScroll.position.maxScrollExtent, greaterThan(400.0));
+      expect(timelineScroll.offset, 0.0);
+
+      final topBarInitial = tester.getRect(find.byKey(const ValueKey('fixed-top-mode-bar')));
+      final composerRectDesktop = tester.getRect(find.byKey(const ValueKey('fixed-bottom-composer')));
+
+      await tester.sendEventToBinding(
+        const PointerScrollEvent(position: Offset(640, 420), scrollDelta: Offset(0, 360)),
+      );
+      await tester.pump();
+      expect(timelineScroll.offset, greaterThan(200.0), reason: '桌面滑鼠滾輪應推進捲動位置');
+
+      if (weaveOn) {
+        // 布面開啟時：捲動後在當前可視區橫向拖曳拉伸布面仍正常運作，不破壞直向捲動。
+        final narrowClothW = tester.getSize(find.byType(YarnCloth)).width;
+        final clothLeft = tester.getTopLeft(find.byType(YarnCloth)).dx;
+        await tester.dragFrom(Offset(clothLeft + 60, 420), const Offset(380, 0));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(tester.getSize(find.byType(YarnCloth)).width, greaterThan(narrowClothW * 1.5));
+        await tester.dragFrom(Offset(clothLeft + 760, 420), const Offset(-720, 0));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(tester.getSize(find.byType(YarnCloth)).width, closeTo(narrowClothW, 1.0));
+      }
+
+      for (var step = 0; step < 12 && timelineScroll.offset < timelineScroll.position.maxScrollExtent - 1.0; step++) {
+        await tester.sendEventToBinding(
+          const PointerScrollEvent(position: Offset(640, 420), scrollDelta: Offset(0, 500)),
+        );
+        await tester.pump();
+      }
+      expect(timelineScroll.offset, closeTo(timelineScroll.position.maxScrollExtent, 1.0), reason: '桌面端應可一路滾到底部');
+      expect(tester.getRect(find.byKey(const ValueKey('fixed-top-mode-bar'))), topBarInitial, reason: '頂部切換條維持固定');
+      final oldestDesktopFinder = find.text('最早完成项：跨端离线快照与索引归档校验');
+      expect(oldestDesktopFinder, findsOneWidget);
+      final oldestDesktopRect = tester.getRect(oldestDesktopFinder);
+      expect(oldestDesktopRect.bottom, lessThanOrEqualTo(composerRectDesktop.top), reason: '桌面捲到底時最後一項必須完整位在輸入卡上方不被遮擋');
+      expect(oldestDesktopRect.top, greaterThanOrEqualTo(topBarInitial.bottom));
+
+      // 2. 手機端（390×844）：手指上下滑動可捲動至最底部，最後一項完整位在輸入卡上方。
+      timelineScroll.jumpTo(0);
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      await tester.pumpWidget(buildStage(mobile: true, size: const Size(390, 844)));
+      await tester.pump();
+      if (weaveOn) {
+        await settleWeave(tester);
+      } else {
+        await pumpTimeline(tester);
+      }
+      expect(tester.takeException(), isNull);
+      expect(timelineScroll.offset, 0.0);
+      expect(timelineScroll.position.maxScrollExtent, greaterThan(400.0));
+
+      final topBarPhoneInitial = tester.getRect(find.byKey(const ValueKey('fixed-top-mode-bar')));
+      final composerRectPhone = tester.getRect(find.byKey(const ValueKey('fixed-bottom-composer')));
+
+      await tester.drag(find.byType(TeamFlowDiagramView), const Offset(0, -380));
+      await pumpTimeline(tester);
+      expect(timelineScroll.offset, greaterThan(200.0), reason: '手機上下拖動應推進捲動位置');
+
+      for (var step = 0; step < 14 && timelineScroll.offset < timelineScroll.position.maxScrollExtent - 1.0; step++) {
+        await tester.drag(find.byType(TeamFlowDiagramView), const Offset(0, -520));
+        await pumpTimeline(tester);
+      }
+      expect(timelineScroll.offset, closeTo(timelineScroll.position.maxScrollExtent, 1.0), reason: '手機端應可一路滑到底部');
+      expect(tester.getRect(find.byKey(const ValueKey('fixed-top-mode-bar'))), topBarPhoneInitial);
+      final oldestPhoneFinder = find.text('最早完成项：跨端离线快照与索引归档校验');
+      expect(oldestPhoneFinder, findsOneWidget);
+      final oldestPhoneRect = tester.getRect(oldestPhoneFinder);
+      expect(oldestPhoneRect.bottom, lessThanOrEqualTo(composerRectPhone.top), reason: '手機滑到底時最後一項必須完整位在輸入卡上方不被遮擋');
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('按时间与按需求各自保留滚动位置，刷新、展开收起、切换成员与时间范围不跳回顶端', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 860));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final nowMs = DateTime.utc(2026, 12, 30, 12).millisecondsSinceEpoch;
+    var revision = 1;
+    final api = FakeApi()..answer = (_, _) => buildSevenDayTimelineJson(nowMs: nowMs, revision: revision);
+    final diagramCtrl = TeamFlowDiagramController(api: api, teamId: 'demo', initialSnapshot: _sample(samples, 'd'));
+    final timelineCtrl = TeamTimelineController(
+      api: api,
+      teamId: 'demo',
+      supported: true,
+      initialRange: TimelineRange.days7,
+    );
+    final prefs = Prefs.memory()..setTeamTimelineRange('demo', TimelineRange.days7.id);
+    final diagramScroll = ScrollController();
+    final timelineScroll = ScrollController();
+    var currentMode = TeamFlowMode.byTime;
+    late StateSetter setHostState;
+
+    addTearDown(() {
+      diagramScroll.dispose();
+      timelineScroll.dispose();
+      timelineCtrl.dispose();
+      diagramCtrl.dispose();
+      prefs.dispose();
+    });
+
+    await tester.pumpWidget(
+      _wrapApp(
+        ViewPrefs(
+          data: const ViewPrefsData.defaults(touch: false, weaveCloth: false),
+          child: FloatHost(
+            child: StatefulBuilder(
+              builder: (context, setState) {
+                setHostState = setState;
+                return TeamFlowDiagramView(
+                  controller: diagramCtrl,
+                  timeline: timelineCtrl,
+                  mode: currentMode,
+                  visible: true,
+                  prefs: prefs,
+                  scroll: diagramScroll,
+                  timelineScroll: timelineScroll,
+                  utcOffsetMinutes: 480,
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    await pumpTimeline(tester);
+
+    // 捲動「按时间」至中段位置。
+    timelineScroll.jumpTo(360.0);
+    await tester.pump();
+    expect(timelineScroll.offset, closeTo(360.0, 0.5));
+
+    // 1) 資料更新（revision 前進重取）不跳回頂端。
+    revision = 2;
+    await timelineCtrl.load();
+    await pumpTimeline(tester);
+    expect(timelineScroll.offset, closeTo(360.0, 0.5), reason: '資料刷新不可跳回頂端');
+
+    // 2) 原地展開與收起可視區內的一項任務不跳回頂端。
+    final visibleTexts = find
+        .textContaining('已完成阶段项 #')
+        .evaluate()
+        .where((e) {
+          final r = tester.getRect(find.byWidget(e.widget));
+          return r.top >= 80.0 && r.bottom <= 700.0;
+        })
+        .map((e) => (e.widget as Text).data!)
+        .toList();
+    expect(visibleTexts, isNotEmpty);
+    final targetText = visibleTexts.first;
+    await tester.tap(find.text(targetText));
+    await pumpTimeline(tester);
+    expect(timelineScroll.offset, closeTo(360.0, 0.5), reason: '展開項目不可跳回頂端');
+    await tester.tap(find.text(targetText));
+    await pumpTimeline(tester);
+    expect(timelineScroll.offset, closeTo(360.0, 0.5), reason: '收起項目不可跳回頂端');
+
+    // 3) 切換成員篩選與時間範圍不跳回頂端（捲動小段使頂部工具列仍在畫面內可點按，且捲動偏移非零）。
+    timelineScroll.jumpTo(10.0);
+    await tester.pump();
+    await tester.tap(find.bySemanticsLabel('筛选成员：所有成员'));
+    await pumpTimeline(tester);
+    final feMenuOpt = find.descendant(of: find.byKey(optionMenuKey), matching: find.bySemanticsLabel('前端开发'));
+    await tester.tapAt(tester.getCenter(feMenuOpt));
+    await pumpTimeline(tester);
+    expect(timelineScroll.offset, closeTo(10.0, 0.5), reason: '切換成員篩選不可重置回頂端');
+
+    await tester.tap(find.bySemanticsLabel('筛选成员：前端开发'));
+    await pumpTimeline(tester);
+    final allMenuOpt = find.descendant(of: find.byKey(optionMenuKey), matching: find.bySemanticsLabel('所有成员'));
+    await tester.tapAt(tester.getCenter(allMenuOpt));
+    await pumpTimeline(tester);
+    expect(timelineScroll.offset, closeTo(10.0, 0.5));
+
+    await tester.tap(find.bySemanticsLabel('时间范围：近 7 天'));
+    await pumpTimeline(tester);
+    final rangeMenuOpt = find.descendant(of: find.byKey(optionMenuKey), matching: find.bySemanticsLabel('近 3 天'));
+    await tester.tapAt(tester.getCenter(rangeMenuOpt));
+    await pumpTimeline(tester);
+    expect(timelineScroll.offset, closeTo(10.0, 0.5), reason: '切換時間範圍不可跳回頂端');
+
+    timelineScroll.jumpTo(340.0);
+    await tester.pump();
+
+    // 4) 切到「按需求」捲動後再切回「按时间」，兩邊各自保留捲動位置。
+    setHostState(() => currentMode = TeamFlowMode.byRequirement);
+    await pumpTimeline(tester);
+    if (!diagramCtrl.prefixExpanded) {
+      diagramCtrl.togglePrefixExpanded();
+      await pumpTimeline(tester);
+    }
+    expect(diagramScroll.position.maxScrollExtent, greaterThan(150.0));
+    diagramScroll.jumpTo(185.0);
+    await tester.pump();
+    expect(diagramScroll.offset, closeTo(185.0, 0.5));
+
+    setHostState(() => currentMode = TeamFlowMode.byTime);
+    await pumpTimeline(tester);
+    expect(timelineScroll.offset, closeTo(340.0, 0.5), reason: '切回「按时间」應保留原本的捲動位置');
+
+    setHostState(() => currentMode = TeamFlowMode.byRequirement);
+    await pumpTimeline(tester);
+    expect(diagramScroll.offset, closeTo(185.0, 0.5), reason: '切回「按需求」應保留原本的捲動位置');
+  });
+
+  testWidgets('矮视口下需求流程加载、错误、空状态与统计分页均可安全滚动且无布局溢出', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 120));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final api = FakeApi()..answer = (_, _) => throw const ApiError('模拟读取异常：执行内核忙碌或暂时不可达，请稍后重新尝试读取完整流程记录', 503);
+    final errCtrl = TeamFlowDiagramController(api: api, teamId: 'demo');
+    addTearDown(errCtrl.dispose);
+    await errCtrl.load();
+
+    // 讀取失敗（矮視口可捲動且不溢出）
+    await tester.pumpWidget(
+      _wrapApp(size: const Size(390, 120), mobile: true, TeamFlowDiagramView(controller: errCtrl, visible: false)),
+    );
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.text('重试'), findsOneWidget);
+
+    // 沒有需求（矮視口可捲動且不溢出）
+    final emptySnap = FlowDiagramSnapshot.fromJson({
+      'schema': 1,
+      'teamId': 'demo',
+      'revision': 1,
+      'asOf': 1700000000000,
+      'pendingCount': 0,
+      'members': const <Object?>[],
+      'requirements': const <Object?>[],
+      'ended': const {'total': 0, 'items': <Object?>[]},
+      'selected': null,
+    });
+    final emptyCtrl = TeamFlowDiagramController(api: FakeApi(), teamId: 'demo', initialSnapshot: emptySnap);
+    addTearDown(emptyCtrl.dispose);
+    await tester.pumpWidget(
+      _wrapApp(
+        size: const Size(390, 120),
+        mobile: true,
+        TeamFlowDiagramView(controller: emptyCtrl, visible: false, onOpenActivity: () {}, onOpenTasksInspector: () {}),
+      ),
+    );
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(const ValueKey('flow-empty-open-activity')), findsOneWidget);
+
+    // 「统计」分頁（statsOnly: true）可滾輪捲動且零溢出
+    await tester.binding.setSurfaceSize(const Size(1280, 420));
+    final dashApi = FakeApi()..answer = (_, _) => sampleDashboardJson();
+    final dashCtrl = TeamDashboardController(api: dashApi, teamId: 'demo');
+    final dashScroll = ScrollController();
+    addTearDown(() {
+      dashScroll.dispose();
+      dashCtrl.dispose();
+    });
+    await dashCtrl.load();
+    await tester.pumpWidget(
+      _wrapApp(
+        size: const Size(1280, 420),
+        FloatHost(
+          child: TeamDashboardView(
+            controller: dashCtrl,
+            pending: 0,
+            visible: false,
+            statsOnly: true,
+            scroll: dashScroll,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    if (dashScroll.position.maxScrollExtent > 0) {
+      await tester.sendEventToBinding(
+        const PointerScrollEvent(position: Offset(640, 260), scrollDelta: Offset(0, 240)),
+      );
+      await tester.pump();
+      expect(dashScroll.offset, greaterThan(0.0), reason: '统计页应支持滚轮向下滚动');
+    }
   });
 }
