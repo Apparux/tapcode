@@ -276,6 +276,7 @@ class FlowDiagramNode {
     this.quota,
     this.changes,
     this.model,
+    this.waitingForTask,
     this.ofNodeId,
     this.counts,
     this.reason,
@@ -292,42 +293,47 @@ class FlowDiagramNode {
     this.target,
   });
 
-  factory FlowDiagramNode.fromJson(Map<String, Object?> json) => FlowDiagramNode(
-    id: _asNonEmptyString(json['id']) ?? '',
-    kind: _asNonEmptyString(json['kind']) ?? 'task',
-    title: _asNonEmptyString(json['title']) ?? '',
-    stage: _asNonEmptyString(json['stage']) ?? 'other',
-    state: _asNonEmptyString(json['state']) ?? 'unknown',
-    ownerId: _asNonEmptyString(json['ownerId']),
-    startedAt: _asNullableInt(json['startedAt']),
-    endedAt: _asNullableInt(json['endedAt']),
-    result: _asNonEmptyString(json['result']),
-    taskCode: _asNonEmptyString(json['taskCode']),
-    batchId: _asNonEmptyString(json['batchId']),
-    round: _asNullableInt(json['round']),
-    reworkOf: _asNonEmptyString(json['reworkOf']),
-    reviewOf: _asNonEmptyString(json['reviewOf']),
-    quota: json['quota'] is Map ? FlowNodeQuota.fromJson(_asMap(json['quota'])) : null,
-    changes: json['changes'] is Map ? FlowNodeChanges.fromJson(_asMap(json['changes'])) : null,
-    model: _asNonEmptyString(json['model']),
-    ofNodeId: _asNonEmptyString(json['of']),
-    counts: json['counts'] is Map ? FlowReviewCounts.fromJson(_asMap(json['counts'])) : null,
-    reason: _asNonEmptyString(json['reason']),
-    jobId: _asNonEmptyString(json['jobId']),
-    mergedCommit: _asNonEmptyString(json['mergedCommit']),
-    waitId: _asNonEmptyString(json['waitId']),
-    revision: _asNullableInt(json['revision']),
-    gateType: _asNonEmptyString(json['gateType']),
-    resolution: json['resolution'] is Map ? FlowDiagramWaitResolution.fromJson(_asMap(json['resolution'])) : null,
-    options: [
-      for (final item in _asList(json['options']))
-        if (item is Map) FlowDiagramWaitOption.fromJson(_asMap(item)),
-    ],
-    document: json['document'] is Map ? FlowPlanDocument.fromJson(_asMap(json['document'])) : null,
-    returns: [for (final item in _asList(json['returns'])) ?_asNonEmptyString(item)],
-    candidateIds: [for (final item in _asList(json['candidateIds'])) ?_asNonEmptyString(item)],
-    target: _asNonEmptyString(json['target']),
-  );
+  factory FlowDiagramNode.fromJson(Map<String, Object?> json) {
+    final parsedState = _asNonEmptyString(json['state']) ?? 'unknown';
+    return FlowDiagramNode(
+      id: _asNonEmptyString(json['id']) ?? '',
+      kind: _asNonEmptyString(json['kind']) ?? 'task',
+      title: _asNonEmptyString(json['title']) ?? '',
+      stage: _asNonEmptyString(json['stage']) ?? 'other',
+      state: parsedState,
+      ownerId: _asNonEmptyString(json['ownerId']),
+      // 排隊中一律不採用 startedAt，相容仍會送出排隊時刻的舊版執行內核。
+      startedAt: parsedState == 'queued' ? null : _asNullableInt(json['startedAt']),
+      endedAt: _asNullableInt(json['endedAt']),
+      result: _asNonEmptyString(json['result']),
+      taskCode: _asNonEmptyString(json['taskCode']),
+      batchId: _asNonEmptyString(json['batchId']),
+      round: _asNullableInt(json['round']),
+      reworkOf: _asNonEmptyString(json['reworkOf']),
+      reviewOf: _asNonEmptyString(json['reviewOf']),
+      quota: json['quota'] is Map ? FlowNodeQuota.fromJson(_asMap(json['quota'])) : null,
+      changes: json['changes'] is Map ? FlowNodeChanges.fromJson(_asMap(json['changes'])) : null,
+      model: _asNonEmptyString(json['model']),
+      waitingForTask: parsedState == 'queued' ? _asNonEmptyString(json['waitingForTask']) : null,
+      ofNodeId: _asNonEmptyString(json['of']),
+      counts: json['counts'] is Map ? FlowReviewCounts.fromJson(_asMap(json['counts'])) : null,
+      reason: _asNonEmptyString(json['reason']),
+      jobId: _asNonEmptyString(json['jobId']),
+      mergedCommit: _asNonEmptyString(json['mergedCommit']),
+      waitId: _asNonEmptyString(json['waitId']),
+      revision: _asNullableInt(json['revision']),
+      gateType: _asNonEmptyString(json['gateType']),
+      resolution: json['resolution'] is Map ? FlowDiagramWaitResolution.fromJson(_asMap(json['resolution'])) : null,
+      options: [
+        for (final item in _asList(json['options']))
+          if (item is Map) FlowDiagramWaitOption.fromJson(_asMap(item)),
+      ],
+      document: json['document'] is Map ? FlowPlanDocument.fromJson(_asMap(json['document'])) : null,
+      returns: [for (final item in _asList(json['returns'])) ?_asNonEmptyString(item)],
+      candidateIds: [for (final item in _asList(json['candidateIds'])) ?_asNonEmptyString(item)],
+      target: _asNonEmptyString(json['target']),
+    );
+  }
 
   final String id;
   final String kind;
@@ -348,6 +354,7 @@ class FlowDiagramNode {
   final FlowNodeQuota? quota;
   final FlowNodeChanges? changes;
   final String? model;
+  final String? waitingForTask;
 
   // review
   final String? ofNodeId;
@@ -371,7 +378,8 @@ class FlowDiagramNode {
   final List<String> candidateIds;
   final String? target;
 
-  bool get isRunning => state == 'running' || state == 'queued';
+  bool get isRunning => state == 'running';
+  bool get isQueued => state == 'queued';
   bool get isQuota => state == 'quota' || (quota?.exhausted ?? false);
   bool get isOpenWait => kind == 'wait' && state == 'open';
   bool get isResolvedWait => kind == 'wait' && state == 'resolved';
@@ -643,11 +651,11 @@ String? formatFlowModelDisplayName(String? raw, {String? agent}) {
   return turnModel(trimmed) ?? trimmed;
 }
 
-/// 歷史模型無快照時不把現任模型當歷史：優先讀 `node.model`，僅執行中才退回 `owner.model`，並統一轉為顯示名稱。
+/// 歷史模型無快照時不把現任模型當歷史：優先讀 `node.model`，僅未結束（執行中或排隊中）才退回 `owner.model`，並統一轉為顯示名稱。
 String? resolveFlowNodeModel(FlowDiagramNode node, FlowDiagramMember? owner) {
   final fromNode = formatFlowModelDisplayName(node.model, agent: owner?.agent);
   if (fromNode != null) return fromNode;
-  if (node.isRunning) return formatFlowModelDisplayName(owner?.model, agent: owner?.agent);
+  if (node.isRunning || node.isQueued) return formatFlowModelDisplayName(owner?.model, agent: owner?.agent);
   return null;
 }
 
@@ -710,8 +718,9 @@ String formatFlowClock(int epochMs, {int? utcOffsetMinutes}) {
   return '$hh:$mm';
 }
 
-/// 計算單一節點耗時（毫秒）：舊資料已結束但無 `startedAt`／`endedAt` 時回傳 null，不猜測。
+/// 計算單一節點耗時（毫秒）：排隊中不計時；舊資料已結束但無 `startedAt`／`endedAt` 時回傳 null，不猜測。
 int? flowNodeElapsedMs(FlowDiagramNode node, {required int asOf}) {
+  if (node.isQueued) return null;
   final start = node.startedAt;
   if (start == null || start <= 0) return null;
   if (node.endedAt != null && node.endedAt! >= start) {
@@ -721,6 +730,27 @@ int? flowNodeElapsedMs(FlowDiagramNode node, {required int asOf}) {
     return math.max(0, asOf - start);
   }
   return null;
+}
+
+/// 並排分組標頭文字：「同时进行 N 项」只統計實際執行中的節點，存在排隊節點時另寫「排队 M 项」（全排隊時只寫「排队 M 项」）。
+String formatFlowParallelGroupLabel(Iterable<FlowDiagramNode> nodes, {String? stagePrefix}) {
+  final list = nodes.toList();
+  var running = 0;
+  var queued = 0;
+  for (final n in list) {
+    if (n.isRunning) {
+      running++;
+    } else if (n.isQueued) {
+      queued++;
+    }
+  }
+  final String body;
+  if (queued > 0) {
+    body = running > 0 ? '同时进行 $running 项 · 排队 $queued 项' : '排队 $queued 项';
+  } else {
+    body = '同时进行 ${list.length} 项';
+  }
+  return (stagePrefix != null && stagePrefix.isNotEmpty) ? '$stagePrefix · $body' : body;
 }
 
 /// 組裝在「需求」分頁發給統籌時的訊息前綴（全局模式、已帶前綴或 `/` 命令不加）。
@@ -1376,6 +1406,19 @@ List<FlowRequirementSummaryItem> buildRequirementSummaryItems(
               detail: ownerName,
               durationText: durText,
               tone: FlowSummaryItemTone.running,
+            ),
+          );
+        } else if (n.isQueued) {
+          final waitHint = n.waitingForTask != null ? '等待 ${n.waitingForTask} 完成' : null;
+          final parts = [?ownerName, ?waitHint];
+          items.add(
+            FlowRequirementSummaryItem(
+              nodeId: n.id,
+              taskCode: n.taskCode,
+              at: 0,
+              title: '${flowStageLabel(n.stage)}排队中：${cleanFlowInlineText(n.title)}',
+              detail: parts.isEmpty ? null : parts.join(' · '),
+              tone: FlowSummaryItemTone.neutral,
             ),
           );
         } else if (n.isQuota) {

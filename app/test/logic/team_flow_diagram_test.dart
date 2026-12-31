@@ -598,4 +598,63 @@ final b = 2;
     expect(summaryA.where((it) => it.nodeId == 'task:T2').single.taskCode, 'T2');
     expect(summaryA.where((it) => it.nodeId == 'wait:D14').single.taskCode, isNull);
   });
+
+  test('排隊中節點：不計入 isRunning、忽略舊版 startedAt 不計時、保留成員現任模型、並排分組分開計數、不被自動收合', () {
+    final legacyQueued = FlowDiagramNode.fromJson({
+      'id': 'task:T8',
+      'kind': 'task',
+      'title': '等待前序接口完成后联调',
+      'stage': 'develop',
+      'state': 'queued',
+      'ownerId': 'm1',
+      'startedAt': 1700000000000,
+      'taskCode': 'T8',
+      'waitingForTask': 'T5',
+    });
+    expect(legacyQueued.isQueued, isTrue);
+    expect(legacyQueued.isRunning, isFalse);
+    expect(legacyQueued.startedAt, isNull, reason: '旧版执行内核送出 startedAt 时也必须忽略');
+    expect(legacyQueued.waitingForTask, 'T5');
+    expect(flowNodeElapsedMs(legacyQueued, asOf: 1700000600000), isNull);
+
+    // 即使直接以建構子帶入 startedAt，flowNodeElapsedMs 對 queued 仍回傳 null。
+    const directQueued = FlowDiagramNode(
+      id: 'task:T9',
+      kind: 'task',
+      title: '直接构造排队节点',
+      stage: 'develop',
+      state: 'queued',
+      startedAt: 1700000000000,
+      taskCode: 'T9',
+    );
+    expect(flowNodeElapsedMs(directQueued, asOf: 1700000900000), isNull);
+
+    const owner = FlowDiagramMember(id: 'm1', name: '后端开发', agent: 'codex', model: 'gpt-5.4');
+    expect(resolveFlowNodeModel(legacyQueued, owner), 'GPT-5.4', reason: '未结束的排队节点仍回退成员现任模型');
+
+    // 並排分組標頭分開統計實際執行與排隊項數。
+    const runNode = FlowDiagramNode(id: 'task:T1', kind: 'task', title: '执行一', stage: 'develop', state: 'running');
+    expect(formatFlowParallelGroupLabel([runNode, runNode, legacyQueued], stagePrefix: '开发'), '开发 · 同时进行 2 项 · 排队 1 项');
+    expect(formatFlowParallelGroupLabel([legacyQueued, directQueued], stagePrefix: '开发'), '开发 · 排队 2 项');
+    expect(formatFlowParallelGroupLabel([runNode, legacyQueued]), '同时进行 1 项 · 排队 1 项');
+
+    // 自動收合判斷：前序若含 queued 節點，queued 及其後節點保持展開，不被當成已完成收起。
+    final nodes = <FlowDiagramNode>[
+      for (var i = 1; i <= 5; i++)
+        FlowDiagramNode(id: 'task:T$i', kind: 'task', title: '完成 $i', stage: 'develop', state: 'done'),
+      legacyQueued,
+      const FlowDiagramNode(id: 'task:T10', kind: 'task', title: '完成 6', stage: 'develop', state: 'done'),
+    ];
+    final sel = FlowDiagramSelected(
+      id: 'R1',
+      nodes: nodes,
+      rows: [
+        for (final n in nodes) [n.id],
+      ],
+      edges: const [],
+      details: const {},
+    );
+    final blocks = projectFlowDiagramBlocks(sel, asOf: 1700000600000);
+    expect(blocks.whereType<FlowFoldedPrefixBlock>(), isEmpty, reason: '遇到排队节点立即停止前序完成收合');
+  });
 }

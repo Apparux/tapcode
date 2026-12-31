@@ -187,8 +187,11 @@ class _StepDetailPaneState extends State<_StepDetailPane> {
 
     final isReworkReview = n.kind == 'review' && n.state == 'rework';
     final isRunning = n.isRunning;
+    final isQueued = n.isQueued;
     final isQuota = n.isQuota;
-    final elapsedMs = card.cumulativeDurationMs ?? flowNodeElapsedMs(card.pairedTask ?? n, asOf: snapshot.asOf);
+    final elapsedMs = isQueued
+        ? null
+        : (card.cumulativeDurationMs ?? flowNodeElapsedMs(card.pairedTask ?? n, asOf: snapshot.asOf));
     final durText = elapsedMs != null ? formatFlowDuration(elapsedMs) : null;
 
     final String statusHeadline;
@@ -204,6 +207,9 @@ class _StepDetailPaneState extends State<_StepDetailPane> {
           : null;
       statusHeadline = ['额度已用尽', ?reset].join(' · ');
       statusColor = _quotaAccent(theme);
+    } else if (isQueued) {
+      statusHeadline = ['排队中', if (n.waitingForTask != null) '等待 ${n.waitingForTask} 完成'].join(' · ');
+      statusColor = c.mutedFg;
     } else if (isRunning) {
       statusHeadline = ['● 进行中', ?durText].join(' · ');
       statusColor = c.brand;
@@ -367,7 +373,7 @@ class _StepDetailPaneState extends State<_StepDetailPane> {
             key: ValueKey('flow-detail-md:${selected.id}:$selectedNodeId:instruction'),
             sectionId: 'instruction',
             title: isReworkReview ? '审查说明' : '统筹派工说明',
-            trailingClock: n.startedAt != null
+            trailingClock: (!isQueued && n.startedAt != null)
                 ? formatFlowClock(n.startedAt!, utcOffsetMinutes: utcOffsetMinutes)
                 : null,
             markdown: instructionText,

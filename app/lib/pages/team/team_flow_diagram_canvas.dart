@@ -676,6 +676,7 @@ class _FlowDiagramCanvasPane extends StatelessWidget {
     final c = TapTheme.colorsOf(context);
 
     final bothSimpleSingleCards = left.trailingChainCards.isEmpty && right.trailingChainCards.isEmpty;
+    final forkLabel = formatFlowParallelGroupLabel([left.primary, right.primary]);
     final colGap = (mobile ? 7.0 : 12.0) * k;
 
     // 僅在手機系統字體大幅放大（無法容納雙欄）時退回單欄，且依然將「开发 · 第 3 轮 → 审查」分成上下兩個獨立節點並保留連接箭頭與退回虛線。
@@ -764,7 +765,7 @@ class _FlowDiagramCanvasPane extends StatelessWidget {
                 borderRadius: BorderRadius.circular(TapSizes.radiusPill),
               ),
               child: Text(
-                '同时进行 2 项',
+                forkLabel,
                 style: TapText.sans(11.0, weight: FontWeight.w600, color: c.mutedFg),
               ),
             ),
@@ -880,7 +881,7 @@ class _FlowDiagramCanvasPane extends StatelessWidget {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _ParallelForkHeader(count: 2, colGap: colGap, rightInset: rightInset, compact: true),
+          _ParallelForkHeader(label: forkLabel, colGap: colGap, rightInset: rightInset, compact: true),
           _MobileTwoBranchParallelRow(
             left: buildMobileParallelBranchNodes(left),
             right: buildMobileParallelBranchNodes(right, rightPad: rightInset, drawReturnLoop: rightHasReturnLoop),
@@ -935,7 +936,7 @@ class _FlowDiagramCanvasPane extends StatelessWidget {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _ParallelForkHeader(count: 2, colGap: colGap, rightInset: rightInset, compact: mobile),
+          _ParallelForkHeader(label: forkLabel, colGap: colGap, rightInset: rightInset, compact: mobile),
           topEqualRow,
         ],
       );
@@ -1017,7 +1018,7 @@ class _FlowDiagramCanvasPane extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _ParallelForkHeader(count: 2, colGap: colGap, rightInset: rightInset, compact: mobile),
+        _ParallelForkHeader(label: forkLabel, colGap: colGap, rightInset: rightInset, compact: mobile),
         bodyStack,
       ],
     );
@@ -1054,6 +1055,8 @@ class _DemandFlowHeader extends StatelessWidget {
     final planGate = selected.openPlanGate;
     final reworkGate = selected.openReworkGate;
 
+    final queuedInSelected = selected.nodes.where((n) => n.kind == 'task' && n.isQueued).length;
+
     // 狀態膠囊文字與配色（方案確認等待時長已在左欄與決定卡顯示，標題標籤只寫「方案确认」）。
     String? badgeText;
     var badgeWarning = false;
@@ -1066,7 +1069,11 @@ class _DemandFlowHeader extends StatelessWidget {
       badgeWarning = true;
     } else if (reqRow != null && reqRow!.taskCount > 0) {
       if (reqRow!.activeCount >= 3) {
-        badgeText = '已完成 ${reqRow!.doneCount}/${reqRow!.taskCount} 项 · 同时进行 ${reqRow!.activeCount} 项';
+        badgeText = [
+          '已完成 ${reqRow!.doneCount}/${reqRow!.taskCount} 项',
+          '同时进行 ${reqRow!.activeCount} 项',
+          if (queuedInSelected > 0) '排队 $queuedInSelected 项',
+        ].join(' · ');
       } else {
         badgeText = reqRow!.summary ?? '已完成 ${reqRow!.doneCount}/${reqRow!.taskCount}';
       }
@@ -1085,6 +1092,10 @@ class _DemandFlowHeader extends StatelessWidget {
       final mobileCoreParts = <String>[
         if (reqRow != null && reqRow!.taskCount > 0) '已完成 ${reqRow!.doneCount}/${reqRow!.taskCount} 项',
         if (reqRow != null && reqRow!.activeCount >= 2) '同时进行 ${reqRow!.activeCount} 项',
+        if (queuedInSelected > 0)
+          (reqRow != null && reqRow!.activeCount > 0)
+              ? '排队 $queuedInSelected 项'
+              : (queuedInSelected >= 2 ? '排队 $queuedInSelected 项' : '排队中'),
         if (reworkCount > 0) reworkGate != null ? '连续退回 $reworkCount 次' : '退回过 $reworkCount 次',
       ];
       final mobileFullParts = <String>[...mobileCoreParts, ?elapsedPart];
@@ -1416,6 +1427,7 @@ class _FlowStepNodeCardState extends State<_FlowStepNodeCard> {
     final model = resolveFlowNodeModel(modelSourceNode, owner);
 
     final isRunning = n.isRunning;
+    final isQueued = n.isQueued;
     final isQuota = n.isQuota;
     final isReworkReview = n.kind == 'review' && n.state == 'rework';
     final isFailed = isReworkReview || n.state == 'failed' || n.state == 'blocked' || n.state == 'interrupted';
@@ -1479,14 +1491,16 @@ class _FlowStepNodeCardState extends State<_FlowStepNodeCard> {
       secondLineMeta = null;
     }
 
-    // 第 3 行：狀態＋耗時＋已交付差異／歷史切換。
+    // 第 3 行：狀態＋耗時＋已交付差異／歷史切換（排隊中不顯示耗時、不用品牌色圓點）。
     final elapsedNode = card.pairedTask ?? n;
-    final singleDurMs = flowNodeElapsedMs(elapsedNode, asOf: widget.snapshot.asOf);
-    final durMs = card.cumulativeDurationMs ?? singleDurMs;
+    final singleDurMs = isQueued ? null : flowNodeElapsedMs(elapsedNode, asOf: widget.snapshot.asOf);
+    final durMs = isQueued ? null : (card.cumulativeDurationMs ?? singleDurMs);
     final durText = durMs != null ? formatFlowDuration(durMs) : null;
 
     final String statusText;
+    String? fallbackStatusText;
     final Color statusColor;
+    var statusWeight = FontWeight.w600;
     if (isReworkReview) {
       final idxLabel = card.returnIndex != null ? '第 ${card.returnIndex} 次退回' : '审查退回';
       final must = n.counts?.must ?? 0;
@@ -1498,6 +1512,11 @@ class _FlowStepNodeCardState extends State<_FlowStepNodeCard> {
           : null;
       statusText = ['■ 额度已用尽', ?resetClock].join(' · ');
       statusColor = _quotaAccent(theme);
+    } else if (isQueued) {
+      statusText = n.waitingForTask != null ? '排队中 · 等待 ${n.waitingForTask} 完成' : '排队中';
+      if (n.waitingForTask != null) fallbackStatusText = '排队中';
+      statusColor = c.mutedFg;
+      statusWeight = FontWeight.w500;
     } else if (isRunning) {
       statusText = ['● 进行中', ?durText].join(' · ');
       statusColor = c.brand;
@@ -1546,9 +1565,11 @@ class _FlowStepNodeCardState extends State<_FlowStepNodeCard> {
         durText: durText,
         statusText: statusText,
         statusColor: statusColor,
+        statusWeight: statusWeight,
         isReworkReview: isReworkReview,
         isQuota: isQuota,
         isRunning: isRunning,
+        isQueued: isQueued,
       );
     }
 
@@ -1713,7 +1734,8 @@ class _FlowStepNodeCardState extends State<_FlowStepNodeCard> {
                                 : '前 ${card.reworkRoundCount - 1} 轮 ▾';
                             final hasChanges = changes != null && (changes.added > 0 || changes.removed > 0);
                             var showChanges = hasChanges;
-                            if (showChanges && hasHistoryBtn && rowBox.maxWidth.isFinite) {
+                            var effectiveStatusText = statusText;
+                            if (rowBox.maxWidth.isFinite) {
                               final baseStyle = DefaultTextStyle.of(context).style;
                               final scaler = MediaQuery.textScalerOf(context);
                               final dir = Directionality.of(context);
@@ -1729,16 +1751,40 @@ class _FlowStepNodeCardState extends State<_FlowStepNodeCard> {
                                 return w;
                               }
 
-                              final needed =
-                                  measureText(statusText, TapText.sans(11.5, height: 16.0, weight: FontWeight.w600)) +
-                                  measureText(
-                                    '+${changes.added} −${changes.removed}',
-                                    TapText.mono(11.0, height: 16.0, weight: FontWeight.w600),
-                                  ) +
-                                  measureText(historyLabel, TapText.sans(11.8, height: 16.0, weight: FontWeight.w500)) +
-                                  30 * k;
-                              if (needed > rowBox.maxWidth) {
-                                showChanges = false;
+                              if (fallbackStatusText != null) {
+                                final historyExtra = hasHistoryBtn
+                                    ? measureText(
+                                            historyLabel,
+                                            TapText.sans(11.8, height: 16.0, weight: FontWeight.w500),
+                                          ) +
+                                          18 * k
+                                    : 0.0;
+                                final neededStatus =
+                                    measureText(statusText, TapText.sans(11.5, height: 16.0, weight: statusWeight)) +
+                                    historyExtra;
+                                if (neededStatus > rowBox.maxWidth) {
+                                  effectiveStatusText = fallbackStatusText;
+                                }
+                              }
+
+                              if (showChanges && hasHistoryBtn) {
+                                final needed =
+                                    measureText(
+                                      effectiveStatusText,
+                                      TapText.sans(11.5, height: 16.0, weight: statusWeight),
+                                    ) +
+                                    measureText(
+                                      '+${changes.added} −${changes.removed}',
+                                      TapText.mono(11.0, height: 16.0, weight: FontWeight.w600),
+                                    ) +
+                                    measureText(
+                                      historyLabel,
+                                      TapText.sans(11.8, height: 16.0, weight: FontWeight.w500),
+                                    ) +
+                                    30 * k;
+                                if (needed > rowBox.maxWidth) {
+                                  showChanges = false;
+                                }
                               }
                             }
 
@@ -1747,15 +1793,10 @@ class _FlowStepNodeCardState extends State<_FlowStepNodeCard> {
                               children: [
                                 Expanded(
                                   child: Text(
-                                    statusText,
+                                    effectiveStatusText,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
-                                    style: TapText.sans(
-                                      11.5,
-                                      height: 16.0,
-                                      weight: FontWeight.w600,
-                                      color: statusColor,
-                                    ),
+                                    style: TapText.sans(11.5, height: 16.0, weight: statusWeight, color: statusColor),
                                   ),
                                 ),
                                 if (isReworkReview && singleDurMs != null)
@@ -1848,9 +1889,11 @@ class _FlowStepNodeCardState extends State<_FlowStepNodeCard> {
     required String? durText,
     required String statusText,
     required Color statusColor,
+    required FontWeight statusWeight,
     required bool isReworkReview,
     required bool isQuota,
     required bool isRunning,
+    required bool isQueued,
   }) {
     final String shortStatus;
     String? durYieldStatus;
@@ -1863,6 +1906,9 @@ class _FlowStepNodeCardState extends State<_FlowStepNodeCard> {
           : null;
       shortStatus = ['■ 额度用尽', ?rc].join(' ');
       if (rc != null) durYieldStatus = '■ 额度用尽';
+    } else if (isQueued) {
+      shortStatus = n.waitingForTask != null ? '排队中 · 等待 ${n.waitingForTask} 完成' : '排队中';
+      if (n.waitingForTask != null) durYieldStatus = '排队中';
     } else if (isRunning) {
       shortStatus = durText != null ? '● 进行中 $durText' : '● 进行中';
       if (durText != null) durYieldStatus = '● 进行中';
@@ -1970,14 +2016,14 @@ class _FlowStepNodeCardState extends State<_FlowStepNodeCard> {
                         color: c.mutedFg,
                       ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]);
                       final ownerStyle = TapText.sans(metaSize, height: 15.2, color: c.mutedFg);
-                      final stStyle = TapText.sans(metaSize, height: 15.2, weight: FontWeight.w600, color: statusColor);
+                      final stStyle = TapText.sans(metaSize, height: 15.2, weight: statusWeight, color: statusColor);
                       var shownStatus = (widget.stretchInRow || widget.compactVertical || widget.compactStatus)
                           ? shortStatus
                           : statusText;
 
-                      // 寬度不足時先讓耗時讓位，確保任務編號完整露出且不把第二行多擠出一行。
+                      // 寬度不足時先讓耗時或「等待 Txx 完成」附註讓位，確保任務編號完整露出且排隊文案不截斷。
                       final cardMaxW = widget.cardMaxWidth;
-                      if (taskCode != null && durYieldStatus != null && cardMaxW != null && cardMaxW.isFinite) {
+                      if (durYieldStatus != null && cardMaxW != null && cardMaxW.isFinite) {
                         final innerW = math.max(0.0, cardMaxW - 2 * padH - 2 * borderW);
                         final baseStyle = DefaultTextStyle.of(context).style;
                         final scaler = MediaQuery.textScalerOf(context);
@@ -1994,14 +2040,15 @@ class _FlowStepNodeCardState extends State<_FlowStepNodeCard> {
                           return w;
                         }
 
-                        final codeW = measure(taskCode, codeStyle);
+                        final codeW = taskCode != null ? measure(taskCode, codeStyle) : 0.0;
                         final ownerW = ownerLabel == null
                             ? 0.0
                             : math.min(136 * k, (owner != null ? 10.0 * k : 0.0) + measure(ownerLabel, ownerStyle));
                         final gap = 4.5 * k;
-                        final prefixW = codeW + gap + (ownerLabel != null ? (ownerW + gap) : 0.0);
+                        final prefixW =
+                            (taskCode != null ? (codeW + gap) : 0.0) + (ownerLabel != null ? (ownerW + gap) : 0.0);
                         if (prefixW + measure(shownStatus, stStyle) > innerW &&
-                            prefixW + measure(durYieldStatus, stStyle) <= innerW) {
+                            (isQueued || prefixW + measure(durYieldStatus, stStyle) <= innerW)) {
                           shownStatus = durYieldStatus;
                         }
                       }
@@ -2151,7 +2198,7 @@ class _MultiParallelGroupBox extends StatelessWidget {
             children: [
               Expanded(
                 child: Text(
-                  '$stageText · 同时进行 ${cards.length} 项',
+                  formatFlowParallelGroupLabel(cards.map((c) => c.primary), stagePrefix: stageText),
                   style: TapText.sans(mobile ? 11.6 : 12.0, weight: FontWeight.w700, color: c.fg),
                 ),
               ),
@@ -3601,9 +3648,9 @@ class _VerticalArrowPainter extends CustomPainter {
 }
 
 class _ParallelForkHeader extends StatelessWidget {
-  const _ParallelForkHeader({required this.count, this.colGap = 12.0, this.rightInset = 0.0, this.compact = false});
+  const _ParallelForkHeader({required this.label, this.colGap = 12.0, this.rightInset = 0.0, this.compact = false});
 
-  final int count;
+  final String label;
   final double colGap;
   final double rightInset;
   final bool compact;
@@ -3637,7 +3684,7 @@ class _ParallelForkHeader extends StatelessWidget {
               borderRadius: BorderRadius.circular(TapSizes.radiusPill),
             ),
             child: Text(
-              '同时进行 $count 项',
+              label,
               style: TapText.sans(10.8, weight: FontWeight.w600, color: c.mutedFg),
             ),
           ),

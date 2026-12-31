@@ -3656,4 +3656,99 @@ final applied = applyReadingPalette(signature: kNightReadingFallbackSignature);
     // 右側摘要欄（寬 304）在 1.8x 大字級下剩餘標題寬不足，自動省略摘要列的 T0088（放不下時不寫），僅卡片上保留 1 處。
     expect(find.text('T0088'), findsOneWidget);
   });
+
+  testWidgets('排隊中節點：顯示說明灰「排队中／等待 Txx 完成」、不寫进行中、不計時、不用品牌色邊框與圓點、窄處退回「排队中」、並排分組分開計數', (tester) async {
+    final raw = jsonDecode(jsonEncode(samples['a'])) as Map<String, Object?>;
+    final reqs = (raw['requirements'] as List).cast<Map<String, Object?>>();
+    final r14 = reqs.firstWhere((r) => r['id'] == 'R14');
+    r14['activeCount'] = 2;
+    r14['taskCount'] = 4;
+    r14['doneCount'] = 1;
+    r14['summary'] = '同时进行 2 项 · 排队 1 项';
+
+    final sel = (raw['selected'] as Map).cast<String, Object?>();
+    final nodes = (sel['nodes'] as List).cast<Map<String, Object?>>();
+    // 新增第 3 項並排任務 task:T4：處於 queued，模擬舊後端仍傳了 startedAt，且 waitingForTask 為 T2。
+    nodes.add({
+      'id': 'task:T4',
+      'kind': 'task',
+      'title': '阅读页夜间高对比标注同步',
+      'stage': 'develop',
+      'state': 'queued',
+      'ownerId': 'm4',
+      'startedAt': (raw['asOf'] as int) - 15 * 60 * 1000,
+      'endedAt': null,
+      'result': null,
+      'taskCode': 'T4',
+      'batchId': 'B8',
+      'round': 1,
+      'reworkOf': null,
+      'reviewOf': null,
+      'quota': null,
+      'changes': null,
+      'waitingForTask': 'T2',
+    });
+    final rows = (sel['rows'] as List).cast<List<Object?>>();
+    final parallelIdx = rows.indexWhere((r) => r.contains('task:T2'));
+    rows[parallelIdx] = ['task:T2', 'task:T3', 'task:T4'];
+
+    final snap = FlowDiagramSnapshot.fromJson(raw);
+
+    // 1. 桌面端（1280×860）：並排分組標頭寫「开发 · 同时进行 2 项 · 排队 1 项」，
+    //    task:T4 卡片寫「排队中 · 等待 T2 完成」、說明灰、無「● 进行中」、無「15 分钟」耗時、中性邊框，左欄不亮 m4 色點。
+    await tester.binding.setSurfaceSize(const Size(1280, 860));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final ctrl = TeamFlowDiagramController(api: FakeApi(), teamId: 'demo', initialSnapshot: snap);
+    addTearDown(ctrl.dispose);
+
+    await tester.pumpWidget(_wrapApp(TeamFlowDiagramView(controller: ctrl, visible: false, utcOffsetMinutes: 480)));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+
+    expect(find.text('开发 · 同时进行 2 项 · 排队 1 项'), findsOneWidget, reason: '并排分组标头分开统计执行中与排队项数');
+
+    final t4Card = find.byKey(const ValueKey('flow-node:task:T4'));
+    expect(t4Card, findsOneWidget);
+    final queuedTextFinder = find.descendant(of: t4Card, matching: find.text('排队中 · 等待 T2 完成'));
+    expect(queuedTextFinder, findsOneWidget);
+    expect(
+      find.descendant(of: t4Card, matching: find.textContaining('进行中')),
+      findsNothing,
+      reason: '排队节点不得显示进行中',
+    );
+    expect(
+      find.descendant(of: t4Card, matching: find.textContaining('分钟')),
+      findsNothing,
+      reason: '旧版后端送出 startedAt 时也不计时',
+    );
+
+    final c = TapTheme.colorsOf(tester.element(t4Card));
+    expect(tester.widget<Text>(queuedTextFinder).style?.color, c.mutedFg, reason: '排队状态采用说明灰');
+
+    // 點開 task:T4 步驟詳情：狀態標題同樣顯示「排队中 · 等待 T2 完成」且不含耗時。
+    ctrl.selectNode('task:T4');
+    await tester.pump();
+    expect(find.text('排队中 · 等待 T2 完成'), findsAtLeastNWidgets(2));
+
+    // 2. 手機窄雙欄或大字級放不下「排队中 · 等待 T2 完成」時，自動退回只寫「排队中」且不截斷。
+    ctrl.selectNode(null);
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    await tester.pumpWidget(
+      _wrapApp(
+        TeamFlowDiagramView(controller: ctrl, visible: false, utcOffsetMinutes: 480),
+        mobile: true,
+        size: const Size(390, 844),
+      ),
+    );
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    final phoneT4 = find.byKey(const ValueKey('flow-node:task:T4'));
+    expect(
+      find.descendant(of: phoneT4, matching: find.text('排队中')),
+      findsOneWidget,
+      reason: '手机窄双栏放不下时只写排队中',
+    );
+    expect(find.descendant(of: phoneT4, matching: find.textContaining('进行中')), findsNothing);
+    expect(find.descendant(of: phoneT4, matching: find.textContaining('分钟')), findsNothing);
+  });
 }
