@@ -173,6 +173,7 @@ class MarkdownView extends StatefulWidget {
     this.image,
     this.richImage,
     this.richPreview = false,
+    this.blockImages,
     this.anchors,
     this.excerpt,
     this.live = true,
@@ -226,6 +227,9 @@ class MarkdownView extends StatefulWidget {
   /// 開啟檔案預覽增強：支援常見 HTML 圖片與置中區塊、圖片連結優先走連結、原始 href 交由 [onLink] 統一解析。
   /// 對話模式維持 false，不改既有畫法。
   final bool richPreview;
+
+  /// 是否將段落與清單中的圖片與文字分行（同段相鄰圖片並排換行；預設在非檔案預覽模式啟用，檔案預覽維持行內以保留 README 徽章與文字並排）。
+  final bool? blockImages;
 
   /// 標題錨點控制柄（供檔案預覽 `#標題` 跳轉）。
   final MarkdownAnchorController? anchors;
@@ -395,6 +399,7 @@ class _MarkdownViewState extends State<MarkdownView> {
     final theme = TapTheme.of(context);
     final dark = theme.dark;
     final excerpt = widget.excerpt;
+    final useBlockImages = widget.blockImages ?? !widget.richPreview;
     // 表格的排序、圖表、複製與整頁：只有外面給了 [MarkdownTableScope] 的地方（對話的回覆、檔案預覽）才有。
     final tables = excerpt == null ? MarkdownTableScope.of(context) : null;
     final canIncremental =
@@ -420,6 +425,7 @@ class _MarkdownViewState extends State<MarkdownView> {
       widget.image != null,
       widget.richImage != null,
       widget.richPreview,
+      useBlockImages,
       widget.codeBlockTools,
       widget.horizontalScrollCodeBlocks,
       widget.codeOutset,
@@ -469,6 +475,7 @@ class _MarkdownViewState extends State<MarkdownView> {
       image: widget.image == null ? null : _image,
       richImage: widget.richImage == null ? null : _richImage,
       richPreview: widget.richPreview,
+      blockImages: useBlockImages,
       anchors: widget.anchors,
       recognizers: recognizers,
       find: activeFind,
@@ -2386,6 +2393,7 @@ class _Builder {
     this.image,
     this.richImage,
     this.richPreview = false,
+    bool? blockImages,
     this.anchors,
     required this.recognizers,
     this.find,
@@ -2395,7 +2403,8 @@ class _Builder {
     this.tables,
     this.tableIndex = 0,
     this.streaming = false,
-  }) : codeSize = codeSize ?? size * 0.84,
+  }) : blockImages = blockImages ?? !richPreview,
+       codeSize = codeSize ?? size * 0.84,
        _fenceIndex = initialFenceIndex;
 
   int _fenceIndex;
@@ -2497,6 +2506,7 @@ class _Builder {
   final MarkdownImageBuilder? image;
   final MarkdownRichImageBuilder? richImage;
   final bool richPreview;
+  final bool blockImages;
   final MarkdownAnchorController? anchors;
   final HeadingSlugger _slugger = HeadingSlugger();
   final List<GestureRecognizer> recognizers;
@@ -2563,14 +2573,14 @@ class _Builder {
       .split(' ')
       .toSet();
 
-  /// 一串節點畫成區塊。緊湊的清單項裡沒有包段落的字（跟巢狀清單並排），畫成沒有外距的一段。
+  /// 一串節點畫成區塊。緊湊的清單項裡沒有包段落的字（跟巢狀清單並排），畫成沒有外距的一段；對話模式下若夾雜圖片則與文字分行、相鄰圖片並排。
   List<_Block> _blocks(List<md.Node> nodes, _Style style) {
     final blocks = <_Block>[];
     final inline = <md.Node>[];
     void flush() {
       if (inline.isEmpty) return;
-      final text = _paragraph(List.of(inline), style);
-      if (text != null) blocks.add(_Block(text));
+      final built = _inlineContentBlock(List.of(inline), style, ownBottom: 0);
+      if (built != null) blocks.add(built);
       inline.clear();
     }
 
@@ -2600,14 +2610,18 @@ class _Builder {
     final s = style.size;
     switch (node.tag) {
       case 'p':
+        final pBottom = (compact ? 0.25 : 0.7) * s;
+        if (blockImages) {
+          return _inlineContentBlock(children, style, ownBottom: pBottom);
+        }
         if (richPreview && richImage != null) {
           final imgOnly = _imageOnlyParagraph(children);
           if (imgOnly != null) {
-            return _Block(imgOnly, ownBottom: (compact ? 0.25 : 0.7) * s);
+            return _Block(imgOnly, ownBottom: pBottom);
           }
         }
         final text = _paragraph(children, style);
-        return text == null ? null : _Block(text, ownBottom: (compact ? 0.25 : 0.7) * s);
+        return text == null ? null : _Block(text, ownBottom: pBottom);
       case 'htmlimgblock':
         final centered = node.attributes['align'] == 'center';
         final built = _htmlImageBlock(children, centered: centered);
@@ -2663,6 +2677,107 @@ class _Builder {
       ..add(nodes, style)
       ..done();
     return line.widget();
+  }
+
+  /// 將段落或緊湊清單項的行內節點繪製為區塊：未啟用 [blockImages] 或不含圖片時直接走單段 [_paragraph]；
+  /// 含圖片時將相鄰圖片（僅隔空白、換行或硬換行）併為同一排並排換行、上緣對齊且與文字分行，中間有文字時文字自成一段、前後圖片各自成排，
+  /// 切分處清除相鄰空白與硬換行，不畫的圖不佔位亦不留多餘間距。
+  _Block? _inlineContentBlock(List<md.Node> nodes, _Style style, {required double ownBottom}) {
+    if (!blockImages || !_containsInlineImage(nodes)) {
+      final text = _paragraph(nodes, style);
+      return text == null ? null : _Block(text, ownBottom: ownBottom);
+    }
+    final pieces = _splitNodesAroundImages(nodes);
+    final gap = (compact ? 0.25 : 0.7) * style.size;
+    final subBlocks = <_Block>[];
+    final pendingImages = <Widget>[];
+    void flushImages() {
+      if (pendingImages.isEmpty) return;
+      final row = MarkdownStandaloneImage(
+        child: Align(
+          alignment: Alignment.centerLeft,
+          widthFactor: 1.0,
+          heightFactor: 1.0,
+          child: Wrap(
+            spacing: 6 * px,
+            runSpacing: 6 * px,
+            crossAxisAlignment: WrapCrossAlignment.start,
+            children: List.of(pendingImages),
+          ),
+        ),
+      );
+      subBlocks.add(_Block(row, ownBottom: gap));
+      pendingImages.clear();
+    }
+
+    for (var i = 0; i < pieces.length; i++) {
+      switch (pieces[i]) {
+        case _TextNodesPiece(nodes: final rawNodes):
+          var trimmed = List<md.Node>.of(rawNodes);
+          if (i > 0) trimmed = _trimInlineBoundary(trimmed, leading: true);
+          if (i < pieces.length - 1) trimmed = _trimInlineBoundary(trimmed, leading: false);
+          if (trimmed.isEmpty) continue;
+          final text = _paragraph(trimmed, style);
+          if (text == null) continue;
+          flushImages();
+          subBlocks.add(_Block(text, ownBottom: gap));
+        case _ImageNodePiece(:final img, :final linkHref):
+          final built = _buildStandaloneImage(img, linkHref: linkHref);
+          if (built != null) pendingImages.add(built);
+      }
+    }
+    flushImages();
+    if (subBlocks.isEmpty) return null;
+    subBlocks[subBlocks.length - 1] = subBlocks.last.copy(ownBottom: 0);
+    final stacked = _stack(subBlocks, stretch: !shrinkWrap);
+    return _Block(stacked.child, ownBottom: ownBottom);
+  }
+
+  String _imageLabel(md.Element node) {
+    final src = node.attributes['src'] ?? '';
+    final alt = node.attributes['alt'] ?? '';
+    if (alt.isNotEmpty) return alt;
+    var name = src;
+    try {
+      name = Uri.decodeFull(src).split(RegExp(r'[\\/]')).last;
+    } on ArgumentError {
+      name = src.split(RegExp(r'[\\/]')).last;
+    }
+    return name.isNotEmpty ? name : src;
+  }
+
+  Widget? _buildStandaloneImage(md.Element node, {required String? linkHref}) {
+    VoidCallback? openLink;
+    if (linkHref != null) {
+      final file = richPreview ? null : _linkFileTarget(linkHref);
+      openLink = () => file != null && files ? onFile(file.path, file.line, file.endLine) : onLink(linkHref);
+    }
+    final built = _buildRichImageElement(node, inLink: linkHref != null, onLinkTap: openLink);
+    if (built == null) return null;
+    if (openLink != null && richImage == null) {
+      final label = _imageLabel(node);
+      return FocusTap(
+        onTap: openLink,
+        space: false,
+        radius: TapSizes.radiusMd * px,
+        unit: px,
+        child: Semantics(
+          link: true,
+          label: label.isEmpty ? '打开链接' : label,
+          onTap: openLink,
+          excludeSemantics: true,
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: openLink,
+              child: MarkdownStandaloneImage(inLink: true, child: built),
+            ),
+          ),
+        ),
+      );
+    }
+    return built;
   }
 
   Widget _wrapAnchor(String headingText, Widget child) {
@@ -3189,6 +3304,110 @@ String _expandTabs(String text) {
 }
 
 /// 一段行內內容拆成的片段。
+sealed class _InlinePiece {}
+
+class _TextNodesPiece extends _InlinePiece {
+  _TextNodesPiece(this.nodes);
+
+  final List<md.Node> nodes;
+}
+
+class _ImageNodePiece extends _InlinePiece {
+  _ImageNodePiece(this.img, {this.linkHref});
+
+  final md.Element img;
+  final String? linkHref;
+}
+
+const _inlineWrapperTags = {'strong', 'b', 'em', 'i', 'del', 's', 'a', 'span'};
+
+bool _containsInlineImage(List<md.Node> nodes) {
+  for (final node in nodes) {
+    if (node is! md.Element) continue;
+    if (node.tag == 'img') return true;
+    final children = node.children;
+    if (children != null && children.isNotEmpty && _containsInlineImage(children)) return true;
+  }
+  return false;
+}
+
+List<_InlinePiece> _splitNodesAroundImages(List<md.Node> nodes, {String? activeLinkHref}) {
+  final pieces = <_InlinePiece>[];
+  final current = <md.Node>[];
+  void flush() {
+    if (current.isEmpty) return;
+    pieces.add(_TextNodesPiece(List.of(current)));
+    current.clear();
+  }
+
+  for (final node in nodes) {
+    if (node is md.Element && node.tag == 'img') {
+      flush();
+      pieces.add(_ImageNodePiece(node, linkHref: activeLinkHref));
+      continue;
+    }
+    final children = node is md.Element ? node.children : null;
+    if (node is md.Element && children != null && children.isNotEmpty && _containsInlineImage(children)) {
+      final nextHref = node.tag == 'a' ? (activeLinkHref ?? (node.attributes['href'] ?? '')) : activeLinkHref;
+      for (final sub in _splitNodesAroundImages(children, activeLinkHref: nextHref)) {
+        switch (sub) {
+          case _ImageNodePiece():
+            flush();
+            pieces.add(sub);
+          case _TextNodesPiece(nodes: final innerNodes):
+            if (innerNodes.isEmpty) continue;
+            final cloned = md.Element(node.tag, innerNodes)..attributes.addAll(node.attributes);
+            current.add(cloned);
+        }
+      }
+      continue;
+    }
+    current.add(node);
+  }
+  flush();
+  return pieces;
+}
+
+final _leadingSplitSpace = RegExp(r'^[ \t\n\r\f\u00A0]+');
+final _trailingSplitSpace = RegExp(r'[ \t\n\r\f\u00A0]+$');
+
+List<md.Node> _trimInlineBoundary(List<md.Node> input, {required bool leading}) {
+  final out = List<md.Node>.of(input);
+  while (out.isNotEmpty) {
+    final idx = leading ? 0 : out.length - 1;
+    final node = out[idx];
+    if (node is md.Text) {
+      final trimmed = leading
+          ? node.text.replaceFirst(_leadingSplitSpace, '')
+          : node.text.replaceFirst(_trailingSplitSpace, '');
+      if (trimmed.isEmpty) {
+        out.removeAt(idx);
+        continue;
+      }
+      if (trimmed.length != node.text.length) {
+        out[idx] = md.Text(trimmed);
+      }
+      break;
+    }
+    if (node is md.Element && node.tag == 'br') {
+      out.removeAt(idx);
+      continue;
+    }
+    if (node is md.Element && _inlineWrapperTags.contains(node.tag)) {
+      final kids = node.children ?? const <md.Node>[];
+      final trimmedKids = _trimInlineBoundary(kids, leading: leading);
+      if (trimmedKids.isEmpty) {
+        out.removeAt(idx);
+        continue;
+      }
+      out[idx] = md.Element(node.tag, trimmedKids)..attributes.addAll(node.attributes);
+      break;
+    }
+    break;
+  }
+  return out;
+}
+
 sealed class _Part {}
 
 class _TextPart extends _Part {
@@ -4821,6 +5040,23 @@ class _RenderLift extends RenderShiftedBox {
   }
 }
 
+/// 標記目前子樹位於與文字分行的獨立圖片列（由外層 [Wrap] 統一控制 `6 * px` 的行列間距與上緣對齊）；
+/// [inLink] 為真時，外層已包好連結的焦點、語意與點擊，內層縮圖只繪製畫面、不重複掛點擊與焦點。
+class MarkdownStandaloneImage extends InheritedWidget {
+  const MarkdownStandaloneImage({super.key, this.inLink = false, required super.child});
+
+  final bool inLink;
+
+  static bool standaloneOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<MarkdownStandaloneImage>() != null;
+
+  static bool inLinkOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<MarkdownStandaloneImage>()?.inLink ?? false;
+
+  @override
+  bool updateShouldNotify(MarkdownStandaloneImage old) => inLink != old.inLink;
+}
+
 /// 回覆裡拿不到的圖（網頁端的 .md-image-missing）：ImageOff 圖示加說明文字，1px 虛線框、圓角 6、muted-fg、12.5×縮放。
 class _ImageMissing extends StatelessWidget {
   const _ImageMissing({required this.label, required this.colors, this.px = 1});
@@ -4832,10 +5068,9 @@ class _ImageMissing extends StatelessWidget {
   final double px;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    // 外面 `.md-image` 的外距 4 6 4 0。
-    padding: EdgeInsets.fromLTRB(0, 4 * px, 6 * px, 4 * px),
-    child: CustomPaint(
+  Widget build(BuildContext context) {
+    final standalone = MarkdownStandaloneImage.standaloneOf(context);
+    final box = CustomPaint(
       painter: _DashedBorder(color: colors.border, radius: TapSizes.radiusXs * 6 / 5 * px),
       child: Padding(
         // 1 的虛線框加上內距 2 8。
@@ -4854,8 +5089,14 @@ class _ImageMissing extends StatelessWidget {
           ],
         ),
       ),
-    ),
-  );
+    );
+    if (standalone) return box;
+    return Padding(
+      // 行內排法（表格單元格或檔案預覽）保留 `.md-image` 的外距 4 6 4 0。
+      padding: EdgeInsets.fromLTRB(0, 4 * px, 6 * px, 4 * px),
+      child: box,
+    );
+  }
 }
 
 /// 讀不到的圖的說明字（`.md-image-missing`）：`calc(12.5 * var(--u))`、行高跟回覆一樣是 1.6。以前寫成 12.5、行高 20

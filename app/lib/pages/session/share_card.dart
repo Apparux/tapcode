@@ -398,23 +398,14 @@ class ShareCard extends StatelessWidget {
     );
   }
 
-  /// 回覆引用的圖（markdownHtml、`.md .share-image`）：開了「图片」、讀得到紀錄那一行（[uuid]）的本機路徑，拿到了就畫成
-  /// 獨佔一行的圖（上面留 8）；其餘的整個拿掉。
+  /// 回覆引用的圖（markdownHtml、`.md .share-image`）：開了「图片」、讀得到紀錄那一行（[uuid]）的本機路徑，拿到了就交由
+  /// [MarkdownView] 與文字分行繪製（同段相鄰圖片並排換行）；其餘的整個拿掉且不佔位、不留空行。
   Widget? Function(String src, String alt, Widget missing) _markdownImage(String? uuid, double maxWidth) =>
       (src, alt, missing) {
         if (uuid == null || !shareMarkdownImage(src)) return null;
         final image = images[ChatImageRef(uuid: uuid, src: src).key];
         if (image == null) return null;
-        return SizedBox(
-          width: double.infinity,
-          child: Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: _Picture(image, maxWidth: maxWidth),
-            ),
-          ),
-        );
+        return _Picture(image, maxWidth: maxWidth);
       };
 }
 
@@ -501,18 +492,24 @@ class _Picture extends StatelessWidget {
     final c = TapTheme.colorsOf(context);
     final width = image.width.toDouble();
     final height = image.height.toDouble();
-    final scale = [1.0, (maxWidth - 2) / width, 278 / height].reduce(math.min);
-    return Container(
-      width: width * scale + 2,
-      height: height * scale + 2,
-      decoration: BoxDecoration(
-        border: Border.all(color: c.border),
-        borderRadius: BorderRadius.circular(TapSizes.radiusSm),
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(innerRadius(TapSizes.radiusSm, 1)),
-        child: RawImage(image: image, fit: BoxFit.fill, filterQuality: FilterQuality.medium),
-      ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final limit = constraints.maxWidth.isFinite ? math.min(maxWidth, constraints.maxWidth) : maxWidth;
+        final safeMax = math.max(2.0, limit);
+        final scale = [1.0, (safeMax - 2) / width, 278 / height].reduce(math.min);
+        return Container(
+          width: width * scale + 2,
+          height: height * scale + 2,
+          decoration: BoxDecoration(
+            border: Border.all(color: c.border),
+            borderRadius: BorderRadius.circular(TapSizes.radiusSm),
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(innerRadius(TapSizes.radiusSm, 1)),
+            child: RawImage(image: image, fit: BoxFit.fill, filterQuality: FilterQuality.medium),
+          ),
+        );
+      },
     );
   }
 }

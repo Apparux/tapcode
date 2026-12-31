@@ -445,6 +445,31 @@ void main() {
       ]);
     });
 
+    testWidgets('表格格子裡的圖：分享圖片照樣畫得出來', (tester) async {
+      final events = <TranscriptEvent>[
+        UserEvent(uuid: 'u1', at: 1000, text: '表格配图'),
+        AssistantEvent(
+          uuid: 'b1',
+          at: 1300,
+          text: '| 名称 | 截图 |\n| --- | --- |\n| 首页 | ![截图](shot.png) |',
+          model: 'claude-opus-5-5',
+        ),
+      ];
+      final feed = _Feed(events);
+      final image = (await tester.runAsync(
+        () => renderShareImage(
+          meta: shareMeta,
+          turns: exportTurns(feed.timeline.items),
+          parts: everything,
+          theme: const TapTheme(colors: TapColors.light, shadows: TapShadows.light, dark: false, child: SizedBox()),
+          load: (ref) => feed.image(ref),
+        ),
+      ))!;
+      addTearDown(image.dispose);
+      expect(tester.takeException(), isNull);
+      expect(feed.asked, ['b1:src:shot.png']);
+    });
+
     testWidgets('太長時從最早的一輪拿掉，至少留一輪', (tester) async {
       final long = List.filled(60, '很长的一段回答').join('\n\n');
       final events = [
@@ -744,6 +769,59 @@ void main() {
     }
 
     expect(await height('前面\n\n![图](shot.png)\n\n后面'), await height('前面\n\n后面'));
+  });
+
+  testWidgets('分享圖回覆圖片：同段相鄰圖片並排隔 6 且上緣對齊，清單與引用內大圖不超出內容寬度', (tester) async {
+    final small = await tester.runAsync(() async {
+      final rec = ui.PictureRecorder();
+      Canvas(rec).drawRect(const Rect.fromLTWH(0, 0, 120, 60), Paint()..color = const Color(0xff5588bb));
+      return rec.endRecording().toImage(120, 60);
+    });
+    final wide = await tester.runAsync(() async {
+      final rec = ui.PictureRecorder();
+      Canvas(rec).drawRect(const Rect.fromLTWH(0, 0, 960, 240), Paint()..color = const Color(0xff779966));
+      return rec.endRecording().toImage(960, 240);
+    });
+    addTearDown(() {
+      small!.dispose();
+      wide!.dispose();
+    });
+
+    final feed = _Feed([
+      UserEvent(uuid: row(1), at: 1000, text: '测试分享并排与缩进宽图'),
+      AssistantEvent(
+        uuid: row(2),
+        at: 2000,
+        text: '说明文字\n![小甲](a.png) ![小乙](b.png)\n\n- 清单缩进内大图\n  ![宽图](wide.png)',
+        model: 'claude-opus-5-5',
+      ),
+    ]);
+    final images = {
+      ChatImageRef(uuid: row(2), src: 'a.png').key: small!,
+      ChatImageRef(uuid: row(2), src: 'b.png').key: small,
+      ChatImageRef(uuid: row(2), src: 'wide.png').key: wide!,
+    };
+    await showCard(
+      tester,
+      ShareCard(
+        meta: shareMeta,
+        turns: [for (final turn in exportTurns(feed.timeline.items)) ?cardTurn(turn, everything)],
+        images: images,
+      ),
+      Brightness.light,
+    );
+
+    final rawImgs = find.descendant(of: find.byKey(card), matching: find.byType(RawImage)).evaluate().toList();
+    expect(rawImgs.length, 3);
+    final rectA = tester.getRect(find.byWidget(rawImgs[0].widget));
+    final rectB = tester.getRect(find.byWidget(rawImgs[1].widget));
+    final rectWide = tester.getRect(find.byWidget(rawImgs[2].widget));
+    final cardRect = tester.getRect(find.byKey(card));
+    // 同段兩張小圖並排在同一行、上緣對齊；含各 1px 邊框後外框間距 6（RawImage 間距 6 + 2 = 8）。
+    expect(rectB.top, closeTo(rectA.top, 0.1));
+    expect(rectB.left - rectA.right, closeTo(8.0, 0.1));
+    // 清單縮排內的寬圖右緣（含 1px 邊框）不得超出卡片內容右界（640 - 28 = 612）。
+    expect(rectWide.right + 1, lessThanOrEqualTo(cardRect.right - 28 + 0.1));
   });
 
   test('原生版：未支援系統圖片剪貼簿的平台安全回落保存並回傳 saved，不拋出 UnsupportedError', () async {

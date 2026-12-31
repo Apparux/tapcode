@@ -1513,6 +1513,7 @@ class _PlanPreviewState extends State<_PlanPreview> {
                 child: MarkdownView(
                   widget.text,
                   richPreview: true,
+                  blockImages: true,
                   anchors: _anchors,
                   onLink: _handleLink,
                   onFileAt: _handleInlineFile,
