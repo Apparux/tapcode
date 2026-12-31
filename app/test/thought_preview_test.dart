@@ -116,11 +116,8 @@ void main() {
     );
     await tester.pumpWidget(wrap(view(feed, live: true), Brightness.light));
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 50));
-    // 進行中的一輪先收成一行；展開後直接看得到思考的內容。
-    await tester.tap(traceButton());
     await tester.pump(const Duration(milliseconds: 200));
-    // 量過高度才知道有沒有寫不下，「展开」在下一格出現。
+    // 進行中預設自動展開，直接看得到思考的內容；量過高度才知道有沒有寫不下，「展开」在下一格出現。
     await tester.pump();
     final beforeHeight = tester.getSize(find.byType(MarkdownView)).height;
     await tester.tap(find.text('展开'));

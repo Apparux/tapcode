@@ -45,7 +45,7 @@ List<TranscriptEvent> _round() => [
 Widget _chat(
   List<TranscriptEvent> events, {
   bool live = false,
-  bool stepsOpen = false,
+  bool stepsOpen = true,
   ({String title, VoidCallback open})? next,
 }) => Builder(
   builder: (context) => ColoredBox(
@@ -145,20 +145,22 @@ void main() {
       ),
     ];
 
-    testWidgets('預設收成一行：圓弧、目前的動作、已用的時間；點了展開成記錄，那一行改寫類別', (tester) async {
+    testWidgets('預設自動展開成記錄：圓弧、類別統計與已用時間；點了收成一行改寫目前的動作', (tester) async {
       await phone(tester);
       await _show(tester, _chat(running(), live: true));
-      expect(find.byType(TracePanel), findsNothing);
+      expect(find.byType(TracePanel), findsOneWidget);
       expect(find.descendant(of: traceHead(), matching: find.byType(TurningArc)), findsOneWidget);
-      expect(find.descendant(of: traceHead(), matching: find.textContaining('构建导出模块')), findsOneWidget);
+      expect(traceHead('读 1\u3000运行 1'), findsOneWidget);
       expect(find.descendant(of: traceHead(), matching: find.text('40s')), findsOneWidget);
+      expect(find.descendant(of: traceHead(), matching: find.textContaining('构建导出模块')), findsNothing);
       await withClock(Clock.fixed(_today), () async {
         await tester.tap(traceButton());
         await tester.pump(const Duration(milliseconds: 400));
       });
-      expect(find.byType(TracePanel), findsOneWidget);
-      expect(traceHead('读 1\u3000运行 1'), findsOneWidget);
-      expect(find.descendant(of: traceHead(), matching: find.textContaining('构建导出模块')), findsNothing);
+      expect(find.byType(TracePanel), findsNothing);
+      expect(find.descendant(of: traceHead(), matching: find.byType(TurningArc)), findsOneWidget);
+      expect(find.descendant(of: traceHead(), matching: find.textContaining('构建导出模块')), findsOneWidget);
+      expect(find.descendant(of: traceHead(), matching: find.text('40s')), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
     });
 

@@ -380,15 +380,18 @@ void main() {
         Conversation(feed: Fixed(events), agent: 'claude', live: true, onMissing: (_) {}, search: false);
     await tester.pumpWidget(wrap(live(run()), Brightness.light));
     await tester.pump(const Duration(milliseconds: 500));
-    // 進行中也先收成一行，寫目前的動作；點了才展開。
+    // 工作中最新的一段步驟預設自動展開，最新的一組命令也預設展開（一條一列）。
+    expect(traceHead('运行 2'), findsOneWidget);
+    expect(find.text('运行了 2 条命令'), findsOneWidget);
+    expect(find.text('npm ci'), findsOneWidget);
+    // 手動收起步驟時，標題行寫目前的動作；再點開恢復展開。
+    await tester.tap(traceButton());
+    await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('运行了 2 条命令'), findsNothing);
     expect(find.descendant(of: traceHead(), matching: find.textContaining('npm test --silent')), findsOneWidget);
     await tester.tap(traceButton());
     await tester.pump(const Duration(milliseconds: 500));
-    expect(traceHead('运行 2'), findsOneWidget);
-    expect(find.text('运行了 2 条命令'), findsOneWidget);
-    // 工作中最新的一組預設展開（一條一列）；點了收起，那一列才寫最後一條。
-    expect(find.text('npm ci'), findsOneWidget);
+    // 點命令組收起，那一列才寫最後一條。
     await tester.tap(find.text('运行了 2 条命令'));
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('npm ci'), findsNothing);
@@ -426,8 +429,6 @@ void main() {
       testWidgets('工作中最新的一組命令展開（${brightness.name}）', (tester) async {
         await phone(tester);
         await tester.pumpWidget(wrap(view(Fixed(commandRound(live: true, at: _later)), live: true), brightness));
-        await tester.pump(const Duration(milliseconds: 500));
-        await tester.tap(traceButton());
         await tester.pump(const Duration(milliseconds: 500));
         await expectLater(find.byType(Conversation), matchesGoldenFile('goldens/steps_latest_${brightness.name}.png'));
         await tester.pumpWidget(const SizedBox());
@@ -603,9 +604,7 @@ void main() {
     Widget live(List<TranscriptEvent> events, {bool working = true}) => view(Fixed(events), live: working);
     await tester.pumpWidget(wrap(live(commandRound(live: true, at: _later)), Brightness.light));
     await tester.pump(const Duration(milliseconds: 500));
-    await tester.tap(traceButton());
-    await tester.pump(const Duration(milliseconds: 500));
-    // 最新的那一組也展開：一條一列，還在跑的那一條轉圈。
+    // 工作中步驟與最新的那一組命令皆自動展開：一條一列，還在跑的那一條轉圈。
     expect(find.text('检查代码风格'), findsOneWidget);
     expect(find.text('构建前端'), findsOneWidget);
     expect(find.text('检查代码风格、运行单元测试、构建前端'), findsNothing);
@@ -618,10 +617,8 @@ void main() {
     expect(find.text('检查代码风格、运行单元测试、构建前端'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
 
-    // 工作中點了收起：照你點的收著，那一列寫還在跑的那一條（CLI 寫的說明）。
+    // 工作中點了收起命令組：照你點的收著，那一列寫還在跑的那一條（CLI 寫的說明）。
     await tester.pumpWidget(wrap(live(commandRound(live: true, at: _later)), Brightness.light));
-    await tester.pump(const Duration(milliseconds: 500));
-    await tester.tap(traceButton());
     await tester.pump(const Duration(milliseconds: 500));
     await tester.tap(find.text('运行了 3 条命令'));
     await tester.pump(const Duration(milliseconds: 500));
@@ -640,8 +637,6 @@ void main() {
     ];
     await tester.pumpWidget(wrap(view(Fixed(events), live: true), Brightness.light));
     await tester.pump(const Duration(milliseconds: 500));
-    await tester.tap(traceButton());
-    await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('读取'), findsOneWidget);
     expect(find.text('检查代码风格'), findsNothing);
     expect(find.text('检查代码风格、运行单元测试、构建前端'), findsOneWidget);
@@ -656,15 +651,18 @@ void main() {
         tester.widgetList<Spinner>(find.descendant(of: find.byType(CustomScrollView), matching: find.byType(Spinner)));
     await tester.pumpWidget(wrap(view(Fixed(commandRound(live: true, at: _later)), live: true), Brightness.light));
     await tester.pump(const Duration(milliseconds: 500));
-    await tester.tap(traceButton());
-    await tester.pump(const Duration(milliseconds: 500));
     // 「构建前端」那一條的動詞「运行」（前兩條做完了，照常是 --fg-2）。
     final verbs = tester.widgetList<Text>(find.text('运行')).map((text) => text.style?.color).toList();
     expect(verbs, [c.fg2, c.fg2, c.brand]);
-    // 那一列的轉圈照字色（--fg-2），「构建前端」那一條是強調色：組裡有一條失敗也不跟著變紅。
-    expect(spinners().map((spinner) => spinner.color), [c.fg2, c.brand]);
+    // 展開時只有「构建前端」那一條轉圈，是強調色：組裡有一條失敗也不跟著變紅，那一列只寫進度，不重複轉。
+    expect(spinners().map((spinner) => spinner.color), [c.brand]);
+    expect(find.text('2/3'), findsOneWidget);
+    // 收起後底下的命令看不到了，改由那一列轉圈，照字色（--fg-2）。
+    await tester.tap(find.text('运行了 3 条命令'));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(spinners().map((spinner) => spinner.color), [c.fg2]);
     await tester.pumpWidget(const SizedBox());
-    // 沒有失敗：那一列的轉圈照字色（--fg-2），還在跑的那一條是強調色。
+    // 沒有失敗時也一樣。
     final passing = [
       for (final event in commandRound(live: true, at: _later))
         event is ResultEvent && !event.ok
@@ -673,9 +671,7 @@ void main() {
     ];
     await tester.pumpWidget(wrap(view(Fixed(passing), live: true), Brightness.light));
     await tester.pump(const Duration(milliseconds: 500));
-    await tester.tap(traceButton());
-    await tester.pump(const Duration(milliseconds: 500));
-    expect(spinners().map((spinner) => spinner.color), [c.fg2, c.brand]);
+    expect(spinners().map((spinner) => spinner.color), [c.brand]);
     await tester.pumpWidget(const SizedBox());
   });
 

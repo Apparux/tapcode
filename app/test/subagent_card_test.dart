@@ -150,19 +150,20 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('步驟收起來時，開子代理的那幾步照樣列出卡片', (tester) async {
+  testWidgets('步驟後面插入說明仍維持展開；手動收起步驟時，開子代理的那幾步照樣列出卡片', (tester) async {
     await phone(tester);
     final now = clock.now().millisecondsSinceEpoch;
-    // 步驟後面接著一則回覆：那一段步驟不是最後一項，預設收著。
     final events = [..._events(), AssistantEvent(uuid: 'a9', at: 7000, text: '等子代理回来。')];
     await tester.pumpWidget(wrap(_view(_Feed(events, _agents(now)), []), Brightness.light));
     await tester.pump(const Duration(milliseconds: 100));
-    expect(tester.widget<TraceHead>(find.byType(TraceHead)).open, isFalse);
+    // 工作中步驟後面接著一則說明文字時，最新這一段步驟維持自動展開，卡片在步驟裡只有一份。
+    expect(tester.widget<TraceHead>(find.byType(TraceHead)).open, isTrue);
     expect(find.text('查看过程'), findsNWidgets(3));
     expect(find.text('子代理'), findsOneWidget);
-    // 展開步驟：卡片在步驟裡，不會出現兩份。
+    // 手動收起步驟：開子代理的那幾步照樣列出卡片。
     await tester.tap(traceButton());
     await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.widget<TraceHead>(find.byType(TraceHead)).open, isFalse);
     expect(find.text('查看过程'), findsNWidgets(3));
     await tester.pumpWidget(const SizedBox());
   });

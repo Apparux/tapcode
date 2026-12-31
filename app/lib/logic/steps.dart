@@ -106,6 +106,100 @@ StepSummary summarizeFoldItems(Iterable<Item> items) => summarizeSteps([
     if (item is StepsItem) ...item.steps.whereType<ToolStep>(),
 ]);
 
+/// 電腦與手機自動展開步驟時最多直接列出的最近列數。
+const desktopAutoStepRows = 8;
+const mobileAutoStepRows = 5;
+
+/// 目前進行中那一輪的範圍與最新一段步驟的位置；未在進行中時 [roundKey] 為 null、[activeStepsIndex] 為 -1。
+typedef OngoingStepsRound = ({String? roundKey, int roundStart, int activeStepsIndex});
+
+/// 找出目前進行中那一輪的起始索引、識別鍵，以及這一輪內最新一段 [StepsItem] 的索引。
+/// 步驟之間夾著說明文字、思考或中途插入的訊息時，[activeStepsIndex] 仍指向前一段步驟，直到下一段步驟出現才切換。
+OngoingStepsRound ongoingStepsRound(List<Item> items, {required bool live}) {
+  if (!live || items.isEmpty) {
+    return (roundKey: null, roundStart: items.length, activeStepsIndex: -1);
+  }
+  var roundStart = 0;
+  var roundKey = 'head';
+  for (var index = items.length - 1; index >= 0; index--) {
+    final item = items[index];
+    if (item is TurnItem) {
+      roundStart = index + 1;
+      roundKey = 'after:${item.key}';
+      break;
+    }
+    if (item is CommandItem || (item is UserItem && !insertedAt(items, index))) {
+      roundStart = index;
+      roundKey = 'turn:${item.key}';
+      break;
+    }
+  }
+  var activeStepsIndex = -1;
+  for (var index = items.length - 1; index >= roundStart; index--) {
+    if (items[index] is StepsItem) {
+      activeStepsIndex = index;
+      break;
+    }
+  }
+  return (roundKey: roundKey, roundStart: roundStart, activeStepsIndex: activeStepsIndex);
+}
+
+/// 自動展開步驟時實際顯示的一項（[index] 為原 [entries] 中的位置；命令組若僅截取末尾幾條命令，放在 [shownSteps]）。
+typedef VisibleStepEntry = ({int index, StepEntry entry, List<ToolStep>? shownSteps});
+
+/// 自動展開步驟的列數裁切結果：[hiddenSteps] 為收進頂端「前面 N 步」的步驟數（0 代表未超出上限）。
+typedef StepRowsSlice = ({int hiddenSteps, List<VisibleStepEntry> entries});
+
+/// 依 [maxRows] 由新到舊保留最近的步驟列；展開中的命令組按組內命令逐條計入列數，超出部分收進 [hiddenSteps]。
+/// [maxRows] 為 null 時不限制列數，完整列出全部項目。
+StepRowsSlice sliceStepEntries(
+  List<StepEntry> entries, {
+  required int? maxRows,
+  required bool Function(int index, CommandGroup group) isGroupOpen,
+}) {
+  if (maxRows == null || entries.isEmpty) {
+    return (
+      hiddenSteps: 0,
+      entries: [for (final (index, entry) in entries.indexed) (index: index, entry: entry, shownSteps: null)],
+    );
+  }
+  var remaining = maxRows;
+  var hiddenSteps = 0;
+  final reversed = <VisibleStepEntry>[];
+  for (var index = entries.length - 1; index >= 0; index--) {
+    final entry = entries[index];
+    switch (entry) {
+      case SingleStep():
+        if (remaining > 0) {
+          remaining--;
+          reversed.add((index: index, entry: entry, shownSteps: null));
+        } else {
+          hiddenSteps++;
+        }
+      case CommandGroup(:final steps):
+        if (remaining <= 0) {
+          hiddenSteps += steps.length;
+          continue;
+        }
+        if (!isGroupOpen(index, entry)) {
+          remaining--;
+          reversed.add((index: index, entry: entry, shownSteps: null));
+          continue;
+        }
+        if (steps.length <= remaining) {
+          remaining -= steps.length;
+          reversed.add((index: index, entry: entry, shownSteps: null));
+        } else {
+          final cut = steps.length - remaining;
+          hiddenSteps += cut;
+          remaining = 0;
+          reversed.add((index: index, entry: entry, shownSteps: steps.sublist(cut)));
+        }
+    }
+  }
+  return (hiddenSteps: hiddenSteps, entries: reversed.reversed.toList());
+}
+
 /// 一步都沒有的過程寫什麼：想了幾次、說了幾段（「思考 2　说明 1」）。有步驟、或兩樣都沒有時是空的。
 String quietFoldSummary(Iterable<Item> items) {
   var thoughts = 0;

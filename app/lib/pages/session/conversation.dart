@@ -238,10 +238,10 @@ class Conversation extends StatefulWidget {
     this.onStartupTerminal,
     this.onStartupTrust,
     this.weave,
-    this.stepsOpen = false,
+    this.stepsOpen = true,
   });
 
-  /// 還在進行的步驟先展開：專程打開來看過程的頁面（子代理、團隊成員的過程）用，一般的對話先收成一行。
+  /// 工作中是否自動展開這一輪最新的一段步驟（對話頁與子代理、成員的過程頁預設皆開啟，共用同一套規則）。
   final bool stepsOpen;
 
   /// 织线開著時的染色：每輪工作多一條織成的帶子；null 是不織。
@@ -498,10 +498,16 @@ class _ConversationState extends State<Conversation> {
   /// 正在為了鍵盤焦點捲動清單（捲完、建出新的項目之後才放焦點）。
   var _revealing = false;
 
-  /// 展開的過程（「工作了 X」）、步驟（沒記的照預設：最後一項展開）、長訊息、工具步驟（與它展開後的長結果，key 是
-  /// `<步驟>:r`）、命令組（點過的照你點的，沒記的照預設：工作中最新的一組展開）。
+  /// 展開的過程（「工作了 X」）、步驟（沒點過的照預設：工作中這一輪最新的一段自動展開）、長訊息、工具步驟（與它展開後的
+  /// 長結果，key 是 `<步驟>:r`）、命令組（點過的照你點的，沒記的照預設：工作中最新的一組展開）。
   final _openFolds = <String>{};
   final _steps = <String, bool>{};
+  final _showAllSteps = <String>{};
+  String? _suppressedStepsRound;
+  String? _suppressedStepsAnchor;
+  OngoingStepsRound _ongoingSteps = (roundKey: null, roundStart: 0, activeStepsIndex: -1);
+  var _autoStepsSuppressed = false;
+  String? _autoOpenStepsKey;
   final _clamps = <String>{};
   final _tools = <String>{};
   final _groups = <String, bool>{};
@@ -967,7 +973,10 @@ class _ConversationState extends State<Conversation> {
       } else if (target.fold) {
         _openFolds.remove(target.key);
       } else {
-        _steps[target.key] = false;
+        final at = _indexOf[target.key];
+        final unitStart = at != null && at < _units.length ? _units[at].start : -1;
+        final inOngoingRound = _ongoingSteps.roundKey != null && unitStart >= _ongoingSteps.roundStart;
+        _setStepOpen(target.key, false, inOngoingRound: inOngoingRound);
       }
     });
     _collapseTarget.value = null;
@@ -2076,7 +2085,12 @@ class _ConversationState extends State<Conversation> {
               ? card
               : item == null
               ? fold
-              : _shapes.of(item, open: _steps[unit.key] ?? _clamps.contains(unit.key)),
+              : _shapes.of(
+                  item,
+                  open: item is StepsItem
+                      ? (_steps[unit.key] ?? (_autoOpenStepsKey == unit.key))
+                      : (_steps[unit.key] ?? _clamps.contains(unit.key)),
+                ),
           gap: (asked ? 26 : 12) * px,
           kind: asked ? MiniKind.ask : MiniKind.text,
           turn: turn,
@@ -2974,6 +2988,31 @@ class _ConversationState extends State<Conversation> {
     final items = _items = _shownOf(feed.timeline);
     // 一項屬於哪一輪（子代理卡片對不上紀錄時照它算狀態）：在最後一個收尾列之前的是已經收尾的。
     _lastTurn = items.lastIndexWhere((item) => item is TurnItem);
+    final ongoing = _ongoingSteps = ongoingStepsRound(items, live: live);
+    if (!live) {
+      _suppressedStepsRound = null;
+      _suppressedStepsAnchor = null;
+    } else if (_suppressedStepsRound != null && _suppressedStepsRound != ongoing.roundKey) {
+      final anchorStillInRound =
+          _suppressedStepsRound == 'head' &&
+          _suppressedStepsAnchor != null &&
+          items.skip(ongoing.roundStart).any((item) => item.key == _suppressedStepsAnchor);
+      if (anchorStillInRound) {
+        _suppressedStepsRound = ongoing.roundKey;
+      } else {
+        _suppressedStepsRound = null;
+        _suppressedStepsAnchor = null;
+      }
+    }
+    final autoStepsSuppressed = _autoStepsSuppressed =
+        live && _suppressedStepsRound != null && _suppressedStepsRound == ongoing.roundKey;
+    final autoOpenStepsKey = _autoOpenStepsKey =
+        widget.stepsOpen && !autoStepsSuppressed && ongoing.activeStepsIndex >= 0
+        ? items[ongoing.activeStepsIndex].key
+        : null;
+    if (_showAllSteps.isNotEmpty) {
+      _showAllSteps.removeWhere((key) => !(_steps[key] ?? (key == autoOpenStepsKey)));
+    }
     // 最新一則回覆的收尾列（分叉只放在這裡）：後面已經有新的提問、命令或這一輪的過程就沒有。
     _latestTurn = null;
     for (var index = items.length - 1; index >= 0; index--) {
@@ -3590,6 +3629,28 @@ class _ConversationState extends State<Conversation> {
     _scroll.notifyAfterCorrection();
   }
 
+  void _setStepOpen(String key, bool open, {required bool inOngoingRound}) {
+    if (!open) {
+      _steps[key] = false;
+      _showAllSteps.remove(key);
+      if (inOngoingRound) {
+        _suppressedStepsRound = _ongoingSteps.roundKey;
+        _suppressedStepsAnchor = key;
+      }
+      return;
+    }
+    _steps[key] = true;
+    if (inOngoingRound && _autoStepsSuppressed) {
+      final activeIdx = _ongoingSteps.activeStepsIndex;
+      if (activeIdx >= 0 && activeIdx < _items.length) {
+        final activeKey = _items[activeIdx].key;
+        if (activeKey != key) _steps[activeKey] ??= false;
+      }
+      _suppressedStepsRound = null;
+      _suppressedStepsAnchor = null;
+    }
+  }
+
   /// 展開、收起一項：點的那一列留在原處，內容往下長（網頁端是從上往下排的清單，本來就這樣）。
   /// 在同一格排版中透過 [ScrollAnchorController] 以 `scrollOffsetCorrection` 直接把標題固定於原位（或頂端安全距 `minTop`），
   /// 避免先畫錯一格再於 post-frame 捲回造成閃動。
@@ -4100,40 +4161,59 @@ class _ConversationState extends State<Conversation> {
         onToggle: () => toggleClamp(item.key),
         onFileAt: widget.onOpenFileAt,
       ),
-      StepsItem() => _Steps(
-        item: item,
-        heads: _openStepHeads,
-        canCollapse: _query.isEmpty,
-        mark: _stepMark != null && item.steps.any((step) => step.key == _stepMark!.step)
+      StepsItem() => () {
+        final inOngoingRound = live && unit.start >= _ongoingSteps.roundStart;
+        final isLatestRoundSteps = inOngoingRound && unit.start == _ongoingSteps.activeStepsIndex;
+        final manualOpen = _steps[item.key];
+        final searchOpen = ChatFindScope.of(context) != null && _itemHit(item);
+        final autoOpen = item.key == _autoOpenStepsKey;
+        final stepOpen = record || (manualOpen ?? autoOpen) || searchOpen;
+        final mark = _stepMark != null && item.steps.any((step) => step.key == _stepMark!.step)
             ? (step: _stepMark!.step, at: _stepMark!.at, anchor: _stepKey)
-            : null,
-        images: _images(stepImages(item.steps)),
-        // 搜尋中，步驟裡有符合處就展開。
-        open:
-            record ||
-            (_steps[item.key] ?? (widget.stepsOpen && live && last)) ||
-            (ChatFindScope.of(context) != null && _itemHit(item)),
-        bare: record,
-        live: live && last,
-        doing: live && last ? _doing(widget.feed.timeline) : null,
-        weave: widget.weave,
-        // 開子代理的那一步照工具呼叫的 ID 對上子代理的清單；對不上時照這一項屬於哪一輪算狀態。
-        agents: _agents,
-        round: unit.start <= _lastTurn
-            ? RoundState.done
-            : live
-            ? RoundState.ongoing
-            : RoundState.stopped,
-        onAgent: widget.onSubagent ?? (_) => widget.onMissing('子代理的过程'),
-        tools: _tools,
-        groups: _groups,
-        onToggle: (open) => _toggle(context, () => _steps[item.key] = open, unitKey: unit.key),
-        onTool: (key) => _toggle(context, () {
-          if (!_tools.remove(key)) _tools.add(key);
-        }, unitKey: unit.key),
-        onGroup: (key, open) => _toggle(context, () => _groups[key] = open, unitKey: unit.key),
-        onFileAt: widget.onOpenFileAt,
-      ),
+            : null;
+        final capRows =
+            stepOpen &&
+            !record &&
+            manualOpen == null &&
+            !searchOpen &&
+            mark == null &&
+            !_showAllSteps.contains(item.key);
+        return _Steps(
+          item: item,
+          heads: _openStepHeads,
+          canCollapse: _query.isEmpty,
+          mark: mark,
+          images: _images(stepImages(item.steps)),
+          // 搜尋中，步驟裡有符合處就展開；自動展開時限制列數，點過「前面 N 步」或手動點開時列出全部。
+          open: stepOpen,
+          maxRows: capRows ? (UiScale.mobileOf(context) ? mobileAutoStepRows : desktopAutoStepRows) : null,
+          onShowAll: () => _toggle(context, () => _showAllSteps.add(item.key), unitKey: unit.key),
+          bare: record,
+          live: isLatestRoundSteps,
+          doing: live && last ? _doing(widget.feed.timeline) : null,
+          weave: widget.weave,
+          // 開子代理的那一步照工具呼叫的 ID 對上子代理的清單；對不上時照這一項屬於哪一輪算狀態。
+          agents: _agents,
+          round: unit.start <= _lastTurn
+              ? RoundState.done
+              : live
+              ? RoundState.ongoing
+              : RoundState.stopped,
+          onAgent: widget.onSubagent ?? (_) => widget.onMissing('子代理的过程'),
+          tools: _tools,
+          groups: _groups,
+          onToggle: (open) =>
+              _toggle(context, () => _setStepOpen(item.key, open, inOngoingRound: inOngoingRound), unitKey: unit.key),
+          onTool: (key) => _toggle(context, () {
+            if (!_tools.remove(key)) _tools.add(key);
+          }, unitKey: unit.key),
+          onGroup: (key, open) => _toggle(context, () {
+            _groups[key] = open;
+            if (open) _showAllSteps.add(item.key);
+          }, unitKey: unit.key),
+          onFileAt: widget.onOpenFileAt,
+        );
+      }(),
       PlanItem() => FindBlockScope(
         block: item.key,
         child: _Plan(
@@ -5875,6 +5955,8 @@ class _Steps extends StatelessWidget {
     required this.onTool,
     required this.onGroup,
     required this.weave,
+    this.maxRows,
+    this.onShowAll,
     this.bare = false,
     this.doing,
     this.mark,
@@ -5889,10 +5971,14 @@ class _Steps extends StatelessWidget {
   final bool canCollapse;
   final bool open;
 
+  /// 自動展開時最多直接列出的最近列數；null 代表不限制（手動點開、搜尋命中或已點過「前面 N 步」）。
+  final int? maxRows;
+  final VoidCallback? onShowAll;
+
   /// 展開的過程裡的那一份記錄：上面已經有整輪的那一行，這裡不再重複一行。
   final bool bare;
 
-  /// 這段步驟還在進行：這一輪還在進行，而且它是對話的最後一項（網頁端 Steps 的 `live`）。
+  /// 這段步驟是進行中那一輪的最新一段：裡面的未完成工具轉圈、末尾命令組預設展開。
   final bool live;
 
   /// 還在進行時那一行寫什麼（目前的動作、從什麼時候起算）。
@@ -5935,7 +6021,17 @@ class _Steps extends StatelessWidget {
         if (agentTools.contains(step.name)) step,
     ];
     final entries = groupCommands(steps);
-    final doing = live ? this.doing : null;
+    final sliced = open
+        ? sliceStepEntries(
+            entries,
+            maxRows: maxRows,
+            isGroupOpen: (index, group) => commandsOpen(
+              kept: groups[group.key],
+              latest: latestCommands(live: live, index: index, count: entries.length),
+            ),
+          )
+        : (hiddenSteps: 0, entries: const <VisibleStepEntry>[]);
+    final doing = this.doing;
     final touch = UiScale.touchOf(context);
     final head = TraceHead(
       open: open,
@@ -5969,10 +6065,13 @@ class _Steps extends StatelessWidget {
               overflowHit: touch,
               spacing: touch ? 0 : 1,
               children: [
-                for (final (index, entry) in entries.indexed)
+                if (sliced.hiddenSteps > 0 && onShowAll != null)
+                  _EarlierStepsRow(count: sliced.hiddenSteps, onTap: onShowAll!),
+                for (final (:index, :entry, :shownSteps) in sliced.entries)
                   switch (entry) {
                     CommandGroup() => _CommandRun(
                       entry: entry,
+                      shownSteps: shownSteps,
                       live: live,
                       // 這一輪還在做、這是最新的一組（正在跑或剛跑完、下一步還沒來）：先展開，像終端一樣看得到一條一條在跑什麼。
                       latest: latestCommands(live: live, index: index, count: entries.length),
@@ -7129,6 +7228,72 @@ class _StepText extends StatelessWidget {
   }
 }
 
+class _EarlierStepsRow extends StatefulWidget {
+  const _EarlierStepsRow({required this.count, required this.onTap});
+
+  final int count;
+  final VoidCallback onTap;
+
+  @override
+  State<_EarlierStepsRow> createState() => _EarlierStepsRowState();
+}
+
+class _EarlierStepsRowState extends State<_EarlierStepsRow> {
+  var _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = TapTheme.colorsOf(context);
+    final touch = UiScale.touchOf(context);
+    final label = '前面 ${widget.count} 步';
+    return FocusTap(
+      onTap: widget.onTap,
+      radius: TapSizes.radiusSm,
+      child: Semantics(
+        container: true,
+        button: true,
+        expanded: false,
+        label: label,
+        onTap: widget.onTap,
+        excludeSemantics: true,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          onEnter: (_) => setState(() => _hover = true),
+          onExit: (_) => setState(() => _hover = false),
+          child: NoSelectTap(
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.onTap,
+            child: Container(
+              constraints: BoxConstraints(minHeight: touch ? 26 : 22 * 13 / 14),
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: _hover
+                  ? BoxDecoration(color: c.muted, borderRadius: BorderRadius.circular(TapSizes.radiusSm))
+                  : null,
+              child: Row(
+                children: [
+                  TapIconView(TapIcon.chevronsUpDown, size: 13, color: _hover ? c.fg2 : c.mutedFg),
+                  const SizedBox(width: 6),
+                  Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TapText.sans(
+                      11.1429,
+                      height: 15.0429,
+                      weight: FontWeight.w500,
+                      color: _hover ? c.fg : c.mutedFg,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// 連續執行的幾條命令（CommandGroup）：收起來是「运行了 N 条命令」，後面寫每一條在做什麼（CLI 寫的說明，放不下就省略；
 /// 還在跑時寫最後一條），右邊是失敗幾條、轉圈與小箭頭（展開時轉向下）。展開後一條一列（`.steps.is-nested`：左邊一條線）。
 /// 工作中最新的一組（[latest]）沒點過時展開，這一輪往下做了別的、做完了就收起；點過的照你點的（[kept]）。
@@ -7141,6 +7306,7 @@ class _CommandRun extends StatelessWidget {
     required this.tools,
     required this.onTool,
     required this.onToggle,
+    this.shownSteps,
     this.mark,
     this.onFileAt,
   });
@@ -7148,6 +7314,9 @@ class _CommandRun extends StatelessWidget {
   final _StepMark? mark;
   final void Function(String path, int? line, int? endLine)? onFileAt;
   final CommandGroup entry;
+
+  /// 自動展開裁切列數時，僅顯示末尾這幾條命令；null 代表顯示整組 [entry.steps]。
+  final List<ToolStep>? shownSteps;
 
   /// 這段步驟還在進行：還沒結果的命令轉圈。
   final bool live;
@@ -7179,7 +7348,7 @@ class _CommandRun extends StatelessWidget {
     final described = describedCommands(entry.steps);
     final text = TapText.sans(11.1429, height: 15.0429, color: c.fg2);
     final last = entry.steps.last;
-    // 右邊的圖示：轉圈照這一列的字色（--fg-2），將品牌色焦點留給底下正在執行的單一步驟；小箭頭維持說明灰。
+    // 右邊的圖示：收著時的轉圈照這一列的字色（--fg-2），將品牌色焦點留給展開後正在執行的單一步驟；小箭頭維持說明灰。
     final spin = c.fg2;
     final caret = c.mutedFg;
     final rowBg = running ? mix(c.brand, dark ? 0.12 : 0.06, const Color(0x00000000), space: MixSpace.oklab) : null;
@@ -7252,23 +7421,23 @@ class _CommandRun extends StatelessWidget {
                       const SizedBox(width: 5),
                     ],
                     if (running) ...[
-                      ExcludeSemantics(
-                        child: Text(
-                          '$doneCount/${entry.count}',
-                          style: TapText.sans(
-                            10.2143,
-                            height: 13.7893,
-                            weight: FontWeight.w600,
-                            color: c.brand,
-                          ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                      Semantics(
+                        label: '执行中',
+                        child: ExcludeSemantics(
+                          child: Text(
+                            '$doneCount/${entry.count}',
+                            style: TapText.sans(
+                              10.2143,
+                              height: 13.7893,
+                              weight: FontWeight.w600,
+                              color: c.brand,
+                            ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                          ),
                         ),
                       ),
                       const SizedBox(width: 5),
-                      Semantics(
-                        label: '执行中',
-                        child: Spinner(size: 14, color: spin),
-                      ),
-                      const SizedBox(width: 5),
+                      // 展開時底下正在執行的那一條自己會轉圈，這一列只寫進度，不重複轉。
+                      if (!open) ...[ExcludeSemantics(child: Spinner(size: 14, color: spin)), const SizedBox(width: 5)],
                     ],
                     AnimatedRotation(
                       turns: open ? 0.25 : 0,
@@ -7292,7 +7461,7 @@ class _CommandRun extends StatelessWidget {
             child: _StepListColumn(
               overflowHit: touch,
               children: [
-                for (final step in entry.steps)
+                for (final step in shownSteps ?? entry.steps)
                   _ToolRow(step: step, live: live, tools: tools, onTool: onTool, mark: mark, onFileAt: onFileAt),
               ],
             ),

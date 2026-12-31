@@ -12,7 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tap_code/logic/transcript.dart';
 import 'package:tap_code/pages/session/conversation.dart' show Conversation, LivePill;
-import 'package:tap_code/pages/session/turn_trace.dart' show TraceElapsed, TraceHead;
+import 'package:tap_code/pages/session/turn_trace.dart' show TraceElapsed, TraceHead, TracePanel;
 import 'package:tap_code/theme/theme.dart';
 import 'package:tap_code/ui/jump_button.dart' show JumpButton;
 
@@ -77,9 +77,16 @@ void main() {
 
       final pill = find.byType(LivePill);
       expect(pill, findsOneWidget);
-      // 目前動作只在對話最後一行（TraceHead），不在膠囊裡；膠囊也不寫「工作中」。
+      // 目前動作只在對話步驟區（展開的 TracePanel 與頂部 TraceHead 摘要），不在膠囊裡；膠囊也不寫「工作中」。
       expect(
-        find.descendant(of: find.byType(TraceHead).first, matching: find.textContaining('运行工作区测试', findRichText: true)),
+        find.descendant(of: find.byType(TraceHead).first, matching: find.textContaining('运行 1', findRichText: true)),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(TracePanel).first,
+          matching: find.textContaining('运行工作区测试', findRichText: true),
+        ),
         findsOneWidget,
       );
       expect(find.descendant(of: pill, matching: find.textContaining('运行工作区测试', findRichText: true)), findsNothing);

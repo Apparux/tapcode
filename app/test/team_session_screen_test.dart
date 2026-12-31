@@ -25,7 +25,7 @@ import 'package:tap_code/pages/session/composer.dart' show Composer;
 import 'package:tap_code/pages/session/conversation.dart' show Conversation, LivePill;
 import 'package:tap_code/pages/session/goal.dart' show GoalBar;
 import 'package:tap_code/pages/session/session_screen.dart';
-import 'package:tap_code/pages/session/turn_trace.dart' show TraceHead;
+import 'package:tap_code/pages/session/turn_trace.dart' show TraceHead, TracePanel;
 import 'package:tap_code/pages/session/work_dock.dart' show WorkDock;
 import 'package:tap_code/logic/team_dashboard.dart' show DashboardTab;
 import 'package:tap_code/pages/team/team_dashboard.dart' show TeamDashboardView;
@@ -1437,10 +1437,14 @@ void main() {
     expect(find.byType(WorkDock), findsOneWidget);
     expect(tester.widget<LivePill>(find.byType(LivePill)).elsewhereLabel, isNull);
     expect(find.bySemanticsLabel(RegExp('查看团队动态中的当前进展')), findsNothing);
-    // 正在執行的命令寫在對話最後一行，工作小卡只列任務清單。
+    // 正在執行的命令寫在自動展開的步驟記錄裡（標題列寫類別統計），工作小卡只列任務清單。
+    expect(
+      find.descendant(of: find.byType(TraceHead), matching: find.textContaining('运行 1', findRichText: true)),
+      findsOneWidget,
+    );
     expect(
       find.descendant(
-        of: find.byType(TraceHead),
+        of: find.byType(TracePanel),
         matching: find.textContaining('cargo test --lib', findRichText: true),
       ),
       findsOneWidget,

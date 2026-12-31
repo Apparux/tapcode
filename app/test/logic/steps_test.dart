@@ -181,4 +181,100 @@ void main() {
       );
     });
   });
+
+  group('ongoingStepsRound', () {
+    ToolStep read(String id) => ToolStep(key: 'k:$id', id: id, name: 'Read', summary: '$id.dart');
+
+    test('未在工作中時不回傳進行中步驟', () {
+      final items = <Item>[
+        UserItem(key: 'u1', text: '檢查'),
+        StepsItem(key: 's1', steps: [read('a')]),
+      ];
+      final ongoing = ongoingStepsRound(items, live: false);
+      expect(ongoing.roundKey, isNull);
+      expect(ongoing.activeStepsIndex, -1);
+    });
+
+    test('步驟後面插入說明文字、思考或中途訊息時，最新步驟索引仍指向該段步驟；下一段步驟出現才切換', () {
+      final base = <Item>[
+        UserItem(key: 'u1', text: '檢查'),
+        StepsItem(key: 's1', steps: [read('a')]),
+      ];
+      expect(ongoingStepsRound(base, live: true), (roundKey: 'turn:u1', roundStart: 0, activeStepsIndex: 1));
+
+      final withProse = <Item>[
+        ...base,
+        AssistantItem(key: 'a1', text: '已檢查第一處，接著核對測試。'),
+        ThoughtItem(key: 'th1', text: '確認邊界條件'),
+        UserItem(key: 'u_steer', text: '順便看日誌', queued: true),
+      ];
+      expect(ongoingStepsRound(withProse, live: true), (roundKey: 'turn:u1', roundStart: 0, activeStepsIndex: 1));
+
+      final withNextSteps = <Item>[
+        ...withProse,
+        StepsItem(key: 's2', steps: [read('b')]),
+      ];
+      expect(ongoingStepsRound(withNextSteps, live: true), (roundKey: 'turn:u1', roundStart: 0, activeStepsIndex: 5));
+    });
+
+    test('新一輪剛開始尚未產生步驟時，不誤指向上一輪的步驟', () {
+      final items = <Item>[
+        UserItem(key: 'u1', text: '第一輪'),
+        StepsItem(key: 's1', steps: [read('a')]),
+        AssistantItem(key: 'a1', text: '完成。'),
+        TurnItem(key: 't1', ms: 1000),
+        UserItem(key: 'u2', text: '第二輪'),
+      ];
+      expect(ongoingStepsRound(items, live: true), (roundKey: 'turn:u2', roundStart: 4, activeStepsIndex: -1));
+    });
+  });
+
+  group('sliceStepEntries', () {
+    ToolStep read(int i) => ToolStep(key: 'r$i', id: 'r$i', name: 'Read', summary: 'file_$i.dart');
+    ToolStep bash(int i) => ToolStep(key: 'b$i', id: 'b$i', name: 'Bash', summary: 'cmd_$i', description: '命令 $i');
+
+    test('未超過上限（含 3 個單步加 2 條展開命令組＝手機 5 列）時不截斷', () {
+      final entries = groupCommands([read(1), read(2), read(3), bash(1), bash(2)]);
+      final sliced = sliceStepEntries(entries, maxRows: mobileAutoStepRows, isGroupOpen: (_, _) => true);
+      expect(sliced.hiddenSteps, 0);
+      expect(sliced.entries.length, 4);
+      expect(sliced.entries.last.shownSteps, isNull);
+    });
+
+    test('單一步驟超過電腦 8 列與手機 5 列時，只保留最近幾列並計算前面隱藏步數', () {
+      final entries = groupCommands([for (var i = 1; i <= 12; i++) read(i)]);
+      final desk = sliceStepEntries(entries, maxRows: desktopAutoStepRows, isGroupOpen: (_, _) => false);
+      expect(desk.hiddenSteps, 4);
+      expect(desk.entries.length, 8);
+      expect((desk.entries.first.entry as SingleStep).step.key, 'r5');
+
+      final phone = sliceStepEntries(entries, maxRows: mobileAutoStepRows, isGroupOpen: (_, _) => false);
+      expect(phone.hiddenSteps, 7);
+      expect(phone.entries.length, 5);
+      expect((phone.entries.first.entry as SingleStep).step.key, 'r8');
+    });
+
+    test('展開中的 30 條命令組計入列數，不會整組全部攤開；收起的命令組算 1 列，被推入前段時按實際步數累計', () {
+      final thirty = groupCommands([for (var i = 1; i <= 30; i++) bash(i)]);
+      final desk = sliceStepEntries(thirty, maxRows: desktopAutoStepRows, isGroupOpen: (_, _) => true);
+      expect(desk.hiddenSteps, 22);
+      expect(desk.entries.length, 1);
+      expect((desk.entries.single.entry as CommandGroup).count, 30);
+      expect(desk.entries.single.shownSteps!.map((s) => s.key).toList(), [for (var i = 23; i <= 30; i++) 'b$i']);
+
+      final mixed = groupCommands([
+        read(1),
+        read(2),
+        bash(1),
+        bash(2),
+        bash(3),
+        bash(4),
+        for (var i = 3; i <= 10; i++) read(i),
+      ]);
+      // 命令組已收起且被後面 8 個單步推到上限外：隱藏步數＝2 個讀檔＋4 條命令＝6 步。
+      final pushedOut = sliceStepEntries(mixed, maxRows: desktopAutoStepRows, isGroupOpen: (_, _) => false);
+      expect(pushedOut.hiddenSteps, 6);
+      expect(pushedOut.entries.length, 8);
+    });
+  });
 }
