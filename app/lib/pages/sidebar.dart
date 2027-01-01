@@ -98,6 +98,7 @@ import '../theme/theme.dart';
 import '../ui/agent_icon.dart';
 import '../ui/context_menu.dart';
 import '../ui/controls.dart';
+import '../ui/cursor_blink.dart';
 import '../ui/drawer.dart' show TapDrawer;
 import '../ui/float_portal.dart' show RouteBackScope;
 import '../ui/glyph.dart';
@@ -8312,6 +8313,7 @@ class _RenameFieldState extends State<_RenameField> {
           border: Border.all(color: c.brand.withValues(alpha: 0.55), width: px),
         ),
         child: CupertinoTextField(
+          cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
           controller: _text,
           focusNode: _focus,
           autofocus: true,

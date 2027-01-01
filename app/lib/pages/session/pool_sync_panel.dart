@@ -10,6 +10,7 @@ import '../../platform/text_input.dart' show platformEnableSuggestions;
 import '../../theme/color_mix.dart' show MixSpace;
 import '../../theme/theme.dart';
 import '../../ui/controls.dart' show Spinner, TapButton, TapTextButton, TouchHitPad, mix;
+import '../../ui/cursor_blink.dart';
 import '../../ui/form.dart' show cssPx;
 import '../../ui/icon.dart';
 import '../../ui/key_focus.dart';
@@ -503,6 +504,7 @@ class _PoolSyncPopoverPanelState extends State<PoolSyncPopoverPanel> {
                     const SizedBox(width: 6),
                     Expanded(
                       child: CupertinoTextField(
+                        cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                         controller: _search,
                         focusNode: _searchFocus,
                         autofocus: !touch,

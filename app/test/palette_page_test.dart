@@ -56,6 +56,7 @@ Future<List<String>> openPalette(WidgetTester tester, {Brightness brightness = B
     ),
   );
   await tester.pumpAndSettle();
+  await tester.pump(const Duration(milliseconds: 1000));
   return ran;
 }
 
@@ -148,6 +149,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 1000));
     // 照網頁端量的（CSS 像素）：面板在畫面高的 12%（103.2）、寬 600 置中；搜尋列 50 高，右邊的 Esc；
     // X2(1) 起頂部先列最近會話，下方分隔線後接高頻操作「新会话」（寬 586、高 42）。
     final esc = tester.getRect(find.bySemanticsLabel('关闭'));

@@ -400,13 +400,10 @@ class Prefs extends ChangeNotifier {
   };
   set fontWeight(String weight) => _set('fontWeight', weight == 'regular' ? null : weight);
 
-  /// 電腦上對話欄的寬度（沒選過是适中；選了哪一種都記下來，預設再變時不受影響）與會話裡另外開的終端放在哪裡（右侧栏、
-  /// 对话下面）。
-  String get chatWidth => switch (_values['chatWidth']) {
-    final String value when value == 'wide' || value == 'full' => value,
-    _ => 'readable',
-  };
-  set chatWidth(String width) => _set('chatWidth', width);
+  /// 電腦上對話欄的寬度（預設跟隨頁面，以前存過舊值的讀取時換算為跟隨頁面；選過較寬的不變）與會話裡另外開的終端放在哪裡
+  /// （右侧栏、对话下面）。
+  String get chatWidth => _values['chatWidth'] == 'wide' ? 'wide' : 'full';
+  set chatWidth(String width) => _set('chatWidth', width == 'wide' ? 'wide' : 'full');
   String get shellDock => _values['shellDock'] == 'bottom' ? 'bottom' : 'side';
   set shellDock(String dock) => _set('shellDock', dock == 'side' ? null : dock);
 
@@ -453,30 +450,6 @@ class Prefs extends ChangeNotifier {
   set inspectorWidth(double width) => _set('inspectorWidth', width.clamp(260, 520).roundToDouble());
   double? get inspectorWideWidth => (_values['inspectorWideWidth'] as num?)?.toDouble();
   set inspectorWideWidth(double? width) => _set('inspectorWideWidth', width?.roundToDouble());
-
-  /// 電腦上開發伺服器的預覽停靠在對話右邊（網頁端的 prefs.previewDock，沒設過是停靠；false 是全屏）與停靠的寬度（CSS
-  /// 像素，拖動左緣調整；沒拖過是 null，照 560）。
-  bool get previewDock => _values['previewDock'] as bool? ?? true;
-  set previewDock(bool dock) => _set('previewDock', dock ? null : false);
-  double? get previewWidth => (_values['previewWidth'] as num?)?.toDouble();
-  set previewWidth(double? width) => _set('previewWidth', width?.roundToDouble());
-
-  /// 開發伺服器的預覽一打開就加標注腳本的專案（網頁端 previewFeedback.ts 的 bridgeRemembered：說明卡上勾的「这个项目以后
-  /// 打开预览时就加载」，記在這台裝置的 tap-code.preview-bridge.<專案>；設定的「设备与登录」與預覽的「···」都能關）。
-  Set<String> get previewBridges => switch (_values['previewBridges']) {
-    final List<Object?> ids => {...ids.whereType<String>()},
-    _ => const {},
-  };
-  bool bridgeRemembered(String? project) => project != null && project.isNotEmpty && previewBridges.contains(project);
-  void setBridgeRemembered(String project, bool on) {
-    final ids = {...previewBridges};
-    if (on ? !ids.add(project) : !ids.remove(project)) return;
-    _set('previewBridges', ids.isEmpty ? null : (ids.toList()..sort()));
-  }
-
-  /// 預覽上面一列「标注」第一次的說明已經按過「知道了」（網頁端的 tap-code.hint.annotate）。
-  bool get annotateHinted => _values['annotateHinted'] == true;
-  set annotateHinted(bool done) => _set('annotateHinted', done ? true : null);
 
   /// 電腦上看 diff 要不要左右對照（網頁端存在 localStorage 的 tap-code.diff-split）。
   bool get diffSplit => _values['diffSplit'] as bool? ?? false;
@@ -734,6 +707,34 @@ class Prefs extends ChangeNotifier {
   /// 此裝置原生用戶端本機開發環境是否已啟用並填妥倉庫。
   bool get isClientDevUnlocked => clientDevEnabled && clientDevRepo.isNotEmpty;
 
+  /// iOS 開發版自建簽名服務的 HTTPS 位址（不含權杖；權杖僅保存在 ServerStore 系統憑據庫）。
+  String get iosSignerUrl => (_values['iosSignerUrl'] as String? ?? '').trim();
+  set iosSignerUrl(String url) {
+    final trimmed = url.trim();
+    _set('iosSignerUrl', trimmed.isEmpty ? null : trimmed);
+  }
+
+  /// iOS 開發版在簽名服務上選定的專案編號（不含權杖）。
+  String get iosSignerProjectId => (_values['iosSignerProjectId'] as String? ?? '').trim();
+  set iosSignerProjectId(String id) {
+    final trimmed = id.trim();
+    _set('iosSignerProjectId', trimmed.isEmpty ? null : trimmed);
+  }
+
+  /// iOS 開發版在簽名服務上選定的專案顯示名稱。
+  String get iosSignerProjectName => (_values['iosSignerProjectName'] as String? ?? '').trim();
+  set iosSignerProjectName(String name) {
+    final trimmed = name.trim();
+    _set('iosSignerProjectName', trimmed.isEmpty ? null : trimmed);
+  }
+
+  /// 清除本機偏好中的 iOS 簽名服務位址與專案紀錄（呼叫方另行清除 ServerStore 中的權杖）。
+  void clearIosSignerConfig() {
+    iosSignerUrl = '';
+    iosSignerProjectId = '';
+    iosSignerProjectName = '';
+  }
+
   /// 各直連伺服器最近一次已知的「開發環境」解鎖狀態（伺服器 ID → bool，僅存布林值，不含倉庫網址或權杖）：
   /// 供「设置 → 客户端」首幀立即呈現與伺服器一致的頻道項，避免等待摘要回應或連接舊版內核時「开发版」延遲跳出。
   Map<String, bool> get serverDevUnlockedMap => switch (_values['serverDevUnlocked']) {
@@ -823,6 +824,9 @@ class Prefs extends ChangeNotifier {
     _file?.write(jsonEncode(_values));
     notifyListeners();
   }
+
+  @visibleForTesting
+  Map<String, Object?> debugValues() => Map.unmodifiable(_values);
 
   final List<VoidCallback> _disposeCallbacks = [];
 

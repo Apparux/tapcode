@@ -8,7 +8,6 @@ import 'package:tap_code/api/pairing.dart' show deviceName;
 import 'package:tap_code/logic/devices.dart' show describeAgent;
 import 'package:tap_code/logic/file_download.dart' show safeFileName;
 import 'package:tap_code/logic/view_prefs.dart' show fontNote, fontOf;
-import 'package:tap_code/pages/session/dev_preview.dart';
 import 'package:tap_code/pages/session/file_annotator.dart';
 import 'package:tap_code/platform/file_download_native.dart'
     show NativeDownloader, windowsExplorerArgs, windowsRevealChannel, windowsRevealPath;
@@ -200,21 +199,6 @@ void main() {
     // 非 Windows 仍回傳 Apple 系統字設定，維持既有行為。
     expect(faceFor('system', system: true, platform: TargetPlatform.macOS), TapFaces.appleSans);
     expect(faceFor('system-mono', system: true, platform: TargetPlatform.macOS), TapFaces.appleMono);
-  });
-
-  testWidgets('DevViewer 在無 WebView 平台（!webFramesAvailable）顯示不支援提示且不發請求', (tester) async {
-    final prevFrame = debugFrameBuilder;
-    debugFrameBuilder = null;
-    addTearDown(() => debugFrameBuilder = prevFrame);
-
-    final api = _RecordingApi();
-    await tester.pumpWidget(_wrap(DevViewer(api: api, port: 5173, mobile: false, onClose: () {}, onHide: () {})));
-    await tester.pump();
-
-    expect(webFramesAvailable, isFalse);
-    expect(find.text('本机暂不支持在应用内预览网页。'), findsOneWidget);
-    expect(find.byType(WebFrame), findsNothing);
-    expect(api.paths, isEmpty);
   });
 
   testWidgets('FileAnnotator 在無 WebView 平台（!webFramesAvailable）顯示不支援提示且不發請求', (tester) async {

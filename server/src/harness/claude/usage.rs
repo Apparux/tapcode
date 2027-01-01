@@ -5,9 +5,7 @@ use crate::{
     native::session_uuid,
     pricing,
     transcript::parse_timestamp,
-    usage::{
-        contains, count, key_of, object, text, type_at, Clock, Found, Record, Source, Tokens, PEEK,
-    },
+    usage::{contains, count, key_of, object, text, type_at, Found, Record, Source, Tokens, PEEK},
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -70,7 +68,7 @@ pub fn wanted(prefix: &[u8]) -> bool {
 }
 
 /// 一行逐字稿：用量、標題、工作目錄。
-pub fn line(source: &mut Source, line: &[u8], fallback: u64, clock: &mut Clock) {
+pub fn line(source: &mut Source, line: &[u8], fallback: u64) {
     // 先依行首與內容粗篩，只有可能有用的行才解析 JSON。
     let candidate = match type_at(&line[..line.len().min(PEEK)], 0) {
         Some((b"assistant" | b"message" | b"ai-title" | b"summary", _)) => true,
@@ -89,7 +87,7 @@ pub fn line(source: &mut Source, line: &[u8], fallback: u64, clock: &mut Clock) 
         Some("assistant") => {
             if let Some(message) = parsed.message {
                 let at = parsed.timestamp.as_deref().and_then(parse_timestamp);
-                add(source, message, parsed.request_id, at, fallback, clock);
+                add(source, message, parsed.request_id, at, fallback);
             }
         }
         Some("ai-title") => source.set_title(parsed.ai_title),
@@ -104,7 +102,6 @@ fn add(
     request: Option<String>,
     at: Option<u64>,
     fallback: u64,
-    clock: &mut Clock,
 ) {
     let model = message.model.unwrap_or_default();
     // CLI 自己合成的訊息（本機指令、錯誤提示）沒有呼叫 API。
@@ -127,7 +124,6 @@ fn add(
     let model = source.model_index(&model);
     source.put(Record {
         key,
-        day: clock.day(at),
         at,
         model,
         tokens,

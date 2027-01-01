@@ -1032,4 +1032,82 @@ mod tests {
             assert_eq!(unmarked_generation(&fx.store, "agy"), 2);
         }
     }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[test]
+    fn cross_platform_agy_profile_create_switch_and_delete_preserves_shared_conversations() {
+        use super::*;
+        let data = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(data.path()).unwrap());
+        let native = Arc::new(
+            Native::new(home.path().join(".claude"), home.path().join(".codex"))
+                .with_agy_dir(home.path().join(".gemini").join("antigravity-cli"))
+                .with_accounts_root(data.path().join("accounts"))
+                .with_search(Some(home.path().to_path_buf()), None)
+                .with_xdg_config_home(Some(home.path().join(".config"))),
+        );
+        let accounts = Accounts::open(
+            data.path().to_path_buf(),
+            Arc::clone(&store),
+            Arc::clone(&native),
+        );
+
+        assert_eq!(super::supported_clis(), vec!["agy"]);
+
+        // 預設目錄寫入不透明令牌與共用對話紀錄檔。
+        let shared_conv = native.agy_dir.join("conversations").join("conv-1.pb");
+        std::fs::create_dir_all(shared_conv.parent().unwrap()).unwrap();
+        std::fs::write(&shared_conv, b"shared-history").unwrap();
+        std::fs::write(
+            native.agy_dir.join("antigravity-oauth-token"),
+            b"DEFAULT_TOKEN",
+        )
+        .unwrap();
+
+        let captured = accounts.capture_current("agy", "默认账号").unwrap();
+        let default_id = captured.account.id;
+
+        let created = accounts.create_profile_account("agy", "备用账号").unwrap();
+        let alt_id = created.account.id;
+        let alt_profile = data
+            .path()
+            .join("accounts")
+            .join("agy")
+            .join(&alt_id)
+            .join("profile");
+        assert_eq!(
+            std::fs::read(
+                alt_profile
+                    .join("antigravity-cli")
+                    .join("conversations")
+                    .join("conv-1.pb")
+            )
+            .unwrap(),
+            b"shared-history"
+        );
+        std::fs::write(
+            alt_profile
+                .join("antigravity-cli")
+                .join("antigravity-oauth-token"),
+            b"ALT_TOKEN",
+        )
+        .unwrap();
+
+        // 切換至備用帳號，再切回預設帳號並刪除備用帳號：共用對話不得被刪除。
+        let switched = accounts.switch("agy", &alt_id).unwrap();
+        assert_eq!(switched.active_account_id, alt_id);
+        assert_eq!(
+            native.active_profile_dir("agy").as_deref(),
+            Some(alt_profile.as_path())
+        );
+
+        let back = accounts.switch("agy", &default_id).unwrap();
+        assert_eq!(back.active_account_id, default_id);
+        assert!(native.active_profile_dir("agy").is_none());
+
+        accounts.delete("agy", &alt_id).unwrap();
+        assert!(!alt_profile.exists());
+        assert_eq!(std::fs::read(&shared_conv).unwrap(), b"shared-history");
+    }
 }

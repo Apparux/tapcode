@@ -12,6 +12,7 @@ import 'package:flutter/widgets.dart';
 import '../theme/color_mix.dart';
 import '../theme/theme.dart';
 import 'controls.dart';
+import 'cursor_blink.dart';
 import 'form.dart' show cssPx;
 import 'icon.dart';
 import 'ui_scale.dart';
@@ -253,6 +254,7 @@ class _PairingCodeBoxesState extends State<PairingCodeBoxes> {
                 Positioned.fill(
                   child: Center(
                     child: CupertinoTextField(
+                      cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                       controller: widget.controller,
                       focusNode: _focus,
                       enabled: widget.enabled,

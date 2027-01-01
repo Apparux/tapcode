@@ -7,8 +7,8 @@
 //!   解析失敗一律丟棄底層錯誤並回固定訊息。
 //! - 查詢與寫入皆透過 `memory_guard::api::direct_writable` 強制直連核對，拒絕多伺服器中轉標頭、
 //!   舊版中轉裝置憑據與局域網附近入口。
-//! - 僅在 Unix 執行內核啟用（Windows 暫回不支援且 `capabilities.secretEnv == false`）。
-//! - 暫存檔一律寫在 `<專案根>/.tap-code/tmp/`（`0700`、隨機檔名 `0600`、確認已被 Git 忽略），
+//! - 在 Unix 與 Windows 執行內核啟用。
+//! - 暫存檔一律寫在 `<專案根>/.tap-code/tmp/`（`0700`／`OnlyUser`、隨機檔名 `0600`／`OnlyUser`、確認已被 Git 忽略），
 //!   只清理本次 `create_new` 成功建立的暫存檔，新建目標檔採用不覆蓋原子改名，權限一律經檔案 handle 設定。
 
 use axum::{
@@ -52,9 +52,9 @@ const STALE_TEMP_MAX_AGE: Duration = Duration::from_secs(60);
 
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
-/// 目前平台是否提供私密寫入 `.env`（Windows 先不提供）。
+/// 目前平台是否提供私密寫入 `.env`（Unix 與 Windows 執行內核皆提供）。
 pub const fn available() -> bool {
-    cfg!(unix)
+    cfg!(any(unix, windows))
 }
 
 /// 會話查詢結果：區分「會話不存在」「會話帶工作樹但工作樹已移除或不存在」與「有效會話目錄」。
@@ -584,6 +584,14 @@ fn is_blocked_loader_key(name: &str) -> bool {
     matches!(
         name,
         "PATH"
+            | "PATHEXT"
+            | "COMSPEC"
+            | "SYSTEMROOT"
+            | "WINDIR"
+            | "USERPROFILE"
+            | "APPDATA"
+            | "LOCALAPPDATA"
+            | "PSMODULEPATH"
             | "MANPATH"
             | "INFOPATH"
             | "CDPATH"
@@ -1046,46 +1054,118 @@ fn verify_expect_matches_action(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct DirIdentity {
-    #[cfg(unix)]
-    dev: u64,
-    #[cfg(unix)]
-    ino: u64,
+    #[cfg(any(unix, windows))]
+    file_id: (u64, u128),
 }
 
 fn verify_project_root_dir(project_root: &Path) -> Result<(PathBuf, DirIdentity), SecretEnvError> {
-    let meta = fs::symlink_metadata(project_root).map_err(|err| {
-        if err.kind() == ErrorKind::NotFound {
-            SecretEnvError::new(StatusCode::NOT_FOUND, "project_missing", "项目目录不存在")
-        } else {
-            SecretEnvError::forbidden("project_inaccessible", "无法访问项目目录")
-        }
-    })?;
-    if meta.file_type().is_symlink() {
-        return Err(SecretEnvError::forbidden(
-            "project_symlink",
-            "项目目录为符号链接，已拒绝写入",
-        ));
-    }
-    if !meta.file_type().is_dir() {
-        return Err(SecretEnvError::forbidden(
-            "project_not_dir",
-            "项目目录不是一般文件夹",
-        ));
-    }
-    let canon = project_root
-        .canonicalize()
-        .map_err(|_| SecretEnvError::forbidden("project_inaccessible", "无法访问项目目录"))?;
     #[cfg(unix)]
-    let id = {
+    {
         use std::os::unix::fs::MetadataExt;
-        DirIdentity {
-            dev: meta.dev(),
-            ino: meta.ino(),
+        let meta = fs::symlink_metadata(project_root).map_err(|err| {
+            if err.kind() == ErrorKind::NotFound {
+                SecretEnvError::new(StatusCode::NOT_FOUND, "project_missing", "项目目录不存在")
+            } else {
+                SecretEnvError::forbidden("project_inaccessible", "无法访问项目目录")
+            }
+        })?;
+        if meta.file_type().is_symlink() {
+            return Err(SecretEnvError::forbidden(
+                "project_symlink",
+                "项目目录为符号链接，已拒绝写入",
+            ));
         }
-    };
-    #[cfg(not(unix))]
-    let id = DirIdentity {};
-    Ok((canon, id))
+        if !meta.file_type().is_dir() {
+            return Err(SecretEnvError::forbidden(
+                "project_not_dir",
+                "项目目录不是一般文件夹",
+            ));
+        }
+        let canon = project_root
+            .canonicalize()
+            .map_err(|_| SecretEnvError::forbidden("project_inaccessible", "无法访问项目目录"))?;
+        let id = DirIdentity {
+            file_id: (meta.dev(), u128::from(meta.ino())),
+        };
+        Ok((canon, id))
+    }
+
+    #[cfg(windows)]
+    {
+        use crate::system::access::{verify_dir_no_follow, DirCheck};
+        let file_id = match verify_dir_no_follow(project_root) {
+            Ok(DirCheck::Ok(id)) => id,
+            Ok(DirCheck::ReparsePoint) => {
+                return Err(SecretEnvError::forbidden(
+                    "project_symlink",
+                    "项目目录为符号链接，已拒绝写入",
+                ));
+            }
+            Ok(DirCheck::NotADirectory) => {
+                return Err(SecretEnvError::forbidden(
+                    "project_not_dir",
+                    "项目目录不是一般文件夹",
+                ));
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                return Err(SecretEnvError::new(
+                    StatusCode::NOT_FOUND,
+                    "project_missing",
+                    "项目目录不存在",
+                ));
+            }
+            Err(_) => {
+                return Err(SecretEnvError::forbidden(
+                    "project_inaccessible",
+                    "无法访问项目目录",
+                ));
+            }
+        };
+        let canon =
+            crate::winpath::strip_verbatim_path(project_root.canonicalize().map_err(|_| {
+                SecretEnvError::forbidden("project_inaccessible", "无法访问项目目录")
+            })?);
+        match verify_dir_no_follow(&canon) {
+            Ok(DirCheck::Ok(canon_id)) if canon_id == file_id => {
+                Ok((canon, DirIdentity { file_id: canon_id }))
+            }
+            Ok(DirCheck::ReparsePoint) => Err(SecretEnvError::forbidden(
+                "project_symlink",
+                "项目目录为符号链接，已拒绝写入",
+            )),
+            _ => Err(SecretEnvError::forbidden(
+                "project_inaccessible",
+                "无法访问项目目录",
+            )),
+        }
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    {
+        let meta = fs::symlink_metadata(project_root).map_err(|err| {
+            if err.kind() == ErrorKind::NotFound {
+                SecretEnvError::new(StatusCode::NOT_FOUND, "project_missing", "项目目录不存在")
+            } else {
+                SecretEnvError::forbidden("project_inaccessible", "无法访问项目目录")
+            }
+        })?;
+        if meta.file_type().is_symlink() {
+            return Err(SecretEnvError::forbidden(
+                "project_symlink",
+                "项目目录为符号链接，已拒绝写入",
+            ));
+        }
+        if !meta.file_type().is_dir() {
+            return Err(SecretEnvError::forbidden(
+                "project_not_dir",
+                "项目目录不是一般文件夹",
+            ));
+        }
+        let canon = project_root
+            .canonicalize()
+            .map_err(|_| SecretEnvError::forbidden("project_inaccessible", "无法访问项目目录"))?;
+        Ok((canon, DirIdentity {}))
+    }
 }
 
 fn check_pool_boundary(
@@ -1122,20 +1202,71 @@ fn check_pool_boundary(
     Ok(())
 }
 
-fn git_command(project_root: &Path) -> Command {
+#[cfg(windows)]
+fn windows_empty_hooks_dir() -> Result<PathBuf, SecretEnvError> {
+    static HOOKS_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+    let mut guard = HOOKS_DIR.lock().unwrap_or_else(|e| e.into_inner());
+    let is_clean_empty_private_dir = |dir: &Path| -> bool {
+        crate::system::access::verify_private_path(dir, true).unwrap_or(false)
+            && fs::read_dir(dir).is_ok_and(|mut it| it.next().is_none())
+    };
+    if let Some(existing) = guard.as_ref() {
+        if is_clean_empty_private_dir(existing) {
+            return Ok(existing.clone());
+        }
+        let _ = crate::system::access::remove_tree_no_follow(existing);
+        *guard = None;
+    }
+    let base = std::env::temp_dir();
+    for _ in 0..8 {
+        let candidate = base.join(format!(
+            "tap-code-empty-hooks-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        match crate::system::access::create_private_dir(&candidate) {
+            Ok(()) => {
+                if is_clean_empty_private_dir(&candidate) {
+                    *guard = Some(candidate.clone());
+                    return Ok(candidate);
+                }
+                let _ = crate::system::access::remove_tree_no_follow(&candidate);
+            }
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+            Err(_) => break,
+        }
+    }
+    Err(SecretEnvError::forbidden(
+        "git_check_failed",
+        "无法准备安全的 Git 检查环境，已拒绝写入",
+    ))
+}
+
+fn git_command(project_root: &Path) -> Result<Command, SecretEnvError> {
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(project_root)
         .arg("-c")
-        .arg("core.fsmonitor=false")
-        .arg("-c")
-        .arg("core.hooksPath=/dev/null")
-        .env("GIT_TERMINAL_PROMPT", "0")
+        .arg("core.fsmonitor=false");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let hooks = windows_empty_hooks_dir()?;
+        cmd.creation_flags(CREATE_NO_WINDOW)
+            .arg("-c")
+            .arg(format!("core.hooksPath={}", hooks.display()));
+    }
+    #[cfg(not(windows))]
+    {
+        cmd.args(["-c", "core.hooksPath=/dev/null"]);
+    }
+    cmd.env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_COMMON_DIR");
-    cmd
+    Ok(cmd)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1162,7 +1293,7 @@ fn has_dot_git_entry_or_error(project_root: &Path) -> Result<bool, SecretEnvErro
 }
 
 fn detect_is_git_worktree(project_root: &Path) -> Result<bool, SecretEnvError> {
-    let out = git_command(project_root)
+    let out = git_command(project_root)?
         .args(["rev-parse", "--is-inside-work-tree"])
         .output()
         .map_err(|_| {
@@ -1207,7 +1338,7 @@ fn query_file_git_state(
         });
     }
     // 1. 先檢查索引中是否存在任何 stage（含已追蹤且同時命中 .gitignore 的檔案）。
-    let ls = git_command(project_root)
+    let ls = git_command(project_root)?
         .args(["ls-files", "--stage", "--", file_name])
         .output()
         .map_err(|_| {
@@ -1228,7 +1359,7 @@ fn query_file_git_state(
     }
 
     // 2. 未追蹤時檢查是否已被忽略（check-ignore 退出碼 0 為已忽略、1 為未忽略）。
-    let ig = git_command(project_root)
+    let ig = git_command(project_root)?
         .args(["check-ignore", "-q", "--", file_name])
         .output()
         .map_err(|_| {
@@ -1255,39 +1386,34 @@ fn etag_of(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
 
+#[cfg(unix)]
 fn permissions_others_readable(perms: &fs::Permissions) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        (perms.mode() & 0o044) != 0
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = perms;
-        false
-    }
+    use std::os::unix::fs::PermissionsExt;
+    (perms.mode() & 0o044) != 0
 }
 
+#[cfg(unix)]
 fn sanitize_preserved_permissions(perms: &fs::Permissions) -> fs::Permissions {
+    use std::os::unix::fs::PermissionsExt;
+    fs::Permissions::from_mode(perms.mode() & 0o777)
+}
+
+enum PreservedFileSecurity {
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::Permissions::from_mode(perms.mode() & 0o777)
-    }
-    #[cfg(not(unix))]
-    {
-        perms.clone()
-    }
+    Unix(fs::Permissions),
+    #[cfg(windows)]
+    Windows(crate::system::access::WindowsPreservedSecurity),
+    #[cfg(not(any(unix, windows)))]
+    Other(fs::Permissions),
 }
 
 struct OpenedRegularFile {
     content: String,
     etag: [u8; 32],
-    permissions: fs::Permissions,
-    #[cfg(unix)]
-    dev: u64,
-    #[cfg(unix)]
-    ino: u64,
+    others_readable: bool,
+    preserved: PreservedFileSecurity,
+    #[cfg(any(unix, windows))]
+    file_id: (u64, u128),
 }
 
 #[derive(Clone, Copy)]
@@ -1352,124 +1478,215 @@ fn read_regular_file_no_follow(
     require_writable: bool,
     msgs: FileReadMessages,
 ) -> Result<Option<OpenedRegularFile>, SecretEnvError> {
-    let meta = match fs::symlink_metadata(target_path) {
-        Ok(m) => m,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(_) => {
-            return Err(SecretEnvError::forbidden(
-                msgs.inaccessible.0,
-                msgs.inaccessible.1,
+    #[cfg(windows)]
+    {
+        use crate::system::access::{open_regular_for_secret_env, WindowsOpenRegularError};
+        let opened = match open_regular_for_secret_env(target_path, require_writable) {
+            Ok(Some(o)) => o,
+            Ok(None) => return Ok(None),
+            Err(WindowsOpenRegularError::ReparsePoint) => {
+                return Err(SecretEnvError::forbidden(msgs.symlink.0, msgs.symlink.1));
+            }
+            Err(WindowsOpenRegularError::NotRegularFile) => {
+                return Err(SecretEnvError::unprocessable(
+                    msgs.not_regular.0,
+                    msgs.not_regular.1,
+                ));
+            }
+            Err(WindowsOpenRegularError::Hardlink) => {
+                return Err(SecretEnvError::forbidden(msgs.hardlink.0, msgs.hardlink.1));
+            }
+            Err(WindowsOpenRegularError::ReadOnly) => {
+                return Err(SecretEnvError::forbidden(msgs.readonly.0, msgs.readonly.1));
+            }
+            Err(WindowsOpenRegularError::Io) => {
+                return Err(SecretEnvError::forbidden(
+                    msgs.inaccessible.0,
+                    msgs.inaccessible.1,
+                ));
+            }
+        };
+        if opened.len > MAX_ENV_FILE_BYTES {
+            return Err(SecretEnvError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                msgs.too_large.0,
+                msgs.too_large.1,
             ));
         }
-    };
-    if meta.file_type().is_symlink() {
-        return Err(SecretEnvError::forbidden(msgs.symlink.0, msgs.symlink.1));
-    }
-    if !meta.file_type().is_file() {
-        return Err(SecretEnvError::unprocessable(
-            msgs.not_regular.0,
-            msgs.not_regular.1,
-        ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if meta.nlink() > 1 {
-            return Err(SecretEnvError::forbidden(msgs.hardlink.0, msgs.hardlink.1));
+        let canon_target =
+            crate::winpath::strip_verbatim_path(target_path.canonicalize().map_err(|_| {
+                SecretEnvError::forbidden(msgs.inaccessible.0, msgs.inaccessible.1)
+            })?);
+        if canon_target.parent() != Some(canon_root) {
+            return Err(SecretEnvError::forbidden(msgs.outside.0, msgs.outside.1));
         }
-    }
-    if meta.len() > MAX_ENV_FILE_BYTES {
-        return Err(SecretEnvError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            msgs.too_large.0,
-            msgs.too_large.1,
-        ));
-    }
-    if require_writable && meta.permissions().readonly() {
-        return Err(SecretEnvError::forbidden(msgs.readonly.0, msgs.readonly.1));
-    }
-
-    let canon_target = target_path
-        .canonicalize()
-        .map_err(|_| SecretEnvError::forbidden(msgs.inaccessible.0, msgs.inaccessible.1))?;
-    if canon_target.parent() != Some(canon_root) {
-        return Err(SecretEnvError::forbidden(msgs.outside.0, msgs.outside.1));
-    }
-
-    let mut opts = fs::OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW);
-    }
-    let file = opts
-        .open(target_path)
-        .map_err(|_| SecretEnvError::forbidden(msgs.inaccessible.0, msgs.inaccessible.1))?;
-    let fd_meta = file
-        .metadata()
-        .map_err(|_| SecretEnvError::forbidden(msgs.inaccessible.0, msgs.inaccessible.1))?;
-    if !fd_meta.file_type().is_file() {
-        return Err(SecretEnvError::unprocessable(
-            msgs.not_regular.0,
-            msgs.not_regular.1,
-        ));
-    }
-    #[cfg(unix)]
-    let (dev, ino) = {
-        use std::os::unix::fs::MetadataExt;
-        if fd_meta.nlink() > 1 {
-            return Err(SecretEnvError::forbidden(msgs.hardlink.0, msgs.hardlink.1));
+        let cap = (opened.len.min(MAX_ENV_FILE_BYTES) as usize).saturating_add(1);
+        let mut bytes = Vec::with_capacity(cap);
+        opened
+            .file
+            .take(MAX_ENV_FILE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| SecretEnvError::forbidden(msgs.inaccessible.0, msgs.inaccessible.1))?;
+        if bytes.len() as u64 > MAX_ENV_FILE_BYTES {
+            bytes.fill(0);
+            return Err(SecretEnvError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                msgs.too_large.0,
+                msgs.too_large.1,
+            ));
         }
-        (fd_meta.dev(), fd_meta.ino())
-    };
-    if fd_meta.len() > MAX_ENV_FILE_BYTES {
-        return Err(SecretEnvError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            msgs.too_large.0,
-            msgs.too_large.1,
-        ));
-    }
-    if require_writable && fd_meta.permissions().readonly() {
-        return Err(SecretEnvError::forbidden(msgs.readonly.0, msgs.readonly.1));
-    }
-
-    let cap = (fd_meta.len().min(MAX_ENV_FILE_BYTES) as usize).saturating_add(1);
-    let mut bytes = Vec::with_capacity(cap);
-    file.take(MAX_ENV_FILE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| SecretEnvError::forbidden(msgs.inaccessible.0, msgs.inaccessible.1))?;
-    if bytes.len() as u64 > MAX_ENV_FILE_BYTES {
-        bytes.fill(0);
-        return Err(SecretEnvError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            msgs.too_large.0,
-            msgs.too_large.1,
-        ));
-    }
-    if bytes.contains(&0) {
-        bytes.fill(0);
-        return Err(SecretEnvError::unprocessable(msgs.binary.0, msgs.binary.1));
-    }
-    let etag = etag_of(&bytes);
-    let content = match String::from_utf8(bytes) {
-        Ok(s) => s,
-        Err(err) => {
-            let mut bad = err.into_bytes();
-            bad.fill(0);
+        if bytes.contains(&0) {
+            bytes.fill(0);
             return Err(SecretEnvError::unprocessable(msgs.binary.0, msgs.binary.1));
         }
-    };
+        let etag = etag_of(&bytes);
+        let content = match String::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(err) => {
+                let mut bad = err.into_bytes();
+                bad.fill(0);
+                return Err(SecretEnvError::unprocessable(msgs.binary.0, msgs.binary.1));
+            }
+        };
+        return Ok(Some(OpenedRegularFile {
+            content,
+            etag,
+            others_readable: opened.others_readable,
+            preserved: PreservedFileSecurity::Windows(opened.security),
+            file_id: opened.id,
+        }));
+    }
 
-    Ok(Some(OpenedRegularFile {
-        content,
-        etag,
-        permissions: fd_meta.permissions(),
+    #[cfg(not(windows))]
+    {
+        let meta = match fs::symlink_metadata(target_path) {
+            Ok(m) => m,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(_) => {
+                return Err(SecretEnvError::forbidden(
+                    msgs.inaccessible.0,
+                    msgs.inaccessible.1,
+                ));
+            }
+        };
+        if meta.file_type().is_symlink() {
+            return Err(SecretEnvError::forbidden(msgs.symlink.0, msgs.symlink.1));
+        }
+        if !meta.file_type().is_file() {
+            return Err(SecretEnvError::unprocessable(
+                msgs.not_regular.0,
+                msgs.not_regular.1,
+            ));
+        }
         #[cfg(unix)]
-        dev,
+        {
+            use std::os::unix::fs::MetadataExt;
+            if meta.nlink() > 1 {
+                return Err(SecretEnvError::forbidden(msgs.hardlink.0, msgs.hardlink.1));
+            }
+        }
+        if meta.len() > MAX_ENV_FILE_BYTES {
+            return Err(SecretEnvError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                msgs.too_large.0,
+                msgs.too_large.1,
+            ));
+        }
+        if require_writable && meta.permissions().readonly() {
+            return Err(SecretEnvError::forbidden(msgs.readonly.0, msgs.readonly.1));
+        }
+
+        let canon_target = target_path
+            .canonicalize()
+            .map_err(|_| SecretEnvError::forbidden(msgs.inaccessible.0, msgs.inaccessible.1))?;
+        if canon_target.parent() != Some(canon_root) {
+            return Err(SecretEnvError::forbidden(msgs.outside.0, msgs.outside.1));
+        }
+
+        let mut opts = fs::OpenOptions::new();
+        opts.read(true);
         #[cfg(unix)]
-        ino,
-    }))
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW);
+        }
+        let file = opts
+            .open(target_path)
+            .map_err(|_| SecretEnvError::forbidden(msgs.inaccessible.0, msgs.inaccessible.1))?;
+        let fd_meta = file
+            .metadata()
+            .map_err(|_| SecretEnvError::forbidden(msgs.inaccessible.0, msgs.inaccessible.1))?;
+        if !fd_meta.file_type().is_file() {
+            return Err(SecretEnvError::unprocessable(
+                msgs.not_regular.0,
+                msgs.not_regular.1,
+            ));
+        }
+        #[cfg(unix)]
+        let file_id = {
+            use std::os::unix::fs::MetadataExt;
+            if fd_meta.nlink() > 1 {
+                return Err(SecretEnvError::forbidden(msgs.hardlink.0, msgs.hardlink.1));
+            }
+            (fd_meta.dev(), u128::from(fd_meta.ino()))
+        };
+        if fd_meta.len() > MAX_ENV_FILE_BYTES {
+            return Err(SecretEnvError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                msgs.too_large.0,
+                msgs.too_large.1,
+            ));
+        }
+        if require_writable && fd_meta.permissions().readonly() {
+            return Err(SecretEnvError::forbidden(msgs.readonly.0, msgs.readonly.1));
+        }
+
+        let cap = (fd_meta.len().min(MAX_ENV_FILE_BYTES) as usize).saturating_add(1);
+        let mut bytes = Vec::with_capacity(cap);
+        file.take(MAX_ENV_FILE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| SecretEnvError::forbidden(msgs.inaccessible.0, msgs.inaccessible.1))?;
+        if bytes.len() as u64 > MAX_ENV_FILE_BYTES {
+            bytes.fill(0);
+            return Err(SecretEnvError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                msgs.too_large.0,
+                msgs.too_large.1,
+            ));
+        }
+        if bytes.contains(&0) {
+            bytes.fill(0);
+            return Err(SecretEnvError::unprocessable(msgs.binary.0, msgs.binary.1));
+        }
+        let etag = etag_of(&bytes);
+        let content = match String::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(err) => {
+                let mut bad = err.into_bytes();
+                bad.fill(0);
+                return Err(SecretEnvError::unprocessable(msgs.binary.0, msgs.binary.1));
+            }
+        };
+
+        let perms = fd_meta.permissions();
+        #[cfg(unix)]
+        let others_readable = permissions_others_readable(&perms);
+        #[cfg(not(unix))]
+        let others_readable = false;
+        #[cfg(unix)]
+        let preserved = PreservedFileSecurity::Unix(perms);
+        #[cfg(not(unix))]
+        let preserved = PreservedFileSecurity::Other(perms);
+
+        Ok(Some(OpenedRegularFile {
+            content,
+            etag,
+            others_readable,
+            preserved,
+            #[cfg(unix)]
+            file_id,
+        }))
+    }
 }
 
 fn read_existing_env_file(
@@ -1552,12 +1769,28 @@ pub fn inspect_project(
     let mut files = Vec::with_capacity(ordered.len());
     for name in ordered {
         let target_path = canon_root.join(&name);
-        let disk_meta = fs::symlink_metadata(&target_path).ok();
-        let exists_on_disk = disk_meta.is_some();
-        let disk_others_readable = disk_meta
-            .as_ref()
-            .filter(|m| m.file_type().is_file())
-            .is_some_and(|m| permissions_others_readable(&m.permissions()));
+        #[cfg(windows)]
+        let (exists_on_disk, disk_others_readable) = {
+            let exists = crate::system::access::inspect_path_no_follow(&target_path)
+                .ok()
+                .flatten()
+                .is_some();
+            let readable = exists && crate::system::access::path_others_readable(&target_path);
+            (exists, readable)
+        };
+        #[cfg(not(windows))]
+        let (exists_on_disk, disk_others_readable) = {
+            let disk_meta = fs::symlink_metadata(&target_path).ok();
+            let exists = disk_meta.is_some();
+            #[cfg(unix)]
+            let readable = disk_meta
+                .as_ref()
+                .filter(|m| m.file_type().is_file())
+                .is_some_and(|m| permissions_others_readable(&m.permissions()));
+            #[cfg(not(unix))]
+            let readable = false;
+            (exists, readable)
+        };
 
         let git_state = match query_file_git_state(&canon_root, is_git, &name) {
             Ok(s) => s,
@@ -1602,7 +1835,7 @@ pub fn inspect_project(
                 });
             }
             Ok(Some(mut opened)) => {
-                let others_readable = permissions_others_readable(&opened.permissions);
+                let others_readable = opened.others_readable;
                 let parsed = parse_dotenv(&opened.content);
                 // 讀完鍵名後立即抹除記憶體中的檔案原文（含既有私密值）。
                 unsafe {
@@ -1673,61 +1906,147 @@ fn ensure_non_symlink_dir(
     create_mode_0700: bool,
     label: &str,
 ) -> Result<(), SecretEnvError> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() {
+    #[cfg(windows)]
+    {
+        match crate::system::access::inspect_path_no_follow(path) {
+            Ok(Some((_, true, _))) => {
                 return Err(SecretEnvError::forbidden(
                     "temp_dir_symlink",
                     format!("项目的 {label} 为符号链接，已拒绝写入"),
                 ));
             }
-            if !meta.file_type().is_dir() {
+            Ok(Some((false, false, _))) => {
                 return Err(SecretEnvError::forbidden(
                     "temp_dir_invalid",
                     format!("项目的 {label} 不是文件夹，已拒绝写入"),
                 ));
             }
+            Ok(Some((true, false, _))) => return Ok(()),
+            Ok(None) => {
+                let create_res = if create_mode_0700 {
+                    crate::system::access::create_private_dir(path)
+                } else {
+                    fs::DirBuilder::new().create(path)
+                };
+                match create_res {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(map_write_io_error(&e)),
+                }
+                match crate::system::access::inspect_path_no_follow(path) {
+                    Ok(Some((true, false, _))) => return Ok(()),
+                    Ok(Some((_, true, _))) => {
+                        return Err(SecretEnvError::forbidden(
+                            "temp_dir_symlink",
+                            format!("项目的 {label} 为符号链接，已拒绝写入"),
+                        ));
+                    }
+                    _ => {
+                        return Err(SecretEnvError::forbidden(
+                            "temp_dir_invalid",
+                            format!("项目的 {label} 不是文件夹，已拒绝写入"),
+                        ));
+                    }
+                }
+            }
+            Err(err) => return Err(map_write_io_error(&err)),
         }
-        Err(err) if err.kind() == ErrorKind::NotFound => {
-            let mut builder = fs::DirBuilder::new();
-            #[cfg(unix)]
-            if create_mode_0700 {
-                use std::os::unix::fs::DirBuilderExt;
-                builder.mode(0o700);
-            }
-            #[cfg(not(unix))]
-            let _ = create_mode_0700;
-            match builder.create(path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(map_write_io_error(&e)),
-            }
-            let meta = fs::symlink_metadata(path).map_err(|e| map_write_io_error(&e))?;
-            if meta.file_type().is_symlink() {
-                return Err(SecretEnvError::forbidden(
-                    "temp_dir_symlink",
-                    format!("项目的 {label} 为符号链接，已拒绝写入"),
-                ));
-            }
-            if !meta.file_type().is_dir() {
-                return Err(SecretEnvError::forbidden(
-                    "temp_dir_invalid",
-                    format!("项目的 {label} 不是文件夹，已拒绝写入"),
-                ));
-            }
-        }
-        Err(err) => return Err(map_write_io_error(&err)),
     }
-    Ok(())
+
+    #[cfg(not(windows))]
+    {
+        match fs::symlink_metadata(path) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(SecretEnvError::forbidden(
+                        "temp_dir_symlink",
+                        format!("项目的 {label} 为符号链接，已拒绝写入"),
+                    ));
+                }
+                if !meta.file_type().is_dir() {
+                    return Err(SecretEnvError::forbidden(
+                        "temp_dir_invalid",
+                        format!("项目的 {label} 不是文件夹，已拒绝写入"),
+                    ));
+                }
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                let mut builder = fs::DirBuilder::new();
+                #[cfg(unix)]
+                if create_mode_0700 {
+                    use std::os::unix::fs::DirBuilderExt;
+                    builder.mode(0o700);
+                }
+                #[cfg(not(unix))]
+                let _ = create_mode_0700;
+                match builder.create(path) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(map_write_io_error(&e)),
+                }
+                let meta = fs::symlink_metadata(path).map_err(|e| map_write_io_error(&e))?;
+                if meta.file_type().is_symlink() {
+                    return Err(SecretEnvError::forbidden(
+                        "temp_dir_symlink",
+                        format!("项目的 {label} 为符号链接，已拒绝写入"),
+                    ));
+                }
+                if !meta.file_type().is_dir() {
+                    return Err(SecretEnvError::forbidden(
+                        "temp_dir_invalid",
+                        format!("项目的 {label} 不是文件夹，已拒绝写入"),
+                    ));
+                }
+            }
+            Err(err) => return Err(map_write_io_error(&err)),
+        }
+        Ok(())
+    }
 }
 
-/// 準備 `<專案根>/.tap-code/tmp/`（`0700`，沿用 `uploads.rs` 建立 `.tap-code/.gitignore` 並核對該目錄已被 Git 忽略；
-/// `.tap-code`、`.tap-code/.gitignore` 或 `tmp` 為符號連結時一律拒絕），並清掉超過 1 分鐘的自家殘留暫存檔。
+/// 準備 `<專案根>/.tap-code/tmp/`（`0700`／`OnlyUser`，沿用 `uploads.rs` 建立 `.tap-code/.gitignore` 並核對該目錄已被 Git 忽略；
+/// `.tap-code`、`.tap-code/.gitignore` 或 `tmp` 為符號連結或重解析點時一律拒絕），並清掉超過 1 分鐘的自家殘留暫存檔。
 fn prepare_secret_temp_dir(canon_root: &Path, is_git: bool) -> Result<PathBuf, SecretEnvError> {
     let tap_dir = canon_root.join(".tap-code");
     ensure_non_symlink_dir(&tap_dir, false, ".tap-code 目录")?;
 
     let tap_gitignore = tap_dir.join(".gitignore");
+    #[cfg(windows)]
+    {
+        match crate::system::access::inspect_path_no_follow(&tap_gitignore) {
+            Ok(Some((false, false, _))) => {}
+            Ok(Some(_)) => {
+                return Err(SecretEnvError::forbidden(
+                    "temp_dir_invalid",
+                    "项目的 .tap-code/.gitignore 不是一般文件，已拒绝写入",
+                ));
+            }
+            Ok(None) => {
+                let mut opts = fs::OpenOptions::new();
+                opts.write(true).create_new(true);
+                match opts.open(&tap_gitignore) {
+                    Ok(mut f) => {
+                        f.write_all(b"# Tap-Code \xe4\xb8\x8a\xe4\xbc\xa0\xe7\xbb\x99 CLI \xe7\x9a\x84\xe6\x96\x87\xe4\xbb\xb6\xef\xbc\x8c\xe4\xb8\x8d\xe8\xbf\x9b\xe7\x89\x88\xe6\x9c\xac\xe6\x8e\xa7\xe5\x88\xb6\n*\n")
+                            .map_err(|e| map_write_io_error(&e))?;
+                        f.sync_all().map_err(|e| map_write_io_error(&e))?;
+                    }
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(map_write_io_error(&e)),
+                }
+                if !matches!(
+                    crate::system::access::inspect_path_no_follow(&tap_gitignore),
+                    Ok(Some((false, false, _)))
+                ) {
+                    return Err(SecretEnvError::forbidden(
+                        "temp_dir_invalid",
+                        "项目的 .tap-code/.gitignore 不是一般文件，已拒绝写入",
+                    ));
+                }
+            }
+            Err(err) => return Err(map_write_io_error(&err)),
+        }
+    }
+    #[cfg(not(windows))]
     match fs::symlink_metadata(&tap_gitignore) {
         Ok(meta) => {
             if meta.file_type().is_symlink() || !meta.file_type().is_file() {
@@ -1794,6 +2113,20 @@ fn prepare_secret_temp_dir(canon_root: &Path, is_git: bool) -> Result<PathBuf, S
         dir_file
             .set_permissions(fs::Permissions::from_mode(0o700))
             .map_err(|e| map_write_io_error(&e))?;
+    }
+    #[cfg(windows)]
+    {
+        crate::system::access::set_mode(&tmp_dir, 0o700).map_err(|e| map_write_io_error(&e))?;
+        match crate::system::access::verify_private_path(&tmp_dir, true) {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err(SecretEnvError::forbidden(
+                    "temp_dir_invalid",
+                    "项目的 .tap-code/tmp 目录权限或卷类型不满足私密要求，已拒绝写入",
+                ));
+            }
+            Err(e) => return Err(map_write_io_error(&e)),
+        }
     }
 
     if is_git {
@@ -1863,26 +2196,39 @@ impl Drop for StagedTempFile {
 }
 
 fn open_new_temp_file_at(tmp_path: PathBuf) -> std::io::Result<(fs::File, StagedTempFile)> {
-    let mut opts = fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
+    #[cfg(windows)]
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-        opts.custom_flags(libc::O_NOFOLLOW);
+        let file = crate::system::access::private_file(&tmp_path)?;
+        let guard = StagedTempFile {
+            path: tmp_path,
+            armed: true,
+        };
+        return Ok((file, guard));
     }
-    // 只有在 create_new 成功後才建立 StagedTempFile，因此同名碰撞失敗時不會觸發 remove_file。
-    let file = opts.open(&tmp_path)?;
-    let guard = StagedTempFile {
-        path: tmp_path,
-        armed: true,
-    };
-    #[cfg(unix)]
+
+    #[cfg(not(windows))]
     {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+            opts.custom_flags(libc::O_NOFOLLOW);
+        }
+        // 只有在 create_new 成功後才建立 StagedTempFile，因此同名碰撞失敗時不會觸發 remove_file。
+        let file = opts.open(&tmp_path)?;
+        let guard = StagedTempFile {
+            path: tmp_path,
+            armed: true,
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        Ok((file, guard))
     }
-    Ok((file, guard))
 }
 
 fn create_new_temp_file(tmp_dir: &Path) -> std::io::Result<(fs::File, StagedTempFile)> {
@@ -1978,6 +2324,21 @@ fn ensure_added_to_gitignore(
                         )
                     })?;
             }
+            #[cfg(windows)]
+            let tmp_id = {
+                let id = crate::system::access::file_handle_id(&tmp_file);
+                crate::system::access::apply_project_inherited_dacl_before_create(
+                    &tmp_file, canon_root,
+                )
+                .map_err(|_| {
+                    SecretEnvError::new(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "gitignore_write_failed",
+                        "无法写入项目的 .gitignore",
+                    )
+                })?;
+                id
+            };
             tmp_file.sync_all().map_err(|_| {
                 SecretEnvError::new(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -1989,6 +2350,14 @@ fn ensure_added_to_gitignore(
             match crate::system::access::move_no_replace(&guard.path, &gitignore_path) {
                 Ok(()) => {
                     guard.disarm();
+                    #[cfg(windows)]
+                    if let Some(id) = tmp_id {
+                        let _ = crate::system::access::restore_project_inherited_dacl_after_create(
+                            &gitignore_path,
+                            id,
+                            canon_root,
+                        );
+                    }
                 }
                 Err(err) if err.kind() == ErrorKind::AlreadyExists => {
                     return Err(SecretEnvError::conflict(
@@ -2018,9 +2387,9 @@ fn ensure_added_to_gitignore(
                     "项目的 .gitignore 在保存期间发生变化，请重试",
                 ));
             };
-            #[cfg(unix)]
-            let id_match = now_gi.dev == expected_gi.dev && now_gi.ino == expected_gi.ino;
-            #[cfg(not(unix))]
+            #[cfg(any(unix, windows))]
+            let id_match = now_gi.file_id == expected_gi.file_id;
+            #[cfg(not(any(unix, windows)))]
             let id_match = true;
             if !id_match || now_gi.etag != expected_gi.etag {
                 return Err(SecretEnvError::conflict(
@@ -2028,15 +2397,47 @@ fn ensure_added_to_gitignore(
                     "项目的 .gitignore 在保存期间发生变化，请重试",
                 ));
             }
-            tmp_file
-                .set_permissions(sanitize_preserved_permissions(&now_gi.permissions))
-                .map_err(|_| {
-                    SecretEnvError::new(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "gitignore_write_failed",
-                        "无法写入项目的 .gitignore",
+            #[cfg(windows)]
+            let tmp_id = crate::system::access::file_handle_id(&tmp_file);
+            match &now_gi.preserved {
+                #[cfg(unix)]
+                PreservedFileSecurity::Unix(perms) => {
+                    tmp_file
+                        .set_permissions(sanitize_preserved_permissions(perms))
+                        .map_err(|_| {
+                            SecretEnvError::new(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                "gitignore_write_failed",
+                                "无法写入项目的 .gitignore",
+                            )
+                        })?;
+                }
+                #[cfg(windows)]
+                PreservedFileSecurity::Windows(security) => {
+                    crate::system::access::apply_preserved_security_before_replace(
+                        &tmp_file,
+                        &guard.path,
+                        security,
                     )
-                })?;
+                    .map_err(|_| {
+                        SecretEnvError::new(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "gitignore_write_failed",
+                            "无法写入项目的 .gitignore",
+                        )
+                    })?;
+                }
+                #[cfg(not(any(unix, windows)))]
+                PreservedFileSecurity::Other(perms) => {
+                    tmp_file.set_permissions(perms.clone()).map_err(|_| {
+                        SecretEnvError::new(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "gitignore_write_failed",
+                            "无法写入项目的 .gitignore",
+                        )
+                    })?;
+                }
+            }
             tmp_file.sync_all().map_err(|_| {
                 SecretEnvError::new(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -2045,6 +2446,24 @@ fn ensure_added_to_gitignore(
                 )
             })?;
             drop(tmp_file);
+            #[cfg(windows)]
+            {
+                let PreservedFileSecurity::Windows(security) = &now_gi.preserved;
+                crate::system::access::replace_verified_regular_file(
+                    &guard.path,
+                    &gitignore_path,
+                    now_gi.file_id,
+                    security,
+                )
+                .map_err(|_| {
+                    SecretEnvError::new(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "gitignore_write_failed",
+                        "无法写入项目的 .gitignore",
+                    )
+                })?;
+            }
+            #[cfg(not(windows))]
             fs::rename(&guard.path, &gitignore_path).map_err(|_| {
                 SecretEnvError::new(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -2053,6 +2472,17 @@ fn ensure_added_to_gitignore(
                 )
             })?;
             guard.disarm();
+            #[cfg(windows)]
+            if let (Some(id), PreservedFileSecurity::Windows(security)) =
+                (tmp_id, &now_gi.preserved)
+            {
+                let _ = crate::system::access::restore_preserved_security_after_replace(
+                    &gitignore_path,
+                    id,
+                    canon_root,
+                    security,
+                );
+            }
         }
     }
 
@@ -2282,27 +2712,27 @@ fn write_secret_inner(
                 }
             }
             Some(expected) => {
-                // 更新既有檔案：發布前重讀目標檔核對 inode 與內容雜湊，並以最後一次讀到的最新權限經 handle 套用至暫存檔。
+                // 更新既有檔案：發布前重讀目標檔核對檔案身分與內容雜湊，並以最後一次讀到的最新權限／DACL 經 handle 套用至暫存檔。
                 let current = read_existing_env_file(&canon_root, &target_path, true)?;
-                let latest_perms = match current {
+                let latest_preserved = match current {
                     Some(mut now_open) => {
                         unsafe {
                             now_open.content.as_bytes_mut().fill(0);
                         }
                         now_open.content.clear();
-                        #[cfg(unix)]
-                        let id_match = now_open.dev == expected.dev && now_open.ino == expected.ino;
-                        #[cfg(not(unix))]
+                        #[cfg(any(unix, windows))]
+                        let id_match = now_open.file_id == expected.file_id;
+                        #[cfg(not(any(unix, windows)))]
                         let id_match = true;
                         if id_match && now_open.etag == expected.etag {
-                            Some(now_open.permissions)
+                            Some(now_open.preserved)
                         } else {
                             None
                         }
                     }
                     None => None,
                 };
-                let Some(latest_perms) = latest_perms else {
+                let Some(latest_preserved) = latest_preserved else {
                     if attempt == 0 {
                         continue;
                     }
@@ -2312,14 +2742,59 @@ fn write_secret_inner(
                     ));
                 };
 
-                tmp_file
-                    .set_permissions(sanitize_preserved_permissions(&latest_perms))
-                    .map_err(|e| map_write_io_error(&e))?;
+                #[cfg(windows)]
+                let tmp_id = crate::system::access::file_handle_id(&tmp_file);
+                match &latest_preserved {
+                    #[cfg(unix)]
+                    PreservedFileSecurity::Unix(perms) => {
+                        tmp_file
+                            .set_permissions(sanitize_preserved_permissions(perms))
+                            .map_err(|e| map_write_io_error(&e))?;
+                    }
+                    #[cfg(windows)]
+                    PreservedFileSecurity::Windows(security) => {
+                        crate::system::access::apply_preserved_security_before_replace(
+                            &tmp_file,
+                            &cleanup.path,
+                            security,
+                        )
+                        .map_err(|e| map_write_io_error(&e))?;
+                    }
+                    #[cfg(not(any(unix, windows)))]
+                    PreservedFileSecurity::Other(perms) => {
+                        tmp_file
+                            .set_permissions(perms.clone())
+                            .map_err(|e| map_write_io_error(&e))?;
+                    }
+                }
                 tmp_file.sync_all().map_err(|e| map_write_io_error(&e))?;
                 drop(tmp_file);
 
+                #[cfg(windows)]
+                {
+                    let PreservedFileSecurity::Windows(security) = &latest_preserved;
+                    crate::system::access::replace_verified_regular_file(
+                        &cleanup.path,
+                        &target_path,
+                        expected.file_id,
+                        security,
+                    )
+                    .map_err(|e| map_write_io_error(&e))?;
+                }
+                #[cfg(not(windows))]
                 fs::rename(&cleanup.path, &target_path).map_err(|e| map_write_io_error(&e))?;
                 cleanup.disarm();
+                #[cfg(windows)]
+                if let (Some(id), PreservedFileSecurity::Windows(security)) =
+                    (tmp_id, &latest_preserved)
+                {
+                    let _ = crate::system::access::restore_preserved_security_after_replace(
+                        &target_path,
+                        id,
+                        &canon_root,
+                        security,
+                    );
+                }
                 sync_directory(&canon_root);
                 sync_directory(&tmp_dir);
                 return Ok(SecretEnvWriteResponse {
@@ -2449,6 +2924,14 @@ mod tests {
         for blocked in [
             "_",
             "PATH",
+            "PATHEXT",
+            "COMSPEC",
+            "SYSTEMROOT",
+            "WINDIR",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "PSMODULEPATH",
             "LD_PRELOAD",
             "LD_LIBRARY_PATH",
             "DYLD_INSERT_LIBRARIES",
@@ -3223,5 +3706,213 @@ mod tests {
                 "missing PARALLEL_KEY_{idx} in:\n{final_content}"
             );
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_ntfs_dacl_others_readable_hidden_reparse_hardlink_and_gitignore_rules() {
+        // 1. 新建 `.env` 為 OnlyUser（othersReadable == false），`.tap-code/tmp` 為私有目錄。
+        let non_git = tempfile::tempdir().unwrap();
+        let res = write_secret(
+            None,
+            non_git.path(),
+            None,
+            ".env",
+            "OPENAI_API_KEY",
+            &sv("sk_fake_win_123"),
+            SecretWriteExpect::Add,
+            false,
+        )
+        .unwrap();
+        assert_eq!(res.status, SecretWriteAction::Added);
+        let env_path = non_git.path().join(".env");
+        assert!(crate::system::access::only_current_user(&env_path).unwrap());
+        assert!(crate::system::access::verify_private_path(
+            &non_git.path().join(".tap-code/tmp"),
+            true
+        )
+        .unwrap());
+
+        let store_dir = tempfile::tempdir().unwrap();
+        let store = crate::storage::Store::open(store_dir.path()).unwrap();
+        let ins1 = inspect_project(&store, non_git.path(), None).unwrap();
+        let f1 = ins1.files.iter().find(|f| f.name == ".env").unwrap();
+        assert!(
+            !f1.others_readable,
+            "OnlyUser 新建 .env 的 othersReadable 應為 false"
+        );
+
+        // 2. 既有 `.env.local` 授予 BUILTIN\Users（S-1-5-32-545）讀取權限並設為隱藏（FILE_ATTRIBUTE_HIDDEN）：
+        //    inspect_project 須回報 othersReadable = true；更新後須保留該讀取 ACL 與隱藏屬性！
+        let local_path = non_git.path().join(".env.local");
+        fs::write(&local_path, "LOCAL_KEY=FAKE_OLD\n").unwrap();
+        assert!(Command::new("icacls")
+            .arg(&local_path)
+            .args(["/grant", "*S-1-5-32-545:(R)"])
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("attrib")
+            .arg("+H")
+            .arg(&local_path)
+            .status()
+            .unwrap()
+            .success());
+
+        let ins2 = inspect_project(&store, non_git.path(), None).unwrap();
+        let f_local = ins2.files.iter().find(|f| f.name == ".env.local").unwrap();
+        assert!(
+            f_local.others_readable,
+            "授予 Users:(R) 的檔案應標示 othersReadable = true"
+        );
+
+        write_secret(
+            None,
+            non_git.path(),
+            None,
+            ".env.local",
+            "LOCAL_KEY",
+            &sv("FAKE_REPLACED"),
+            SecretWriteExpect::Replace,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(&local_path).unwrap(),
+            "LOCAL_KEY=FAKE_REPLACED\n"
+        );
+        let ins3 = inspect_project(&store, non_git.path(), None).unwrap();
+        assert!(
+            ins3.files
+                .iter()
+                .find(|f| f.name == ".env.local")
+                .unwrap()
+                .others_readable,
+            "覆寫既有 .env.local 後應保留原有 Users:(R) DACL"
+        );
+        {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+            assert_ne!(
+                fs::metadata(&local_path).unwrap().file_attributes() & FILE_ATTRIBUTE_HIDDEN,
+                0,
+                "覆寫隱藏的 .env.local 後應保留 FILE_ATTRIBUTE_HIDDEN"
+            );
+        }
+
+        // 3. Git 專案：自動新建 `.gitignore` 繼承專案目錄一般權限（不鎖成 OnlyUser），且拒絕已追蹤檔、硬連結、唯讀檔與目錄聯結。
+        let repo = tempfile::tempdir().unwrap();
+        init_git(repo.path());
+        assert!(Command::new("icacls")
+            .arg(repo.path())
+            .args(["/grant", "*S-1-5-32-545:(OI)(CI)(RX)"])
+            .status()
+            .unwrap()
+            .success());
+
+        let err_unig = write_secret(
+            None,
+            repo.path(),
+            None,
+            ".env",
+            "API_TOKEN",
+            &sv("fake_win_tok"),
+            SecretWriteExpect::Add,
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(err_unig.code, "gitignore_required");
+
+        write_secret(
+            None,
+            repo.path(),
+            None,
+            ".env",
+            "API_TOKEN",
+            &sv("fake_win_tok"),
+            SecretWriteExpect::Add,
+            true,
+        )
+        .unwrap();
+        let gi_path = repo.path().join(".gitignore");
+        assert!(fs::read_to_string(&gi_path).unwrap().contains("/.env"));
+        assert!(
+            crate::system::access::only_current_user(&repo.path().join(".env")).unwrap(),
+            "新建 .env 必須為 OnlyUser"
+        );
+        assert!(
+            !crate::system::access::only_current_user(&gi_path).unwrap(),
+            "新建 .gitignore 應繼承專案目錄權限，不鎖成 OnlyUser"
+        );
+
+        // 硬連結拒絕。
+        fs::hard_link(repo.path().join(".env"), repo.path().join("mirror.txt")).unwrap();
+        let hl_err = write_secret(
+            None,
+            repo.path(),
+            None,
+            ".env",
+            "API_TOKEN",
+            &sv("fake_win_tok2"),
+            SecretWriteExpect::Replace,
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(hl_err.code, "hardlink_rejected");
+        fs::remove_file(repo.path().join("mirror.txt")).unwrap();
+
+        // 唯讀屬性拒絕。
+        let mut perms = fs::metadata(repo.path().join(".env"))
+            .unwrap()
+            .permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(repo.path().join(".env"), perms.clone()).unwrap();
+        let ro_err = write_secret(
+            None,
+            repo.path(),
+            None,
+            ".env",
+            "API_TOKEN",
+            &sv("fake_win_tok2"),
+            SecretWriteExpect::Replace,
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(ro_err.code, "readonly_file");
+        perms.set_readonly(false);
+        fs::set_permissions(repo.path().join(".env"), perms).unwrap();
+
+        // 專案根目錄或 `.tap-code/tmp` 為 NTFS 目錄聯結時拒絕。
+        let outside = tempfile::tempdir().unwrap();
+        let proj_junc = outside.path().join("proj-junc");
+        crate::system::access::create_directory_junction(&proj_junc, repo.path()).unwrap();
+        let junc_err = write_secret(
+            None,
+            &proj_junc,
+            None,
+            ".env",
+            "API_TOKEN",
+            &sv("fake_win_tok2"),
+            SecretWriteExpect::Replace,
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(junc_err.code, "project_symlink");
+
+        let tmp_dir = repo.path().join(".tap-code/tmp");
+        crate::system::access::remove_tree_no_follow(&tmp_dir).unwrap();
+        crate::system::access::create_directory_junction(&tmp_dir, outside.path()).unwrap();
+        let tmp_junc_err = write_secret(
+            None,
+            repo.path(),
+            None,
+            ".env",
+            "API_TOKEN",
+            &sv("fake_win_tok2"),
+            SecretWriteExpect::Replace,
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(tmp_junc_err.code, "temp_dir_symlink");
     }
 }

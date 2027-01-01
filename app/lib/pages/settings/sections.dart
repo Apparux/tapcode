@@ -109,103 +109,42 @@ class _PoolSectionEntryState extends State<_PoolSectionEntry> {
   Widget build(BuildContext context) => const PoolPage();
 }
 
-/// 输入（本设备）：回车直接发送、显示终端按键与预览自动加载标注。
-class InputPage extends StatefulWidget {
+/// 输入（本设备）：回车直接发送、显示终端按键。
+class InputPage extends StatelessWidget {
   const InputPage({super.key});
-
-  @override
-  State<InputPage> createState() => _InputPageState();
-}
-
-class _InputPageState extends State<InputPage> {
-  Map<String, String> _bridgeNames = const {};
-  var _loadedNames = false;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    final controller = SettingsScope.of(context);
-    if (!_loadedNames && controller.prefs.previewBridges.isNotEmpty) {
-      _loadedNames = true;
-      unawaited(_loadBridgeNames(controller));
-    }
-  }
-
-  Future<void> _loadBridgeNames(SettingsController controller) async {
-    try {
-      final list = await controller.localApi.get<List<dynamic>>('/projects');
-      if (!mounted) return;
-      setState(
-        () => _bridgeNames = {
-          for (final item in list)
-            if (item is Map && item['id'] is String && item['name'] is String)
-              item['id'] as String: item['name'] as String,
-        },
-      );
-    } catch (_) {}
-  }
-
-  List<Widget> _bridgeRows(SettingsController controller) {
-    final prefs = controller.prefs;
-    final projects = prefs.previewBridges.toList();
-    if (projects.isEmpty) {
-      return const [SettingRow(title: '预览自动加载标注', note: '没有项目开着。在预览的标注说明卡上勾选后会列在这里，可以随时关掉')];
-    }
-    return [
-      for (final id in projects)
-        SettingSwitch(
-          title: '自动加载标注 · ${_bridgeNames[id] ?? '项目'}',
-          note: '打开这个项目的开发服务器预览时直接加载 Tap-Code 的标注脚本；关掉后开启标注会先问你',
-          value: true,
-          onChanged: (on) {
-            if (!on) prefs.setBridgeRemembered(id, false);
-          },
-        ),
-    ];
-  }
 
   @override
   Widget build(BuildContext context) {
     final controller = SettingsScope.of(context);
     final enter = controller.value<bool>(DraftPref.enterSends);
     final keybar = controller.value<bool>(DraftPref.keybar);
-    return ListenableBuilder(
-      listenable: controller.prefs,
-      builder: (context, _) => SettingsSections(
-        children: [
-          SettingsSection(
-            children: [
-              SettingAnchor(
-                ids: const {'enter-sends'},
-                radius: 0,
-                child: SettingSwitch(
-                  title: '回车直接发送',
-                  note: enter ? 'Shift+回车换行' : '回车换行，点发送键或 ⌘/Ctrl+回车发送',
-                  value: enter,
-                  onChanged: (on) => controller.stage(DraftPref.enterSends, on),
-                ),
+    return SettingsSections(
+      children: [
+        SettingsSection(
+          children: [
+            SettingAnchor(
+              ids: const {'enter-sends'},
+              radius: 0,
+              child: SettingSwitch(
+                title: '回车直接发送',
+                note: enter ? 'Shift+回车换行' : '回车换行，点发送键或 ⌘/Ctrl+回车发送',
+                value: enter,
+                onChanged: (on) => controller.stage(DraftPref.enterSends, on),
               ),
-              SettingAnchor(
-                ids: const {'keybar'},
-                radius: 0,
-                child: SettingSwitch(
-                  title: '显示终端按键',
-                  note: 'Esc、方向键、Ctrl 等手机键盘没有的键',
-                  value: keybar,
-                  onChanged: (on) => controller.stage(DraftPref.keybar, on),
-                ),
+            ),
+            SettingAnchor(
+              ids: const {'keybar'},
+              radius: 0,
+              child: SettingSwitch(
+                title: '显示终端按键',
+                note: 'Esc、方向键、Ctrl 等手机键盘没有的键',
+                value: keybar,
+                onChanged: (on) => controller.stage(DraftPref.keybar, on),
               ),
-            ],
-          ),
-          SettingsSection(
-            title: '开发预览标注',
-            children: [
-              for (final row in _bridgeRows(controller))
-                SettingAnchor(ids: const {'preview-bridge'}, radius: 0, child: row),
-            ],
-          ),
-        ],
-      ),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }

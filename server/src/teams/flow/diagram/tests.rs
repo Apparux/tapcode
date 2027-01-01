@@ -1838,3 +1838,216 @@ fn production_scale_benchmark_37000_events_12mb_1030_tasks_170_batches_155_requi
         "[production-diagram-benchmark events={total_events} payload={payload_mib:.2}MiB tasks=1030 batches=170 reqs=155] cold_read={cold_read_ms:.3}ms (recomputed={cold_recomputed}) unchanged_read={unchanged_read_ms:.3}ms (recomputed={warm_recomputed}) plus_one_event_flowPendingCount={plus_one_pending_ms:.3}ms"
     );
 }
+
+#[test]
+fn queued_task_has_no_started_at_delivered_or_written_starts_timing_and_waiting_for_task_updates_cache(
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let team = TeamRecord {
+        id: "queue-demo".into(),
+        name: "队列测试".into(),
+        project_id: "proj-q".into(),
+        auto_worktree: false,
+        idle_sleep_minutes: 30,
+        notify_leader: true,
+        require_plan_approval: false,
+        rework_limit: DEFAULT_REWORK_LIMIT,
+        watchdog_profile: watchdog::Profile::Standard,
+        status: "active".into(),
+        created_at: 1_000,
+        updated_at: 1_000,
+    };
+
+    {
+        let conn = store.0.lock().unwrap();
+        conn.execute(
+            "INSERT INTO teams (id, name, project_id, auto_worktree, idle_sleep_minutes, status, created_at, updated_at)
+             VALUES ('queue-demo', '队列测试', 'proj-q', 0, 30, 'active', 1000, 1000)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO team_requirements (id, team_id, title, quote, status, created_at, updated_at)
+             VALUES ('R1', 'queue-demo', '排队与起算测试', '核对排队耗时与等待前序任务', 'open', 1_000, 2_000)",
+            [],
+        )
+        .unwrap();
+        // T1：成員 m1 正在執行的前序任務（於 2_500 送達）。
+        conn.execute(
+            "INSERT INTO team_tasks (id, team_id, code, assignee_session_id, title, prompt, status, created_at, updated_at, delivered_at, requirement_id, stage)
+             VALUES ('id-T1', 'queue-demo', 'T1', 'm1', '前序核心接口', '实现接口', 'running', 1_200, 2_500, 2_500, 'R1', 'develop')",
+            [],
+        )
+        .unwrap();
+        // T2：派給同一成員 m1、仍在佇列中（尚未送達、attempt 僅 queued_at=1_500 無 written_at）。
+        conn.execute(
+            "INSERT INTO team_tasks (id, team_id, code, assignee_session_id, title, prompt, status, created_at, updated_at, delivered_at, requirement_id, stage)
+             VALUES ('id-T2', 'queue-demo', 'T2', 'm1', '后续客户端联动', '接入新接口', 'running', 1_500, 1_500, NULL, 'R1', 'develop')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO team_task_attempts (id, team_id, task_id, session_id, queue_id, kind, digest, queued_at, written_at, write_state)
+             VALUES ('att-T2-q', 'queue-demo', 'id-T2', 'm1', 'q-2', 'assign', 'd2', 1_500, NULL, 'queued')",
+            [],
+        )
+        .unwrap();
+        // T3：舊資料無 delivered_at，第 1 次排隊未寫入（queued_at=1_600），第 2 次於 4_200 真正寫入 CLI（write_state='written'）。
+        conn.execute(
+            "INSERT INTO team_tasks (id, team_id, code, assignee_session_id, title, prompt, status, created_at, updated_at, delivered_at, requirement_id, stage)
+             VALUES ('id-T3', 'queue-demo', 'T3', 'm2', '旧记录无送达时刻但已写入', '核对写入时刻', 'running', 1_600, 4_200, NULL, 'R1', 'develop')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO team_task_attempts (id, team_id, task_id, session_id, queue_id, kind, digest, queued_at, written_at, write_state)
+             VALUES ('att-T3-1', 'queue-demo', 'id-T3', 'm2', 'q-3a', 'assign', 'd3a', 1_600, NULL, 'failed'),
+                    ('att-T3-2', 'queue-demo', 'id-T3', 'm2', 'q-3b', 'retry', 'd3b', 2_000, 4_200, 'written')",
+            [],
+        )
+        .unwrap();
+    }
+
+    let query = FlowQuery {
+        view: Some("diagram".into()),
+        requirement: Some("R1".into()),
+        ended: Some(0),
+    };
+
+    // 1. m1 目前 turn_task_id 指向 id-T1：T2 為 queued，startedAt 為 null，且 waitingForTask = "T1"；
+    //    T1 從送達時刻 2_500 起算；T3 從寫入時刻 4_200 起算（不用排隊時刻 1_600／2_000）；
+    //    需求 activeCount 只算 T1 與 T3（2 項），summary 顯示「同时进行 2 项 · 排队 1 项」。
+    let mut members = sample_members(false);
+    members[1].turn_task_id = Some("id-T1".into());
+    members[2].turn_task_id = Some("id-T3".into());
+
+    let (snap1, recomputed1) = build_diagram_with_store(
+        &store,
+        &team,
+        1,
+        members.clone(),
+        Vec::new(),
+        &query,
+        1_000,
+        6_000,
+    )
+    .unwrap();
+    assert_eq!(recomputed1, 1);
+    assert_eq!(snap1.requirements[0].active_count, 2);
+    assert_eq!(
+        snap1.requirements[0].summary.as_deref(),
+        Some("同时进行 2 项 · 排队 1 项")
+    );
+    let j1 = serde_json::to_value(&snap1).unwrap();
+    let nodes1 = j1["selected"]["nodes"].as_array().unwrap();
+    let n_t1 = nodes1.iter().find(|n| n["id"] == "task:T1").unwrap();
+    let n_t2 = nodes1.iter().find(|n| n["id"] == "task:T2").unwrap();
+    let n_t3 = nodes1.iter().find(|n| n["id"] == "task:T3").unwrap();
+    assert_eq!(n_t1["state"], "running");
+    assert_eq!(n_t1["startedAt"], json!(2_500));
+    assert!(n_t1.get("waitingForTask").is_none());
+
+    assert_eq!(n_t2["state"], "queued");
+    assert_eq!(n_t2["startedAt"], Value::Null);
+    assert_eq!(n_t2["waitingForTask"], json!("T1"));
+
+    assert_eq!(n_t3["state"], "running");
+    assert_eq!(n_t3["startedAt"], json!(4_200));
+
+    // 2. 已開始過的 T1，即使成員 m1 中途先處理別的事（turn_task_id 暫時改為空或別項），T1 仍維持 running 不跳回 queued。
+    let mut members_detour = members.clone();
+    members_detour[1].turn_task_id = None;
+    let (snap_detour, _) = build_diagram_with_store(
+        &store,
+        &team,
+        1,
+        members_detour,
+        Vec::new(),
+        &query,
+        1_000,
+        6_500,
+    )
+    .unwrap();
+    let j_detour = serde_json::to_value(&snap_detour).unwrap();
+    let detour_nodes = j_detour["selected"]["nodes"].as_array().unwrap();
+    let detour_t1 = detour_nodes.iter().find(|n| n["id"] == "task:T1").unwrap();
+    let detour_t2 = detour_nodes.iter().find(|n| n["id"] == "task:T2").unwrap();
+    assert_eq!(detour_t1["state"], "running");
+    assert!(detour_t2.get("waitingForTask").is_none());
+
+    // 3. 前一項任務 T1 結束（status='done'）後：即使熱快取仍在，waitingForTask 消失；隨後 T2 於 7_000 送達，startedAt 從 7_000 起算。
+    //    另測試跨需求：若 T1 在別的需求結束而本需求僅有 T2 排隊，requirement_fingerprint 因 turn_task_id 目標狀態變更而重算。
+    {
+        let conn = store.0.lock().unwrap();
+        conn.execute(
+            "UPDATE team_tasks SET status = 'done', finished_at = 6_800, updated_at = 6_800 WHERE id = 'id-T1'",
+            [],
+        )
+        .unwrap();
+    }
+    let (snap_after_t1, recomputed_after_t1) = build_diagram_with_store(
+        &store,
+        &team,
+        2,
+        members.clone(),
+        Vec::new(),
+        &query,
+        1_000,
+        6_900,
+    )
+    .unwrap();
+    assert!(recomputed_after_t1 >= 1);
+    assert_eq!(snap_after_t1.requirements[0].active_count, 1);
+    assert_eq!(
+        snap_after_t1.requirements[0].summary.as_deref(),
+        Some("开发中 · 排队 1 项")
+    );
+    let j_after = serde_json::to_value(&snap_after_t1).unwrap();
+    let after_t2 = j_after["selected"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == "task:T2")
+        .unwrap();
+    assert_eq!(after_t2["state"], "queued");
+    assert_eq!(after_t2["startedAt"], Value::Null);
+    assert!(
+        after_t2.get("waitingForTask").is_none(),
+        "前序任务 T1 已完成后 waitingForTask 必须消失"
+    );
+
+    // T2 正式送達（delivered_at = 7_000）：轉為 running 且 startedAt = 7_000（不含 1_500..7_000 的排隊時間）。
+    {
+        let conn = store.0.lock().unwrap();
+        conn.execute(
+            "UPDATE team_tasks SET delivered_at = 7_000, updated_at = 7_000 WHERE id = 'id-T2'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE team_task_attempts SET written_at = 7_000, write_state = 'written' WHERE id = 'att-T2-q'",
+            [],
+        )
+        .unwrap();
+    }
+    members[1].turn_task_id = Some("id-T2".into());
+    let (snap_delivered, _) =
+        build_diagram_with_store(&store, &team, 3, members, Vec::new(), &query, 1_000, 8_000)
+            .unwrap();
+    assert_eq!(snap_delivered.requirements[0].active_count, 2);
+    assert_eq!(
+        snap_delivered.requirements[0].summary.as_deref(),
+        Some("同时进行 2 项")
+    );
+    let j_del = serde_json::to_value(&snap_delivered).unwrap();
+    let del_t2 = j_del["selected"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == "task:T2")
+        .unwrap();
+    assert_eq!(del_t2["state"], "running");
+    assert_eq!(del_t2["startedAt"], json!(7_000));
+    assert!(del_t2.get("waitingForTask").is_none());
+}

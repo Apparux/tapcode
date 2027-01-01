@@ -457,6 +457,15 @@ class Check {
 
   /// 是否仍在執行或排隊中（需要每 30 秒重新查詢）。
   bool get isActive => state == 'pending' || queued;
+
+  bool sameContent(Check other) =>
+      name == other.name &&
+      state == other.state &&
+      queued == other.queued &&
+      url == other.url &&
+      createdAt == other.createdAt &&
+      startedAt == other.startedAt &&
+      updatedAt == other.updatedAt;
 }
 
 List<Check> _checks(Object? value) => [
@@ -470,30 +479,65 @@ class Pull {
   const Pull({
     required this.number,
     required this.title,
+    this.body = '',
     required this.url,
     required this.state,
     this.draft = false,
     this.review,
+    this.baseRef,
+    this.headRef,
+    this.mergeState,
     this.checks = const [],
   });
 
   factory Pull.fromJson(Json json) => Pull(
     number: _int(json['number']),
     title: _string(json['title']) ?? '',
+    body: _string(json['body']) ?? '',
     url: _string(json['url']) ?? '',
     state: _string(json['state']) ?? 'open',
     draft: json['draft'] == true,
     review: _string(json['review']),
+    baseRef: _string(json['baseRef']),
+    headRef: _string(json['headRef']),
+    mergeState: _string(json['mergeState']),
     checks: _checks(json['checks']),
   );
 
   final int number;
   final String title;
+  final String body;
   final String url;
   final String state;
   final bool draft;
   final String? review;
+  final String? baseRef;
+  final String? headRef;
+  final String? mergeState;
   final List<Check> checks;
+
+  bool sameCoreFields(Pull other) =>
+      number == other.number &&
+      state == other.state &&
+      draft == other.draft &&
+      title == other.title &&
+      body == other.body;
+
+  bool sameContent(Pull other) {
+    if (!sameCoreFields(other) ||
+        url != other.url ||
+        review != other.review ||
+        baseRef != other.baseRef ||
+        headRef != other.headRef ||
+        mergeState != other.mergeState ||
+        checks.length != other.checks.length) {
+      return false;
+    }
+    for (var i = 0; i < checks.length; i++) {
+      if (!checks[i].sameContent(other.checks[i])) return false;
+    }
+    return true;
+  }
 }
 
 /// 目前分支的 PR 與 CI（`GET /sessions/{id}/git/pr`）：[available] 是伺服器上的 gh 能用（裝了、登入了、遠端在 GitHub），
@@ -506,6 +550,7 @@ class PullInfo {
     this.reason,
     this.branch,
     this.base,
+    this.defaultBase,
     this.pr,
     this.checks = const [],
     this.commit,
@@ -523,6 +568,7 @@ class PullInfo {
     reason: _string(json['reason']),
     branch: _string(json['branch']),
     base: _string(json['base']),
+    defaultBase: _string(json['defaultBase']),
     pr: json['pr'] is Map ? Pull.fromJson((json['pr'] as Map).cast<String, dynamic>()) : null,
     checks: _checks(json['checks']),
     commit: _string(json['commit']),
@@ -537,6 +583,7 @@ class PullInfo {
   final String? reason;
   final String? branch;
   final String? base;
+  final String? defaultBase;
   final Pull? pr;
   final List<Check> checks;
   final String? commit;
@@ -555,6 +602,7 @@ class PullInfo {
     reason: reason,
     branch: branch,
     base: base,
+    defaultBase: defaultBase,
     pr: pr,
     checks: checks,
     commit: commit,
@@ -566,6 +614,73 @@ class PullInfo {
     previousCommit: previousCommit,
     previousChecks: previousChecks ?? const [],
   );
+}
+
+/// 建立 PR 表單預填資料（`GET /sessions/{id}/git/pr/prefill`）。
+class PullPrefill {
+  const PullPrefill({
+    this.branch,
+    required this.base,
+    this.bases = const [],
+    this.commitCount = 0,
+    this.title = '',
+    this.body = '',
+  });
+
+  factory PullPrefill.fromJson(Json json) => PullPrefill(
+    branch: _string(json['branch']),
+    base: _string(json['base']) ?? '',
+    bases: _strings(json['bases']),
+    commitCount: _int(json['commitCount']),
+    title: _string(json['title']) ?? '',
+    body: _string(json['body']) ?? '',
+  );
+
+  final String? branch;
+  final String base;
+  final List<String> bases;
+  final int commitCount;
+  final String title;
+  final String body;
+}
+
+/// GitHub Actions 失敗日誌摘錄（`GET /sessions/{id}/git/pr/checks/log`）。
+class PullCheckLog {
+  const PullCheckLog({this.name, required this.runId, this.jobId, required this.log, this.truncated = false});
+
+  factory PullCheckLog.fromJson(Json json) => PullCheckLog(
+    name: _string(json['name']),
+    runId: _string(json['runId']) ?? '',
+    jobId: _string(json['jobId']),
+    log: _string(json['log']) ?? '',
+    truncated: json['truncated'] == true,
+  );
+
+  final String? name;
+  final String runId;
+  final String? jobId;
+  final String log;
+  final bool truncated;
+}
+
+/// 該檢查是否為可讀取失敗日誌的 GitHub Actions 失敗項。
+bool canReadActionsCheckLog(Check check) => check.state == 'fail' && (check.url ?? '').contains('/actions/runs/');
+
+/// 將失敗的 CI 檢查日誌整理為交給 CLI 修復的提示詞（不自動送出）。
+String formatCheckFixPrompt(String checkName, String log) =>
+    'CI 检查「$checkName」未通过，请根据以下失败日志定位原因并修复：\n\n```text\n${log.trimRight()}\n```';
+
+/// 將自動產生的片段寫入輸入框草稿：草稿為空或等於上一次未改動的自動片段時直接替換，否則換行附加。
+String applyAutoFilledSnippet(String currentDraft, String snippet, {String? previousSnippet}) {
+  if (currentDraft.trim().isEmpty) return snippet;
+  if (previousSnippet != null && previousSnippet.isNotEmpty) {
+    if (currentDraft == previousSnippet) return snippet;
+    final tail = '\n$previousSnippet';
+    if (currentDraft.endsWith(tail)) {
+      return '${currentDraft.substring(0, currentDraft.length - tail.length)}\n$snippet';
+    }
+  }
+  return '${currentDraft.trimRight()}\n$snippet';
 }
 
 /// 檢查的合計：通过、失败、进行中、排队、略过各幾個。

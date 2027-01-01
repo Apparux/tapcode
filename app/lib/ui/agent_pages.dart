@@ -16,6 +16,7 @@ import '../state/config_doc.dart';
 import '../theme/color_mix.dart' show MixSpace;
 import '../theme/theme.dart';
 import 'controls.dart';
+import 'cursor_blink.dart';
 import 'form.dart' show cssPx, TapSwitch;
 import 'icon.dart';
 import 'key_focus.dart';
@@ -1240,6 +1241,7 @@ class _AutoTextState extends State<AutoText> {
               child: _withEye(
                 k,
                 CupertinoTextField(
+                  cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                   controller: _controller,
                   focusNode: _focus,
                   decoration: null,

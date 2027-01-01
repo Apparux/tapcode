@@ -17,6 +17,7 @@ import '../../theme/color_mix.dart' show MixSpace;
 import '../../theme/theme.dart';
 import '../../theme/theme_paint.dart' show ThemeBackdrop;
 import '../../ui/controls.dart' show Spinner, TouchHitPad, mix;
+import '../../ui/cursor_blink.dart';
 import '../../ui/float_portal.dart' show RouteBackScope;
 import '../../ui/icon.dart';
 import '../../ui/key_focus.dart';
@@ -547,6 +548,7 @@ class _ChatSearchBarState extends State<ChatSearchBar> {
                 child: Semantics(
                   label: '搜索对话',
                   child: CupertinoTextField(
+                    cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                     controller: widget.controller,
                     focusNode: widget.focus,
                     decoration: null,

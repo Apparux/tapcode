@@ -12,6 +12,7 @@ import 'package:tap_code/logic/transcript.dart';
 import 'package:tap_code/pages/session/conversation.dart';
 import 'package:tap_code/state/transcript_feed.dart';
 import 'package:tap_code/theme/theme.dart';
+import 'package:tap_code/ui/markdown.dart';
 import 'package:tap_code/ui/ui_scale.dart';
 
 import 'conversation_test.dart' show Fixed;
@@ -118,7 +119,7 @@ void main() {
 
     final headFinder = find.bySemanticsLabel(RegExp(r'步骤：读 2、改 1、运行 2'));
     expect(headFinder, findsOneWidget);
-    if (find.text('运行了 2 条命令').evaluate().isEmpty) {
+    if (find.text('正在执行 2 条命令').evaluate().isEmpty) {
       await tester.tap(headFinder);
       await tester.pump(const Duration(milliseconds: 200));
     }
@@ -129,7 +130,7 @@ void main() {
     final read1Finder = find.bySemanticsLabel(RegExp(r'^读取\nREADME\.md'));
     final read2Finder = find.bySemanticsLabel(RegExp(r'^读取\nsrc/app\.ts'));
     final writeFinder = find.bySemanticsLabel(RegExp(r'^写入\npreview\.html'));
-    final cmdHeadFinder = find.bySemanticsLabel(RegExp(r'^运行了 2 条命令'));
+    final cmdHeadFinder = find.bySemanticsLabel(RegExp(r'^正在执行 2 条命令'));
     final cmd1Finder = find.bySemanticsLabel(RegExp(r'^运行\n检查工作树状态'));
     final cmd2Finder = find.bySemanticsLabel(RegExp(r'^运行\n运行单元测试'));
 
@@ -220,12 +221,12 @@ void main() {
 
     final headFinder = find.bySemanticsLabel(RegExp(r'步骤：读 1'));
     expect(headFinder, findsOneWidget);
-    if (find.bySemanticsLabel(RegExp(r'^思考\n')).evaluate().isEmpty) {
+    if (find.bySemanticsLabel(RegExp(r'^思考：')).evaluate().isEmpty) {
       await tester.tap(headFinder);
       await tester.pump(const Duration(milliseconds: 200));
     }
 
-    final thinkFinder = find.bySemanticsLabel(RegExp(r'^思考\n'));
+    final thinkFinder = find.bySemanticsLabel(RegExp(r'^思考：'));
     final readFinder = find.bySemanticsLabel(RegExp(r'^读取\nREADME\.md'));
     expect(thinkFinder, findsOneWidget);
     expect(readFinder, findsOneWidget);
@@ -236,9 +237,13 @@ void main() {
     expect(readRect.height, closeTo(26.0, 0.5));
     expect(readRect.top, closeTo(thinkRect.bottom, 0.1));
 
+    expect(find.byType(MarkdownView), findsNothing);
     await tester.tap(thinkFinder);
     await tester.pump(const Duration(milliseconds: 200));
-    expect(find.textContaining('先检查配置文件再修改源码', findRichText: true), findsOneWidget);
+    expect(
+      find.descendant(of: find.byType(MarkdownView), matching: find.textContaining('先检查配置文件再修改源码', findRichText: true)),
+      findsOneWidget,
+    );
   });
 
   testWidgets('電腦版（非觸控）：步驟列、標題列與間距維持原尺寸不變', (tester) async {
@@ -262,14 +267,14 @@ void main() {
     // 電腦端在 UiScale(touch: false) 縮放（14/13）下，22*13/14 維持原 22px、按鈕 24*13/14 維持原 24px（遠小於觸控 28/26）
     expect(tester.getRect(headFinder).height, closeTo(22.0, 1.0));
 
-    if (find.text('运行了 2 条命令').evaluate().isEmpty) {
+    if (find.text('正在执行 2 条命令').evaluate().isEmpty) {
       await tester.tap(headFinder);
       await tester.pump(const Duration(milliseconds: 200));
     }
 
     final read1Rect = tester.getRect(find.bySemanticsLabel(RegExp(r'^读取\nREADME\.md')));
     final read2Rect = tester.getRect(find.bySemanticsLabel(RegExp(r'^读取\nsrc/app\.ts')));
-    final cmdHeadRect = tester.getRect(find.bySemanticsLabel(RegExp(r'^运行了 2 条命令')));
+    final cmdHeadRect = tester.getRect(find.bySemanticsLabel(RegExp(r'^正在执行 2 条命令')));
     final previewRect = tester.getRect(find.bySemanticsLabel('预览 README.md'));
 
     expect(read1Rect.height, closeTo(22.0, 1.0));

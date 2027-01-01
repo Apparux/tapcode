@@ -1,8 +1,7 @@
-// 「标注」（pages/session/preview_feedback.dart、file_annotator.dart 與 dev_preview.dart 的「标注」；網頁端 PreviewFeedback.tsx、
-// FileAnnotator.tsx、DevPreview.tsx）：測試環境沒有原生的 WebView，用 debugFrameBuilder 換成假的框（dev_preview_test.dart 的
-// fakeFrame：記下框的設定、替平台層接上管道），標注腳本說的話由測試交給框的 onMessage。放進輸入卡的那段話跟網頁端的
-// feedbackText 用同樣的記號算出來的逐字相同（預期值是用網頁端的 previewFeedback.ts 在 node 裡算的）。數字照
-// app/tool/spec/annotate.mjs 量的（手機 402×874、電腦 1280×860）。截圖：goldens/annotate_*。
+// 「标注」（pages/session/preview_feedback.dart、file_annotator.dart）：測試環境沒有原生的 WebView，
+// 用 debugFrameBuilder 換成假的框（記下框的設定、替平台層接上管道），標注腳本說的話由測試交給框的 onMessage。
+// 放進輸入卡的那段話跟網頁端的 feedbackText 用同樣的記號算出來的逐字相同。數字照 app/tool/spec/annotate.mjs 量的
+// （手機 402×874、電腦 1280×860）。截圖：goldens/annotate_*。
 import 'dart:typed_data';
 
 import 'package:image/image.dart' as img;
@@ -10,12 +9,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tap_code/api/api.dart';
 import 'package:tap_code/logic/preview_feedback.dart' show ComposerFeedback;
-import 'package:tap_code/pages/session/dev_preview.dart';
 import 'package:tap_code/pages/session/file_annotator.dart';
 import 'package:tap_code/pages/session/image_markup.dart' show MarkupRefused;
 import 'package:tap_code/pages/session/preview_feedback.dart';
 import 'package:tap_code/state/feedback_drafts.dart';
-import 'package:tap_code/state/prefs.dart';
 import 'package:tap_code/state/servers.dart';
 import 'package:tap_code/state/workspace.dart';
 import 'package:tap_code/theme/theme.dart';
@@ -23,10 +20,73 @@ import 'package:tap_code/ui/controls.dart' show TapButton;
 import 'package:tap_code/ui/ui_scale.dart';
 import 'package:tap_code/ui/web_frame.dart';
 
-import 'dev_preview_test.dart' show app, docked, frames, label, posted, resetFrames, settle, size;
-import 'settings_test.dart' as settings show open, tapText;
+import 'flutter_test_config.dart' show testSans;
 
-const previewOrigin = 'https://preview-5173.example.com';
+final frames = <FrameSpec>[];
+final posted = <Map<String, Object?>>[];
+
+Widget fakeFrame(FrameSpec spec) => _FakeFrame(spec: spec);
+
+class _FakeFrame extends StatefulWidget {
+  const _FakeFrame({required this.spec});
+
+  final FrameSpec spec;
+
+  @override
+  State<_FakeFrame> createState() => _FakeFrameState();
+}
+
+class _FakeFrameState extends State<_FakeFrame> {
+  late final void Function(Map<String, Object?>) _send = posted.add;
+
+  @override
+  void initState() {
+    super.initState();
+    frames.add(widget.spec);
+    widget.spec.channel?.attach(_send);
+  }
+
+  @override
+  void dispose() {
+    widget.spec.channel?.detach(_send);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => const ColoredBox(key: Key('fake-frame'), color: Color(0xffffffff));
+}
+
+void resetFrames() {
+  frames.clear();
+  posted.clear();
+  debugFrameBuilder = fakeFrame;
+}
+
+void size(WidgetTester tester, {required bool touch}) {
+  tester.view.physicalSize = touch ? const Size(402, 874) : const Size(1280, 860);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+}
+
+Widget app(Widget page, {required bool touch, Brightness brightness = Brightness.light}) => MaterialApp(
+  debugShowCheckedModeBanner: false,
+  theme: ThemeData(fontFamily: testSans, brightness: brightness),
+  builder: (context, child) => UiScale(
+    touch: touch,
+    child: TapThemeScope(brightness: brightness, child: child!),
+  ),
+  home: DefaultTextStyle.merge(
+    style: const TextStyle(fontFamily: testSans, leadingDistribution: TextLeadingDistribution.even),
+    child: page,
+  ),
+);
+
+Finder label(String text) => find.bySemanticsLabel(text);
+
+Future<void> settle(WidgetTester tester) async {
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 200));
+}
 
 /// 標注腳本傳回的截圖：一張 402×764 的「網頁」（白底、標題外面一個紅框、幾條灰的字、一顆按鈕），截圖測試看得出放在哪裡、多大。
 final png = () {
@@ -47,12 +107,11 @@ final png = () {
   return Uint8List.fromList(img.encodePng(page));
 }();
 
-/// 假的後端：HTML 檔的預覽網址（`POST /sessions/s1/preview`）、開發伺服器的票（`POST /ports/5173/open`）；記下請求與標頭。
+/// 假的後端：HTML 檔的預覽網址（`POST /sessions/s1/preview`）；記下請求與標頭。
 class AnnotateApi extends Api {
   AnnotateApi() : super('http://fake');
 
   final requests = <({String method, String path, Object? body, Map<String, String> headers})>[];
-  var tickets = 0;
 
   Future<T> _call<T>(String method, String path, Object? body, [Map<String, String> headers = const {}]) async {
     requests.add((method: method, path: path, body: body, headers: headers));
@@ -64,13 +123,6 @@ class AnnotateApi extends Api {
         'size': 966,
         'mime': 'text/html',
       } as T;
-    }
-    if (path.startsWith('/ports/')) {
-      tickets += 1;
-      final map = body! as Map;
-      final next = map['resume'] == true ? '/login' : map['path'] as String;
-      return {'url': '$previewOrigin/__tap/enter?ticket=t$tickets&next=${Uri.encodeComponent(next)}', 'path': next}
-          as T;
     }
     return <String, Object?>{} as T;
   }
@@ -84,12 +136,6 @@ class AnnotateApi extends Api {
   @override
   Future<T> postWith<T>(String path, Object? body, Map<String, String> headers) =>
       _call<T>('POST', path, body, headers);
-
-  /// 換票的請求（body 與標頭）。
-  List<({Object? body, Map<String, String> headers})> get opened => [
-    for (final request in requests)
-      if (request.path.startsWith('/ports/')) (body: request.body, headers: request.headers),
-  ];
 }
 
 class AnnotateSpace extends ServerSpace {
@@ -167,11 +213,6 @@ const _expectedFile =
     '- console.error：示例报错：图表数据为空\n'
     '- 请求失败：GET /api/v1/preview/abc/missing.json → 404（2 次）';
 
-const _expectedDev =
-    '界面反馈：见下面标出的地方\n'
-    '页面：https://preview-5173.example.com/login（视口 390×844，手机尺寸）\n'
-    '1. body > h1.title「本周进展」：标题再大一点（位置 24,24，892×45，字号 28px）';
-
 /// HTML 檔的標注，記下放進輸入卡的與關掉的次數。
 ({List<ComposerFeedback> sent, List<String> closed}) _calls() => (sent: <ComposerFeedback>[], closed: <String>[]);
 
@@ -215,7 +256,6 @@ void main() {
   setUp(() {
     resetFrames();
     FeedbackDrafts.resetShared();
-    DevViewerState.resetMemory();
   });
   tearDown(() {
     debugFrameBuilder = null;
@@ -489,167 +529,6 @@ void main() {
     expect(label('标注好的预览截图'), findsNothing);
   });
 
-  group('開發伺服器預覽的「标注」', () {
-    Widget devViewer(
-      AnnotateApi api, {
-      required bool mobile,
-      Prefs? prefs,
-      List<ComposerFeedback>? sent,
-      DevDock? dock,
-    }) => DevViewer(
-      api: api,
-      port: 5173,
-      mobile: mobile,
-      dock: dock,
-      draftKey: 's1:5173',
-      project: 'p1',
-      prefs: prefs,
-      onFeedback: (feedback) async {
-        sent?.add(feedback);
-        return true;
-      },
-      onClose: () {},
-      onHide: () {},
-    );
-
-    testWidgets('第一次打開：「标注」下面冒出說明，「知道了」之後記在這台裝置；按「标注」先問你，同意後換一張開了標注的票'
-        '（回到原本那一頁），外殼頁放在 Tap-Code 的來源', (tester) async {
-      size(tester, touch: true);
-      final api = AnnotateApi();
-      final prefs = Prefs.memory();
-      await tester.pumpWidget(app(devViewer(api, mobile: true, prefs: prefs), touch: true));
-      await settle(tester);
-      expect(api.opened.single.body, {'path': '/', 'bridge': false, 'resume': false});
-      // annotate-hint-phone-light：說明 [26,58 320×49.7]，「知道了」[284,67 52×31.6]；「标注」在網址列右邊。
-      expect(find.text('标注页面：点选元素、截图画圈，写好放进输入框'), findsOneWidget);
-      expect(tester.getRect(label('知道了')), rectMoreOrLessEquals(const Rect.fromLTWH(284, 67, 52, 31.6), epsilon: 1.5));
-      await expectLater(find.byType(DevViewer), matchesGoldenFile('goldens/annotate_hint_phone.png'));
-      await tester.tap(label('知道了'));
-      await tester.pump();
-      expect(find.text('标注页面：点选元素、截图画圈，写好放进输入框'), findsNothing);
-      expect(prefs.annotateHinted, isTrue);
-      await tester.tap(label('标注'));
-      await tester.pump();
-      expect(find.text('在预览里标注'), findsOneWidget);
-      await tester.tap(label('这个项目以后打开预览时就加载，标注不必再重新载入'));
-      await tester.pump();
-      await expectLater(find.byType(DevViewer), matchesGoldenFile('goldens/annotate_consent_phone.png'));
-      // 說明卡本身也叫「开启标注」（網頁端的 aria-label）：點裡面那顆按鈕。
-      await tester.tap(label('开启标注').last);
-      await settle(tester);
-      final ticket = api.opened.last;
-      expect(ticket.body, {'path': '/', 'bridge': true, 'resume': true});
-      expect(ticket.headers, {'Origin': 'http://fake'});
-      expect(prefs.bridgeRemembered('p1'), isTrue);
-      final spec = frames.last;
-      expect(spec.bridge, isTrue);
-      expect(spec.shellOrigin, 'http://fake');
-      expect(spec.url.queryParameters['next'], '/login');
-      // 手機上標注面板在下面：連上之後做個記號。
-      say(const {
-        'type': 'ready',
-        'url': '$previewOrigin/login',
-        'viewport': {'width': 390, 'height': 844},
-        'errors': <Object?>[],
-      });
-      await tester.pump();
-      expect(find.text('做个记号'), findsOneWidget);
-      // 網址列照標注腳本回報的那一頁。
-      expect(label('预览地址 /login，点一下改地址'), findsOneWidget);
-    });
-
-    testWidgets('記住的專案一打開就帶標注腳本；「···」裡「不再自动加载标注」撤回；放進輸入框的那段話跟網頁端逐字相同', (tester) async {
-      size(tester, touch: true);
-      final api = AnnotateApi();
-      final prefs = Prefs.memory({
-        'previewBridges': ['p1'],
-        'annotateHinted': true,
-      });
-      final sent = <ComposerFeedback>[];
-      await tester.pumpWidget(app(devViewer(api, mobile: true, prefs: prefs, sent: sent), touch: true));
-      await settle(tester);
-      expect(api.opened.single.body, {'path': '/', 'bridge': true, 'resume': false});
-      expect(api.opened.single.headers, {'Origin': 'http://fake'});
-      expect(frames.single.bridge, isTrue);
-      // 不必再問：按「标注」直接開著。
-      await tester.tap(label('标注'));
-      await tester.pump();
-      expect(find.text('在预览里标注'), findsNothing);
-      say(const {
-        'type': 'ready',
-        'url': '$previewOrigin/login',
-        'viewport': {'width': 390, 'height': 844},
-        'errors': <Object?>[],
-      });
-      await tester.pump();
-      say({'type': 'picked', 'pick': _picks.first});
-      await tester.pump();
-      await tester.tap(label('下一步'));
-      await tester.pump();
-      say({'type': 'error', 'message': 'canvas'});
-      await tester.pump();
-      await tester.pump();
-      await _type(tester, '第 1 处要怎么改', '标题再大一点');
-      await tester.tap(label('放进输入框'));
-      await tester.pump();
-      await tester.pump();
-      expect(sent.single.image, isNull, reason: '寫說明這一步照不到，「下一步」時也沒照成：不附截圖');
-      expect(sent.single.compose(null), _expectedDev);
-      // 放好了：收起標注。
-      expect(find.text('做个记号'), findsNothing);
-      await tester.tap(label('更多操作'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('这个项目'), findsOneWidget);
-      await tester.tap(label('不再自动加载标注'));
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(prefs.bridgeRemembered('p1'), isFalse);
-    });
-
-    testWidgets('電腦停靠（560 寬，窄的排法）：說明卡蓋在預覽中間；寬的時候「···」只有「不再自动加载标注」', (tester) async {
-      size(tester, touch: false);
-      final api = AnnotateApi();
-      final prefs = Prefs.memory({'annotateHinted': true});
-      await tester.pumpWidget(
-        app(
-          docked(devViewer(api, mobile: false, prefs: prefs, dock: (docked: true, canDock: true, onPrefer: (_) {}))),
-          touch: false,
-        ),
-      );
-      await settle(tester);
-      await tester.tap(label('标注'));
-      await tester.pump();
-      // annotate-consent-desktop-light：說明卡 [810.5,347.5 380×259.9]（停靠的預覽在 x=720）。
-      final card = tester.getRect(label('开启标注').first);
-      expect(card.width, moreOrLessEquals(380, epsilon: 1));
-      expect(card.left, moreOrLessEquals(810.5, epsilon: 1));
-      await expectLater(find.byType(DevViewer), matchesGoldenFile('goldens/annotate_consent_desktop.png'));
-      await tester.tap(label('这个项目以后打开预览时就加载，标注不必再重新载入'));
-      await tester.tap(label('开启标注').last);
-      await settle(tester);
-      expect(prefs.bridgeRemembered('p1'), isTrue);
-      // 寬的排法多一顆「···」，裡面只有撤回的那一項。
-      await tester.tap(label('更多操作'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(label('不再自动加载标注'), findsOneWidget);
-      expect(label('重新加载'), findsOneWidget, reason: '上面一列的那一顆，不是選單裡的');
-      expect(find.text('页面不保留'), findsNothing);
-    });
-
-    testWidgets('會話結束了（沒有輸入卡）：沒有「标注」與它的說明', (tester) async {
-      size(tester, touch: true);
-      final api = AnnotateApi();
-      await tester.pumpWidget(
-        app(DevViewer(api: api, port: 5173, mobile: true, onClose: () {}, onHide: () {}), touch: true),
-      );
-      await settle(tester);
-      expect(label('标注'), findsNothing);
-      expect(find.text('标注页面：点选元素、截图画圈，写好放进输入框'), findsNothing);
-      expect(api.opened.single.body, {'path': '/', 'bridge': false, 'resume': false});
-    });
-  });
-
   testWidgets('手機：HTML 檔的標注，下面那一條的報錯接在已標幾處後面', (tester) async {
     size(tester, touch: true);
     final api = AnnotateApi();
@@ -676,35 +555,6 @@ void main() {
     await settle(tester);
     await _marked(tester);
     expect(UiScale.touchOf(tester.element(find.byType(FileAnnotator))), isFalse);
-  });
-
-  testWidgets('設定「输入」的「预览自动加载标注」：記住的專案一個一列（名稱向本機要），關掉就從偏好拿掉；沒有時寫一句怎麼開', (tester) async {
-    final opened = await settings.open(
-      tester,
-      extra: (method, path, _) => switch ((method, path)) {
-        ('GET', '/projects') => [
-          {'id': 'p1', 'name': 'web-app'},
-        ],
-        _ => null,
-      },
-    );
-    // 預覽的說明卡上勾過這個專案（記在這台裝置）。
-    opened.prefs.setBridgeRemembered('p1', true);
-    await settings.tapText(tester, '输入');
-    await tester.scrollUntilVisible(
-      find.text('自动加载标注 · web-app'),
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    // annotate-settings-on-phone-light：「这台设备」卡片的第二列「自动加载标注 · web-app」，開關是開著的。
-    expect(find.text('自动加载标注 · web-app'), findsOneWidget);
-    expect(find.text('打开这个项目的开发服务器预览时直接加载 Tap-Code 的标注脚本；关掉后开启标注会先问你'), findsOneWidget);
-    await expectLater(find.byType(Navigator), matchesGoldenFile('goldens/settings_device_bridges_light.png'));
-    await tester.tap(find.text('自动加载标注 · web-app'));
-    await tester.pumpAndSettle();
-    expect(opened.prefs.bridgeRemembered('p1'), isFalse);
-    expect(find.text('预览自动加载标注'), findsOneWidget);
-    expect(find.text('没有项目开着。在预览的标注说明卡上勾选后会列在这里，可以随时关掉'), findsOneWidget);
   });
 
   test('原生版開了標注的預覽：Origin 與外殼頁的來源是 App 連的那台', () {

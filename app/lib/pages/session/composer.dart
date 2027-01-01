@@ -30,6 +30,7 @@ import '../../theme/color_mix.dart' show MixSpace;
 import '../../theme/theme.dart';
 import '../../theme/theme_paint.dart';
 import '../../ui/controls.dart';
+import '../../ui/cursor_blink.dart';
 import '../../ui/float_portal.dart';
 import '../../ui/form.dart' show hitOf;
 import '../../ui/icon.dart';
@@ -1559,6 +1560,7 @@ class _ComposerState extends State<Composer> with TickerProviderStateMixin {
                         ),
                       },
                       child: CupertinoTextField(
+                        cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                         controller: _field,
                         focusNode: widget.focusNode,
                         decoration: null,
@@ -2329,6 +2331,7 @@ class _ComposerHistorySheetBodyState extends State<_ComposerHistorySheetBody> {
                 TapIconView(TapIcon.search, size: 15 * px, color: c.mutedFg),
                 Expanded(
                   child: CupertinoTextField(
+                    cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                     controller: _query,
                     autofocus: !touch,
                     decoration: null,
@@ -2588,6 +2591,7 @@ class _FullscreenDraftBodyState extends State<_FullscreenDraftBody> {
                   ),
                 },
                 child: CupertinoTextField(
+                  cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                   controller: _field,
                   focusNode: _focus,
                   autofocus: true,

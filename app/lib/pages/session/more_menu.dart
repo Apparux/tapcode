@@ -1,19 +1,16 @@
 // 會話頂欄右上角的「⋯」：更多操作。對應 web/src/SessionView.tsx 頂欄的 DropMenu（label「更多操作」）：
-// 新建会话（手機、有對話／終端切換鍵時）、复制终端输出、终端字号、设定目标…、管理会话…、导出对话…、预览开发服务器…、
+// 新建会话（手機、有對話／終端切換鍵時）、复制终端输出、终端字号、设定目标…、管理会话…、导出对话…、
 // 标注这个画面…、会话用量、设置、worktree 的操作，最後隔一條線是「结束会话…」（先確認）。往下展開、靠右。「设定目标…」
-// 打開設定目標的面板（goal.dart），「预览开发服务器…」推進下一層列出連接埠（dev_ports.dart），選了打開預覽頁
-// （dev_preview.dart）；「标注这个画面…」先收起選單再截圖、打開圖片標注（lib/pages/self_annotate.dart）。
+// 打開設定目標的面板（goal.dart）；「标注这个画面…」先收起選單再截圖、打開圖片標注（lib/pages/self_annotate.dart）。
 // 「管理会话…」「导出对话…」「会话用量」打開各自的頁面（lib/pages/session_manage.dart、export_sheet.dart、
 // session_usage_sheet.dart），「设置」打開設定，worktree 的操作由工作區照「worktree:<哪一種>」打開確認畫面。
 import 'package:flutter/widgets.dart';
 
-import '../../api/models.dart' show DevPort;
 import '../../theme/theme.dart';
 import '../../ui/controls.dart' show TouchHitPad;
 import '../../ui/drop_menu.dart';
 import '../../ui/icon.dart';
 import '../../ui/ui_scale.dart';
-import 'dev_ports.dart';
 import 'topbar.dart' show TopbarButton;
 
 class MoreMenu extends StatelessWidget {
@@ -33,8 +30,6 @@ class MoreMenu extends StatelessWidget {
     this.onNew,
     this.goal = false,
     this.onGoal,
-    this.ports = const [],
-    this.onPreview,
     this.worktree,
     this.onManage,
     this.onExport,
@@ -69,7 +64,7 @@ class MoreMenu extends StatelessWidget {
   final VoidCallback? onExport;
   final VoidCallback? onUsage;
 
-  /// CLI 還在跑（開發伺服器、結束會話才有）。
+  /// CLI 還在跑（标注这个画面、结束会话才有）。
   final bool running;
 
   /// 有對話紀錄的 CLI（目標、匯出對話、會話用量才有）。
@@ -94,10 +89,6 @@ class MoreMenu extends StatelessWidget {
 
   /// 打開設定、修改目標的面板；沒給時先提示。
   final VoidCallback? onGoal;
-
-  /// 會話開著的開發伺服器（「预览开发服务器…」那一層列出來）；選了一個交給 [onPreview]，沒給時先提示。
-  final List<DevPort> ports;
-  final ValueChanged<int>? onPreview;
 
   /// 會話所在的 worktree（名稱、base），有才列它的操作。
   final ({String name, String base})? worktree;
@@ -159,13 +150,6 @@ class MoreMenu extends StatelessWidget {
               DropItem(icon: TapIcon.messagesSquare, label: '升级为团队协作…', onTap: () => levels.choose(onUpgradeToTeam!)),
             if (running)
               DropItem(
-                icon: TapIcon.appWindow,
-                label: '预览开发服务器…',
-                chevron: true,
-                onTap: () => levels.push(devPortLevel(ports, onPreview ?? (_) => onMissing('预览开发服务器'))),
-              ),
-            if (running)
-              DropItem(
                 icon: TapIcon.mousePointerClick,
                 label: '标注这个画面…',
                 onTap: () => levels.choose(onAnnotate ?? () => onMissing('标注这个画面')),
@@ -190,13 +174,6 @@ class MoreMenu extends StatelessWidget {
                 icon: TapIcon.fileDown,
                 label: '导出对话…',
                 onTap: () => levels.choose(onExport ?? () => onMissing('导出对话')),
-              ),
-            if (running)
-              DropItem(
-                icon: TapIcon.appWindow,
-                label: '预览开发服务器…',
-                chevron: true,
-                onTap: () => levels.push(devPortLevel(ports, onPreview ?? (_) => onMissing('预览开发服务器'))),
               ),
             if (running)
               DropItem(

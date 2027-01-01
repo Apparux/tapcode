@@ -120,7 +120,11 @@ class PushNotice {
 /// 都不行，點通知打開會話處理（macos/Sources/TapCode/Backend.swift 的 Waiting.decidable）。終端畫面審批（agy）要帶頁面的
 /// 輸入權才能替你按鍵，通知上沒有，也不行。
 bool decidableApproval(Approval approval) =>
-    approval.questions.isEmpty && !approval.drive && !approval.screen && approval.tool != 'ExitPlanMode';
+    approval.questions.isEmpty &&
+    !approval.drive &&
+    !approval.screen &&
+    !approval.truncated &&
+    approval.tool != 'ExitPlanMode';
 
 /// 系統通知帶著的資料（點擊之後交回來）：哪一台伺服器（backendId）、通知的網址；能直接決定的另帶會話與請求。
 Map<String, String> noticeInfo(PushNotice notice, String server, {String? session, String? approval}) => {

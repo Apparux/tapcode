@@ -1,4 +1,4 @@
-// 預覽裡的標注面板：對應 web/src/PreviewFeedback.tsx 的 FeedbackPanel、FeedbackConsent 與 devPreview.css 的 .fb-*、.dev-hint
+// 預覽裡的標注面板：對應 web/src/PreviewFeedback.tsx 的 FeedbackPanel 與 devPreview.css 的 .fb-*
 // （數字照 app/tool/spec/annotate.mjs 量的）。在框裡的網頁上做記號——點元素、框一塊、手繪（標注腳本 bridge/src/tapBridge.ts，
 // 由 state/feedback_bridge.dart 跟它說話）——每處寫一句，整理成一段帶著頁面網址（HTML 檔寫路徑）、視口大小、記號的選擇器與位置、
 // 畫好記號的截圖與勾選時的頁面報錯的話放進輸入卡（你看過再送）。截圖不必自己截：放進輸入框（手機上按「下一步」）時自動照
@@ -17,10 +17,9 @@ import '../../state/feedback_bridge.dart';
 import '../../state/feedback_drafts.dart';
 import '../../theme/theme.dart';
 import '../../ui/controls.dart';
-import '../../ui/form.dart' show cssPx, hitOf;
+import '../../ui/form.dart' show cssPx;
 import '../../ui/icon.dart';
 import '../../ui/image_viewer.dart' show showImageViewer;
-import '../../ui/key_focus.dart';
 import 'image_markup.dart';
 import 'inspector_parts.dart' show InspIconButton;
 
@@ -882,186 +881,6 @@ class CheckLine extends StatelessWidget {
               child: Text(label, style: TapText.sans(12.0714, height: 18.1071, color: c.fg2)),
             ),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-/// 開標注前的說明卡（PreviewFeedback.tsx 的 FeedbackConsent、`.fb-consent`）：蓋在預覽中間，說清楚會發生什麼；可以記住這個
-/// 專案（之後打開預覽就載入，不必再重新載入）。
-class FeedbackConsent extends StatefulWidget {
-  const FeedbackConsent({super.key, required this.remember, required this.onAccept, required this.onCancel});
-
-  /// 有專案時可以勾「这个项目以后打开预览时就加载」；勾了按「开启标注」時記住（[remember] 是記下來的那一下）。
-  final ValueChanged<bool>? remember;
-  final VoidCallback onAccept;
-  final VoidCallback onCancel;
-
-  @override
-  State<FeedbackConsent> createState() => _FeedbackConsentState();
-}
-
-class _FeedbackConsentState extends State<FeedbackConsent> {
-  var _remember = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = TapTheme.of(context);
-    final c = theme.colors;
-    final k = cssPx(context);
-    final remember = widget.remember;
-    return LayoutBuilder(
-      builder: (context, box) => Center(
-        child: Semantics(
-          container: true,
-          explicitChildNodes: true,
-          label: '开启标注',
-          child: Container(
-            width: math.min(380 * k, box.maxWidth - 32 * k),
-            padding: EdgeInsets.all(20 * k),
-            decoration: BoxDecoration(
-              color: c.panelBg,
-              border: Border.all(color: c.border, width: k),
-              borderRadius: BorderRadius.circular(TapSizes.radiusLg * k),
-              boxShadow: scaledShadows(theme.shadows.shadowOverlay, k),
-            ).withInset(scaledShadows(theme.shadows.overlayInset, k)),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: 10 * k,
-              children: [
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TapIconView(TapIcon.shieldCheck, size: 20 * k, color: c.brand),
-                ),
-                Text(
-                  '在预览里标注',
-                  style: TapText.sans(13.9286, height: 20.8929, weight: FontWeight.w700, color: c.fg),
-                ),
-                Text(
-                  '开启后会重新载入预览（回到刚才打开的那一页），页面里会加一段 Tap-Code 的标注脚本：你点选的元素和截图只传回这个页面，预览页拿不到你的登录。',
-                  style: TapText.sans(12.0714, height: 19.3143, color: c.fg2),
-                ),
-                if (remember != null)
-                  CheckLine(
-                    label: '这个项目以后打开预览时就加载，标注不必再重新载入',
-                    checked: _remember,
-                    onChanged: (on) => setState(() => _remember = on),
-                  ),
-                Row(
-                  spacing: 8 * k,
-                  children: [
-                    TapButton(
-                      label: '开启标注',
-                      primary: true,
-                      onPressed: () {
-                        if (_remember) remember?.call(true);
-                        widget.onAccept();
-                      },
-                    ),
-                    TapButton(label: '取消', onPressed: widget.onCancel),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// 第一次打開預覽時「标注」下面冒出的一句說明（`.dev-hint`）：panelBg 底、1px border、fg 字，右邊「知道了」（品牌色、600）。
-class AnnotateHint extends StatelessWidget {
-  const AnnotateHint({super.key, required this.onDismiss});
-
-  final VoidCallback onDismiss;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = TapTheme.of(context);
-    final c = theme.colors;
-    final k = cssPx(context);
-    final width = MediaQuery.sizeOf(context).width;
-    return Semantics(
-      container: true,
-      explicitChildNodes: true,
-      child: Container(
-        constraints: BoxConstraints(maxWidth: math.min(320 * k, width * 0.8)),
-        padding: EdgeInsets.fromLTRB(12 * k, 8 * k, 10 * k, 8 * k),
-        decoration: BoxDecoration(
-          color: c.panelBg,
-          border: Border.all(color: c.border, width: k),
-          borderRadius: BorderRadius.circular(TapSizes.radiusSm * k),
-          boxShadow: scaledShadows(theme.shadows.shadowFloat, k),
-        ).withInset(scaledShadows(theme.shadows.floatInset, k)),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          spacing: 8 * k,
-          children: [
-            Flexible(
-              child: Text('标注页面：点选元素、截图画圈，写好放进输入框', style: TapText.sans(11.6071, height: 16.8304, color: c.fg)),
-            ),
-            _HintButton(onTap: onDismiss),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// 說明裡的「知道了」（`.dev-hint .text-button`）：品牌色字、600、加底線，至少 --hit 高、左右 8；按著時品牌色薄染。
-class _HintButton extends StatefulWidget {
-  const _HintButton({required this.onTap});
-
-  final VoidCallback onTap;
-
-  @override
-  State<_HintButton> createState() => _HintButtonState();
-}
-
-class _HintButtonState extends State<_HintButton> {
-  var _down = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = TapTheme.colorsOf(context);
-    final k = cssPx(context);
-    return FocusTap(
-      onTap: widget.onTap,
-      radius: TapSizes.radiusSm * 7 / 8 * k,
-      unit: k,
-      onPress: (down) => setState(() => _down = down),
-      child: Semantics(
-        button: true,
-        container: true,
-        label: '知道了',
-        excludeSemantics: true,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTapDown: (_) => setState(() => _down = true),
-          onTapCancel: () => setState(() => _down = false),
-          onTapUp: (_) => setState(() => _down = false),
-          onTap: widget.onTap,
-          child: Container(
-            constraints: BoxConstraints(minHeight: hitOf(context)),
-            padding: EdgeInsets.symmetric(horizontal: 8 * k),
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: _down ? c.brandSoft : null,
-              borderRadius: BorderRadius.circular(TapSizes.radiusSm * 7 / 8 * k),
-            ),
-            child: Text(
-              '知道了',
-              style: TapText.sans(
-                12.0714,
-                height: 12.0714 * 1.45,
-                weight: FontWeight.w600,
-                color: c.brand,
-              ).copyWith(decoration: TextDecoration.underline, decorationColor: c.brand),
-            ),
-          ),
         ),
       ),
     );

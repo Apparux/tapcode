@@ -111,7 +111,11 @@ class ConfigEditor extends StatefulWidget {
     this.controller,
     this.popScope = true,
     this.showClose,
+    this.initialLine,
   });
+
+  /// 打開後自動將游標移至第幾行（1-based）並捲動到可見範圍。
+  final int? initialLine;
 
   /// 照哪個名稱選上色的語言（右側欄的檔案是專案裡的路徑，跟網頁端一樣）；沒給時照檔名與設定檔的格式。
   final String? languageName;
@@ -187,6 +191,16 @@ class _ConfigEditorState extends State<ConfigEditor> {
       old.controller?._detach(this);
       widget.controller?._attach(this);
     }
+    if (widget.initialLine != old.initialLine &&
+        widget.initialLine != null &&
+        widget.initialLine! > 0 &&
+        _opened != null &&
+        _code.doc.lineCount > 0) {
+      final lineIdx = (widget.initialLine! - 1).clamp(0, _code.doc.lineCount - 1);
+      final offset = _code.doc.lineStart(lineIdx);
+      _code.select(TextSelection.collapsed(offset: offset));
+      _scrollEditorTo(offset);
+    }
   }
 
   @override
@@ -225,6 +239,13 @@ class _ConfigEditorState extends State<ConfigEditor> {
       // CodeMirror 沒設換行時 `\r`、`\r\n`、`\n` 都算換行，存回去是 `\n`。
       _clean = _crlf ? file.content.replaceAll('\r\n', '\n') : file.content.replaceAll('\r', '\n');
       _code.text = _clean;
+      int? jumpOffset;
+      final targetLine = widget.initialLine;
+      if (targetLine != null && targetLine > 0 && _code.doc.lineCount > 0) {
+        final lineIdx = (targetLine - 1).clamp(0, _code.doc.lineCount - 1);
+        jumpOffset = _code.doc.lineStart(lineIdx);
+        _code.select(TextSelection.collapsed(offset: jumpOffset));
+      }
       setState(() {
         _opened = file;
         _dirty = false;
@@ -232,6 +253,7 @@ class _ConfigEditorState extends State<ConfigEditor> {
       });
       widget.controller?._notify();
       _focus.requestFocus();
+      if (jumpOffset != null) _scrollEditorTo(jumpOffset);
     } on Object catch (failure) {
       if (mounted) setState(() => _error = failure is ApiError ? failure.message : '读取文件失败');
     }

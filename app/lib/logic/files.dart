@@ -303,3 +303,37 @@ TreeDir buildTree(List<String> paths) {
 
   return tidy(root);
 }
+
+final _newFileControl = RegExp(r'[\u0000-\u001f\u007f]');
+
+/// 正規化「文件」分頁新建檔案輸入的相對路徑（反斜線轉正斜線、去除開頭 `./`）。
+String normalizeNewFilePath(String raw) {
+  var text = raw.trim().replaceAll('\\', '/');
+  while (text.startsWith('./')) {
+    text = text.substring(2);
+  }
+  return text;
+}
+
+/// 校驗「文件」分頁新建檔案的相對路徑；合規時傳回 null。
+String? validateNewFilePath(String raw) {
+  if (_newFileControl.hasMatch(raw)) return '文件路径不能包含控制字符';
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return '请输入文件路径';
+  if (trimmed.startsWith('/') || trimmed.startsWith('~/') || isAbsolutePath(trimmed) || trimmed.contains(':')) {
+    return '请填写项目内的相对路径';
+  }
+  final normalized = normalizeNewFilePath(raw);
+  if (normalized.isEmpty) return '请输入文件路径';
+  if (normalized.endsWith('/')) return '文件路径不能以 / 结尾';
+  if (normalized.length > 1024) return '文件路径过长';
+  for (final seg in normalized.split('/')) {
+    if (seg.isEmpty || seg == '.' || seg == '..') {
+      return '文件路径不能包含空路径段、. 或 ..';
+    }
+    if (seg.toLowerCase() == '.git') {
+      return '不能在 .git 目录内新建文件';
+    }
+  }
+  return null;
+}

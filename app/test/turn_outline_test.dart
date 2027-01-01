@@ -119,6 +119,13 @@ Future<void> _settle(WidgetTester tester) async {
   }
 }
 
+Future<void> _revealPill(WidgetTester tester) async {
+  await tester.timedDrag(find.byType(CustomScrollView), const Offset(0, 36), const Duration(milliseconds: 180));
+  await tester.pump(const Duration(milliseconds: 40));
+  await tester.timedDrag(find.byType(CustomScrollView), const Offset(0, -36), const Duration(milliseconds: 180));
+  await tester.pump(const Duration(milliseconds: 220));
+}
+
 void main() {
   testWidgets('清單前面接上大綱裡的那幾輪：第幾輪照整段對話，最上面可讀取更早的對話', (tester) async {
     await phone(tester);
@@ -126,6 +133,7 @@ void main() {
     await tester.pumpWidget(wrap(railView(_Outlined(total: 12, from: 9, known: 3)), Brightness.light));
     await _settle(tester);
     expect(find.text('12/12'), findsOneWidget);
+    await _revealPill(tester);
     await tester.tap(_pill);
     await _settle(tester);
     expect(find.text('共 12 轮'), findsOneWidget);
@@ -144,6 +152,7 @@ void main() {
     final feed = _Outlined(total: 12, from: 9, known: 3);
     await tester.pumpWidget(wrap(railView(feed), Brightness.light));
     await _settle(tester);
+    await _revealPill(tester);
     await tester.tap(_pill);
     await _settle(tester);
     final seventh = _inSheet(find.text('第 7 个问题'));
@@ -167,6 +176,7 @@ void main() {
     final feed = _Outlined(total: 60, from: 50, known: 10, chunk: 30);
     await tester.pumpWidget(wrap(railView(feed), Brightness.light));
     await _settle(tester);
+    await _revealPill(tester);
     await tester.tap(_pill);
     await _settle(tester);
     // 抽屜打開時讀到的最後一輪捲在下方：先把第 45 輪捲進來。
@@ -187,6 +197,7 @@ void main() {
     final feed = _Outlined(total: 60, from: 50, known: 10, chunk: 30, paragraphs: 200);
     await tester.pumpWidget(wrap(railView(feed), Brightness.light));
     await _settle(tester);
+    await _revealPill(tester);
     await tester.tap(_pill);
     await _settle(tester);
     final target = _inSheet(find.text('第 41 个问题'));
@@ -204,6 +215,7 @@ void main() {
     final feed = _Outlined(total: 12, from: 9, known: 3);
     await tester.pumpWidget(wrap(railView(feed), Brightness.light));
     await _settle(tester);
+    await _revealPill(tester);
     await tester.tap(_pill);
     await _settle(tester);
     final older = _inSheet(find.text('读取更早的对话'));

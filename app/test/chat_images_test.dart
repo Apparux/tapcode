@@ -70,6 +70,7 @@ class _Feed extends ChangeNotifier implements TranscriptSource {
     if (ref.file != null) return ref.vector ? _chart : _fixture('normal');
     if (ref.src != null) {
       if (ref.src == 'missing.png') throw StateError('没有这个文件');
+      if (ref.src == 'tall.png') return _fixture('tall');
       return _fixture(ref.src == 'banner.png' ? 'wide' : 'normal');
     }
     final name = switch ((ref.tool, ref.index)) {
@@ -217,11 +218,11 @@ void main() {
     final shot = tester.getRect(find.bySemanticsLabel('查看图片：截图'));
     final banner = tester.getRect(find.bySemanticsLabel('查看图片：横幅'));
     String size(Rect rect) => '${rect.width.toStringAsFixed(1)}×${rect.height.toStringAsFixed(1)}';
-    // 跟對話裡其他縮圖一樣大（網頁端量到 249.6×141.3、315.5×80.4）；同一段放不下兩張時換行，上下各有外距 4，
-    // 第二張的上緣在第一張下面 141.3 + 8（measure.mjs 的 pictures 情境；Flutter 的行框量不到小數以下，差半像素以內）。
+    // 跟對話裡其他縮圖一樣大（網頁端量到 249.6×141.3、315.5×80.4）；同段相鄰兩張在手機 402 寬放不下時換到下一排，
+    // 排與排沿用對話縮圖列間距 6，第二張的上緣在第一張下面 141.3 + 6 = 147.3。
     expect([size(shot), size(banner)], ['249.6×141.3', '315.6×80.4']);
     expect([shot.left, banner.left], [22, 22]);
-    expect(banner.top - shot.top, closeTo(149.3, 0.5));
+    expect(banner.top - shot.top, closeTo(147.3, 0.5));
     expect(find.text('流程图'), findsOneWidget);
     feed.asked.clear();
     await tester.tap(find.bySemanticsLabel('查看图片：截图'));
@@ -230,11 +231,72 @@ void main() {
     expect(find.byWidgetPredicate((widget) => widget is Semantics && widget.properties.label == '截图'), findsWidgets);
   });
 
-  // 核對「找不到的图：[流程图]」一行與圖框的縱向位置。網頁端量的（402×874）：兩張圖那一段
-  // 237.7 高，下一段隔 9.8（段落的下外距 0.7em）；那一段的行框 32.7 高，小框（`.md .md-image` 上外距 4、
-  // `vertical-align: top`；`.md-image-missing` 字 12.5×縮放、行高 1.6、內距 2 8、1 的虛線框）在行框下 4、24.6 高；
-  // 字照一般的段落排在行框的上面（跟「配了两张图：」同一個位置）。
-  testWidgets('回覆裡讀不到的圖：那一段跟上一段隔 9.8，小框在行框下 4、24.6 高，字照一般的段落排', (tester) async {
+  testWidgets('回覆裡同段放得下的多張圖片（含連結圖片）：並排在同一排、上緣對齊、水平隔 6，且不與文字同一行', (tester) async {
+    await phone(tester);
+    final openedLinks = <String>[];
+    final events = <TranscriptEvent>[
+      UserEvent(uuid: 'u1', at: 1000, text: '并排配图'),
+      AssistantEvent(
+        uuid: 'b1',
+        at: 1300,
+        text: '两张缩图并排：\n![长截图](tall.png) [![普通截图](shot.png)](https://example.com/shot)',
+        model: 'claude-opus-5-5',
+      ),
+    ];
+    final feed = _Feed(events);
+    await tester.pumpWidget(
+      wrap(
+        Builder(
+          builder: (context) => ColoredBox(
+            color: TapTheme.colorsOf(context).bg,
+            child: Conversation(
+              feed: feed,
+              agent: 'claude',
+              live: false,
+              running: false,
+              onMissing: (_) {},
+              reply: (text, image) => MarkdownView(text, image: image, onLink: openedLinks.add),
+            ),
+          ),
+        ),
+        Brightness.light,
+      ),
+    );
+    await _settle(tester, images: 2);
+
+    final tall = tester.getRect(find.bySemanticsLabel('查看图片：长截图'));
+    final shot = tester.getRect(find.bySemanticsLabel('普通截图'));
+    expect(tall.left, closeTo(22, 0.5));
+    expect(shot.top, closeTo(tall.top, 0.5), reason: '同段兩張縮圖並排且上緣對齊');
+    expect(shot.left - tall.right, closeTo(6.0, 0.5), reason: '沿用對話縮圖列水平間距 6');
+
+    await tester.tap(find.bySemanticsLabel('普通截图'));
+    await tester.pump();
+    expect(openedLinks, ['https://example.com/shot']);
+  });
+
+  testWidgets('表格格子裡的圖：留在格內、寬度不超出畫面，不因量測欄寬而出錯', (tester) async {
+    await phone(tester);
+    final feed = _Feed([
+      UserEvent(uuid: 'u1', at: 1000, text: '表格配图'),
+      AssistantEvent(
+        uuid: 'b1',
+        at: 1300,
+        text: '| 名称 | 截图 | 链接 |\n| --- | --- | --- |\n| 首页的说明文字 | ![截图](shot.png) | [![横幅](banner.png)](https://example.com) |',
+        model: 'claude-opus-5-5',
+      ),
+    ]);
+    await tester.pumpWidget(wrap(_view(feed, []), Brightness.light));
+    await _settle(tester, images: 2);
+    expect(tester.takeException(), isNull);
+    final shot = tester.getRect(find.bySemanticsLabel('查看图片：截图'));
+    expect(shot.width, greaterThan(20));
+    expect(shot.right, lessThan(402));
+  });
+
+  // 核對「找不到的图：」與讀不到圖片小框 `[流程图]` 的縱向位置（402×874）：文字與圖片分行，相鄰區塊之間均保持段落間距 9.8（0.7em），
+  // 讀不到的小框左緣對齊正文（22）、高 24.6。
+  testWidgets('回覆裡讀不到的圖：與文字分行、左緣對齊正文、與上段文字隔段落間距 9.8，小框高 24.6', (tester) async {
     await phone(tester);
     await tester.pumpWidget(wrap(_view(_Feed(_pictures()), []), Brightness.light));
     await _settle(tester, images: 2);
@@ -250,16 +312,16 @@ void main() {
         .toRect()
         .shift(text.localToGlobal(Offset.zero));
     final first = paragraph((text) => text.startsWith('配了两张图'));
-    final images = paragraph((text) => text.trim() == '\uFFFC \uFFFC');
+    final banner = tester.getRect(find.bySemanticsLabel('查看图片：横幅'));
     final missing = paragraph((text) => text.startsWith('找不到的图'));
-    expect(block(images).height, closeTo(237.7, 0.5));
-    expect(block(missing).top - block(images).bottom, closeTo(9.8, 0.01));
-    expect(block(missing).height, closeTo(32.7, 0.8));
+    expect(block(missing).top - banner.bottom, closeTo(9.8, 0.5));
+    expect(block(missing).height, closeTo(22.4, 0.5));
     final pill = tester.getRect(find.ancestor(of: find.text('流程图'), matching: find.byType(CustomPaint)).first);
-    expect(pill.top - block(missing).top, closeTo(4, 0.3));
+    expect(pill.left, closeTo(22, 0.5));
+    expect(pill.top - block(missing).bottom, closeTo(9.8, 0.5));
     // 小框裡的字一行 18.57，App 的行高取整數是 19：25.0。
     expect(pill.height, closeTo(24.6, 0.5));
-    // 字在那一行裡的位置跟一般的段落一樣（以前低 3）。
+    // 字在那一行裡的位置跟一般的段落一樣。
     expect(glyphs(missing).top - block(missing).top, closeTo(glyphs(first).top - block(first).top, 0.5));
   });
 

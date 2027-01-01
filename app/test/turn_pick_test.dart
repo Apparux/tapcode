@@ -20,7 +20,7 @@ import 'golden_tones.dart';
 import 'login_test.dart' show wrap;
 import 'turn_rail_test.dart' show RailRounds;
 
-/// 直接掛載 `TurnTicks` 與 `TurnPickLayer` 的測試殼：手機版對話改為左上角大綱膠囊後，仍獨立驗證長按刻度選輪的幾何與手勢。
+/// 直接掛載 `TurnTicks` 與 `TurnPickLayer` 的測試殼：手機版對話改為縮影左下方輪次標示後，仍獨立驗證長按刻度選輪的幾何與手勢。
 class PickRailView extends StatefulWidget {
   const PickRailView({super.key, required this.feed, this.onPicked});
 

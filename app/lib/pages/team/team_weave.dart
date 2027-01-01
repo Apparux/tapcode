@@ -634,12 +634,14 @@ class _TeamWeaveViewState extends State<TeamWeaveView> with TickerProviderStateM
                           left: m.colorIndex == null,
                         ),
                         if (named)
-                          // 名字比這一束寬時縮小，跟旁邊的名字之間留得出空隙
-                          Padding(
-                            padding: EdgeInsets.symmetric(horizontal: 2 * k),
-                            child: FittedBox(
-                              fit: BoxFit.scaleDown,
-                              child: Text(m.name, maxLines: 1, style: TapText.sans(10.8, height: 14, color: c.fg2)),
+                          // 名字比這一束寬或高時縮小，跟旁邊的名字之間留得出空隙且不在桌面縮放字級下溢出。
+                          Flexible(
+                            child: Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 2 * k),
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(m.name, maxLines: 1, style: TapText.sans(10.8, height: 14, color: c.fg2)),
+                              ),
                             ),
                           ),
                         SizedBox(height: 2 * k),

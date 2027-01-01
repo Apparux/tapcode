@@ -116,6 +116,11 @@ pub fn kept() -> Vec<(String, Arc<Job>)> {
         .collect()
 }
 
+/// 取得某個會話記著的 Job。
+pub fn get(session: &str) -> Option<Arc<Job>> {
+    kept_jobs().lock().unwrap().get(session).cloned()
+}
+
 /// 不再記著（會話已結束、裡面也沒有程序了）。
 pub fn forget(session: &str) {
     kept_jobs().lock().unwrap().remove(session);

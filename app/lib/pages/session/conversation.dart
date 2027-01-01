@@ -9,7 +9,6 @@
 // 回到某一輪之前時 CLI 的動作選單從那一輪的「⋯」旁彈出（rewind_menu.dart）。
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui' show ImageFilter;
 
 import 'package:clock/clock.dart';
 import 'package:http/http.dart' as http;
@@ -100,7 +99,7 @@ import '../../ui/seek_list.dart';
 import '../../ui/shell_text.dart';
 import '../../ui/smooth_wheel.dart';
 import '../../ui/theme_part.dart';
-import '../../ui/theme_surface.dart' show panelGlass, surfaceDecoration;
+import '../../ui/theme_surface.dart' show surfaceDecoration;
 import '../../ui/title_tip.dart';
 import '../../ui/toast.dart' show showToast;
 import '../../ui/form.dart' show cssPx;
@@ -239,10 +238,10 @@ class Conversation extends StatefulWidget {
     this.onStartupTerminal,
     this.onStartupTrust,
     this.weave,
-    this.stepsOpen = false,
+    this.stepsOpen = true,
   });
 
-  /// 還在進行的步驟先展開：專程打開來看過程的頁面（子代理、團隊成員的過程）用，一般的對話先收成一行。
+  /// 工作中是否自動展開這一輪最新的一段步驟（對話頁與子代理、成員的過程頁預設皆開啟，共用同一套規則）。
   final bool stepsOpen;
 
   /// 织线開著時的染色：每輪工作多一條織成的帶子；null 是不織。
@@ -499,10 +498,16 @@ class _ConversationState extends State<Conversation> {
   /// 正在為了鍵盤焦點捲動清單（捲完、建出新的項目之後才放焦點）。
   var _revealing = false;
 
-  /// 展開的過程（「工作了 X」）、步驟（沒記的照預設：最後一項展開）、長訊息、工具步驟（與它展開後的長結果，key 是
-  /// `<步驟>:r`）、命令組（點過的照你點的，沒記的照預設：工作中最新的一組展開）。
+  /// 展開的過程（「工作了 X」）、步驟（沒點過的照預設：工作中這一輪最新的一段自動展開）、長訊息、工具步驟（與它展開後的
+  /// 長結果，key 是 `<步驟>:r`）、命令組（點過的照你點的，沒記的照預設：工作中最新的一組展開）。
   final _openFolds = <String>{};
   final _steps = <String, bool>{};
+  final _showAllSteps = <String>{};
+  String? _suppressedStepsRound;
+  String? _suppressedStepsAnchor;
+  OngoingStepsRound _ongoingSteps = (roundKey: null, roundStart: 0, activeStepsIndex: -1);
+  var _autoStepsSuppressed = false;
+  String? _autoOpenStepsKey;
   final _clamps = <String>{};
   final _tools = <String>{};
   final _groups = <String, bool>{};
@@ -934,10 +939,9 @@ class _ConversationState extends State<Conversation> {
     final px = UiScale.touchOf(context) ? 1.0 : desktopPx;
     final mobile = UiScale.mobileOf(context);
     final touch = UiScale.touchOf(context);
-    final hasOutlinePill = mobile && widget.showTurnOutlinePill && !_findOpen && _prompts.isNotEmpty && _railTotal >= 2;
-    final topButton = (widget.search && !_findOpen && _items.isNotEmpty) || hasOutlinePill;
+    final topButton = widget.search && !_findOpen && _items.isNotEmpty;
     final clearTop = topButton && (mobile || touch || _narrow(context, width));
-    // 跳轉點：右上搜尋圓鈕或行動端大綱膠囊會與對話欄重疊時頂距讓開 46px，否則頂端停在畫面頂端往下 12。
+    // 跳轉點：右上搜尋圓鈕會與對話欄重疊時頂距讓開 46px，否則頂端停在畫面頂端往下 12。
     return (clearTop ? 46 : 12) * px;
   }
 
@@ -969,7 +973,10 @@ class _ConversationState extends State<Conversation> {
       } else if (target.fold) {
         _openFolds.remove(target.key);
       } else {
-        _steps[target.key] = false;
+        final at = _indexOf[target.key];
+        final unitStart = at != null && at < _units.length ? _units[at].start : -1;
+        final inOngoingRound = _ongoingSteps.roundKey != null && unitStart >= _ongoingSteps.roundStart;
+        _setStepOpen(target.key, false, inOngoingRound: inOngoingRound);
       }
     });
     _collapseTarget.value = null;
@@ -983,9 +990,6 @@ class _ConversationState extends State<Conversation> {
     final color = TapTheme.colorsOf(context).sessionBg;
     return ThemePaints.of(context).session == null && color.a == 1 ? color : null;
   }
-
-  /// 整段對話有幾輪：讀進來的，加上前面還沒讀進來的（後端數的）。
-  int get _railTotal => _railBefore + _prompts.length;
 
   /// 讀進來的那一段之前還有幾輪沒讀進來（後端數的；都讀進來了是 0）。
   int get _railBefore => widget.feed.more ? math.max(0, _earlier ?? 0) : 0;
@@ -2081,7 +2085,12 @@ class _ConversationState extends State<Conversation> {
               ? card
               : item == null
               ? fold
-              : _shapes.of(item, open: _steps[unit.key] ?? _clamps.contains(unit.key)),
+              : _shapes.of(
+                  item,
+                  open: item is StepsItem
+                      ? (_steps[unit.key] ?? (_autoOpenStepsKey == unit.key))
+                      : (_steps[unit.key] ?? _clamps.contains(unit.key)),
+                ),
           gap: (asked ? 26 : 12) * px,
           kind: asked ? MiniKind.ask : MiniKind.text,
           turn: turn,
@@ -2316,10 +2325,9 @@ class _ConversationState extends State<Conversation> {
     bool reserveSearchWhenEmpty = false,
   }) {
     final mobile = UiScale.mobileOf(context);
-    final hasOutlinePill = mobile && widget.showTurnOutlinePill && !_findOpen && _prompts.isNotEmpty && _railTotal >= 2;
     // 搜尋圓鈕只有在有紀錄項目（_items.isNotEmpty）時才繪製：有卡片但無紀錄項目（例如手機「成员」分組）不預留 46px 頂距，
     // 純空對話畫面（reserveSearchWhenEmpty: true）則維持既有頂部留白。
-    final topButton = (widget.search && !_findOpen && (_items.isNotEmpty || reserveSearchWhenEmpty)) || hasOutlinePill;
+    final topButton = widget.search && !_findOpen && (_items.isNotEmpty || reserveSearchWhenEmpty);
     if (mobile) {
       // 泡泡、步驟與代碼往外多出 12，內距留 22：伸出去之後離螢幕邊還有 10。
       final side = columnInset(width, ChatColumn.of(context), least: 22);
@@ -2980,6 +2988,31 @@ class _ConversationState extends State<Conversation> {
     final items = _items = _shownOf(feed.timeline);
     // 一項屬於哪一輪（子代理卡片對不上紀錄時照它算狀態）：在最後一個收尾列之前的是已經收尾的。
     _lastTurn = items.lastIndexWhere((item) => item is TurnItem);
+    final ongoing = _ongoingSteps = ongoingStepsRound(items, live: live);
+    if (!live) {
+      _suppressedStepsRound = null;
+      _suppressedStepsAnchor = null;
+    } else if (_suppressedStepsRound != null && _suppressedStepsRound != ongoing.roundKey) {
+      final anchorStillInRound =
+          _suppressedStepsRound == 'head' &&
+          _suppressedStepsAnchor != null &&
+          items.skip(ongoing.roundStart).any((item) => item.key == _suppressedStepsAnchor);
+      if (anchorStillInRound) {
+        _suppressedStepsRound = ongoing.roundKey;
+      } else {
+        _suppressedStepsRound = null;
+        _suppressedStepsAnchor = null;
+      }
+    }
+    final autoStepsSuppressed = _autoStepsSuppressed =
+        live && _suppressedStepsRound != null && _suppressedStepsRound == ongoing.roundKey;
+    final autoOpenStepsKey = _autoOpenStepsKey =
+        widget.stepsOpen && !autoStepsSuppressed && ongoing.activeStepsIndex >= 0
+        ? items[ongoing.activeStepsIndex].key
+        : null;
+    if (_showAllSteps.isNotEmpty) {
+      _showAllSteps.removeWhere((key) => !(_steps[key] ?? (key == autoOpenStepsKey)));
+    }
     // 最新一則回覆的收尾列（分叉只放在這裡）：後面已經有新的提問、命令或這一輪的過程就沒有。
     _latestTurn = null;
     for (var index = items.length - 1; index >= 0; index--) {
@@ -3187,30 +3220,10 @@ class _ConversationState extends State<Conversation> {
             ),
           ),
           if (withFind) ?findButton,
-          // 行動端隱藏壓住正文右緣的 29px 實心 TurnTicks，改以頂角輕量「轮次大纲」膠囊開啟半屏 BottomSheet。
-          if (mobile && widget.showTurnOutlinePill && !_findOpen && _prompts.isNotEmpty && _railTotal >= 2)
-            _belowPin(
-              top: widget.linkPillShown ? 64 : 8,
-              left: 10,
-              child: ListenableBuilder(
-                listenable: Listenable.merge([_scrolling, _inMotion, _resting, _pinBottom, _collapseTarget, _rail]),
-                builder: (context, _) {
-                  final total = _rail.total;
-                  final current = (_rail.base + _rail.reading + 1).clamp(1, math.max(1, total)).toInt();
-                  return _TurnOutlinePill(
-                    current: current,
-                    total: total,
-                    hidden: _aside(mobile) || _collapseTarget.value != null,
-                    scrolling: _inMotion.value,
-                    onTap: _openRail,
-                  );
-                },
-              ),
-            ),
           _belowPin(
             top: (widget.linkPillShown ? 64 : 8) * px,
-            left: 56 * px,
-            right: 56 * px,
+            left: ((withFind && findButton != null) ? 56 : 12) * px,
+            right: ((withFind && findButton != null) ? 56 : 12) * px,
             child: ValueListenableBuilder<_CollapseTarget?>(
               valueListenable: _collapseTarget,
               builder: (context, target, _) => target == null
@@ -3228,7 +3241,6 @@ class _ConversationState extends State<Conversation> {
             context,
             timeline: timeline,
             sharedLive: showLivePill,
-            told: live,
             teamPill: teamPill,
             background: background,
             barBottom: barBottom,
@@ -3282,7 +3294,25 @@ class _ConversationState extends State<Conversation> {
             )
           else if (_prompts.isNotEmpty && touch)
             Positioned.fill(
-              child: TouchMinimap(source: _minimap, scrolling: _scrolling, onHold: _dropPoint),
+              child: Builder(
+                builder: (context) {
+                  double? bottomReserved;
+                  if (mobile) {
+                    final extraScale = math.max(
+                      0.0,
+                      (MediaQuery.textScalerOf(context).scale(16.8) - 16.8).ceilToDouble(),
+                    );
+                    bottomReserved = (inBar ? math.max(0.0, barBottom) + 94.0 : 56.0) + extraScale;
+                  }
+                  return TouchMinimap(
+                    source: _minimap,
+                    scrolling: _scrolling,
+                    onHold: _dropPoint,
+                    onOpenOutline: mobile && widget.showTurnOutlinePill && !_findOpen ? _openRail : null,
+                    bottomReserved: bottomReserved,
+                  );
+                },
+              ),
             ),
           // 選字的工具列疊在膠囊、回到最新、像素寵物上面；點了不讓選取區失去焦點（網頁版點選取區外面會取消選取）。
           ?_quoteOverlay(),
@@ -3433,19 +3463,23 @@ class _ConversationState extends State<Conversation> {
         : -8 * px;
   }
 
-  /// 對話區底部的工作膠囊、後台命令膠囊與團隊工作膠囊（空狀態與有內容的對話共用同一份實作）。[told] 是對話最後那一行已經
-  /// 寫著正在做什麼與用了多久：看得到它時膠囊只寫模型與「工作中」（或「等待中」），往上翻、看不到時才改寫目前的動作與用時。
+  /// 對話區底部的工作膠囊、後台命令膠囊與團隊工作膠囊（空狀態與有內容的對話共用同一份實作）。
+  /// 工作膠囊內容固定、不隨捲動位置改變：依序顯示角色、模型（含思考強度與 Fast）、等待子代理時的「等待中」或壓縮上下文時的「压缩中」及用時。
   List<Widget> _pillOverlays(
     BuildContext context, {
     required Timeline timeline,
     required bool sharedLive,
-    bool told = false,
     required Widget Function(double maxWidth)? teamPill,
     required List<BackgroundTask>? background,
     required double barBottom,
   }) {
     final status = timeline.status;
     final model = turnModel(status?.model);
+    final pillStatus = widget.compacting
+        ? '压缩中'
+        : (widget.waiting != null || widget.reconnecting != null)
+        ? '等待中'
+        : null;
     return [
       if (sharedLive)
         Positioned(
@@ -3457,32 +3491,18 @@ class _ConversationState extends State<Conversation> {
               key: widget.petStage?.barKey,
               child: PetPill(
                 stage: widget.petStage,
-                child: ValueListenableBuilder(
-                  valueListenable: _away,
-                  builder: (context, reading, _) {
-                    final quiet = told && !reading.away && widget.liveElsewhereLabel == null;
-                    // 停下來等子代理、壓縮上下文時不寫「工作中」：等什麼寫在對話最後那一行。
-                    final doing = !quiet
-                        ? _doing(timeline).label
-                        : _waitingText == null
-                        ? null
-                        : '等待中';
-                    return LivePill(
-                      key: widget.livePillKey,
-                      // 同「后台在跑」與團隊工作膠囊：對話區扣掉兩側與「回到最新」圓鈕，避免長文案壓到按鈕。
-                      maxWidth: math.max(0.0, box.maxWidth + 32 - 104),
-                      agent: widget.agent,
-                      // 正在壓縮上下文優先顯示壓縮狀態；其次是停下來等子代理（「等 2 个子代理回来」）。
-                      status: doing,
-                      timed: !quiet,
-                      model: model,
-                      effort: status?.effort == null ? null : (effortLabels[status!.effort] ?? status.effort),
-                      fast: status?.speed == 'fast',
-                      since: timeline.lastPromptAt,
-                      elsewhereLabel: widget.liveElsewhereLabel,
-                      onTap: widget.onLiveElsewhere ?? _toLatest,
-                    );
-                  },
+                child: LivePill(
+                  key: widget.livePillKey,
+                  // 同「后台在跑」與團隊工作膠囊：對話區扣掉兩側與「回到最新」圓鈕，避免長文案壓到按鈕。
+                  maxWidth: math.max(0.0, box.maxWidth + 32 - 104),
+                  agent: widget.agent,
+                  status: pillStatus,
+                  model: model,
+                  effort: status?.effort == null ? null : (effortLabels[status!.effort] ?? status.effort),
+                  fast: status?.speed == 'fast',
+                  since: timeline.lastPromptAt,
+                  elsewhereLabel: widget.liveElsewhereLabel,
+                  onTap: widget.onLiveElsewhere ?? _toLatest,
                 ),
               ),
             ),
@@ -3607,6 +3627,28 @@ class _ConversationState extends State<Conversation> {
   void _onAnchorCorrected() {
     if (!mounted) return;
     _scroll.notifyAfterCorrection();
+  }
+
+  void _setStepOpen(String key, bool open, {required bool inOngoingRound}) {
+    if (!open) {
+      _steps[key] = false;
+      _showAllSteps.remove(key);
+      if (inOngoingRound) {
+        _suppressedStepsRound = _ongoingSteps.roundKey;
+        _suppressedStepsAnchor = key;
+      }
+      return;
+    }
+    _steps[key] = true;
+    if (inOngoingRound && _autoStepsSuppressed) {
+      final activeIdx = _ongoingSteps.activeStepsIndex;
+      if (activeIdx >= 0 && activeIdx < _items.length) {
+        final activeKey = _items[activeIdx].key;
+        if (activeKey != key) _steps[activeKey] ??= false;
+      }
+      _suppressedStepsRound = null;
+      _suppressedStepsAnchor = null;
+    }
   }
 
   /// 展開、收起一項：點的那一列留在原處，內容往下長（網頁端是從上往下排的清單，本來就這樣）。
@@ -4017,8 +4059,8 @@ class _ConversationState extends State<Conversation> {
       for (final item in items)
         switch (item) {
           StepsItem(:final steps) => steps,
-          ThoughtItem(:final key, :final at, :final text, :final ms, :final title) => [
-            ThinkingStep(key: key, at: at, text: text ?? '', ms: ms, title: title),
+          ThoughtItem(:final key, :final at, :final text, :final ms, :final title, :final summary) => [
+            ThinkingStep(key: key, at: at, text: text ?? '', ms: ms, title: title, summary: summary),
           ],
           _ => const <Step>[],
         },
@@ -4119,40 +4161,59 @@ class _ConversationState extends State<Conversation> {
         onToggle: () => toggleClamp(item.key),
         onFileAt: widget.onOpenFileAt,
       ),
-      StepsItem() => _Steps(
-        item: item,
-        heads: _openStepHeads,
-        canCollapse: _query.isEmpty,
-        mark: _stepMark != null && item.steps.any((step) => step.key == _stepMark!.step)
+      StepsItem() => () {
+        final inOngoingRound = live && unit.start >= _ongoingSteps.roundStart;
+        final isLatestRoundSteps = inOngoingRound && unit.start == _ongoingSteps.activeStepsIndex;
+        final manualOpen = _steps[item.key];
+        final searchOpen = ChatFindScope.of(context) != null && _itemHit(item);
+        final autoOpen = item.key == _autoOpenStepsKey;
+        final stepOpen = record || (manualOpen ?? autoOpen) || searchOpen;
+        final mark = _stepMark != null && item.steps.any((step) => step.key == _stepMark!.step)
             ? (step: _stepMark!.step, at: _stepMark!.at, anchor: _stepKey)
-            : null,
-        images: _images(stepImages(item.steps)),
-        // 搜尋中，步驟裡有符合處就展開。
-        open:
-            record ||
-            (_steps[item.key] ?? (widget.stepsOpen && live && last)) ||
-            (ChatFindScope.of(context) != null && _itemHit(item)),
-        bare: record,
-        live: live && last,
-        doing: live && last ? _doing(widget.feed.timeline) : null,
-        weave: widget.weave,
-        // 開子代理的那一步照工具呼叫的 ID 對上子代理的清單；對不上時照這一項屬於哪一輪算狀態。
-        agents: _agents,
-        round: unit.start <= _lastTurn
-            ? RoundState.done
-            : live
-            ? RoundState.ongoing
-            : RoundState.stopped,
-        onAgent: widget.onSubagent ?? (_) => widget.onMissing('子代理的过程'),
-        tools: _tools,
-        groups: _groups,
-        onToggle: (open) => _toggle(context, () => _steps[item.key] = open, unitKey: unit.key),
-        onTool: (key) => _toggle(context, () {
-          if (!_tools.remove(key)) _tools.add(key);
-        }, unitKey: unit.key),
-        onGroup: (key, open) => _toggle(context, () => _groups[key] = open, unitKey: unit.key),
-        onFileAt: widget.onOpenFileAt,
-      ),
+            : null;
+        final capRows =
+            stepOpen &&
+            !record &&
+            manualOpen == null &&
+            !searchOpen &&
+            mark == null &&
+            !_showAllSteps.contains(item.key);
+        return _Steps(
+          item: item,
+          heads: _openStepHeads,
+          canCollapse: _query.isEmpty,
+          mark: mark,
+          images: _images(stepImages(item.steps)),
+          // 搜尋中，步驟裡有符合處就展開；自動展開時限制列數，點過「前面 N 步」或手動點開時列出全部。
+          open: stepOpen,
+          maxRows: capRows ? (UiScale.mobileOf(context) ? mobileAutoStepRows : desktopAutoStepRows) : null,
+          onShowAll: () => _toggle(context, () => _showAllSteps.add(item.key), unitKey: unit.key),
+          bare: record,
+          live: isLatestRoundSteps,
+          doing: live && last ? _doing(widget.feed.timeline) : null,
+          weave: widget.weave,
+          // 開子代理的那一步照工具呼叫的 ID 對上子代理的清單；對不上時照這一項屬於哪一輪算狀態。
+          agents: _agents,
+          round: unit.start <= _lastTurn
+              ? RoundState.done
+              : live
+              ? RoundState.ongoing
+              : RoundState.stopped,
+          onAgent: widget.onSubagent ?? (_) => widget.onMissing('子代理的过程'),
+          tools: _tools,
+          groups: _groups,
+          onToggle: (open) =>
+              _toggle(context, () => _setStepOpen(item.key, open, inOngoingRound: inOngoingRound), unitKey: unit.key),
+          onTool: (key) => _toggle(context, () {
+            if (!_tools.remove(key)) _tools.add(key);
+          }, unitKey: unit.key),
+          onGroup: (key, open) => _toggle(context, () {
+            _groups[key] = open;
+            if (open) _showAllSteps.add(item.key);
+          }, unitKey: unit.key),
+          onFileAt: widget.onOpenFileAt,
+        );
+      }(),
       PlanItem() => FindBlockScope(
         block: item.key,
         child: _Plan(
@@ -4327,97 +4388,6 @@ class _CollapseBar extends StatelessWidget {
         Flexible(flex: 2, child: button(target.fold ? '收起过程' : '收起步骤', TapIcon.chevronUp, onTap, target.label)),
         if (onAll != null) Flexible(child: button('全部收起', TapIcon.chevronsDownUp, onAll!)),
       ],
-    );
-  }
-}
-
-/// 行動端頂角輕量「轮次大纲」膠囊（與右上搜尋圓鈕視覺統一，捲動或頂部收起條出現時淡出避讓）。
-class _TurnOutlinePill extends StatelessWidget {
-  const _TurnOutlinePill({
-    required this.current,
-    required this.total,
-    required this.hidden,
-    this.scrolling = false,
-    required this.onTap,
-  });
-
-  final int current;
-  final int total;
-  final bool hidden;
-  final bool scrolling;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = TapTheme.of(context);
-    final c = theme.colors;
-    final radius = BorderRadius.circular(TapSizes.radiusPill);
-    final keepBlur = panelGlass(context) || !scrolling;
-    final inner = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10),
-      decoration: BoxDecoration(
-        borderRadius: radius,
-        color: c.panelBg.withValues(alpha: keepBlur ? 0.85 : 0.95),
-        border: Border.all(color: c.border),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        spacing: 5,
-        children: [
-          TapIconView(TapIcon.layers, size: 13.5, color: c.mutedFg),
-          Text(
-            '$current/$total',
-            maxLines: 1,
-            softWrap: false,
-            style: TapText.sans(
-              11.5,
-              height: 15,
-              weight: FontWeight.w500,
-              color: c.fg2,
-            ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
-          ),
-        ],
-      ),
-    );
-    return IgnorePointer(
-      ignoring: hidden,
-      child: AnimatedOpacity(
-        opacity: hidden ? 0 : 1,
-        duration: TapMotion.fast,
-        curve: tapEase,
-        child: TouchHitPad(
-          minWidth: 44,
-          minHeight: 40,
-          child: FocusTap(
-            onTap: onTap,
-            radius: TapSizes.radiusPill,
-            child: Semantics(
-              button: true,
-              container: true,
-              label: '轮次大纲，当前第 $current 轮，共 $total 轮',
-              onTap: onTap,
-              excludeSemantics: true,
-              child: NoSelectTap(
-                behavior: HitTestBehavior.opaque,
-                onTap: onTap,
-                child: Container(
-                  height: 34,
-                  decoration: BoxDecoration(
-                    borderRadius: radius,
-                    boxShadow: theme.shadows.shadowFloat,
-                  ).withInset(theme.shadows.floatInset),
-                  child: ClipRRect(
-                    borderRadius: radius,
-                    child: keepBlur
-                        ? BackdropFilter(filter: ImageFilter.blur(sigmaX: 5, sigmaY: 5), child: inner)
-                        : inner,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
     );
   }
 }
@@ -5745,7 +5715,7 @@ class _Thought extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = TapTheme.colorsOf(context);
     final ms = item.ms;
-    final text = item.text?.trim() ?? '';
+    final text = normalizeThoughtText(item.text, title: item.title);
     final time = ms != null && ms >= 1000 ? '思考了 ${duration(ms)}' : null;
     final small = TapText.sans(11.1429, height: 17.2714, color: c.mutedFg);
     return Container(
@@ -5835,7 +5805,7 @@ class _FoldRow extends StatelessWidget {
     final steps = [
       if (!open && weave != null)
         for (final item in items)
-          if (item is StepsItem) ...item.steps,
+          if (item is StepsItem) ...item.steps.whereType<ToolStep>(),
     ];
     final woven = steps.length >= _Ribbon.least;
     if (images == null && !woven) return row;
@@ -5985,6 +5955,8 @@ class _Steps extends StatelessWidget {
     required this.onTool,
     required this.onGroup,
     required this.weave,
+    this.maxRows,
+    this.onShowAll,
     this.bare = false,
     this.doing,
     this.mark,
@@ -5999,10 +5971,14 @@ class _Steps extends StatelessWidget {
   final bool canCollapse;
   final bool open;
 
+  /// 自動展開時最多直接列出的最近列數；null 代表不限制（手動點開、搜尋命中或已點過「前面 N 步」）。
+  final int? maxRows;
+  final VoidCallback? onShowAll;
+
   /// 展開的過程裡的那一份記錄：上面已經有整輪的那一行，這裡不再重複一行。
   final bool bare;
 
-  /// 這段步驟還在進行：這一輪還在進行，而且它是對話的最後一項（網頁端 Steps 的 `live`）。
+  /// 這段步驟是進行中那一輪的最新一段：裡面的未完成工具轉圈、末尾命令組預設展開。
   final bool live;
 
   /// 還在進行時那一行寫什麼（目前的動作、從什麼時候起算）。
@@ -6035,6 +6011,7 @@ class _Steps extends StatelessWidget {
     final steps = item.steps;
     final toolSteps = steps.whereType<ToolStep>().toList();
     final summary = summarizeSteps(toolSteps, live: live);
+    final quiet = toolSteps.isEmpty ? quietFoldSummary([item]) : '';
     final times = [
       for (final step in steps) ...[step.at, if (step is ToolStep) step.result?.at],
     ].whereType<int>().toList();
@@ -6045,16 +6022,26 @@ class _Steps extends StatelessWidget {
         if (agentTools.contains(step.name)) step,
     ];
     final entries = groupCommands(steps);
-    final doing = live ? this.doing : null;
+    final sliced = open
+        ? sliceStepEntries(
+            entries,
+            maxRows: maxRows,
+            isGroupOpen: (index, group) => commandsOpen(
+              kept: groups[group.key],
+              latest: latestCommands(live: live, index: index, count: entries.length),
+            ),
+          )
+        : (hiddenSteps: 0, entries: const <VisibleStepEntry>[]);
+    final doing = this.doing;
     final touch = UiScale.touchOf(context);
     final head = TraceHead(
       open: open,
       live: doing != null,
       onToggle: () => onToggle(!open),
-      label: _traceLabel(summary, time: doing == null ? time : null, doing: doing?.label),
+      label: _traceLabel(summary, time: doing == null ? time : null, doing: doing?.label, quiet: quiet),
       tip: _traceTip(summary),
       children: doing == null
-          ? _traceSummary(context, summary, time: time)
+          ? _traceSummary(context, summary, time: time, quiet: quiet)
           : [
               // 展開後目前的動作就在清單裡，這一行改寫到現在為止做了幾次什麼。
               if (open && summary.actions.isNotEmpty)
@@ -6068,8 +6055,8 @@ class _Steps extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (weave case final dyes? when !bare && steps.length >= _Ribbon.least)
-          _Ribbon(steps, dyes: dyes, live: live, onTap: () => onToggle(!open)),
+        if (weave case final dyes? when !bare && toolSteps.length >= _Ribbon.least)
+          _Ribbon(toolSteps, dyes: dyes, live: live, onTap: () => onToggle(!open)),
         if (!bare)
           if (open && canCollapse) _Shown(id: item.key, shown: heads, child: head) else head,
         if (open)
@@ -6079,10 +6066,13 @@ class _Steps extends StatelessWidget {
               overflowHit: touch,
               spacing: touch ? 0 : 1,
               children: [
-                for (final (index, entry) in entries.indexed)
+                if (sliced.hiddenSteps > 0 && onShowAll != null)
+                  _EarlierStepsRow(count: sliced.hiddenSteps, onTap: onShowAll!),
+                for (final (:index, :entry, :shownSteps) in sliced.entries)
                   switch (entry) {
                     CommandGroup() => _CommandRun(
                       entry: entry,
+                      shownSteps: shownSteps,
                       live: live,
                       // 這一輪還在做、這是最新的一組（正在跑或剛跑完、下一步還沒來）：先展開，像終端一樣看得到一條一條在跑什麼。
                       latest: latestCommands(live: live, index: index, count: entries.length),
@@ -6094,13 +6084,10 @@ class _Steps extends StatelessWidget {
                       onFileAt: onFileAt,
                     ),
                     SingleStep(:final step) => switch (step) {
-                      // 手機先收成一行，縱向空間讓給正文與關鍵的步驟。
                       ThinkingStep() => _ThinkingRow(
                         step,
-                        expanded: groups[step.key] ?? (!mobile && !_briefThought(step.text)),
-                        onExpand: (open) => onGroup(step.key, open),
-                        full: tools.contains(step.key),
-                        onToggleText: () => onTool(step.key),
+                        expanded: tools.contains(step.key),
+                        onToggle: () => onTool(step.key),
                         onFileAt: onFileAt,
                       ),
                       ToolStep() when agentTools.contains(step.name) => Padding(
@@ -6514,11 +6501,6 @@ class _ToolRow extends StatelessWidget {
       'error' => mix(c.destructive, dark ? 0.14 : 0.06, const Color(0x00000000), space: MixSpace.oklab),
       _ => null,
     };
-    final barColor = switch (state) {
-      'running' => c.brand,
-      'error' => c.destructive,
-      _ => null,
-    };
     final iconColor = switch (state) {
       'running' => c.brand,
       'error' => c.destructive,
@@ -6547,23 +6529,12 @@ class _ToolRow extends StatelessWidget {
                 onTap: expandable ? () => onTool(step.key) : null,
                 child: Container(
                   constraints: BoxConstraints(minHeight: touch ? 26 : 22 * 13 / 14),
-                  padding: EdgeInsets.fromLTRB(barColor == null ? 6 : 4, 2, 6, 2),
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                   decoration: rowBg == null
                       ? null
                       : BoxDecoration(color: rowBg, borderRadius: BorderRadius.circular(TapSizes.radiusSm)),
                   child: Row(
                     children: [
-                      if (barColor != null) ...[
-                        Container(
-                          width: 2.5,
-                          height: 13,
-                          decoration: BoxDecoration(
-                            color: barColor,
-                            borderRadius: BorderRadius.circular(TapSizes.radiusPill),
-                          ),
-                        ),
-                        const SizedBox(width: 5),
-                      ],
                       TapIconView(_toolIcon(step.name), size: 13, color: iconColor),
                       const SizedBox(width: 6),
                       Text(
@@ -7239,8 +7210,75 @@ class _StepText extends StatelessWidget {
   }
 }
 
-/// 連續執行的幾條命令（CommandGroup）：收起來是「运行了 N 条命令」，後面寫每一條在做什麼（CLI 寫的說明，放不下就省略；
-/// 還在跑時寫最後一條），右邊是失敗幾條、轉圈與小箭頭（展開時轉向下）。展開後一條一列（`.steps.is-nested`：左邊一條線）。
+class _EarlierStepsRow extends StatefulWidget {
+  const _EarlierStepsRow({required this.count, required this.onTap});
+
+  final int count;
+  final VoidCallback onTap;
+
+  @override
+  State<_EarlierStepsRow> createState() => _EarlierStepsRowState();
+}
+
+class _EarlierStepsRowState extends State<_EarlierStepsRow> {
+  var _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = TapTheme.colorsOf(context);
+    final touch = UiScale.touchOf(context);
+    final label = '前面 ${widget.count} 步';
+    return FocusTap(
+      onTap: widget.onTap,
+      radius: TapSizes.radiusSm,
+      child: Semantics(
+        container: true,
+        button: true,
+        expanded: false,
+        label: label,
+        onTap: widget.onTap,
+        excludeSemantics: true,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          onEnter: (_) => setState(() => _hover = true),
+          onExit: (_) => setState(() => _hover = false),
+          child: NoSelectTap(
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.onTap,
+            child: Container(
+              constraints: BoxConstraints(minHeight: touch ? 26 : 22 * 13 / 14),
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: _hover
+                  ? BoxDecoration(color: c.muted, borderRadius: BorderRadius.circular(TapSizes.radiusSm))
+                  : null,
+              child: Row(
+                children: [
+                  TapIconView(TapIcon.chevronsUpDown, size: 13, color: _hover ? c.fg2 : c.mutedFg),
+                  const SizedBox(width: 6),
+                  Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TapText.sans(
+                      11.1429,
+                      height: 15.0429,
+                      weight: FontWeight.w500,
+                      color: _hover ? c.fg : c.mutedFg,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 命令組（CommandGroup）：已完成是「运行了 N 条命令」、執行中是「正在执行 N 条命令」，附帶緊接的讀檔與搜尋統計；收起來時
+/// 後面寫每一條在做什麼（CLI 寫的說明，放不下就省略；還在跑時寫最後一條），右邊是失敗幾條、轉圈與小箭頭（展開時轉向下）。
+/// 展開後一條一列（左邊一條對準上方圖示中心的細線），展開時組標題不加底色，由正在執行的那一條步驟標底色。
 /// 工作中最新的一組（[latest]）沒點過時展開，這一輪往下做了別的、做完了就收起；點過的照你點的（[kept]）。
 class _CommandRun extends StatelessWidget {
   const _CommandRun({
@@ -7251,6 +7289,7 @@ class _CommandRun extends StatelessWidget {
     required this.tools,
     required this.onTool,
     required this.onToggle,
+    this.shownSteps,
     this.mark,
     this.onFileAt,
   });
@@ -7258,6 +7297,9 @@ class _CommandRun extends StatelessWidget {
   final _StepMark? mark;
   final void Function(String path, int? line, int? endLine)? onFileAt;
   final CommandGroup entry;
+
+  /// 自動展開裁切列數時，僅顯示末尾這幾條命令；null 代表顯示整組 [entry.steps]。
+  final List<ToolStep>? shownSteps;
 
   /// 這段步驟還在進行：還沒結果的命令轉圈。
   final bool live;
@@ -7276,7 +7318,7 @@ class _CommandRun extends StatelessWidget {
     final c = TapTheme.colorsOf(context);
     final touch = UiScale.touchOf(context);
     final mobile = UiScale.mobileOf(context);
-    // 搜尋中，裡面的命令有符合處就展開。
+    // 搜尋中，裡面的命令或附帶讀檔有符合處就展開。
     final open = commandsOpen(
       kept: kept,
       latest: latest,
@@ -7284,16 +7326,22 @@ class _CommandRun extends StatelessWidget {
     );
     final dark = TapTheme.of(context).dark;
     final running = live && entry.steps.any((step) => step.result == null);
-    final doneCount = entry.steps.where((step) => step.result != null).length;
+    final doneCount = entry.steps.where((step) => step.name == 'Bash' && step.result != null).length;
     final failed = entry.steps.where((step) => step.result != null && !step.result!.ok).length;
     final described = describedCommands(entry.steps);
+    final extraStats = commandGroupExtraStats(entry.steps);
+    final titleText = running ? '正在执行 ${entry.count} 条命令' : '运行了 ${entry.count} 条命令';
     final text = TapText.sans(11.1429, height: 15.0429, color: c.fg2);
     final last = entry.steps.last;
-    // 右邊的圖示：轉圈照這一列的字色（--fg-2），將品牌色焦點留給底下正在執行的單一步驟；小箭頭維持說明灰。
+    // 右邊的圖示：收著時的轉圈照這一列的字色（--fg-2），將品牌色焦點留給展開後正在執行的單一步驟；小箭頭維持說明灰。
     final spin = c.fg2;
     final caret = c.mutedFg;
-    final rowBg = running ? mix(c.brand, dark ? 0.12 : 0.06, const Color(0x00000000), space: MixSpace.oklab) : null;
+    // 展開時組標題不加底色（只留品牌色文字），避免與組內正在執行的步驟列雙層底色相疊。
+    final rowBg = running && !open
+        ? mix(c.brand, dark ? 0.12 : 0.06, const Color(0x00000000), space: MixSpace.oklab)
+        : null;
     final nestBorder = running ? mix(c.brand, dark ? 0.36 : 0.28, c.border, space: MixSpace.oklab) : c.border;
+    final hasCollapsedDesc = !open && (running || described.isNotEmpty);
     return _StepListColumn(
       overflowHit: touch,
       children: [
@@ -7318,15 +7366,23 @@ class _CommandRun extends StatelessWidget {
                     TapIconView(TapIcon.squareTerminal, size: 13, color: running ? c.brand : c.mutedFg),
                     const SizedBox(width: 6),
                     Text(
-                      '运行了 ${entry.count} 条命令',
+                      titleText,
                       style: text.copyWith(
                         fontWeight: running ? FontWeight.w600 : FontWeight.w500,
                         color: running ? c.brand : null,
                       ),
                     ),
+                    if (extraStats.isNotEmpty) ...[
+                      const SizedBox(width: 6),
+                      Text(extraStats, style: TapText.sans(10.6786, height: 14.4161, color: c.mutedFg)),
+                      if (hasCollapsedDesc) ...[
+                        const SizedBox(width: 5),
+                        Text('·', style: TapText.sans(10.6786, height: 14.4161, color: c.mutedFg)),
+                      ],
+                    ],
                     // 還在跑、收著時寫最後一條在做什麼：CLI 寫的說明，沒有就寫命令（照語法上色）。
                     if (running && !open) ...[
-                      const SizedBox(width: 6),
+                      SizedBox(width: extraStats.isNotEmpty ? 5 : 6),
                       Expanded(
                         child: Text.rich(
                           TextSpan(
@@ -7344,7 +7400,7 @@ class _CommandRun extends StatelessWidget {
                     ]
                     // 收著時寫每一條在做什麼（`.step-desc.is-list`，CLI 自己寫的說明，跟終端一樣），放不下就省略。
                     else if (!open && described.isNotEmpty) ...[
-                      const SizedBox(width: 6),
+                      SizedBox(width: extraStats.isNotEmpty ? 5 : 6),
                       Expanded(
                         child: Text(
                           described.join('、'),
@@ -7362,23 +7418,25 @@ class _CommandRun extends StatelessWidget {
                       const SizedBox(width: 5),
                     ],
                     if (running) ...[
-                      ExcludeSemantics(
-                        child: Text(
-                          '$doneCount/${entry.count}',
-                          style: TapText.sans(
-                            10.2143,
-                            height: 13.7893,
-                            weight: FontWeight.w600,
-                            color: c.brand,
-                          ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                      if (entry.count > 1) ...[
+                        Semantics(
+                          label: '执行中',
+                          child: ExcludeSemantics(
+                            child: Text(
+                              '$doneCount/${entry.count}',
+                              style: TapText.sans(
+                                10.2143,
+                                height: 13.7893,
+                                weight: FontWeight.w600,
+                                color: c.brand,
+                              ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                            ),
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 5),
-                      Semantics(
-                        label: '执行中',
-                        child: Spinner(size: 14, color: spin),
-                      ),
-                      const SizedBox(width: 5),
+                        const SizedBox(width: 5),
+                      ],
+                      // 展開時底下正在執行的那一條自己會轉圈，這一列只寫進度，不重複轉。
+                      if (!open) ...[ExcludeSemantics(child: Spinner(size: 14, color: spin)), const SizedBox(width: 5)],
                     ],
                     AnimatedRotation(
                       turns: open ? 0.25 : 0,
@@ -7394,15 +7452,15 @@ class _CommandRun extends StatelessWidget {
         ),
         if (open)
           Container(
-            margin: mobile ? const EdgeInsets.fromLTRB(4, 2, 0, 3) : const EdgeInsets.fromLTRB(12, 1, 0, 3),
-            padding: mobile ? const EdgeInsets.fromLTRB(6, 1, 0, 1) : const EdgeInsets.fromLTRB(7, 1, 0, 1),
+            margin: mobile ? const EdgeInsets.fromLTRB(12, 2, 0, 3) : const EdgeInsets.fromLTRB(12, 1, 0, 3),
+            padding: mobile ? const EdgeInsets.fromLTRB(3, 1, 0, 1) : const EdgeInsets.fromLTRB(7, 1, 0, 1),
             decoration: BoxDecoration(
               border: Border(left: BorderSide(color: nestBorder)),
             ),
             child: _StepListColumn(
               overflowHit: touch,
               children: [
-                for (final step in entry.steps)
+                for (final step in shownSteps ?? entry.steps)
                   _ToolRow(step: step, live: live, tools: tools, onTool: onTool, mark: mark, onFileAt: onFileAt),
               ],
             ),
@@ -7412,28 +7470,14 @@ class _CommandRun extends StatelessWidget {
   }
 }
 
-/// 一句話就說完的思考：直接寫在「思考」後面，不另起一行。
-bool _briefThought(String text) {
-  final trimmed = text.trim();
-  return trimmed.length <= 50 && !trimmed.contains('\n');
-}
-
-/// 步驟裡的一段思考（ThinkingRow）：「思考了 Xs」，內容淡淡地接在下面。
+/// 步驟清單裡的一列思考（ThinkingRow）：平常固定佔一行（腦袋圖示直接接標題或第一句，不寫「思考」二字，讀屏標籤保留「思考」），
+/// 點擊展開不限行數的緊湊全文。
 class _ThinkingRow extends StatelessWidget {
-  const _ThinkingRow(
-    this.step, {
-    required this.expanded,
-    required this.onExpand,
-    required this.full,
-    required this.onToggleText,
-    this.onFileAt,
-  });
+  const _ThinkingRow(this.step, {required this.expanded, required this.onToggle, this.onFileAt});
 
   final ThinkingStep step;
   final bool expanded;
-  final ValueChanged<bool> onExpand;
-  final bool full;
-  final VoidCallback onToggleText;
+  final VoidCallback onToggle;
   final void Function(String path, int? line, int? endLine)? onFileAt;
 
   @override
@@ -7441,24 +7485,37 @@ class _ThinkingRow extends StatelessWidget {
     final c = TapTheme.colorsOf(context);
     final touch = UiScale.touchOf(context);
     final ms = step.ms;
-    final text = step.text.trim();
-    final hit = ChatFindScope.of(context)?.hitsBlock((key: step.key, text: text, markdown: true)) ?? false;
-    final show = expanded || hit;
+    final parts = splitThoughtHeaderAndBody(step);
+    final summary = parts.summary;
+    final body = parts.body;
+    final find = ChatFindScope.of(context);
+    final bodyHit = body.isNotEmpty && (find?.hitsBlock((key: step.key, text: body, markdown: true)) ?? false);
+    final expandable = body.isNotEmpty;
+    final show = (expanded || bodyHit) && expandable;
+    final canToggle = expandable && !bodyHit;
+    final titleStyle = TapText.sans(11.1429, height: 15.0429, weight: FontWeight.w500, color: c.fg2);
+    final semanticsLabel = [
+      summary.isEmpty ? '思考' : '思考：$summary',
+      if (ms != null && ms >= 1000) duration(ms),
+    ].join('，');
     return Padding(
       padding: EdgeInsets.symmetric(horizontal: 6, vertical: touch ? 0 : 2),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           FocusTap(
-            onTap: text.isEmpty || hit ? null : () => onExpand(!show),
+            onTap: canToggle ? onToggle : null,
             radius: TapSizes.radiusXs * 6 / 5,
             child: Semantics(
               container: true,
-              button: text.isNotEmpty,
-              expanded: text.isEmpty ? null : show,
+              button: expandable,
+              expanded: expandable ? show : null,
+              label: semanticsLabel,
+              onTap: canToggle ? onToggle : null,
+              excludeSemantics: true,
               child: NoSelectTap(
                 behavior: HitTestBehavior.opaque,
-                onTap: text.isEmpty || hit ? null : () => onExpand(!show),
+                onTap: canToggle ? onToggle : null,
                 child: Container(
                   constraints: BoxConstraints(minHeight: touch ? 26 : 22 * 13 / 14),
                   padding: touch ? const EdgeInsets.symmetric(vertical: 2) : EdgeInsets.zero,
@@ -7466,32 +7523,45 @@ class _ThinkingRow extends StatelessWidget {
                     children: [
                       TapIconView(TapIcon.brain, size: 13, color: c.mutedFg),
                       const SizedBox(width: 6),
-                      Text('思考', style: TapText.sans(11.1429, height: 15.0429, color: c.fg2)),
-                      const SizedBox(width: 6),
                       Expanded(
-                        child: show
+                        child: summary.isEmpty
                             ? const SizedBox.shrink()
-                            : Text(
-                                // 第一行多半是 Markdown 的粗體標題，這裡只寫字。
-                                text.split('\n').first.replaceAll('**', ''),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TapText.sans(11.1429, color: c.mutedFg),
-                              ),
+                            : parts.headerStripped
+                            ? _findable(
+                                context,
+                                '${step.key}:t',
+                                summary,
+                                titleStyle,
+                                Text(summary, maxLines: 1, overflow: TextOverflow.ellipsis, style: titleStyle),
+                              )
+                            : Text(summary, maxLines: 1, overflow: TextOverflow.ellipsis, style: titleStyle),
                       ),
-                      if (ms != null && ms > 0) Text(duration(ms), style: TapText.sans(10.6786, color: c.mutedFg)),
+                      if (ms != null && ms > 0) ...[
+                        const SizedBox(width: 6),
+                        Text(duration(ms), style: TapText.sans(10.6786, color: c.mutedFg)),
+                      ],
+                      if (expandable) ...[
+                        const SizedBox(width: 5),
+                        AnimatedRotation(
+                          turns: show ? 0.25 : 0,
+                          duration: TapMotion.fast,
+                          curve: tapEase,
+                          child: TapIconView(TapIcon.chevronRight, size: 12, stroke: 2, color: c.mutedFg),
+                        ),
+                      ],
                     ],
                   ),
                 ),
               ),
             ),
           ),
-          if (show && text.isNotEmpty)
+          if (show)
             _ProcessText(
-              text,
+              body,
               block: step.key,
-              open: full,
-              onToggle: onToggleText,
+              open: true,
+              onToggle: onToggle,
+              unlimited: true,
               compact: true,
               fade: sunkOf(c),
               onFileAt: onFileAt,
@@ -8444,6 +8514,7 @@ class _ProcessText extends StatelessWidget {
     required this.onToggle,
     this.lines = 3,
     this.characters = 1200,
+    this.unlimited = false,
     this.recap = false,
     this.compact = false,
     this.fade,
@@ -8456,6 +8527,7 @@ class _ProcessText extends StatelessWidget {
   final VoidCallback onToggle;
   final int lines;
   final int characters;
+  final bool unlimited;
   final bool recap;
   final bool compact;
   final Color? fade;
@@ -8482,7 +8554,7 @@ class _ProcessText extends StatelessWidget {
         color: recap ? c.fg2 : c.mutedFg,
         onFileAt: onFileAt,
         codeBlockTools: true,
-        excerpt: hit
+        excerpt: unlimited || hit
             ? null
             : (
                 characters: characters,
@@ -8603,8 +8675,8 @@ class _Recap extends StatelessWidget {
   }
 }
 
-/// 工作中的膠囊（`.chat-live`）：吉祥物走路（沒有吉祥物的 CLI 是會呼吸的點）、「Opus 5.5 工作中 · 12s」，一道紫光從左
-/// 掃到右。點了回到最新。剛開始的一秒多不寫用時（位置先留著，時間出現時膠囊不變寬）。
+/// 工作中的膠囊（`.chat-live`）：吉祥物走路（沒有吉祥物的 CLI 是會呼吸的點）、模型（含思考強度與 Fast）、等待／壓縮狀態與第 0 秒起的用時
+/// （例如「Opus 5.6 高 · 12s」），一道光從左掃到右；內容固定不隨捲動位置改變，點了回到最新或切換到對應分頁。
 class LivePill extends StatefulWidget {
   const LivePill({
     super.key,
@@ -8614,7 +8686,6 @@ class LivePill extends StatefulWidget {
     this.fast = false,
     this.since,
     this.status,
-    this.timed = true,
     this.elsewhereLabel,
     this.maxWidth,
     required this.onTap,
@@ -8625,19 +8696,16 @@ class LivePill extends StatefulWidget {
   final String? effort;
   final bool fast;
 
-  /// 這一輪從什麼時候開始（最後一次提問）。
+  /// 這一輪從什麼時候開始（最後一次提問）；為 null 時不顯示用時且不留空位。
   final int? since;
 
-  /// 目前的動作，或先停下來等什麼（「等 2 个子代理回来」）；沒有時是「工作中」。
+  /// 停下來等待子代理（「等待中」）或壓縮上下文（「压缩中」）；一般工作時為 null（不寫「工作中」與目前動作）。
   final String? status;
-
-  /// 寫不寫用時：對話最後那一行看得到時由它寫，兩個同時跳秒會搶走注意力。
-  final bool timed;
 
   /// 統籌這一輪屬於另一個分頁時的簡短來源標示（如「团队动态」「对话」）；本分頁或一般會話為 null。
   final String? elsewhereLabel;
 
-  /// 膠囊最寬不得超過此值（手機上扣掉兩側與「回到最新」圓鈕），避免超長文案蓋住按鈕。
+  /// 膠囊最寬不得超過此值（扣掉兩側與「回到最新」圓鈕），放不下時保留用時與分頁標示，模型名稱以省略號截斷。
   final double? maxWidth;
   final VoidCallback onTap;
 
@@ -8646,15 +8714,34 @@ class LivePill extends StatefulWidget {
 }
 
 class _LivePillState extends State<LivePill> with TickerProviderStateMixin {
-  // 掃過的光 2.4 秒一趟；吉祥物 2 秒走一圈；用時每秒更新。
+  // 掃過的光 2.4 秒一趟；吉祥物 2 秒走一圈；用時對齊 since 的整秒邊界與對話最後一行同步跳秒。
   late final _glint = AnimationController(vsync: this, duration: const Duration(milliseconds: 2400))..repeat();
   late final _walk = AnimationController(vsync: this, duration: const Duration(seconds: 2))..repeat();
   Timer? _clock;
 
+  void _scheduleClock() {
+    _clock?.cancel();
+    _clock = null;
+    final since = widget.since;
+    if (since == null) return;
+    final now = clock.now().millisecondsSinceEpoch;
+    _clock = Timer(nextLiveElapsedTick(since, now), () {
+      if (!mounted) return;
+      setState(() {});
+      _scheduleClock();
+    });
+  }
+
   @override
   void initState() {
     super.initState();
-    _clock = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
+    _scheduleClock();
+  }
+
+  @override
+  void didUpdateWidget(covariant LivePill oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.since != widget.since) _scheduleClock();
   }
 
   @override
@@ -8698,19 +8785,15 @@ class _LivePillState extends State<LivePill> with TickerProviderStateMixin {
     TextStyle base,
     TextStyle modelStyle,
     InlineSpan? modelSpan,
-    String statusText,
+    String? statusText,
     TextStyle statusStyle,
-    bool pending,
-    String timeText,
+    String? timeText,
     TextStyle timeStyle,
     String? elsewhereLabel,
     TextStyle? elsewhereStyle,
   })
   _wordSpecs(TapColors c, int now, {Color? tint}) {
     final since = widget.since;
-    final pending = since == null || now - since <= 1500;
-    // 上限 2^52 直接寫數值：網頁版的位移只有 32 位元，`1 << 52` 會變成 0。
-    final time = duration(since == null ? 0 : (now - since).clamp(0, 0x10000000000000));
     final base = TapText.sans(11.6071, height: 16.8304, color: tint ?? c.fg2);
     // 主題的掛勾樣式：模型名稱是 `[data-part="label"]`（`.work-model`），用時是 `[data-part="time"]`（`.live-time`），都在
     // 膠囊（live-capsule）裡。
@@ -8736,14 +8819,16 @@ class _LivePillState extends State<LivePill> with TickerProviderStateMixin {
                 ),
             ],
           );
-    final statusText = widget.status ?? '工作中';
+    final rawStatus = widget.status?.trim();
+    final statusText = (rawStatus == null || rawStatus.isEmpty) ? null : rawStatus;
     final statusStyle = base.copyWith(fontWeight: tapWeight(FontWeight.w500));
-    final timeText = PartText.text(timePart, time);
+    final timeText = since == null ? null : PartText.text(timePart, liveElapsedText(since, now));
     final timeStyle = PartText.style(
       timePart,
       base.copyWith(color: tint ?? c.mutedFg, fontFeatures: const [FontFeature.tabularFigures()]),
     );
-    final elsewhereLabel = widget.elsewhereLabel;
+    final rawElsewhere = widget.elsewhereLabel?.trim();
+    final elsewhereLabel = (rawElsewhere == null || rawElsewhere.isEmpty) ? null : rawElsewhere;
     final elsewhereStyle = elsewhereLabel == null
         ? null
         : base.copyWith(fontWeight: tapWeight(FontWeight.w500), color: tint ?? c.brand);
@@ -8753,7 +8838,6 @@ class _LivePillState extends State<LivePill> with TickerProviderStateMixin {
       modelSpan: modelSpan,
       statusText: statusText,
       statusStyle: statusStyle,
-      pending: pending,
       timeText: timeText,
       timeStyle: timeStyle,
       elsewhereLabel: elsewhereLabel,
@@ -8761,70 +8845,75 @@ class _LivePillState extends State<LivePill> with TickerProviderStateMixin {
     );
   }
 
-  /// 放不下時依序省略：先拿掉模型名稱（含思考強度與 Fast），再由狀態文字省略號截斷；用時與分頁標示一律完整顯示、字級不縮小。
-  bool _fitsModel(TapColors c, int now, double maxTextWidth) {
-    final spec = _wordSpecs(c, now);
-    final modelSpan = spec.modelSpan;
-    if (modelSpan == null) return false;
-    if (!maxTextWidth.isFinite) return true;
-    final scaler = MediaQuery.textScalerOf(context);
-    var width = _measureSpan(modelSpan, scaler) + 8;
-    width += _measureSpan(TextSpan(text: spec.statusText, style: spec.statusStyle), scaler);
-    // 用時段以 Visibility(maintainSize: true) 始終佔位。
-    if (widget.timed) width += 8 + 3 + 8 + _measureSpan(TextSpan(text: spec.timeText, style: spec.timeStyle), scaler);
-    if (spec.elsewhereLabel case final target?) {
-      width += 8 + 3 + 6 + _measureSpan(TextSpan(text: target, style: spec.elsewhereStyle), scaler) + 2 + 11;
-    }
-    return width <= maxTextWidth + 0.5;
-  }
-
-  Widget _words(TapColors c, int now, {Color? tint, required bool showModel, required bool bounded}) {
+  Widget _words(TapColors c, int now, {Color? tint, required double maxTextWidth}) {
     final spec = _wordSpecs(c, now, tint: tint);
-    final statusWidget = Text(
-      spec.statusText,
-      style: spec.statusStyle,
-      maxLines: 1,
-      softWrap: false,
-      overflow: bounded ? TextOverflow.ellipsis : TextOverflow.visible,
+    final bounded = maxTextWidth.isFinite;
+    var hasModel = spec.modelSpan != null;
+    final hasStatus = spec.statusText != null;
+    final hasTime = spec.timeText != null;
+    final hasElsewhere = spec.elsewhereLabel != null;
+
+    if (bounded && hasModel) {
+      final scaler = MediaQuery.textScalerOf(context);
+      var fixedWithModel = 0.0;
+      if (hasStatus) {
+        fixedWithModel += 8 + _measureSpan(TextSpan(text: spec.statusText, style: spec.statusStyle), scaler);
+      }
+      if (hasTime) {
+        fixedWithModel += 8 + 3 + 8 + _measureSpan(TextSpan(text: spec.timeText, style: spec.timeStyle), scaler);
+      }
+      if (hasElsewhere) {
+        fixedWithModel +=
+            8 + 3 + 6 + _measureSpan(TextSpan(text: spec.elsewhereLabel, style: spec.elsewhereStyle), scaler) + 2 + 11;
+      }
+      final minEllipsis = _measureSpan(TextSpan(text: '…', style: spec.modelStyle), scaler);
+      // 僅當固定後段（狀態＋用時＋分頁標示）連一個省略號都容納不下時（例如 320px 極窄屏同時出現四段），才退讓模型欄位以避免溢位。
+      if (fixedWithModel + minEllipsis > maxTextWidth + 0.5) {
+        hasModel = false;
+      }
+    }
+
+    Widget dot() => Container(
+      width: 3,
+      height: 3,
+      decoration: BoxDecoration(color: tint ?? c.mutedFg.withValues(alpha: 0.55), shape: BoxShape.circle),
     );
+
+    final modelWidget = hasModel
+        ? Text.rich(
+            spec.modelSpan!,
+            style: spec.modelStyle,
+            maxLines: 1,
+            softWrap: false,
+            overflow: bounded ? TextOverflow.ellipsis : TextOverflow.visible,
+          )
+        : null;
+    final statusWidget = hasStatus
+        ? Text(
+            spec.statusText!,
+            style: spec.statusStyle,
+            maxLines: 1,
+            softWrap: false,
+            overflow: !hasModel && bounded ? TextOverflow.ellipsis : TextOverflow.visible,
+          )
+        : null;
+
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (showModel && spec.modelSpan != null) ...[
-          Text.rich(spec.modelSpan!, style: spec.modelStyle, maxLines: 1, softWrap: false),
-          const SizedBox(width: 8),
+        if (modelWidget != null) ...[
+          if (bounded) Flexible(fit: FlexFit.loose, child: modelWidget) else modelWidget,
+          if (hasStatus) const SizedBox(width: 8),
         ],
-        if (bounded) Flexible(fit: FlexFit.loose, child: statusWidget) else statusWidget,
-        if (widget.timed) ...[
-          const SizedBox(width: 8),
-          Visibility(
-            visible: !spec.pending,
-            maintainSize: true,
-            maintainAnimation: true,
-            maintainState: true,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 3,
-                  height: 3,
-                  decoration: BoxDecoration(color: tint ?? c.mutedFg.withValues(alpha: 0.55), shape: BoxShape.circle),
-                ),
-                const SizedBox(width: 8),
-                Text(spec.timeText, style: spec.timeStyle, maxLines: 1, softWrap: false),
-              ],
-            ),
-          ),
+        if (statusWidget != null)
+          if (!hasModel && bounded) Flexible(fit: FlexFit.loose, child: statusWidget) else statusWidget,
+        if (hasTime) ...[
+          if (hasModel || hasStatus) ...[const SizedBox(width: 8), dot(), const SizedBox(width: 8)],
+          Text(spec.timeText!, style: spec.timeStyle, maxLines: 1, softWrap: false),
         ],
-        if (spec.elsewhereLabel case final target?) ...[
-          const SizedBox(width: 8),
-          Container(
-            width: 3,
-            height: 3,
-            decoration: BoxDecoration(color: tint ?? c.mutedFg.withValues(alpha: 0.55), shape: BoxShape.circle),
-          ),
-          const SizedBox(width: 6),
-          Text(target, style: spec.elsewhereStyle, maxLines: 1, softWrap: false),
+        if (hasElsewhere) ...[
+          if (hasModel || hasStatus || hasTime) ...[const SizedBox(width: 8), dot(), const SizedBox(width: 6)],
+          Text(spec.elsewhereLabel!, style: spec.elsewhereStyle, maxLines: 1, softWrap: false),
           const SizedBox(width: 2),
           TapIconView(TapIcon.chevronRight, size: 11, color: tint ?? c.brand),
         ],
@@ -8832,14 +8921,12 @@ class _LivePillState extends State<LivePill> with TickerProviderStateMixin {
     );
   }
 
-  String _semanticLabel(int now) {
-    final since = widget.since;
-    final pending = since == null || now - since <= 1500;
-    final time = duration(since == null ? 0 : (now - since).clamp(0, 0x10000000000000));
+  /// 讀屏標籤保留「工作中」（或「等待中」「压缩中」），不包含每秒變動的用時，避免 liveRegion 每秒重報。
+  String get _semanticLabel {
     final elsewhereLabel = widget.elsewhereLabel;
     final action = elsewhereLabel == null ? '回到最新' : '查看$elsewhereLabel中的当前进展';
     final modelText = widget.model == null ? null : [widget.model!, ?widget.effort, if (widget.fast) 'Fast'].join(' ');
-    return [action, ?modelText, widget.status ?? '工作中', if (widget.timed && !pending) time, ?elsewhereLabel].join('，');
+    return [action, ?modelText, widget.status ?? '工作中', ?elsewhereLabel].join('，');
   }
 
   @override
@@ -8847,7 +8934,7 @@ class _LivePillState extends State<LivePill> with TickerProviderStateMixin {
     final theme = TapTheme.of(context);
     final c = theme.colors;
     final dark = theme.dark;
-    final now = DateTime.now().millisecondsSinceEpoch;
+    final now = clock.now().millisecondsSinceEpoch;
     // 像素小圖關掉時是原本會呼吸的圓點（`.live-dot`）。
     final mascot = ViewPrefs.mascotsOf(context) ? cliOf(widget.agent)?.mascot : null;
     return FocusTap(
@@ -8856,10 +8943,10 @@ class _LivePillState extends State<LivePill> with TickerProviderStateMixin {
       child: Semantics(
         liveRegion: true,
         button: true,
-        label: _semanticLabel(now),
+        label: _semanticLabel,
         child: GestureDetector(
           onTap: widget.onTap,
-          // 視覺文字會依寬度省略或截斷，排除子層語意以確保讀屏始終念出完整標籤且保留點擊語意。
+          // 視覺文字會依寬度截斷，排除子層語意以確保讀屏始終念出穩定完整標籤且保留點擊語意。
           child: ExcludeSemantics(
             // 主題的掛勾樣式（`[data-part="live-capsule"]`）：底、框、陰影、毛玻璃；裡面的字與吉祥物照核心的。
             child: ThemePart(
@@ -8891,9 +8978,12 @@ class _LivePillState extends State<LivePill> with TickerProviderStateMixin {
       current: c.fg,
       gradient: gradient,
     );
-    Widget glintWords({required bool showModel, required bool bounded}) => Stack(
+    final spec = _wordSpecs(c, now);
+    final hasWords =
+        spec.modelSpan != null || spec.statusText != null || spec.timeText != null || spec.elsewhereLabel != null;
+    Widget glintWords(double maxTextWidth) => Stack(
       children: [
-        _words(c, now, showModel: showModel, bounded: bounded),
+        _words(c, now, maxTextWidth: maxTextWidth),
         Positioned.fill(
           child: AnimatedBuilder(
             animation: _glint,
@@ -8909,7 +8999,7 @@ class _LivePillState extends State<LivePill> with TickerProviderStateMixin {
               child: child,
             ),
             child: ExcludeSemantics(
-              child: _words(c, now, tint: mix(c.brand, 0.6, c.fg), showModel: showModel, bounded: bounded),
+              child: _words(c, now, tint: mix(c.brand, 0.6, c.fg), maxTextWidth: maxTextWidth),
             ),
           ),
         ),
@@ -8923,7 +9013,7 @@ class _LivePillState extends State<LivePill> with TickerProviderStateMixin {
           radius: surface.radius ?? radius,
           child: Container(
             constraints: widget.maxWidth == null ? null : BoxConstraints(maxWidth: widget.maxWidth!),
-            padding: const EdgeInsets.fromLTRB(13, 7, 16, 7),
+            padding: EdgeInsets.fromLTRB(13, 7, hasWords ? 16 : 13, 7),
             decoration: part.isEmpty
                 ? BoxDecoration(
                     borderRadius: radius,
@@ -8949,18 +9039,17 @@ class _LivePillState extends State<LivePill> with TickerProviderStateMixin {
                   )
                 else
                   _Breath(color: c.brandFill),
-                const SizedBox(width: 9),
-                // 一道紫光：上面疊一份紫色的整行，只露出一扇從左走到右的窗（窗寬是字寬的 40%，兩邊淡出）。
-                if (bounded)
-                  Flexible(
-                    fit: FlexFit.loose,
-                    child: LayoutBuilder(
-                      builder: (context, textBox) =>
-                          glintWords(showModel: _fitsModel(c, now, textBox.maxWidth), bounded: true),
-                    ),
-                  )
-                else
-                  glintWords(showModel: widget.model != null, bounded: false),
+                if (hasWords) ...[
+                  const SizedBox(width: 9),
+                  // 一道紫光：上面疊一份紫色的整行，只露出一扇從左走到右的窗（窗寬是字寬的 40%，兩邊淡出）。
+                  if (bounded)
+                    Flexible(
+                      fit: FlexFit.loose,
+                      child: LayoutBuilder(builder: (context, textBox) => glintWords(textBox.maxWidth)),
+                    )
+                  else
+                    glintWords(double.infinity),
+                ],
               ],
             ),
           ),

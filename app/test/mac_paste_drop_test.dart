@@ -18,7 +18,6 @@ import 'package:tap_code/api/models.dart';
 import 'package:tap_code/logic/drop_zone.dart';
 import 'package:tap_code/pages/session/composer.dart' show Composer;
 import 'package:tap_code/pages/session/composer_pills.dart' show ComposerPill;
-import 'package:tap_code/pages/session/dev_preview.dart' show DevViewer;
 import 'package:tap_code/pages/session/drop_hint.dart' show DropUpload, SessionDrop;
 import 'package:tap_code/pages/session/session_screen.dart';
 import 'package:tap_code/pages/sidebar.dart' show Sidebar;
@@ -32,7 +31,6 @@ import 'package:tap_code/state/workspace.dart';
 import 'package:tap_code/theme/theme.dart';
 import 'package:tap_code/ui/ui_scale.dart';
 import 'package:tap_code/ui/view_prefs.dart';
-import 'package:tap_code/ui/web_frame.dart' show debugFrameBuilder;
 
 import 'flutter_test_config.dart' show testSans;
 import 'pages_fakes.dart' show PagesApi, PagesSpace;
@@ -60,7 +58,6 @@ void main() {
   setUp(() {
     DropFiles.reset();
     PasteFiles.reset();
-    debugFrameBuilder = null;
     dropSent = [];
     pasteClip = null;
     messenger.setMockMethodCallHandler(_dropChannel, (call) async {
@@ -73,7 +70,6 @@ void main() {
   });
 
   tearDown(() {
-    debugFrameBuilder = null;
     messenger.setMockMethodCallHandler(_dropChannel, null);
     messenger.setMockMethodCallHandler(_pasteChannel, null);
     DropFiles.reset();
@@ -115,20 +111,16 @@ void main() {
     }
   }
 
-  testWidgets('生命週期：inactive 時 foreground 為 false、拖放與預覽仍啟用；hidden／paused 停止訂閱；切分頁隱藏舊預覽；資料夾提示 4 秒收起', (tester) async {
+  testWidgets('生命週期：inactive 時 foreground 為 false、拖放仍啟用；hidden／paused 停止訂閱；資料夾提示 4 秒收起', (tester) async {
     tester.view.physicalSize = const Size(1280, 860);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     addTearDown(() => restoreResumedLifecycle(tester));
-    debugFrameBuilder = (_) => const SizedBox.expand();
     final png = (await tester.runAsync(_png))!;
     final harness = await TakeoverHarness.start(tester);
     harness.api.answer = (method, path) {
       if (path == '/sessions/s1/git' || path == '/sessions/s2/git') {
         return {'repo': true, 'branch': 'main', 'added': 3, 'deleted': 1, 'files': const <Object>[]};
-      }
-      if (method == 'POST' && path.startsWith('/ports/')) {
-        return {'url': 'https://tap-preview.example/__tap/enter?ticket=t1&next=%2F', 'path': '/'};
       }
       return null;
     };
@@ -141,9 +133,6 @@ void main() {
       'createdAt': 1,
       'status': 'running',
       'cli': {'state': 'idle', 'since': 1},
-      'ports': [
-        {'port': 5173, 'pid': 10, 'command': 'node'},
-      ],
     });
     final session2 = Session.fromJson({
       'id': 's2',
@@ -189,18 +178,12 @@ void main() {
       expect(initialMachine, greaterThanOrEqualTo(1));
       expect(initialUsage, 1);
 
-      // 打開狀態列上的 :5173 開發伺服器預覽。
-      await tester.tap(find.text(':5173'));
-      await tester.pump();
-      await settle(tester);
-      expect(tester.widget<DevViewer>(find.byType(DevViewer)).hidden, isFalse);
-
       // 1. 模擬從 Finder 點選檔案準備拖入：引擎進入 AppLifecycleState.inactive。
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
 
-      // workspace.foreground 收到 active: false（系統通知仍會推送），但拖放、開發預覽與狀態列訂閱維持啟用。
+      // workspace.foreground 收到 active: false（系統通知仍會推送），但拖放與狀態列訂閱維持啟用。
       expect(workspace.foregroundCalls, isNotEmpty);
       expect(workspace.foregroundCalls.last, (active: false, viewing: 's1'));
       expect(DropFiles.receiver, isNotNull);
@@ -209,7 +192,6 @@ void main() {
       expect(trackingSpace.gitFollows, contains('s1'));
       expect(trackingSpace.machineWatches, initialMachine);
       expect(trackingSpace.usageWatches, initialUsage);
-      expect(tester.widget<DevViewer>(find.byType(DevViewer)).hidden, isFalse);
 
       final area = tester.getRect(find.byType(SessionScreen).first);
       final middle = area.center;
@@ -284,13 +266,10 @@ void main() {
       expect(trackingSpace.machineWatches, initialMachine);
       expect(trackingSpace.usageWatches, initialUsage);
 
-      // 5. 切換到另一個會話分頁 s2：保留在 Offstage 的 s1 開發預覽 hidden 變為 true。
+      // 5. 切換到另一個會話分頁 s2。
       await tester.tap(find.descendant(of: find.byType(Sidebar), matching: find.bySemanticsLabel('会话乙')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 200));
-      final viewers = tester.widgetList<DevViewer>(find.byType(DevViewer, skipOffstage: false)).toList();
-      expect(viewers, hasLength(1));
-      expect(viewers.single.hidden, isTrue);
     } finally {
       restoreResumedLifecycle(tester);
       await tester.pumpWidget(const SizedBox());

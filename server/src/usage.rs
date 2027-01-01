@@ -249,10 +249,9 @@ pub struct SessionReport {
     pub cost_partial: bool,
 }
 
-/// 逐檔快取：已解析到的位置與逐則用量紀錄。由 [`Shared`] 跨請求共用。
+/// 逐檔快取：已解析到的位置與逐則用量紀錄（不含時區，切日與分桶一律於彙總時依 `Record.at` 計算）。由 [`Shared`] 跨請求共用。
 #[derive(Default)]
 pub struct Cache {
-    zone: Option<Zone>,
     files: HashMap<PathBuf, Source>,
     /// CLI 另外記的對話名稱（外掛的 `names`）：(CLI, 對話 ID) → 名稱。
     names: HashMap<(&'static str, String), String>,
@@ -263,7 +262,7 @@ pub struct Cache {
 /// - 先掃目錄（不鎖），再短暫鎖住、取出這次要解析的檔案（有新寫入的、還沒解析過的），解析時不鎖
 ///   （檔案彼此獨立，平行解析），最後短暫鎖住放回去；彙總時才再鎖。
 /// - 同一時間只有一個請求在掃目錄、解析（不會兩個請求重複解析同一個檔案）。等著的請求如果發現
-///   一次在自己到了之後才開始的更新已經做完（時區、涵蓋的天數、指定的對話都夠），就直接用那次的
+///   一次在自己到了之後才開始的更新已經做完（涵蓋的天數與指定的對話都夠），就直接用那次的
 ///   結果：同時來的幾個請求最多做兩次更新，不是一個一個各做一次。
 #[derive(Default)]
 pub struct Shared {
@@ -274,13 +273,16 @@ pub struct Shared {
     started: AtomicU64,
     /// 最近做完的那次更新。
     last: Mutex<Option<Done>>,
+    /// 累計實際讀檔解析的檔案人次（測試與觀測用，換時區不重設）。
+    parsed_files: AtomicU64,
+    /// 累計實際從磁碟掃描解析的位元組數（測試與觀測用，換時區不重設）。
+    parsed_bytes: AtomicU64,
 }
 
-/// 做完的一次更新：第幾次開始的、時區、涵蓋幾天內有變動的檔案。
+/// 做完的一次更新：第幾次開始的、涵蓋幾天內有變動的檔案。
 #[derive(Clone, Copy)]
 struct Done {
     sequence: u64,
-    zone: Zone,
     days: u32,
 }
 
@@ -300,6 +302,20 @@ impl Shared {
         let mut cache = data(self);
         cache.files.clear();
         cache.names.clear();
+        *self
+            .last
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+
+    /// 累計實際讀檔解析的檔案次數。
+    pub fn parsed_files(&self) -> u64 {
+        self.parsed_files.load(Ordering::Relaxed)
+    }
+
+    /// 累計實際從紀錄檔掃描解析的位元組數。
+    pub fn parsed_bytes(&self) -> u64 {
+        self.parsed_bytes.load(Ordering::Relaxed)
     }
 }
 
@@ -353,9 +369,7 @@ impl Found {
 pub(crate) struct Record {
     /// 去重用的鍵；0 表示無法辨識、一律計入。
     pub(crate) key: u64,
-    /// 本機日期（1970-01-01 起算的天數）。
-    pub(crate) day: i32,
-    /// 紀錄的時間（Unix 毫秒）：算方案時間窗裡的花費用。
+    /// 紀錄的時間（Unix 毫秒）：彙總切日與方案時間窗花費用。
     pub(crate) at: u64,
     /// `Source::models` 中的位置。
     pub(crate) model: u32,
@@ -394,17 +408,15 @@ pub struct Source {
 }
 
 /// 指定對話的標題：Claude Code 寫在紀錄裡的 ai-title／summary（取最新的），Codex 的對話名稱。
-/// 與用量統計共用快取（沿用快取目前的時區，不會因此整個重新解析）。
+/// 與用量統計共用快取。
 pub fn conversation_titles(
     harnesses: &Harnesses,
     wanted: &[(&'static str, String)],
     now_ms: u64,
     cache: &Shared,
 ) -> HashMap<(&'static str, String), String> {
-    let zone = data(cache).zone.unwrap_or(Zone::Local);
     let wanted_set = wanted.iter().cloned().collect::<HashSet<_>>();
     let guard = refreshed(
-        zone,
         harnesses,
         TOTAL_DAYS,
         now_ms,
@@ -447,26 +459,16 @@ pub fn report_in(
     cache: &Shared,
 ) -> Report {
     let days = days.clamp(1, MAX_DAYS);
-    let cache = refreshed(
-        zone,
-        harnesses,
-        days,
-        now_ms,
-        cache,
-        None,
-        |_| false,
-        |_| true,
-    );
-    let today = Clock::new(zone).day(now_ms);
-    aggregate(&cache, days, today, now_ms)
+    let cache = refreshed(harnesses, days, now_ms, cache, None, |_| false, |_| true);
+    aggregate(&cache, zone, days, now_ms, local_offset)
 }
 
 /// 統計一個 Tap-Code 會話的用量：`wanted` 是它綁定過的 CLI 對話，算進這些對話的全部紀錄
-/// （不限日期），Claude 的子代理與 Codex 的子執行緒併入所屬對話。與 [`report_in`] 共用快取，
-/// 時區也要相同（換時區會讓快取整個重新解析）：一樣先更新近 30 天有變動的檔案，
+/// （不限日期），Claude 的子代理與 Codex 的子執行緒併入所屬對話。與 [`report_in`] 共用快取
+/// （快取與時區無關，換時區不會重讀）：一樣先更新近 30 天有變動的檔案，
 /// 再加上這些對話自己的檔案，不論多舊。
 pub fn session_report(
-    zone: Zone,
+    _zone: Zone,
     harnesses: &Harnesses,
     wanted: &[(&'static str, String)],
     now_ms: u64,
@@ -488,7 +490,6 @@ pub fn session_report(
         .all(|(other, _)| *other == agent)
         .then_some(agent);
     let cache = refreshed(
-        zone,
         harnesses,
         TOTAL_DAYS,
         now_ms,
@@ -617,7 +618,7 @@ pub struct TeamUsageReport {
 
 /// 統計一個團隊在 `[from, to)` 時間窗內各 CLI 的 token 與估算花費（依 `bucket` 分桶）：
 /// - `wanted` 包含現任成員、統籌以及換過的歷史會話曾綁定過的所有 CLI 對話；
-/// - 沿用共用的逐檔快取（`cache`），與用量統計（`report_in`）送相同 `zone` 時不會重掃檔案；
+/// - 沿用共用的逐檔快取（`cache`），與時區無關，切換時區不會重掃或重讀檔案；
 /// - 子代理與子執行緒經 `Roots` 併入所屬對話，同一則訊息以 `record.key` 去重只算一次。
 #[allow(clippy::too_many_arguments)]
 pub fn team_report(
@@ -640,7 +641,6 @@ pub fn team_report(
         .map(|(agent, id)| (*agent, id.as_str()))
         .collect();
     let guard = refreshed(
-        zone,
         harnesses,
         days,
         now_ms,
@@ -775,7 +775,6 @@ pub struct Spent {
 
 /// 從 `since_ms` 到 `now_ms`，這台機器上某個 CLI 的用量依 API 標價估算的費用（同一則訊息只算
 /// 一次，子代理一起算）。`family` 有給時只算模型名稱含有它的（例如每週的 Opus 額度）。
-/// 沿用快取現在的時區（換時區會讓快取整個重新解析），沒有時用伺服器的。
 #[allow(clippy::too_many_arguments)]
 pub fn spend_since(
     harnesses: &Harnesses,
@@ -785,18 +784,8 @@ pub fn spend_since(
     now_ms: u64,
     shared: &Shared,
 ) -> Spent {
-    let zone = data(shared).zone.unwrap_or(Zone::Local);
     let days = (now_ms.saturating_sub(since_ms) / 86_400_000 + 2) as u32;
-    let cache = refreshed(
-        zone,
-        harnesses,
-        days,
-        now_ms,
-        shared,
-        None,
-        |_| false,
-        |_| true,
-    );
+    let cache = refreshed(harnesses, days, now_ms, shared, None, |_| false, |_| true);
     let mut seen = HashSet::new();
     let mut spent = Spent::default();
     for source in sorted(&cache) {
@@ -845,7 +834,6 @@ fn includes(cache: &Cache, wanted: &[(&'static str, String)]) -> bool {
 /// 每個日期目錄）都重掃一次。這種更新不記成做完的一次完整更新，整體用量照舊自己完整更新。
 #[allow(clippy::too_many_arguments)]
 fn refreshed<'a>(
-    zone: Zone,
     harnesses: &Harnesses,
     days: u32,
     now_ms: u64,
@@ -864,7 +852,7 @@ fn refreshed<'a>(
         .last
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if done.is_some_and(|done| done.sequence > seen && done.zone == zone && done.days >= span) {
+    if done.is_some_and(|done| done.sequence > seen && done.days >= span) {
         let guard = data(shared);
         if covered(&guard) {
             return guard;
@@ -896,15 +884,9 @@ fn refreshed<'a>(
                 || also(found)
         })
         .collect::<Vec<_>>();
-    // 短暫鎖住：換時區時整個重來（紀錄的日期依時區算好才存），拿掉已經不在的檔案，取出要解析的。
+    // 短暫鎖住：拿掉已經不在的檔案，取出有新內容要解析的檔案（已解析紀錄與時區無關，換時區不清空）。
     let mut jobs = {
         let mut cache = data(shared);
-        if cache.zone != Some(zone) {
-            *cache = Cache {
-                zone: Some(zone),
-                ..Cache::default()
-            };
-        }
         let present = found
             .iter()
             .map(|found| found.path.as_path())
@@ -924,13 +906,17 @@ fn refreshed<'a>(
             .collect::<Vec<_>>()
     };
     // 解析（不鎖）。
-    refresh_all(&mut jobs, zone, harnesses);
+    let (read_files, read_bytes) = refresh_all(&mut jobs, harnesses);
+    if read_files > 0 {
+        shared.parsed_files.fetch_add(read_files, Ordering::Relaxed);
+    }
+    if read_bytes > 0 {
+        shared.parsed_bytes.fetch_add(read_bytes, Ordering::Relaxed);
+    }
     // 短暫鎖住放回去；CLI 另外記的對話名稱（Codex 的索引檔）沒變就沿用外掛上次讀的。
     let mut cache = data(shared);
-    if cache.zone == Some(zone) {
-        for (found, source) in jobs {
-            cache.files.insert(found.path.clone(), source);
-        }
+    for (found, source) in jobs {
+        cache.files.insert(found.path.clone(), source);
     }
     let names = harnesses
         .all()
@@ -952,7 +938,6 @@ fn refreshed<'a>(
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Done {
             sequence,
-            zone,
             days: span,
         });
     }
@@ -967,47 +952,62 @@ pub(crate) fn discover(harnesses: &Harnesses) -> Vec<Found> {
         .collect()
 }
 
-/// 解析取出來的檔案。檔案彼此獨立：平行解析，待解析的位元組多的先做。
-fn refresh_all(jobs: &mut Vec<(&Found, Source)>, zone: Zone, harnesses: &Harnesses) {
+/// 平行解析檔案的執行緒數上限：最多取可用核心數的一半（至少 1，且不超過 [`THREADS`]），避免佔滿整台機器。
+fn max_parse_threads(cores: usize) -> usize {
+    (cores / 2).clamp(1, THREADS)
+}
+
+/// 解析取出來的檔案。檔案彼此獨立：平行解析，待解析的位元組多的先做；回傳實際讀檔次數與掃描位元組數。
+fn refresh_all(jobs: &mut Vec<(&Found, Source)>, harnesses: &Harnesses) -> (u64, u64) {
     // 由小到大排序，pop 時先拿到最大的。
     jobs.sort_by_key(|(found, source)| source.pending(found));
     let busy = jobs
         .iter()
         .filter(|(found, source)| source.pending(found) > 0)
         .count();
-    let threads = thread::available_parallelism()
-        .map_or(1, |count| count.get())
-        .min(THREADS)
-        .min(busy);
+    let cores = thread::available_parallelism().map_or(1, |count| count.get());
+    let threads = max_parse_threads(cores).min(busy);
     if threads <= 1 {
-        let mut clock = Clock::new(zone);
+        let mut total_files = 0_u64;
+        let mut total_bytes = 0_u64;
         for (found, source) in jobs.iter_mut() {
             if let Some(harness) = harnesses.of(source.agent) {
-                source.refresh(found, &mut clock, harness);
+                let (files, bytes) = source.refresh(found, harness);
+                total_files += files;
+                total_bytes += bytes;
             }
         }
-        return;
+        return (total_files, total_bytes);
     }
     let queue = Mutex::new(std::mem::take(jobs));
     let done = Mutex::new(Vec::new());
+    let read_files = AtomicU64::new(0);
+    let read_bytes = AtomicU64::new(0);
     thread::scope(|scope| {
         for _ in 0..threads {
-            scope.spawn(|| {
-                let mut clock = Clock::new(zone);
-                loop {
-                    let next = queue.lock().unwrap().pop();
-                    let Some((found, mut source)) = next else {
-                        break;
-                    };
-                    if let Some(harness) = harnesses.of(source.agent) {
-                        source.refresh(found, &mut clock, harness);
+            scope.spawn(|| loop {
+                let next = queue.lock().unwrap().pop();
+                let Some((found, mut source)) = next else {
+                    break;
+                };
+                if let Some(harness) = harnesses.of(source.agent) {
+                    let (files, bytes) = source.refresh(found, harness);
+                    if files > 0 {
+                        read_files.fetch_add(files, Ordering::Relaxed);
                     }
-                    done.lock().unwrap().push((found, source));
+                    if bytes > 0 {
+                        read_bytes.fetch_add(bytes, Ordering::Relaxed);
+                    }
                 }
+                done.lock().unwrap().push((found, source));
             });
         }
     });
     *jobs = done.into_inner().unwrap();
+    (
+        read_files.load(Ordering::Relaxed),
+        read_bytes.load(Ordering::Relaxed),
+    )
 }
 
 impl Source {
@@ -1042,29 +1042,35 @@ impl Source {
         }
     }
 
-    fn refresh(&mut self, found: &Found, clock: &mut Clock, harness: &dyn Harness) {
+    fn refresh(&mut self, found: &Found, harness: &dyn Harness) -> (u64, u64) {
         if self.pending(found) == 0 {
-            return;
+            return (0, 0);
         }
         if !self.continues(&found.path, found.len) {
             *self = Source::new(found);
         }
+        let mut files_read = 0_u64;
+        let mut bytes_read = 0_u64;
         if found.len > self.offset {
             let from = self.offset;
             let fallback = found.modified;
+            files_read = 1;
             let scanned = scan(
                 &found.path,
                 from,
                 found.len,
                 |prefix| harness.usage_wanted(prefix),
-                |line| harness.usage_line(self, line, fallback, clock),
+                |line| harness.usage_line(self, line, fallback),
             );
             match scanned {
-                Ok(offset) => self.offset = offset,
+                Ok(offset) => {
+                    bytes_read = offset.saturating_sub(from);
+                    self.offset = offset;
+                }
                 Err(_) => {
                     // 讀到一半失敗：已加入的紀錄可能不完整，下次從頭再來，避免重複計入。
                     *self = Source::new(found);
-                    return;
+                    return (files_read, 0);
                 }
             }
         }
@@ -1073,6 +1079,7 @@ impl Source {
         }
         self.len = found.len;
         self.modified = found.modified;
+        (files_read, bytes_read)
     }
 
     /// 檔案是否只是在尾端追加：沒有變短、檔首指紋相同、已解析位置的前一個位元組仍是換行。
@@ -1289,8 +1296,16 @@ pub(crate) fn count(value: &Value) -> u64 {
         .unwrap_or(0)
 }
 
-/// 彙整快取裡的紀錄。
-fn aggregate(cache: &Cache, days: u32, today: i32, now_ms: u64) -> Report {
+/// 彙整快取裡的紀錄（依指定時區與本機偏移函式切日）。
+fn aggregate(
+    cache: &Cache,
+    zone: Zone,
+    days: u32,
+    now_ms: u64,
+    offset_at: impl Fn(i64) -> i64,
+) -> Report {
+    let mut clock = Clock::new(zone);
+    let today = clock.day_with(now_ms, &offset_at);
     let first = today - days as i32 + 1;
     // 合計的起點：今天、近 7 天、近 30 天。
     let starts = [today, today - 6, today - TOTAL_DAYS as i32 + 1];
@@ -1322,20 +1337,21 @@ fn aggregate(cache: &Cache, days: u32, today: i32, now_ms: u64) -> Report {
             if record.key != 0 && !seen.insert(record.key) {
                 continue;
             }
-            if record.day > today {
+            let record_day = clock.day_with(record.at, &offset_at);
+            if record_day > today {
                 continue;
             }
             for (total, start) in totals.iter_mut().zip(starts) {
-                if record.day >= start {
+                if record_day >= start {
                     total.add_record(record);
                 }
             }
-            if record.day < first {
+            if record_day < first {
                 continue;
             }
             cost_partial |= record.cost.is_none();
             by_day
-                .entry((record.day, source.agent))
+                .entry((record_day, source.agent))
                 .or_default()
                 .add_record(record);
             add_model(&mut by_model, source, record);
@@ -1661,7 +1677,7 @@ impl Clock {
         }
     }
 
-    pub(crate) fn day(&mut self, at_ms: u64) -> i32 {
+    fn day_with(&mut self, at_ms: u64, offset_at: impl FnOnce(i64) -> i64) -> i32 {
         let seconds = (at_ms / 1000) as i64;
         let offset = match self.zone {
             Zone::Fixed(offset) => i64::from(offset),
@@ -1669,12 +1685,17 @@ impl Clock {
                 let slot = seconds.div_euclid(900);
                 if slot != self.slot {
                     self.slot = slot;
-                    self.offset = local_offset(slot * 900);
+                    self.offset = offset_at(slot * 900);
                 }
                 self.offset
             }
         };
         (seconds + offset).div_euclid(86_400) as i32
+    }
+
+    #[cfg(test)]
+    pub(crate) fn day(&mut self, at_ms: u64) -> i32 {
+        self.day_with(at_ms, local_offset)
     }
 }
 
@@ -1720,8 +1741,66 @@ pub(crate) fn local_offset(seconds: i64) -> i64 {
     unsafe { tm.assume_init() }.gmtoff
 }
 
+/// 格里曆 `(year, month 1..=12, day 1..=31)` 自 1970-01-01 起的整天數（Howard Hinnant 算法）。
+#[cfg(any(windows, test))]
+const fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Windows：以 UCRT `_tzset` 與可重入 `_localtime64_s` 計算該時刻的本機時區 UTC 偏移秒數（含夏令時間）。
+#[cfg(windows)]
+pub(crate) fn local_offset(seconds: i64) -> i64 {
+    use std::{mem::MaybeUninit, os::raw::c_int, sync::Once};
+
+    #[repr(C)]
+    struct WinTm {
+        second: c_int,
+        minute: c_int,
+        hour: c_int,
+        day: c_int,
+        month: c_int,
+        year: c_int,
+        weekday: c_int,
+        yearday: c_int,
+        dst: c_int,
+    }
+    extern "C" {
+        fn _tzset();
+        fn _localtime64_s(tm_out: *mut WinTm, time: *const i64) -> c_int;
+    }
+
+    static INIT: Once = Once::new();
+    // SAFETY: `_tzset` 讀取系統時區與 TZ 環境變數初始化 CRT 時區表。
+    INIT.call_once(|| unsafe { _tzset() });
+    // Microsoft UCRT `_localtime64_s` 僅接受 1970-01-01 至 3000-12-31 的非負秒數；負值退回 epoch 基準偏移。
+    let query = seconds.clamp(0, 32_535_215_999);
+    let mut tm = MaybeUninit::<WinTm>::zeroed();
+    // SAFETY: `_localtime64_s` 為執行緒安全版本，僅寫入 `tm` 且回傳 0 代表成功。
+    let rc = unsafe { _localtime64_s(tm.as_mut_ptr(), &query) };
+    if rc != 0 {
+        return 0;
+    }
+    // SAFETY: `rc == 0` 時結構已完整寫入。
+    let tm = unsafe { tm.assume_init() };
+    let days = days_from_civil(
+        i64::from(tm.year) + 1900,
+        i64::from(tm.month) + 1,
+        i64::from(tm.day),
+    );
+    let local_seconds = days * 86_400
+        + i64::from(tm.hour) * 3_600
+        + i64::from(tm.minute) * 60
+        + i64::from(tm.second);
+    local_seconds - query
+}
+
 /// 其他平台沒有可靠的本機時區來源，以 UTC 切日。
-#[cfg(not(all(unix, target_pointer_width = "64")))]
+#[cfg(not(any(all(unix, target_pointer_width = "64"), windows)))]
 pub(crate) fn local_offset(_seconds: i64) -> i64 {
     0
 }
@@ -1820,9 +1899,15 @@ mod tests {
 
     #[test]
     fn local_offset_is_a_plausible_zone() {
-        let offset = local_offset(1_792_048_526);
-        assert!((-14 * 3600..=14 * 3600).contains(&offset), "{offset}");
-        assert_eq!(offset % 900, 0, "時區偏移以刻鐘為單位");
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(days_from_civil(1969, 12, 31), -1);
+        assert_eq!(days_from_civil(2000, 2, 29), 11_016);
+        assert_eq!(days_from_civil(2026, 10, 15), 20_741);
+        for ts in [1_792_048_526_i64, 0, -86_400] {
+            let offset = local_offset(ts);
+            assert!((-14 * 3600..=14 * 3600).contains(&offset), "{ts}: {offset}");
+            assert_eq!(offset % 900, 0, "時區偏移以刻鐘為單位: {offset}");
+        }
     }
 
     #[test]
@@ -2082,10 +2167,11 @@ mod tests {
             ("claude", sid_old.to_string()),
         ];
 
-        // UTC+8（+480 分）先呼叫 report_in，再用同一個時區呼叫 team_report 驗證共用快取（不會重設快取）。
+        // UTC+8（+480 分）先呼叫 report_in，再用同一個時區呼叫 team_report 驗證共用快取（不會重讀檔案）。
         let zone_east8 = Zone::Fixed(8 * 3600);
         let _ = report_in(zone_east8, &harnesses, 7, to, &shared);
         let cached_files_before = data(&shared).files.len();
+        let parsed_bytes_before = shared.parsed_bytes();
         let rep8 = team_report(
             zone_east8,
             &harnesses,
@@ -2096,7 +2182,7 @@ mod tests {
             to,
             &shared,
         );
-        assert_eq!(data(&shared).zone, Some(zone_east8));
+        assert_eq!(shared.parsed_bytes(), parsed_bytes_before);
         assert!(data(&shared).files.len() >= cached_files_before);
         assert_eq!(rep8.by_agent.len(), 1);
         let claude = &rep8.by_agent[0];
@@ -2151,5 +2237,154 @@ mod tests {
         assert_eq!(non_zero_hours.len(), 2);
         assert_eq!(non_zero_hours[0].input, 100);
         assert_eq!(non_zero_hours[1].input, 200);
+        assert_eq!(
+            shared.parsed_bytes(),
+            parsed_bytes_before,
+            "跨時區切換至 UTC-5 再回到 UTC+8 不得重新讀取任何紀錄檔"
+        );
+    }
+
+    #[test]
+    fn max_parse_threads_caps_at_half_cores_between_one_and_four() {
+        assert_eq!(max_parse_threads(0), 1);
+        assert_eq!(max_parse_threads(1), 1);
+        assert_eq!(max_parse_threads(2), 1);
+        assert_eq!(max_parse_threads(3), 1);
+        assert_eq!(max_parse_threads(4), 2);
+        assert_eq!(max_parse_threads(5), 2);
+        assert_eq!(max_parse_threads(6), 3);
+        assert_eq!(max_parse_threads(7), 3);
+        assert_eq!(max_parse_threads(8), 4);
+        assert_eq!(max_parse_threads(12), 4);
+        assert_eq!(max_parse_threads(32), 4);
+    }
+
+    #[test]
+    fn dst_transitions_in_local_zone_match_iana_civil_dates_across_all_three_clis() {
+        let dir = tempfile::tempdir().unwrap();
+        let claude_root = dir.path().join("claude");
+        let codex_root = dir.path().join("codex");
+        let agy_root = dir.path().join("agy");
+        let claude_proj = claude_root.join("projects").join("dst");
+        let codex_day = codex_root.join("sessions/2026/03/08");
+        let agy_sid = "1dbc9ca4-b808-4fb0-a8a1-bc4f9e41e596";
+        let agy_logs = agy_root
+            .join("brain")
+            .join(agy_sid)
+            .join(".system_generated/logs");
+        fs::create_dir_all(&claude_proj).unwrap();
+        fs::create_dir_all(&codex_day).unwrap();
+        fs::create_dir_all(&agy_logs).unwrap();
+
+        // America/New_York：
+        // - 春季撥快（03-08 02:00 EST -> 03:00 EDT）：
+        //   2026-03-08T04:30:00Z = 03-07 23:30 EST (-5)
+        //   2026-03-08T05:30:00Z = 03-08 00:30 EST (-5)
+        //   2026-03-09T04:30:00Z = 03-09 00:30 EDT (-4，因撥快提前 1 小時跨日)
+        // - 秋季撥慢（11-01 02:00 EDT -> 01:00 EST）：
+        //   2026-11-01T03:30:00Z = 10-31 23:30 EDT (-4)
+        //   2026-11-01T04:30:00Z = 11-01 00:30 EDT (-4)
+        //   2026-11-02T04:30:00Z = 11-01 23:30 EST (-5，因撥慢延後 1 小時尚未跨日)
+        //   2026-11-02T05:30:00Z = 11-02 00:30 EST (-5)
+        let spring_points = [
+            ("2026-03-08T04:30:00Z", 10_u64),
+            ("2026-03-08T05:30:00Z", 20),
+            ("2026-03-09T04:30:00Z", 40),
+        ];
+        let fall_points = [
+            ("2026-11-01T03:30:00Z", 100_u64),
+            ("2026-11-01T04:30:00Z", 200),
+            ("2026-11-02T04:30:00Z", 400),
+            ("2026-11-02T05:30:00Z", 800),
+        ];
+
+        let claude_sid = "0b5c4a8e-5d55-4c1d-9a39-2f1f0e3b7a11";
+        let codex_sid = "019a0000-1111-7222-8333-444455556666";
+        let mut claude_buf = String::new();
+        let mut codex_buf = format!(
+            "{{\"timestamp\":\"2026-03-08T04:00:00Z\",\"type\":\"session_meta\",\"payload\":{{\"id\":\"{codex_sid}\",\"cwd\":\"/dst\"}}}}\n\
+             {{\"timestamp\":\"2026-03-08T04:00:01Z\",\"type\":\"turn_context\",\"payload\":{{\"model\":\"gpt-5.4\",\"cwd\":\"/dst\"}}}}\n"
+        );
+        let mut agy_buf = String::new();
+        let mut total_cum = 0_u64;
+        for (idx, (ts, inp)) in spring_points.iter().chain(fall_points.iter()).enumerate() {
+            claude_buf.push_str(&format!(
+                "{{\"type\":\"assistant\",\"requestId\":\"r{idx}\",\"sessionId\":\"{claude_sid}\",\"timestamp\":\"{ts}\",\"message\":{{\"id\":\"m{idx}\",\"model\":\"claude-sonnet-4-5\",\"usage\":{{\"input_tokens\":{inp},\"output_tokens\":1}}}}}}\n"
+            ));
+            total_cum += inp;
+            codex_buf.push_str(&format!(
+                "{{\"timestamp\":\"{ts}\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"last_token_usage\":{{\"input_tokens\":{inp},\"output_tokens\":1}},\"total_token_usage\":{{\"input_tokens\":{total_cum},\"output_tokens\":{o}}}}}}}}}\n",
+                o = idx + 1
+            ));
+            agy_buf.push_str(&format!(
+                "{}\n",
+                serde_json::json!({
+                    "step_index": idx + 1,
+                    "source": "MODEL",
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "created_at": ts,
+                    "model": "gemini-4-neon-high",
+                    "input_tokens": inp,
+                    "output_tokens": 1,
+                    "content": "ok"
+                })
+            ));
+        }
+        fs::write(claude_proj.join(format!("{claude_sid}.jsonl")), claude_buf).unwrap();
+        fs::write(
+            codex_day.join(format!("rollout-2026-03-08T00-00-00-{codex_sid}.jsonl")),
+            codex_buf,
+        )
+        .unwrap();
+        fs::write(agy_logs.join("transcript_full.jsonl"), agy_buf).unwrap();
+
+        let ny = jiff::tz::TimeZone::get("America/New_York").unwrap();
+        let ny_offset = |sec: i64| -> i64 {
+            i64::from(
+                ny.to_offset(jiff::Timestamp::from_second(sec).unwrap())
+                    .seconds(),
+            )
+        };
+        let harnesses = Harnesses::new(&claude_root, &codex_root).with_agy(&agy_root);
+        let shared = Shared::default();
+        let fall_now = crate::transcript::parse_timestamp("2026-11-02T12:00:00Z").unwrap();
+        let guard = refreshed(
+            &harnesses,
+            300,
+            fall_now,
+            &shared,
+            None,
+            |_| false,
+            |_| true,
+        );
+        let rep = aggregate(&guard, Zone::Local, 300, fall_now, ny_offset);
+
+        for agent in ["claude", "codex", "agy"] {
+            let map: HashMap<&str, u64> = rep
+                .days
+                .iter()
+                .filter(|d| d.agent == agent)
+                .map(|d| (d.date.as_str(), d.amount.tokens.input))
+                .collect();
+            assert_eq!(map.get("2026-03-07"), Some(&10), "{agent} spring eve");
+            assert_eq!(map.get("2026-03-08"), Some(&20), "{agent} spring day");
+            assert_eq!(
+                map.get("2026-03-09"),
+                Some(&40),
+                "{agent} post-spring EDT midnight"
+            );
+            assert_eq!(map.get("2026-10-31"), Some(&100), "{agent} fall eve");
+            assert_eq!(
+                map.get("2026-11-01"),
+                Some(&600),
+                "{agent} 25-hour fall day (200 + 400)"
+            );
+            assert_eq!(
+                map.get("2026-11-02"),
+                Some(&800),
+                "{agent} post-fall EST midnight"
+            );
+        }
     }
 }

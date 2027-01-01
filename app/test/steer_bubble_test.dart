@@ -13,6 +13,7 @@ import 'package:tap_code/logic/steer.dart';
 import 'package:tap_code/logic/transcript.dart';
 import 'package:tap_code/logic/view_prefs.dart' show chatColumn;
 import 'package:tap_code/pages/session/conversation.dart';
+import 'package:tap_code/pages/session/turn_trace.dart' show TracePanel;
 import 'package:tap_code/theme/theme.dart';
 import 'package:tap_code/ui/ui_scale.dart';
 import 'package:tap_code/ui/view_prefs.dart' show ChatColumn;
@@ -92,9 +93,10 @@ void main() {
     // 氣泡淡一點（0.6），在最後一項（那一步）下面。
     final bubble = find.ancestor(of: find.text('also check the logs'), matching: find.byType(Opacity)).first;
     expect(tester.widget<Opacity>(bubble).opacity, 0.6);
+    expect(tester.getRect(find.text('also check the logs')).top, greaterThan(tester.getRect(traceHead('运行 1')).bottom));
     expect(
       tester.getRect(find.text('also check the logs')).top,
-      greaterThan(tester.getRect(traceHead('运行  列出依赖')).bottom),
+      greaterThan(tester.getRect(find.byType(TracePanel)).bottom),
     );
 
     await tester.pumpWidget(wrap(_chat(slowRound(), pending: [steer]), Brightness.light));

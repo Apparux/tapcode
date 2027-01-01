@@ -462,6 +462,18 @@ async fn disconnected_push_records_unknown_and_rechecks_without_repeating_the_pu
         assert!(tokio::time::Instant::now() < stop, "{result:?}");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    // 回應遺失後手動重送同一提交，A 不可再次建立寫回事務。
+    let before = crate::pool_receive::details(&c.lab).await["transactions"].clone();
+    assert_eq!(before.as_array().unwrap().len(), 1);
+    assert!(crate::pool_receive::push(&c.lab, &c.path, &["HEAD:main"])
+        .await
+        .status
+        .success());
+    assert_eq!(
+        crate::pool_receive::details(&c.lab).await["transactions"],
+        before
+    );
+    assert_eq!(c.pushes("").await.len(), 1);
     assert_eq!(
         fs::read(source(&c.lab).join("lost-reply")).unwrap(),
         b"written once"
@@ -516,6 +528,14 @@ async fn an_offline_push_waits_for_the_source_and_sends_only_that_commit() {
     let now = settled(|row| row["queuedPush"].is_null()).await;
     assert_eq!(now["latestPush"]["state"], "synced", "{now}");
     assert_eq!(now["latestPush"]["commit"], body["queued"]["commit"]);
+    assert_eq!(c.pushes("").await.len(), 1);
+    assert_eq!(
+        crate::pool_receive::details(&c.lab).await["transactions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     assert_eq!(fs::read(src.join("queued.txt")).unwrap(), b"first");
     assert!(!src.join("later.txt").exists());
     assert_eq!(c.lab.git(&c.path, &["rev-parse", "HEAD"]).await, later);
@@ -729,7 +749,7 @@ async fn mutual_servers_never_flip_needs_confirmation_and_repairing_requires_con
     };
 
     // 1. 互相加入的兩台執行內核（B 加入 A，A 也加入 B），每 1 秒背景輪詢一次。
-    let c = Copy::configured(true).await;
+    let mut c = Copy::configured(true).await;
     let (code_ab, b_on_a) = api(
         &c.lab.a,
         Method::POST,
@@ -757,7 +777,7 @@ async fn mutual_servers_never_flip_needs_confirmation_and_repairing_requires_con
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
-    let get_rep = || async {
+    async fn read_rep(c: &Copy) -> Value {
         let (st, list) = c.lab.b_call(Method::GET, "/pool/replicas", None).await;
         assert_eq!(st, 200, "{list}");
         list["replicas"]
@@ -767,8 +787,8 @@ async fn mutual_servers_never_flip_needs_confirmation_and_repairing_requires_con
             .find(|r| r["id"] == c.id)
             .unwrap()
             .clone()
-    };
-
+    }
+    let get_rep = || read_rep(&c);
     // 更新一次 -> 等背景輪詢與反向清單推送 -> A 再修改 -> 偵測到 sourceChanged -> 再更新：全程 needsConfirmation 為 false。
     fs::write(source(&c.lab).join("hello.txt"), "mutual-v2\n").unwrap();
     let (st_u1, u1) = c.lab.b_call(Method::POST, &c.route("/update"), None).await;
@@ -828,6 +848,9 @@ async fn mutual_servers_never_flip_needs_confirmation_and_repairing_requires_con
     }
 
     // 2. 已被舊版誤標的副本：不自動清除標記，使用者按一次確認後，清單再變動與後續檢查皆維持 false。
+    // 模擬舊版本留下的資料要在 B 停機時寫入；否則外部 SQL 繞過副本鎖，
+    // 正在執行的背景檢查會把讀到的舊資料寫回，測不到真正的升級情況。
+    c.lab.b.stop();
     rusqlite::Connection::open(c.lab.b.data_dir().join("tap-code.sqlite3"))
         .unwrap()
         .execute(
@@ -835,6 +858,25 @@ async fn mutual_servers_never_flip_needs_confirmation_and_repairing_requires_con
             [&c.id],
         )
         .unwrap();
+    let home = c.lab.root.path().join("home");
+    c.lab.b.restart_with(|cmd, _| {
+        cmd.env("TAP_CODE_POOL", "1")
+            .env("TAP_CODE_HOLD", "0")
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", &home)
+            .env("TAP_CODE_POOL_FETCH_INTERVAL_SECS", "2")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null");
+    });
+    // B 重啟後改用新的測試埠，恢復 A → B 反向通道，B → A 的裝置不換。
+    let (code, _) = api(
+        &c.lab.a,
+        Method::POST,
+        &format!("/servers/{}/reconnect", b_on_a["id"].as_str().unwrap()),
+        Some(json!({"url":c.lab.b.url(),"token":c.lab.b.token})),
+    )
+    .await;
+    assert_eq!(code, 200);
+    let get_rep = || read_rep(&c);
     assert_eq!(get_rep().await["needsConfirmation"], true);
     let (st_need, err_need) = c.lab.b_call(Method::POST, &c.route("/update"), None).await;
     assert_eq!(st_need, 409, "{err_need}");

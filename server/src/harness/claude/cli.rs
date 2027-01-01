@@ -300,7 +300,13 @@ impl Cli for Claude {
     }
 
     fn leader_handoff_start_flags(&self) -> &'static [&'static str] {
-        &["--permission-mode", "--model", "--effort", "--fast-mode"]
+        &[
+            "--permission-mode",
+            "--model",
+            "--effort",
+            "--fast-mode",
+            "--autocompact",
+        ]
     }
     fn reserved_arg(&self, flag: &str) -> Option<&'static str> {
         match flag {

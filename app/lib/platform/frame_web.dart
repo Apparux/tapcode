@@ -1,9 +1,8 @@
 // 網頁版的框：照網頁端 Preview.tsx 的 Frame 放一個 iframe（HtmlElementView）。網頁加 sandbox 屬性（跟回應的 CSP 一樣），
 // PDF 不加（Chrome 的 PDF 檢視器在 sandbox 的 iframe 裡會被擋下；回應的 CSP 沙盒照樣生效，頁面仍在不透明來源）；框裡換
-// 網址、新視窗由瀏覽器照沙盒管，不經上層。開發伺服器的預覽（[FrameSpec.nested]、沒有沙盒）照網頁端 DevPreview.tsx 的 iframe：
-// 不加沙盒、給 allow；HTML 檔的標注（nested 加沙盒）照 FileAnnotator.tsx 加沙盒、不帶 Referer。iframe 送給頁面的訊息（只收那個
-// iframe、預覽來源送的：`tap-code:` 開頭的物件，開了標注時另外收標注腳本的，截圖的 Blob 讀成位元組）交給上層，上層要送給預覽的
-// 只送給預覽的來源（沙盒裡的網頁是不透明來源，目標只能寫 `*`）。
+// 網址、新視窗由瀏覽器照沙盒管，不經上層。HTML 檔的標注（[FrameSpec.nested] 加沙盒）照 FileAnnotator.tsx 加沙盒、不帶
+// Referer。iframe 送給頁面的標注腳本訊息（截圖的 Blob 讀成位元組）交給上層，上層要送給預覽的只送給預覽的來源（沙盒裡的
+// 網頁是不透明來源，目標只能寫 `*`）。
 import 'dart:async';
 import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
@@ -11,8 +10,7 @@ import 'dart:js_interop_unsafe';
 import 'package:flutter/widgets.dart';
 import 'package:web/web.dart' as web;
 
-import '../logic/dev_preview.dart' show previewOrigin;
-import '../logic/file_preview.dart' show previewSandbox;
+import '../logic/file_preview.dart' show previewOrigin, previewSandbox;
 import 'frame_spec.dart';
 
 /// 瀏覽器都有 iframe。
@@ -100,13 +98,8 @@ class _WebFrameState extends State<_WebFrame> {
     _frame = frame;
     frame.title = spec.title;
     if (spec.sandboxed) frame.setAttribute('sandbox', previewSandbox);
-    // 檔案的預覽與 HTML 檔的標注照網頁端 Preview.tsx、FileAnnotator.tsx 不帶 Referer；開發伺服器的預覽照 DevPreview.tsx 只給
-    // allow。
-    if (spec.nested && !spec.sandboxed) {
-      frame.allow = nestedFrameAllow;
-    } else {
-      frame.referrerPolicy = 'no-referrer';
-    }
+    // 檔案的預覽與 HTML 檔的標注照網頁端 Preview.tsx、FileAnnotator.tsx 不帶 Referer。
+    frame.referrerPolicy = 'no-referrer';
     frame.style
       ..border = 'none'
       ..width = '100%'
@@ -126,9 +119,6 @@ class _WebFrameState extends State<_WebFrame> {
             return;
           }
         }
-        final data = raw.dartify();
-        final onMessage = widget.spec.host.onMessage;
-        if (mounted && onMessage != null && frameMessage(data)) onMessage(Map<String, Object?>.from(data as Map));
       }).toJS;
       _listener = listener;
       web.window.addEventListener('message', listener);

@@ -3176,16 +3176,16 @@ enum FirstLineOutcome {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum UnreadableHead {
-    /// 首行尚未出現 `\n` 且未達 1 MiB：檔案長度與 inode 未變時不重讀位元組，長大後再重新判斷。
+    /// 首行尚未出現 `\n` 且未達 1 MiB：檔案長度與檔案識別碼未變時不重讀位元組，長大後再重新判斷。
     Incomplete {
         observed_len: u64,
-        file_id: Option<(u64, u64)>,
+        file_id: Option<(u64, u128)>,
     },
     /// 首行已確定損壞（已出現 `\n` 但非有效紀錄，或前 1 MiB 內無 `\n`）：
-    /// 後續往檔尾附加內容不會改變首行，僅在檔案被截短至 `< checked_len` 或換成新 inode 時才重讀。
+    /// 後續往檔尾附加內容不會改變首行，僅在檔案被截短至 `< checked_len` 或換成新檔案時才重讀。
     Corrupt {
         checked_len: u64,
-        file_id: Option<(u64, u64)>,
+        file_id: Option<(u64, u128)>,
     },
 }
 
@@ -3199,16 +3199,19 @@ fn unreadable_rollout_heads() -> &'static Mutex<HashMap<PathBuf, UnreadableHead>
     HEADS.get_or_init(Default::default)
 }
 
-fn rollout_file_id(meta: &fs::Metadata) -> Option<(u64, u64)> {
+fn rollout_file_id(path: &Path, meta: &fs::Metadata) -> Option<(u64, u128)> {
     #[cfg(unix)]
     {
+        let _ = path;
         use std::os::unix::fs::MetadataExt;
-        Some((meta.dev(), meta.ino()))
+        Some((meta.dev(), u128::from(meta.ino())))
     }
     #[cfg(not(unix))]
     {
         let _ = meta;
-        None
+        File::open(path)
+            .ok()
+            .and_then(|file| crate::system::access::file_handle_id(&file))
     }
 }
 
@@ -3241,7 +3244,7 @@ fn inspect_first_line(path: &Path) -> FirstLineOutcome {
         return FirstLineOutcome::Unreadable;
     };
     let len = meta.len();
-    let file_id = rollout_file_id(&meta);
+    let file_id = rollout_file_id(path, &meta);
     if let Some(prev) = unreadable_rollout_heads()
         .lock()
         .unwrap()

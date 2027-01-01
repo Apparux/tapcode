@@ -52,8 +52,6 @@ import '../../logic/context_detail.dart';
 import '../../logic/cpa_quota.dart' show cpaPoolLimits;
 import '../../logic/control_reclaim.dart'
     show arrivedFromOther, controlAway, isHttpInputControlDenied, sanitizeControlDenialMessage, streamProbeTimeout;
-import '../../logic/dev_preview.dart'
-    show previewDockRange, previewDockWidth, previewDockable, previewWidthInitial, previewWidthOf;
 import '../../logic/format.dart' hide clock;
 import '../../logic/git.dart';
 import '../../logic/new_session.dart' show basename;
@@ -69,7 +67,7 @@ import '../../logic/session_actions.dart';
 import '../../logic/steer.dart' show stripLeaderPreface;
 import '../../logic/subagents.dart' show DockSubagentsTracker, Subagent, SubagentState;
 import '../../logic/title.dart';
-import '../../logic/worktree.dart' show sessionWorkPath;
+import '../../logic/worktree.dart' show liveWorktree, sessionWorkPath;
 import '../../logic/export_chat.dart' show ExportMeta;
 import '../../logic/keys.dart';
 import '../../logic/jump.dart' show searchJumpKey;
@@ -95,7 +93,7 @@ import '../../state/servers.dart' show Server;
 import '../../logic/team.dart' show TeamSummary, teamSummaryText, teamWatchdogSupported;
 import '../../logic/team_session.dart'
     show LeaderPromptKind, LeaderRounds, LeaderTab, leaderPrompt, squashTeamText, looksLikeTeamSystemHead;
-import '../../logic/preview_feedback.dart' show ComposerFeedback, devDraftKey, withFeedback;
+import '../../logic/preview_feedback.dart' show ComposerFeedback, withFeedback;
 import '../../plugins/composer_addons.dart';
 import '../../plugins/host.dart' show PluginHost, cpaQuotaPlugin;
 import '../../plugins/lang_convert/folding.dart' show foldWithLangConvert;
@@ -129,7 +127,7 @@ import '../../theme/theme_paint.dart';
 import '../../ui/context_menu.dart';
 import '../../ui/controls.dart';
 import '../../ui/drop_menu.dart' show DropMenu, LevelsPage;
-import '../../ui/float_portal.dart';
+import '../../ui/float_portal.dart' show RouteBackScope;
 import '../../ui/form.dart' show cssPx;
 import '../../ui/glyph.dart';
 import '../../ui/icon.dart';
@@ -143,7 +141,6 @@ import '../../ui/page_sheet.dart' show showPageSheet;
 import '../../ui/panel_motion.dart' show panelSimulation, panelReleaseVelocity;
 import '../../ui/pet.dart';
 import '../../ui/pull_up.dart';
-import '../../ui/resize_handle.dart';
 import '../../ui/status_popover.dart';
 import '../../ui/swipe_lock.dart' show SwipeLock;
 import '../../ui/swipe_yield.dart' show SwipeYield, hitsTextInput;
@@ -170,8 +167,6 @@ import 'rewind_menu.dart';
 import 'composer.dart';
 import 'conversation.dart';
 import 'copy_sheet.dart';
-import 'dev_ports.dart' show DevPortChip;
-import 'dev_preview.dart';
 import 'files_panel.dart' show showFilePreviewSheet;
 import 'git_menus.dart';
 import 'dispatch_dock.dart';
@@ -200,6 +195,7 @@ import 'session_options.dart';
 import 'share_image_menu.dart' show ShareSetup;
 import 'shell_dock.dart';
 import 'status_row.dart';
+import 'worktree_setup_note.dart';
 import '../team/team_inspector.dart' show TeamInspectorTab;
 import '../team/team_dashboard.dart' show TeamDashboardView;
 import '../team/team_flow.dart' show TeamFlowView;
@@ -464,6 +460,8 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
   var _compacting = false;
   String? _limitNotice;
   String? _dismissedLimit;
+  String? _lastAutoFilledSnippet;
+  final _dismissedWorktreeSetup = <String>{};
   Timer? _progressTimer;
 
   void _terminalProgress() {
@@ -1880,7 +1878,6 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
       ..removeListener(_settingsChanged)
       ..dispose();
     _inspectorData?.dispose();
-    _devDrag.dispose();
     _edgeLock.release();
     _edgeBack?.dispose();
     _edgeReveal.dispose();
@@ -5176,9 +5173,6 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     });
   }
 
-  /// 會話開起來的開發伺服器（程序樹裡正在聽的連接埠，後端看到變了才隨會話快照推來）；會話結束了就沒有。
-  List<DevPort> get _devPorts => _running ? widget.session.ports : const [];
-
   /// 回覆的 Markdown（網頁端 Conversation.tsx 的 Markdown）：對話裡的回覆與計畫，以及提問卡上 CLI 交來的提問前說明
   /// （AskLead 的 `markdown`）用同一套畫法。點了檔案小膠囊打開它的預覽（電腦在右側欄「文件」，手機推入預覽那一頁），
   /// 相對路徑照那一則回覆（[ReplyOrigin]）的紀錄與工作目錄找；提問前的說明還沒寫進紀錄，照原本的路徑（網頁端也不帶
@@ -5286,14 +5280,6 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     _showInspector((view) => view.patch(tab: InspectorTab.files, file: FileTarget.file(desktopTarget)));
   }
 
-  /// 開發伺服器預覽的標注：全屏的預覽收起來、不關掉，送出、CLI 改完之後按「返回预览」回到同一頁對照；停靠在旁邊時對話本來
-  /// 就看得到，預覽留著（網頁端的 sendFeedback）。
-  Future<bool> _sendDevFeedback(ComposerFeedback feedback) async {
-    final sent = await _putFeedback(feedback);
-    if (sent && mounted && !_devDocked) setState(() => _devHidden = true);
-    return sent;
-  }
-
   /// HTML 產出檔的標注（右側欄「文件」、手機預覽那一頁、對話裡寫出網頁那一步的「标注」；網頁端的 annotateFile 與
   /// FileAnnotator）：相對路徑先問伺服器實際在哪（跟 [_openFile] 一樣），再全屏打開。
   Future<void> _annotateFile(String path, {String? uuid, String? cwd}) async {
@@ -5318,189 +5304,6 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
       onFeedback: _putFeedback,
     );
   }
-
-  // ── 開發伺服器的預覽（web/src/SessionView.tsx 的 devPort、devHidden、devDocked 與 DevPreview.tsx 的 DevViewer） ──
-
-  /// 預覽著哪個連接埠；沒在預覽是 null。
-  int? _devPort;
-
-  /// 預覽收起來了（回到對話，頁面還在）：狀態列的「返回预览」再打開。
-  var _devHidden = false;
-
-  /// 上一次排版時會話區（扣掉並排的右側欄）的寬，CSS 像素（網頁端 DevViewer 的 room，ResizeObserver 量的）：停靠的預覽
-  /// 放不放得下照它。預覽開著、這一格量到的跟上一格的判斷不同時，下一格才換（停靠與全屏在同一格裡只有一個地方畫預覽）。
-  double? _devRoom;
-
-  /// 正在拖停靠的寬度（CSS 像素）；放手才存進偏好。拖的時候只重排停靠的那一塊與旁邊的對話（不重建整個會話畫面）。
-  final _devDrag = ValueNotifier<double?>(null);
-
-  /// 沒有偏好時（元件測試）記在這裡：想停靠（網頁端 prefs.previewDock 沒設過是停靠）、停靠的寬度。
-  var _devPreferHere = true;
-  double? _devWidthHere;
-
-  /// 預覽（同一個元件在停靠與全屏之間搬：框不重新載入，頁面、捲動、表單都留著）。
-  final _devKey = GlobalKey<DevViewerState>(debugLabel: 'dev-viewer');
-
-  /// 全屏的預覽畫在整個畫面上（網頁端 `dialog.dev-viewer` 是 position: fixed），停靠時這一層是空的。
-  final _devPortal = FloatPortalController(debugLabel: 'dev-viewer');
-
-  bool get _devPrefer => widget.prefs?.previewDock ?? _devPreferHere;
-
-  /// 停靠的寬度（CSS 像素）：拖動中照拖的，不然照偏好（沒存過 560）。
-  double get _devWidth => _devDrag.value ?? previewWidthOf(widget.prefs?.previewWidth ?? _devWidthHere);
-
-  /// 電腦上會話區放得下停靠的預覽（手機上一直是全屏）。
-  bool get _devCanDock => !_mobileLayout && _devRoom != null && previewDockable(_devRoom!);
-
-  /// 預覽現在停靠在對話右邊（照偏好、放得下）。
-  bool get _devDocked => _devPort != null && _devCanDock && _devPrefer;
-
-  /// 打開開發伺服器的預覽（狀態列、頂欄「⋯」的「预览开发服务器…」那一層、交付卡的「打开预览」）：網頁端的預覽只畫在 Tap-Code
-  /// 頁面裡的框，後端擋掉直接在分頁打開（devproxy.rs 的 `embedded`），App 也畫在自己的框裡（dev_preview.dart）。
-  void _openPreview(int port) {
-    setState(() {
-      _devPort = port;
-      _devHidden = false;
-    });
-    if (!_devPortal.isShowing) _devPortal.show();
-  }
-
-  /// 關掉預覽（頁面不保留）。
-  void _closePreview() {
-    if (_devPortal.isShowing) _devPortal.hide();
-    _devDrag.value = null;
-    setState(() {
-      _devPort = null;
-      _devHidden = false;
-    });
-  }
-
-  /// 收起預覽、回到對話（頁面還在）；「返回预览」再打開。
-  void _hidePreview() => setState(() => _devHidden = true);
-  void _returnPreview() => setState(() => _devHidden = false);
-
-  /// 停靠或全屏（記在這台裝置的偏好，網頁端 onPrefer）。
-  void _preferDock(bool dock) {
-    final prefs = widget.prefs;
-    setState(() {
-      if (prefs != null) {
-        prefs.previewDock = dock;
-      } else {
-        _devPreferHere = dock;
-      }
-    });
-  }
-
-  void _commitDevWidth(double width) {
-    final prefs = widget.prefs;
-    setState(() {
-      if (prefs != null) {
-        prefs.previewWidth = width;
-      } else {
-        _devWidthHere = width;
-      }
-    });
-  }
-
-  /// 會話區排版時量到的寬（CSS 像素）：記下來，預覽開著而停靠的判斷變了時下一格重排（這一格照上一格的判斷）。
-  void _measureDevRoom(double room) {
-    final before = _devRoom;
-    final flips = before == null || previewDockable(room) != previewDockable(before);
-    if (!flips || _devPort == null) {
-      _devRoom = room;
-      return;
-    }
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _devRoom != room) setState(() => _devRoom = room);
-    });
-  }
-
-  /// 預覽本身（停靠與全屏是同一個，靠 [_devKey] 搬過去）。
-  Widget _devViewer(int port, {required bool docked}) => DevViewer(
-    key: _devKey,
-    api: widget.space.api,
-    port: port,
-    mobile: _mobileLayout,
-    hidden: _devHidden || !_current,
-    dock: _mobileLayout ? null : (docked: docked, canDock: _devCanDock, onPrefer: _preferDock),
-    onClose: _closePreview,
-    onHide: _hidePreview,
-    // 標注（會話在跑時才有）：草稿照會話與連接埠存在這台裝置，記住的專案照這台裝置的偏好。
-    onFeedback: _running ? _sendDevFeedback : null,
-    draftKey: devDraftKey(widget.session.id, port),
-    project: widget.session.projectId,
-    prefs: widget.prefs,
-  );
-
-  /// 全屏的預覽（畫在整個畫面上，連會話欄一起蓋住）；停靠著、沒在預覽或背景分頁已收起預覽時卸載。
-  Widget _devOverlay(BuildContext context) {
-    final port = _devPort;
-    if (port == null || _devDocked || (_devHidden && !_current)) return const SizedBox.shrink();
-    return Positioned.fill(child: _devViewer(port, docked: false));
-  }
-
-  /// 對話（會話這一塊）右邊停靠的預覽：會話這一塊讓出同樣的寬度（網頁端 `.session.has-dock`），對話至少留 420；收起來時寬度是
-  /// 0，預覽照樣照原本的大小排好（框裡的頁面不跟著變窄）；切換至背景分頁且預覽已收起時直接卸載 WebView。
-  /// [session] 取得對話區實際可用的寬度：已扣除並排右側欄，預覽停靠時再扣除預覽；對應網頁端 `.session` 的內容寬度，供 `--column` 的容器單位計算。
-  Widget _withDevDock(Widget Function(double width) session) => LayoutBuilder(
-    builder: (context, box) {
-      final px = cssPx(context);
-      final room = box.maxWidth / px;
-      _measureDevRoom(room);
-      final port = _devPort;
-      if (port == null || !_devDocked || (_devHidden && !_current)) return session(box.maxWidth);
-      final range = previewDockRange(room);
-      final viewer = _devViewer(port, docked: true);
-      return ValueListenableBuilder<double?>(
-        valueListenable: _devDrag,
-        builder: (context, dragging, _) {
-          final width = previewDockWidth(_devWidth, room);
-          final dock = SizedBox(
-            width: width * px,
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                viewer,
-                // 左緣拖寬窄（`.resize-handle.is-right`：7 寬、線在左邊；往左拖變寬，方向鍵每次 16，雙擊回到 560）。
-                if (!_devHidden)
-                  Positioned(
-                    left: 0,
-                    top: 0,
-                    bottom: 0,
-                    width: 7 * px,
-                    child: ResizeHandle(
-                      label: '调整预览宽度',
-                      bar: ResizeBar.left,
-                      px: px,
-                      value: width,
-                      onStart: () => _devDrag.value = width,
-                      onDrag: (dx) =>
-                          _devDrag.value = ((_devDrag.value ?? width) - dx / px).clamp(range.min, range.max),
-                      // 放手才存。
-                      onEnd: () {
-                        final next = _devDrag.value;
-                        _devDrag.value = null;
-                        if (next != null) _commitDevWidth(next.roundToDouble());
-                      },
-                      onReset: () => _commitDevWidth(previewWidthInitial),
-                      onStep: (step) =>
-                          _commitDevWidth((width - step * 16).clamp(range.min, range.max).roundToDouble()),
-                    ),
-                  ),
-              ],
-            ),
-          );
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Expanded(child: session(_devHidden ? box.maxWidth : box.maxWidth - width * px)),
-              if (_devHidden) Offstage(child: dock) else dock,
-            ],
-          );
-        },
-      );
-    },
-  );
 
   // ── 目標（web/src/SessionView.tsx 的 review 那一段、Goal.tsx）：各裝置共用，改了從會話快照推回來。 ──
 
@@ -5665,11 +5468,11 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
             return true;
           }
         : null,
+    onFillComposer: (_running || _isAutoWakeable) ? _fillComposerSnippet : null,
+    readOnly: _away && !_switching && _team == null,
     result: ResultActions(
       goal: widget.session.goal,
       busy: _goalBusy,
-      ports: _devPorts,
-      onPreview: _openPreview,
       onCheck: _checkCondition,
       onGoal: _editGoal,
       onRevise: _putInComposer,
@@ -5695,12 +5498,45 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
   final _stepTarget = ValueNotifier<StepTarget?>(null);
   var _stepSerial = 0;
 
+  bool get _isAutoWakeable {
+    final session = widget.session;
+    return !_running &&
+        _team == null &&
+        !widget.space.isProjectUnavailable(session.projectId) &&
+        !(session.reconnect != null &&
+            (session.reconnect!.running ||
+                session.reconnect!.done ||
+                (session.reconnect!.error?.isNotEmpty ?? false))) &&
+        resumes(session.agent) &&
+        (session.agentSessionId ?? '').isNotEmpty &&
+        (session.hibernated || (session.pinnedAt ?? 0) != 0);
+  }
+
   /// 帶上失敗的測試繼續：放進輸入卡（有草稿時接在後面），你看過再送；手機端先關閉全屏右側欄再回填聚焦。
   void _putInComposer(String text) {
     final closingSheet = _mobileLayout && _inspectorRoute != null;
     if (closingSheet) _closeInspectorSheet();
     final current = _draft.text;
     final next = current.trim().isNotEmpty ? '$current\n$text' : text;
+    _draft.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: next.length),
+    );
+    if (closingSheet) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _focus.requestFocus();
+      });
+    } else {
+      _focus.requestFocus();
+    }
+  }
+
+  /// 將 CI 失敗日誌或初始化失敗片段填入輸入框（若前一次自動填入尚未改動則直接替換，否則換行附加，絕不自動送出）。
+  void _fillComposerSnippet(String snippet) {
+    final closingSheet = _mobileLayout && _inspectorRoute != null;
+    if (closingSheet) _closeInspectorSheet();
+    final next = applyAutoFilledSnippet(_draft.text, snippet, previousSnippet: _lastAutoFilledSnippet);
+    _lastAutoFilledSnippet = snippet;
     _draft.value = TextEditingValue(
       text: next,
       selection: TextSelection.collapsed(offset: next.length),
@@ -6251,13 +6087,13 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
             child: Stack(
               fit: StackFit.expand,
               children: [
-                // `--column` 的 78cqi 取扣除右側欄與預覽後的內容寬，避免對話變窄時仍沿用整個會話區的欄寬。對話這一塊自己一組：
+                // `--column` 的 78cqi 取扣除右側欄後的內容寬，避免對話變窄時仍沿用整個會話區的欄寬。對話這一塊自己一組：
                 // Tab 走完對話與輸入卡才進右側欄（照畫面上的位置排會跟右側欄的列交錯）。
                 FocusTraversalGroup(
-                  child: _withDevDock(
-                    (width) => ChatColumn(
+                  child: LayoutBuilder(
+                    builder: (context, box) => ChatColumn(
                       width: chatColumn(
-                        width,
+                        box.maxWidth,
                         ViewPrefs.of(context).chatWidth,
                         px: UiScale.touchOf(context) ? 1 : desktopPx,
                       ),
@@ -6464,6 +6300,8 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
       ),
     ),
     onCommit: (hash) => _showInspector((view) => view.patch(tab: InspectorTab.git, commit: hash, commitFile: null)),
+    onOpenPullRequest: () =>
+        _showInspector((view) => view.patch(tab: InspectorTab.git, commit: null, commitFile: null)),
     prefs: widget.prefs,
     context: () => context,
     look: look,
@@ -6499,7 +6337,13 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
           );
     final nativeWindow = feed == null
         ? null
-        : nativeContextWindow(line: fresh, status: status, staleLine: feed.statusLine, models: _settings.models);
+        : nativeContextWindow(
+            line: fresh,
+            status: status,
+            staleLine: feed.statusLine,
+            sessionContextWindow: effectiveContextWindow,
+            models: _settings.models,
+          );
     void toggle(StatusPart part) {
       final opening = _statusOpen != part;
       setState(() => _statusOpen = opening ? part : null);
@@ -6572,12 +6416,10 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
       git: git,
       projectName: session.directory == null ? project?.name : basename(session.directory!),
       projectPath: workPath,
-      // 手機上專案動作、設備、開發伺服器收進「更多」；電腦上各自一顆（改動後面的「▷ 动作」與 `:5173`、右邊的設備鈕）。
+      // 手機上專案動作、設備收進「更多」；電腦上各自一顆（改動後面的「▷ 动作」、右邊的設備鈕）。
       more: StatusMoreInfo(
         files: true,
         directory: widget.onManagePage != null,
-        ports: _mobileLayout ? [for (final item in _devPorts) item.port] : const [],
-        hidden: _mobileLayout && _devPort != null && _devHidden ? _devPort : null,
         devices: _mobileLayout ? devices : 0,
         actions: _mobileLayout && !isShell(session.agent),
         // 本機的插件清單（網頁端的 usePluginSummary）：手機在「更多」裡，電腦是右邊的插件按鈕。
@@ -6587,15 +6429,6 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
       onPlugins: () => toggle(StatusPart.plugins),
       actions: !_mobileLayout && !isShell(session.agent),
       onActions: () => toggle(StatusPart.actions),
-      // 電腦版的開發伺服器（網頁端 SessionView 狀態列的 `.status-dev`）：收起的預覽寫「返回预览」。
-      dev: _mobileLayout || (_devPorts.isEmpty && !(_devPort != null && _devHidden))
-          ? null
-          : DevPortChip(
-              ports: _devPorts,
-              hidden: _devPort != null && _devHidden ? _devPort : null,
-              onOpen: _openPreview,
-              onReturn: _returnPreview,
-            ),
       devices: _mobileLayout || devices == 0
           ? null
           : switch (deviceSummary(_stream.devices, _stream.selfId)) {
@@ -6964,13 +6797,8 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
             self: _stream.selfId,
             mine: _stream.mine,
             reserved: _stream.reserved,
-            // 輸入在另一台（還沒按「切换到这台」）：預覽與插件點不到。
+            // 輸入在另一台（還沒按「切换到这台」）：插件點不到。
             locked: locked,
-            ports: _mobileLayout ? [for (final item in _devPorts) item.port] : const [],
-            onPort: _openPreview,
-            // 預覽收起來了：只有一列「返回预览」。
-            hidden: _mobileLayout && _devPort != null && _devHidden ? _devPort : null,
-            onReturn: _returnPreview,
             // 項目動作（tap-code.json）：點了在會話旁的終端跑。終端會話本身就是 shell，不另開終端，沒有這一列。會話旁的
             // 終端（右側欄、手機的面板）還沒做，先提示；「编辑动作…」打開「项目动作」（actions_sheet.dart）。
             actions: !_mobileLayout || isShell(session.agent)
@@ -6984,7 +6812,16 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                     },
                     onEdit: () {
                       close();
-                      unawaited(showActionsSheet(context, api: space.api, sessionId: session.id));
+                      unawaited(
+                        showActionsSheet(
+                          context,
+                          api: space.api,
+                          sessionId: session.id,
+                          projectId: session.projectId,
+                          worktreeSetup: space.capabilities['worktreeSetup'] == true,
+                          hasWorktree: liveWorktree(session) != null,
+                        ),
+                      );
                     },
                   ),
             onSwitch: () {
@@ -7031,7 +6868,16 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                 },
                 onEdit: () {
                   close();
-                  unawaited(showActionsSheet(context, api: space.api, sessionId: session.id));
+                  unawaited(
+                    showActionsSheet(
+                      context,
+                      api: space.api,
+                      sessionId: session.id,
+                      projectId: session.projectId,
+                      worktreeSetup: space.capabilities['worktreeSetup'] == true,
+                      hasWorktree: liveWorktree(session) != null,
+                    ),
+                  );
                 },
               ),
               onClose: close,
@@ -7391,17 +7237,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
         : PetMood.idle;
     // 重新連接的提示（Agent 的設定改了、CLI 更新了，這個會話還在用舊的）：忽略過的那一次不再提示。
     final reconnectDismissed = _reconnectDismissed;
-    final autoWakeable =
-        !running &&
-        team == null &&
-        !widget.space.isProjectUnavailable(session.projectId) &&
-        !(session.reconnect != null &&
-            (session.reconnect!.running ||
-                session.reconnect!.done ||
-                (session.reconnect!.error?.isNotEmpty ?? false))) &&
-        resumes(session.agent) &&
-        (session.agentSessionId ?? '').isNotEmpty &&
-        (session.hibernated || (session.pinnedAt ?? 0) != 0);
+    final autoWakeable = _isAutoWakeable;
     if (!running ||
         team != null ||
         (session.teamId?.isNotEmpty ?? false) ||
@@ -7418,6 +7254,12 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     final startupWaitingPrompt = pendingInitialPrompt != null && running && (startup != null || asking)
         ? (startup ?? 'choice')
         : null;
+    final wtSetupKey = '${session.id}:${session.worktree?.setupState}:${session.worktree?.setupError}';
+    final wtSetupShown = worktreeSetupNoteShown(
+      session,
+      capabilityEnabled: widget.space.capabilities['worktreeSetup'] == true,
+      dismissed: _dismissedWorktreeSetup.contains(wtSetupKey),
+    );
     final terminalNoticeShown = running && !_terminalInView && _terminalNotice != null && _terminalNotice!.isNotEmpty;
     final docked =
         compacting ||
@@ -7428,6 +7270,7 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
         gapShown ||
         (asking && _stream.mine && !chatView) ||
         (running && reconnectShown(session, dismissed: reconnectDismissed)) ||
+        wtSetupShown ||
         _poolNoteShown ||
         _poolUnpushedBarShown;
     // 團隊切換至純數據「面板」分頁時對話視圖處於 Offstage：手機端同時隱藏底部輸入卡，電腦端保留輸入卡；
@@ -7595,8 +7438,6 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                         onNew: chat ? widget.onNew : null,
                         goal: session.goal != null,
                         onGoal: _editGoal,
-                        ports: _devPorts,
-                        onPreview: _openPreview,
                         onAnnotate: widget.onAnnotate,
                         onManage: widget.onManage,
                         onUpgradeToTeam: widget.team == null && team == null ? widget.onUpgradeToTeam : null,
@@ -8025,6 +7866,16 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                                             : null,
                                         // 團隊模式沒有「切换到这台」：重新連接經後端的接口，不需要輸入權。
                                         disabled: away && team == null,
+                                      ),
+                                    if (wtSetupShown)
+                                      WorktreeSetupNote(
+                                        session: session,
+                                        api: widget.space.api,
+                                        capabilityEnabled: widget.space.capabilities['worktreeSetup'] == true,
+                                        dismissed: _dismissedWorktreeSetup.contains(wtSetupKey),
+                                        onDismiss: () => setState(() => _dismissedWorktreeSetup.add(wtSetupKey)),
+                                        onRefresh: () => unawaited(widget.space.refresh()),
+                                        onFillComposer: (running || autoWakeable) ? _fillComposerSnippet : null,
                                       ),
                                     // 工作目錄在共享副本裡、來源有新版本：一鍵更新（不需要輸入權，不動 CLI）。
                                     if (_poolNoteShown) _poolNote(),
@@ -8525,17 +8376,6 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
                 builder: (context, fraction, _) => fraction == null
                     ? const SizedBox.shrink()
                     : InspectorPreview(fraction: fraction, data: inspectorData, view: _inspectorView),
-              ),
-            ),
-            // 全屏的開發伺服器預覽畫在整個畫面上（停靠時畫在會話區裡，見 _withDevDock）：掛在這個不佔位的點上（在 SafeArea
-            // 外面，看到的安全區是整個畫面的；不包住整個會話畫面，OverlayPortal 加的語意標記不影響裡面的節點）。
-            Positioned(
-              left: 0,
-              top: 0,
-              child: FloatPortal(
-                controller: _devPortal,
-                overlayChildBuilder: _devOverlay,
-                child: const SizedBox.shrink(),
               ),
             ),
           ],
@@ -9116,7 +8956,7 @@ class _SessionMemoryProbe implements ClientSessionMemoryProbe {
   int get uploadedBytes => _state._uploadedBytes;
 
   @override
-  bool get webViewMounted => _state._devKey.currentContext != null;
+  bool get webViewMounted => false;
 
   @override
   bool get shellMounted {

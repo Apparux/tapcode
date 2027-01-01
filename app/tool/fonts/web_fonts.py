@@ -37,10 +37,16 @@ _LINE_COMMENT = re.compile(r'//[^\n]*')
 _BLOCK_COMMENT = re.compile(r'/\*.*?\*/', re.DOTALL)
 
 
+# 繁簡轉換的對照字表：只用來比對輸入的文字，不會畫在介面上；算進去會讓每個字重多出上百個繁體字，首次載入多下載約 0.4 MB。
+CONVERSION_TABLES = {APP / 'lib/logic/team_notice_markdown.dart'}
+
+
 def ui_code_chars():
-    """提取 app/lib 程式碼字串中出現的所有非 ASCII 字元，加上常用中文標點。"""
+    """提取 app/lib 程式碼字串中出現的所有非 ASCII 字元（不含繁簡對照字表），加上常用中文標點。"""
     chars = set()
     for path in (APP / 'lib').rglob('*.dart'):
+        if path in CONVERSION_TABLES:
+            continue
         text = path.read_text(encoding='utf-8')
         text = _BLOCK_COMMENT.sub('', text)
         text = _LINE_COMMENT.sub('', text)

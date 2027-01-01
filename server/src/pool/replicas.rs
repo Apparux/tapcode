@@ -18,7 +18,7 @@ use axum::http::StatusCode;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     io::Read,
     path::{Path, PathBuf},
@@ -299,30 +299,43 @@ pub(super) fn list(store: &Store) -> Result<Vec<Replica>, PoolError> {
 type Locks = Mutex<HashMap<(PathBuf, String), Weak<AsyncMutex<()>>>>;
 static LOCKS: OnceLock<Locks> = OnceLock::new();
 
+fn replica_gate(store: &Store, id: &str) -> Result<Arc<AsyncMutex<()>>, PoolError> {
+    let key = (shares::data_dir(store)?, id.into());
+    let mut locks = LOCKS.get_or_init(Default::default).lock().unwrap();
+    locks.retain(|_, gate| gate.strong_count() > 0);
+    if let Some(gate) = locks.get(&key).and_then(Weak::upgrade) {
+        Ok(gate)
+    } else {
+        let gate = Arc::new(AsyncMutex::new(()));
+        locks.insert(key, Arc::downgrade(&gate));
+        Ok(gate)
+    }
+}
+
 async fn lock_with(
     store: &Store,
     id: &str,
     limit: Duration,
     timeout_error: fn() -> PoolError,
 ) -> Result<OwnedMutexGuard<()>, PoolError> {
-    let key = (shares::data_dir(store)?, id.into());
-    let gate = {
-        let mut locks = LOCKS.get_or_init(Default::default).lock().unwrap();
-        locks.retain(|_, gate| gate.strong_count() > 0);
-        if let Some(gate) = locks.get(&key).and_then(Weak::upgrade) {
-            gate
-        } else {
-            let gate = Arc::new(AsyncMutex::new(()));
-            locks.insert(key, Arc::downgrade(&gate));
-            gate
-        }
-    };
+    let gate = replica_gate(store, id)?;
     tokio::time::timeout(limit, gate.lock_owned())
         .await
         .map_err(|_| timeout_error())
 }
 
-async fn lock(store: &Store, id: &str) -> Result<OwnedMutexGuard<()>, PoolError> {
+fn try_lock_or_gate(
+    store: &Store,
+    id: &str,
+) -> Result<Result<OwnedMutexGuard<()>, Arc<AsyncMutex<()>>>, PoolError> {
+    let gate = replica_gate(store, id)?;
+    Ok(match Arc::clone(&gate).try_lock_owned() {
+        Ok(guard) => Ok(guard),
+        Err(_) => Err(gate),
+    })
+}
+
+pub(super) async fn lock(store: &Store, id: &str) -> Result<OwnedMutexGuard<()>, PoolError> {
     lock_with(store, id, LOCK_WAIT, PoolError::busy).await
 }
 
@@ -5659,6 +5672,7 @@ pub(super) async fn ensure(
             "反向通道尚未连接，请稍后重试",
         ));
     };
+    let requested = session.stamp();
     let remote = match session.find_share(&input.folder_id) {
         Some(share) => share,
         None => {
@@ -5731,6 +5745,18 @@ pub(super) async fn ensure(
     };
 
     let _guard = lock(&state.store, &row.id).await?;
+    if !super::reverse::owner_session(state, &input.owner_backend_id)
+        .is_some_and(|current| Arc::ptr_eq(&current, &session))
+    {
+        return Err(PoolError::busy());
+    }
+    let remote = if session.stamp() == requested {
+        remote
+    } else {
+        session
+            .find_share(&input.folder_id)
+            .ok_or_else(PoolError::not_shared)?
+    };
     let mut row = get(&state.store, &row.id)?;
     let (data, dest) = locations(&state.store, &row, true)?;
     let settled = settle_archive_intent(state, &data, &mut row).await?;
@@ -5925,30 +5951,67 @@ pub(super) async fn ensure(
     })
 }
 
+pub(super) enum CatalogStep {
+    Complete,
+    Superseded,
+    Busy(Vec<Arc<AsyncMutex<()>>>),
+}
+
 pub(super) async fn reconcile_reverse_catalog(
     state: &Arc<AppState>,
-    owner_backend_id: &str,
-    owner_name: &str,
-    device_id: &str,
+    session: &Arc<super::reverse::InboundOwnerSession>,
+    revision: u64,
     shares: &[Available],
-) {
-    let Ok(all) = list(&state.store) else {
-        return;
-    };
-    let Ok(servers) = sources(&state.store) else {
-        return;
-    };
+    completed: &mut HashSet<String>,
+) -> Result<CatalogStep, PoolError> {
+    let owner_backend_id = session.owner_backend_id.as_str();
+    if !super::reverse::owner_session(state, owner_backend_id)
+        .is_some_and(|s| Arc::ptr_eq(&s, session))
+    {
+        return Err(PoolError::busy());
+    }
+    if session.stamp().1 != revision {
+        return Ok(CatalogStep::Superseded);
+    }
+    let device_id = session.device_id();
+    let owner_name = session.owner_name();
+    let all = list(&state.store)?;
+    let servers = sources(&state.store)?;
+    let mut busy_gates = Vec::new();
     for original in all {
         if original.source_backend.as_deref() != Some(owner_backend_id)
             && original.server_id != owner_backend_id
         {
             continue;
         }
-        let Ok(_guard) = lock(&state.store, &original.id).await else {
+        if completed.contains(&original.id) {
             continue;
+        }
+        let _guard = match try_lock_or_gate(&state.store, &original.id)? {
+            Ok(guard) => guard,
+            Err(gate) => {
+                // 忙碌的副本先略過並記為待補，不阻塞整條反向通道與其他副本；鎖釋放後由呼叫者立即補上最新清單。
+                busy_gates.push(gate);
+                continue;
+            }
         };
-        let Ok(mut row) = get(&state.store, &original.id) else {
-            continue;
+        // 舊連線拿到鎖時，新連線可能已經寫完；不能再寫回舊清單。
+        if !super::reverse::owner_session(state, owner_backend_id)
+            .is_some_and(|s| Arc::ptr_eq(&s, session))
+        {
+            return Err(PoolError::busy());
+        }
+        // 處理期間收到的更新是完整快照，直接交回套用者取最新一份。
+        if session.stamp().1 != revision {
+            return Ok(CatalogStep::Superseded);
+        }
+        let mut row = match get(&state.store, &original.id) {
+            Ok(row) => row,
+            Err(e) if e.code == "replica_not_found" => {
+                completed.insert(original.id);
+                continue;
+            }
+            Err(e) => return Err(e),
         };
         let before = (
             row.state.clone(),
@@ -5968,7 +6031,7 @@ pub(super) async fn reconcile_reverse_catalog(
         let preserved_archive_error = has_pending_archive_intent(&state.store, &row.id)
             .then(|| row.error.clone())
             .flatten();
-        let device_changed = sync_source_device(state, &servers, &mut row, Some(device_id));
+        let device_changed = sync_source_device(state, &servers, &mut row, Some(&device_id));
         row.server_name = owner_name.to_string();
         row.source_backend = Some(owner_backend_id.to_string());
 
@@ -6019,7 +6082,7 @@ pub(super) async fn reconcile_reverse_catalog(
                     row.source_paused,
                     row.source_state.clone(),
                 );
-            let _ = save(state, &row, notify);
+            save(state, &row, notify)?;
             let _ = super::pushes::recheck(state, &row).await;
         } else {
             row.state = "revoked".into();
@@ -6041,8 +6104,14 @@ pub(super) async fn reconcile_reverse_catalog(
                     row.source_paused,
                     row.source_state.clone(),
                 );
-            let _ = save(state, &row, notify);
+            save(state, &row, notify)?;
         }
+        completed.insert(original.id);
+    }
+    if busy_gates.is_empty() {
+        Ok(CatalogStep::Complete)
+    } else {
+        Ok(CatalogStep::Busy(busy_gates))
     }
 }
 
@@ -6121,11 +6190,17 @@ async fn poll(state: &Arc<AppState>, fetch: bool) {
     let servers = &servers;
     futures_util::stream::iter(grouped)
         .for_each_concurrent(4, |(id, rows)| async move {
+            // 這份查詢跨越副本鎖。等待期間若已收到新清單或換線，不能蓋回查詢當時的資料。
+            let stamp = || super::reverse::resolve_owner(state, &id).map(|session| session.stamp());
+            let requested = stamp();
             let inventory = proxy::available(state, &id).await;
             for original in rows {
                 let Ok(_guard) = lock(&state.store, &original.id).await else {
                     continue;
                 };
+                if requested != stamp() {
+                    break;
+                }
                 let Ok(mut row) = get(&state.store, &original.id) else {
                     continue;
                 };

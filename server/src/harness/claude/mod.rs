@@ -36,7 +36,7 @@ use crate::{
     rewinds::Lines,
     subagents::{valid_id, Subagent},
     transcript::{Background, Limits, LineParser, Page, Paused, Window},
-    usage::{Clock, Found, Source},
+    usage::{Found, Source},
 };
 use serde_json::Value;
 use std::{
@@ -563,8 +563,8 @@ impl Harness for Claude {
         usage::wanted(prefix)
     }
 
-    fn usage_line(&self, source: &mut Source, line: &[u8], fallback: u64, clock: &mut Clock) {
-        usage::line(source, line, fallback, clock);
+    fn usage_line(&self, source: &mut Source, line: &[u8], fallback: u64) {
+        usage::line(source, line, fallback);
     }
 
     fn quota_record_root(&self) -> Option<PathBuf> {

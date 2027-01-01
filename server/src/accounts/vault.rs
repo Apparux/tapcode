@@ -69,10 +69,14 @@ impl Vault {
         Ok(self.root.join(".recovery").join(cli))
     }
 
-    /// 移除指定帳號目錄（`remove_dir_all` 不會跟隨符號連結刪除預設目錄中的共用對話或設定）。
+    /// 移除指定帳號目錄（不跟隨符號連結或 NTFS 目錄聯結刪除預設目錄中的共用對話或設定）。
     pub fn remove_account_dir(&self, cli: &str, account_id: &str) -> Result<()> {
         let dir = self.account_dir(cli, account_id)?;
-        match fs::remove_dir_all(&dir) {
+        #[cfg(windows)]
+        let removed = crate::system::access::remove_tree_no_follow(&dir);
+        #[cfg(not(windows))]
+        let removed = fs::remove_dir_all(&dir);
+        match removed {
             Ok(()) => {
                 if let Some(parent) = dir.parent() {
                     sync_dir(parent);

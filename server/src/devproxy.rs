@@ -1,3 +1,5 @@
+//! 頁面已不再使用，供舊用戶端相容，待內建瀏覽器方案決定去留。
+//!
 //! 開發伺服器預覽：在手機上看會話開起來的開發伺服器（例如 Vite 的 5173），不必部署。
 //!
 //! - 預覽用另一個主機名稱：Tap-Code 是 `tap-app.cdn.example`，5173 的預覽是 `tap-app-5173.cdn.example`
@@ -730,7 +732,9 @@ fn command_of(pid: u32) -> String {
 /// Tap-Code 自己的後端（測試用的、另一份 Tap-Code）：不算開發伺服器。它有自己的登入，這裡的登入
 /// 與配對碼在那裡都用不了，列出來只會讓人打開另一個 Tap-Code 的登入頁。
 fn tap_code_backend(command: &str) -> bool {
-    command.split(' ').next() == Some("tap-code-server")
+    let first = command.split(' ').next().unwrap_or("");
+    first.eq_ignore_ascii_case("tap-code-server")
+        || first.eq_ignore_ascii_case("tap-code-server.exe")
 }
 
 /// 這幾個程序各自在聽的連接埠（1024 以上；「这台机器」那一頁寫在程序旁邊）。
@@ -750,7 +754,12 @@ pub fn ports_of(pids: &[u32]) -> HashMap<u32, Vec<u16>> {
 
 /// 會話的程序樹裡正在聽的連接埠（1024 以上，去掉重複；Tap-Code 自己的後端不算）。
 pub fn ports(root: u32) -> Vec<Port> {
-    ports_with(root, &Listening::now(), &system::processes())
+    let jobs = if cfg!(windows) {
+        system::job::kept_members()
+    } else {
+        Vec::new()
+    };
+    ports_with_jobs(root, None, &Listening::now(), &system::processes(), &jobs)
 }
 
 /// 跟 `root` 同一個終端工作階段的其他程序。CLI 由 PTY 開起來、是工作階段的領頭：它在背景開、父程序
@@ -770,8 +779,21 @@ fn session_members(root: u32, procs: &[system::Proc]) -> Vec<u32> {
         .collect()
 }
 
-/// 同上，用已經讀好的在聽的 socket 與程序清單（一次看好幾個會話時只讀一次）。
+#[cfg(test)]
 fn ports_with(root: u32, listening: &Listening, procs: &[system::Proc]) -> Vec<Port> {
+    ports_with_jobs(root, None, listening, procs, &[])
+}
+
+/// 同上，用已經讀好的在聽的 socket 與程序清單（一次看好幾個會話時只讀一次）。
+/// Windows 上 `system::processes()` 為空，改由會話 Job Object 的成員 PID（`system::job::kept_members()`）取得。
+fn ports_with_jobs(
+    root: u32,
+    session_id: Option<&str>,
+    listening: &Listening,
+    procs: &[system::Proc],
+    jobs: &[(String, Vec<u32>)],
+) -> Vec<Port> {
+    let self_pid = std::process::id();
     let mut found: Vec<Port> = Vec::new();
     let mut pids = system::tree_of(root, procs);
     for pid in session_members(root, procs) {
@@ -779,10 +801,19 @@ fn ports_with(root: u32, listening: &Listening, procs: &[system::Proc]) -> Vec<P
             pids.push(pid);
         }
     }
+    for (job_session, members) in jobs {
+        if session_id.is_some_and(|id| id == job_session) || members.contains(&root) {
+            for &pid in members {
+                if !pids.contains(&pid) {
+                    pids.push(pid);
+                }
+            }
+        }
+    }
     for pid in pids {
         // CLI 自己在聽的不算（Claude Code 有自己的本機服務，例如 mod 引擎）：開發伺服器是它開的程序。
-        // 以前會話列底部會一直寫著這個埠，看起來像開發伺服器沒關。
-        if pid == root {
+        // 以前會話列底部會一直寫著這個埠，看起來像開發伺服器沒關。執行內核本身也排除。
+        if pid == root || pid == self_pid {
             continue;
         }
         let ports = listening.ports(pid);
@@ -862,13 +893,19 @@ fn watch_once(
     } else {
         system::processes()
     };
+    let jobs = if running.is_empty() || !cfg!(windows) {
+        Vec::new()
+    } else {
+        system::job::kept_members()
+    };
     let mut changed = false;
     for runtime in &runtimes {
-        let found = match (
-            runtime.pid,
-            runtime.info.lock().unwrap().status == "running",
-        ) {
-            (Some(pid), true) => ports_with(pid, &listening, &procs),
+        let session_id = {
+            let info = runtime.info.lock().unwrap();
+            (info.status == "running").then(|| info.id.clone())
+        };
+        let found = match (runtime.pid, session_id.as_deref()) {
+            (Some(pid), Some(id)) => ports_with_jobs(pid, Some(id), &listening, &procs, &jobs),
             _ => Vec::new(),
         };
         let mut ports = runtime.ports.lock().unwrap();
@@ -1305,5 +1342,75 @@ mod tests {
         headers.insert(header::ORIGIN, HeaderValue::from_static("null"));
         assert!(opener_of(&headers).is_none());
         assert!(proxy.open(&headers, 5173, "/", true).is_none());
+    }
+
+    #[test]
+    fn backend_filter_matches_windows_and_unix_binary_names() {
+        assert!(tap_code_backend("tap-code-server serve"));
+        assert!(tap_code_backend(
+            "tap-code-server.exe --data-dir C:\\d serve"
+        ));
+        assert!(tap_code_backend("TAP-CODE-SERVER.EXE"));
+        assert!(!tap_code_backend("node server.js"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_job_member_listening_port_is_detected_by_devproxy() {
+        use std::os::windows::io::AsRawHandle;
+        use std::process::{Command, Stdio};
+        use std::sync::Arc;
+
+        let session_id = format!("devproxy-win-{}", uuid::Uuid::new_v4().simple());
+        let job = Arc::new(system::job::Job::create(&session_id).expect("create job"));
+        system::job::keep(&session_id, Arc::clone(&job));
+
+        // 啟動一個作為 root CLI 的占位子程序，以及一個綁定本機臨時埠的子程序，兩者都放入會話 Job。
+        let mut root_child = Command::new("powershell.exe")
+            .args(["-NoProfile", "-Command", "Start-Sleep -Seconds 30"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn root child");
+        job.assign_raw(root_child.as_raw_handle())
+            .expect("assign root");
+
+        let mut listener_child = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "$l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0); $l.Start(); Write-Output $l.LocalEndpoint.Port; [Console]::Out.Flush(); Start-Sleep -Seconds 30",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn listener child");
+        job.assign_raw(listener_child.as_raw_handle())
+            .expect("assign listener");
+
+        let bound_port: u16 = {
+            use std::io::{BufRead, BufReader};
+            let stdout = listener_child.stdout.take().unwrap();
+            let mut line = String::new();
+            BufReader::new(stdout).read_line(&mut line).unwrap();
+            line.trim().parse().expect("parse bound port")
+        };
+
+        let found = ports(root_child.id());
+        let _ = root_child.kill();
+        let _ = listener_child.kill();
+        let _ = root_child.wait();
+        let _ = listener_child.wait();
+        system::job::forget(&session_id);
+
+        assert!(
+            found
+                .iter()
+                .any(|p| p.port == bound_port && p.pid == listener_child.id()),
+            "expected port {bound_port} from child {} in {found:?}",
+            listener_child.id()
+        );
     }
 }

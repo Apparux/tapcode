@@ -18,6 +18,7 @@ import '../../logic/control_reclaim.dart' show isHttpInputControlDenied;
 import '../../logic/secret_env.dart';
 import '../../theme/theme.dart';
 import '../../ui/controls.dart';
+import '../../ui/cursor_blink.dart';
 import '../../ui/drop_menu.dart';
 import '../../ui/form.dart' show cssPx;
 import '../../ui/icon.dart';
@@ -650,6 +651,7 @@ class _SecretEnvCardState extends State<SecretEnvCard> with WidgetsBindingObserv
               label: '变量名称',
               textField: true,
               child: CupertinoTextField(
+                cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                 controller: _nameController,
                 focusNode: _nameFocus,
                 enabled: enabled,
@@ -733,6 +735,7 @@ class _SecretEnvCardState extends State<SecretEnvCard> with WidgetsBindingObserv
         child: ScrollConfiguration(
           behavior: const _NoScrollbarBehavior(),
           child: CupertinoTextField(
+            cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
             controller: _valueController,
             focusNode: _valueFocus,
             enabled: enabled,

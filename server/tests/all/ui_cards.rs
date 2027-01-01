@@ -1,24 +1,58 @@
 //! 「互动式卡片」的說明帶進 CLI（sessions/ui_cards.rs）：用真的 tap-code-server 與假的 Claude Code、Codex、Antigravity，
 //! 核對它們實際收到的啟動參數。開關關著、插件停用、版本不足、Codex 已有同名設定、團隊成員時，參數逐字不變。
-#![cfg(unix)]
 
 use crate::common::TestBackend;
 use serde_json::{json, Value};
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
 /// 假的 CLI：`--version` 印版本；其他時候把收到的參數寫進 `<會話>.args`（先寫暫存檔再改名），然後留在原地。
+#[cfg(unix)]
 const FAKE: &str = r#"#!/bin/sh
 if [ "${1:-}" = "--version" ]; then echo "VERSION"; exit 0; fi
 out="$UI_CARDS_TEST_ARGS/$TAP_CODE_SESSION"
 printf '%s\0' "$@" > "$out.part"
 mv "$out.part" "$out.args"
 while :; do sleep 1; done
+"#;
+
+#[cfg(windows)]
+const FAKE_WIN_RS: &str = r#"
+use std::{env, fs, io::Write, thread, time::Duration};
+const MARKER: &[u8] = b"\0TAP_FAKE_CLI_VER:";
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--version") {
+        let exe = env::current_exe().unwrap();
+        let bytes = fs::read(exe).unwrap();
+        if let Some(pos) = bytes.windows(MARKER.len()).rposition(|w| w == MARKER) {
+            let ver = String::from_utf8_lossy(&bytes[pos + MARKER.len()..]);
+            println!("{ver}");
+        }
+        return;
+    }
+    let dir = env::var_os("UI_CARDS_TEST_ARGS").unwrap();
+    let session = env::var("TAP_CODE_SESSION").unwrap();
+    let base = std::path::Path::new(&dir).join(session);
+    let part = base.with_extension("part");
+    let out = base.with_extension("args");
+    let mut buf = Vec::new();
+    for a in &args {
+        buf.extend_from_slice(a.as_bytes());
+        buf.push(0);
+    }
+    let mut f = fs::File::create(&part).unwrap();
+    f.write_all(&buf).unwrap();
+    drop(f);
+    fs::rename(&part, &out).unwrap();
+    loop {
+        thread::sleep(Duration::from_secs(1));
+    }
+}
 "#;
 
 /// 恢復用的對話 ID。
@@ -30,7 +64,9 @@ const CLIS: [(&str, &str); 3] = [
     ("agy", "1.6.4"),
 ];
 
+#[cfg(unix)]
 fn install_cli(bin: &Path, name: &str, version: &str) {
+    use std::os::unix::fs::PermissionsExt;
     let path = bin.join(name);
     // 換一個新檔案：執行內核照檔案的大小與修改時間記著版本。
     let _ = fs::remove_file(&path);
@@ -50,6 +86,57 @@ fn install_cli(bin: &Path, name: &str, version: &str) {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[cfg(windows)]
+fn fake_cli_template() -> &'static [u8] {
+    use std::sync::OnceLock;
+    static TEMPLATE: OnceLock<Vec<u8>> = OnceLock::new();
+    TEMPLATE.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!(
+            "tap-ui-cards-fake-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("fake.rs");
+        let exe = dir.join("fake.exe");
+        fs::write(&src, FAKE_WIN_RS).unwrap();
+        let status = Command::new("rustc")
+            .args(["-O", "--edition=2021"])
+            .arg(&src)
+            .arg("-o")
+            .arg(&exe)
+            .status()
+            .expect("rustc available for fake CLI");
+        assert!(status.success(), "compile fake CLI");
+        let bytes = fs::read(&exe).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        bytes
+    })
+}
+
+#[cfg(windows)]
+fn install_cli(bin: &Path, name: &str, version: &str) {
+    let path = bin.join(format!("{name}.exe"));
+    if path.exists() && fs::remove_file(&path).is_err() {
+        // Windows 正在執行的 .exe 不能直接刪除或覆寫，但可同目錄改名讓出原路徑。
+        let retired = bin.join(format!(
+            "{name}.retired-{}.exe",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::rename(&path, retired).unwrap();
+    }
+    let mut bytes = fake_cli_template().to_vec();
+    bytes.extend_from_slice(b"\0TAP_FAKE_CLI_VER:");
+    bytes.extend_from_slice(version.as_bytes());
+    fs::write(&path, bytes).unwrap();
+    let status = Command::new(&path)
+        .arg("--version")
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
 }
 
 struct Lab {
@@ -77,10 +164,24 @@ impl Lab {
         )
         .unwrap();
         fs::write(plugin.join("dist/main.js"), "").unwrap();
-        let search = format!("{}:/usr/bin:/bin", path("bin").display());
+        let search = {
+            let mut dirs = vec![path("bin")];
+            #[cfg(unix)]
+            {
+                dirs.push(PathBuf::from("/usr/bin"));
+                dirs.push(PathBuf::from("/bin"));
+            }
+            #[cfg(windows)]
+            if let Some(sys) = std::env::var_os("SystemRoot") {
+                dirs.push(PathBuf::from(&sys).join("System32"));
+                dirs.push(PathBuf::from(sys));
+            }
+            std::env::join_paths(dirs).unwrap()
+        };
         let backend = TestBackend::start_watching_with(&[root.path()], |command, _| {
             command
                 .env("HOME", path("home"))
+                .env("USERPROFILE", path("home"))
                 .env("PATH", &search)
                 .env("CLAUDE_CONFIG_DIR", path("claude"))
                 .env("CODEX_HOME", path("codex"))
@@ -205,14 +306,28 @@ impl Lab {
 
     fn guide(&self, id: &str) -> PathBuf {
         let data = self.backend.data_dir().canonicalize().unwrap();
-        data.join("agent-guides/ui-cards").join(id)
+        #[cfg(windows)]
+        let data = {
+            let s = data.to_string_lossy();
+            if let Some(rest) = s.strip_prefix(r"\\?\") {
+                if !rest.starts_with(r"UNC\") {
+                    PathBuf::from(rest)
+                } else {
+                    data
+                }
+            } else {
+                data
+            }
+        };
+        data.join("agent-guides").join("ui-cards").join(id)
     }
 
     /// 拿掉說明那一組（旗標與值），傳回剩下的；沒有或不只一組時測試失敗。
     fn without_guide(&self, id: &str, args: &[String]) -> Vec<String> {
         let folder = self.guide(id).display().to_string();
+        let escaped = folder.replace('\\', "\\\\");
         let at: Vec<_> = (0..args.len())
-            .filter(|at| args[*at].contains(&folder))
+            .filter(|at| args[*at].contains(&folder) || args[*at].contains(&escaped))
             .collect();
         assert_eq!(at.len(), 1, "{id}: {args:?}");
         let flag = match id {
