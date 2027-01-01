@@ -426,8 +426,10 @@ fn days_follow_the_zone_and_totals_use_fixed_windows() {
     assert_eq!(report.totals.month.tokens.output, 150);
     assert_eq!(report.by_model[0].tokens.output, 70);
 
-    // 換成西七區：同樣的紀錄落在不同的日期（換時區會重建快取）。
+    // 換成西七區：同樣的紀錄落在不同的日期，且共用快取不重新讀檔。
+    let parsed_before = cache.parsed_bytes();
     let west = report_in(Zone::Fixed(-7 * 3600), &dirs.harnesses(), 7, now(), &cache);
+    assert_eq!(cache.parsed_bytes(), parsed_before);
     let days = west
         .days
         .iter()
@@ -1470,4 +1472,232 @@ fn codex_guardian_usage_is_merged_once_without_double_counting_raw_response_comp
             cache_write: 0,
         }
     );
+}
+
+#[test]
+fn switching_and_alternating_timezones_never_rereads_files_and_matches_fresh_caches_for_all_three_clis(
+) {
+    let root = tempfile::tempdir().unwrap();
+    let claude_root = root.path().join("claude");
+    let codex_root = root.path().join("codex");
+    let agy_root = root.path().join("agy");
+    let claude_proj = claude_root.join("projects").join("-work-demo");
+    let codex_day = codex_root.join("sessions/2026/10/14");
+    let agy_sid = "1dbc9ca4-b808-4fb0-a8a1-bc4f9e41e596";
+    let agy_logs = agy_root
+        .join("brain")
+        .join(agy_sid)
+        .join(".system_generated/logs");
+    fs::create_dir_all(&claude_proj).unwrap();
+    fs::create_dir_all(&codex_day).unwrap();
+    fs::create_dir_all(&agy_logs).unwrap();
+
+    // 四個跨日時間點（相對於 UTC、UTC+8、UTC+9、UTC-5 會切進不同日期）：
+    // - 2026-10-14T15:30:00Z：UTC+8 為 10-14 23:30，UTC+9 為 10-15 00:30，UTC-5 為 10-14 10:30
+    // - 2026-10-14T16:30:00Z：UTC+8 為 10-15 00:30，UTC+9 為 10-15 01:30，UTC-5 為 10-14 11:30
+    // - 2026-10-15T04:30:00Z：UTC+8 為 10-15 12:30，UTC+9 為 10-15 13:30，UTC-5 為 10-14 23:30
+    // - 2026-10-15T05:30:00Z：UTC+8 為 10-15 13:30，UTC+9 為 10-15 14:30，UTC-5 為 10-15 00:30
+    let points = [
+        ("2026-10-14T15:30:00.000Z", 100_u64),
+        ("2026-10-14T16:30:00.000Z", 200),
+        ("2026-10-15T04:30:00.000Z", 400),
+        ("2026-10-15T05:30:00.000Z", 800),
+    ];
+
+    let claude_file = claude_proj.join(format!("{SESSION}.jsonl"));
+    let codex_file = codex_day.join(format!("rollout-2026-10-14T15-00-00-{THREAD}.jsonl"));
+    let agy_file = agy_logs.join("transcript_full.jsonl");
+
+    let mut claude_lines = Vec::new();
+    let mut codex_lines = vec![
+        json!({
+            "timestamp": "2026-10-14T15:00:00.000Z",
+            "type": "session_meta",
+            "payload": { "id": THREAD, "cwd": "/work/demo" }
+        })
+        .to_string(),
+        json!({
+            "timestamp": "2026-10-14T15:00:01.000Z",
+            "type": "turn_context",
+            "payload": { "model": "gpt-5.4", "cwd": "/work/demo" }
+        })
+        .to_string(),
+    ];
+    let mut agy_lines = Vec::new();
+    let mut codex_cum_in = 0_u64;
+    for (idx, (ts, inp)) in points.iter().enumerate() {
+        claude_lines.push(reply(
+            &format!("m{idx}"),
+            "claude-sonnet-4-5",
+            ts,
+            *inp,
+            10,
+            0,
+            0,
+        ));
+        codex_cum_in += inp;
+        codex_lines.push(
+            json!({
+                "timestamp": ts,
+                "type": "event_msg",
+                "payload": {
+                    "type": "token_count",
+                    "info": {
+                        "last_token_usage": { "input_tokens": inp, "output_tokens": 10 },
+                        "total_token_usage": { "input_tokens": codex_cum_in, "output_tokens": (idx as u64 + 1) * 10 }
+                    }
+                }
+            })
+            .to_string(),
+        );
+        agy_lines.push(
+            json!({
+                "step_index": idx + 1,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "created_at": ts,
+                "model": "gemini-4-neon-high",
+                "input_tokens": inp,
+                "output_tokens": 10,
+                "content": "ok"
+            })
+            .to_string(),
+        );
+    }
+    write(&claude_file, &claude_lines);
+    write(&codex_file, &codex_lines);
+    write(&agy_file, &agy_lines);
+
+    let harnesses = Harnesses::new(&claude_root, &codex_root).with_agy(&agy_root);
+    let now_ms = at("2026-10-15T10:00:00.000Z");
+    let shared = Shared::default();
+
+    // 1. 模擬啟動後以 Zone::Local 首次掃描。
+    let local_initial = report_in(Zone::Local, &harnesses, 7, now_ms, &shared);
+    let initial_files = shared.parsed_files();
+    let initial_bytes = shared.parsed_bytes();
+    assert_eq!(initial_files, 3);
+    assert!(initial_bytes > 0);
+
+    // 2. 先以與本機相同的固定偏移、再以不同固定偏移，以及在 Local、UTC+8、UTC+9、UTC-5、UTC 之間交替查詢：
+    //    parsed_files 與 parsed_bytes 不再增加，且與全新快取直接解析結果逐欄一致。
+    let same_offset = jiff::Timestamp::from_millisecond(now_ms as i64)
+        .unwrap()
+        .to_zoned(jiff::tz::TimeZone::system())
+        .offset()
+        .seconds();
+    let diff_offset = if same_offset == 9 * 3600 {
+        8 * 3600
+    } else {
+        9 * 3600
+    };
+    let zones = [
+        Zone::Fixed(same_offset),
+        Zone::Fixed(diff_offset),
+        Zone::Fixed(8 * 3600),
+        Zone::Fixed(9 * 3600),
+        Zone::Fixed(-5 * 3600),
+        Zone::Fixed(0),
+        Zone::Fixed(8 * 3600),
+        Zone::Local,
+        Zone::Fixed(-5 * 3600),
+        Zone::Fixed(9 * 3600),
+    ];
+    for zone in zones {
+        let from_shared = report_in(zone, &harnesses, 7, now_ms, &shared);
+        assert_eq!(
+            shared.parsed_files(),
+            initial_files,
+            "切換至 {zone:?} 時不得重讀任何檔案"
+        );
+        assert_eq!(
+            shared.parsed_bytes(),
+            initial_bytes,
+            "切換至 {zone:?} 時不得重讀任何位元組"
+        );
+        let fresh = Shared::default();
+        let from_fresh = report_in(zone, &harnesses, 7, now_ms, &fresh);
+        assert_eq!(
+            from_shared, from_fresh,
+            "時區 {zone:?} 與全新快取結果必須完全一致"
+        );
+    }
+    assert_eq!(
+        report_in(Zone::Local, &harnesses, 7, now_ms, &shared),
+        local_initial
+    );
+
+    // 3. 驗證三種 CLI 在各時區的切日合計數值：
+    //    - UTC+8：10-14 = 100，10-15 = 200+400+800 = 1400
+    //    - UTC+9：10-15 = 100+200+400+800 = 1500
+    //    - UTC-5：10-14 = 100+200+400 = 700，10-15 = 800
+    let rep_e8 = report_in(Zone::Fixed(8 * 3600), &harnesses, 7, now_ms, &shared);
+    let rep_e9 = report_in(Zone::Fixed(9 * 3600), &harnesses, 7, now_ms, &shared);
+    let rep_w5 = report_in(Zone::Fixed(-5 * 3600), &harnesses, 7, now_ms, &shared);
+    for cli in ["claude", "codex", "agy"] {
+        assert_eq!(
+            day(&rep_e8, "2026-10-14", cli).map(|d| d.amount.tokens.input),
+            Some(100),
+            "{cli} +8 10-14"
+        );
+        assert_eq!(
+            day(&rep_e8, "2026-10-15", cli).map(|d| d.amount.tokens.input),
+            Some(1400),
+            "{cli} +8 10-15"
+        );
+        assert_eq!(day(&rep_e9, "2026-10-14", cli), None, "{cli} +9 10-14");
+        assert_eq!(
+            day(&rep_e9, "2026-10-15", cli).map(|d| d.amount.tokens.input),
+            Some(1500),
+            "{cli} +9 10-15"
+        );
+        assert_eq!(
+            day(&rep_w5, "2026-10-14", cli).map(|d| d.amount.tokens.input),
+            Some(700),
+            "{cli} -5 10-14"
+        );
+        assert_eq!(
+            day(&rep_w5, "2026-10-15", cli).map(|d| d.amount.tokens.input),
+            Some(800),
+            "{cli} -5 10-15"
+        );
+    }
+    assert_eq!(rep_e8.totals.today.tokens.input, 1400 * 3);
+    assert_eq!(rep_e9.totals.today.tokens.input, 1500 * 3);
+    assert_eq!(rep_w5.totals.today.tokens.input, 800 * 3);
+    assert_eq!(shared.parsed_bytes(), initial_bytes);
+
+    // 4. 單一檔案追加一行後再以不同時區查詢，只增量讀取追加的那一行。
+    let extra = format!(
+        "{}\n",
+        reply(
+            "m-extra",
+            "claude-sonnet-4-5",
+            "2026-10-15T06:00:00.000Z",
+            50,
+            5,
+            0,
+            0,
+        )
+    );
+    OpenOptions::new()
+        .append(true)
+        .open(&claude_file)
+        .unwrap()
+        .write_all(extra.as_bytes())
+        .unwrap();
+    let rep_after_append = report_in(Zone::Fixed(-5 * 3600), &harnesses, 7, now_ms, &shared);
+    assert_eq!(shared.parsed_files(), initial_files + 1);
+    assert_eq!(shared.parsed_bytes(), initial_bytes + extra.len() as u64);
+    assert_eq!(
+        day(&rep_after_append, "2026-10-15", "claude").map(|d| d.amount.tokens.input),
+        Some(850)
+    );
+
+    // 5. 價格表更新呼叫 clear() 時仍會清空快取，下次查詢重新完整讀取。
+    let before_clear_files = shared.parsed_files();
+    shared.clear();
+    let _ = report_in(Zone::Fixed(8 * 3600), &harnesses, 7, now_ms, &shared);
+    assert_eq!(shared.parsed_files(), before_clear_files + 3);
 }

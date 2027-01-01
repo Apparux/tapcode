@@ -2,7 +2,7 @@
 // 標注的預覽頁加進去）：只收那個框、那個來源送來的 `tap: 'tap-bridge'` 訊息（平台層照來源過濾，見 platform/frame_spec.dart），
 // 送給它的也只送給那個來源。點的元素、框與筆跡記在草稿裡；預覽頁重新載入後照存下來的畫回去、接著用正在用的工具、捲回原處。
 // 截圖照網頁端由腳本產生（照這一屏、畫上記號），傳回來的圖由平台層轉成位元組（原生的外殼頁先讀成 base64，見
-// logic/dev_preview.dart 的 nestedFramePage）。
+// logic/file_preview.dart 的 nestedFramePage）。
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';

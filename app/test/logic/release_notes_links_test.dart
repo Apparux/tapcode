@@ -85,4 +85,41 @@ void main() {
       ('@bob', 'https://github.com/bob'),
     ]);
   });
+
+  test('parseReleaseNoteInline：支援粗體、行內程式碼、https 連結與感謝帳號', () {
+    final spans = parseReleaseNoteInline(
+      '检查时触发 **GitHub 同步**（`install-sync`），详见[发布说明](https://github.com/tapaixx/Tap-Code)（感谢 @rikkely 的贡献）',
+    );
+    expect(spans.any((s) => s.text == 'GitHub 同步' && s.bold && !s.code && s.url == null), isTrue);
+    expect(spans.any((s) => s.text == 'install-sync' && s.code && s.url == null), isTrue);
+    expect(spans.any((s) => s.text == '发布说明' && s.url == 'https://github.com/tapaixx/Tap-Code'), isTrue);
+    expect(spans.any((s) => s.text == '@rikkely' && s.url == 'https://github.com/rikkely'), isTrue);
+  });
+
+  test('parseReleaseNoteInline 安全約束：僅允許 https 連結，拒絕非 https 協定、圖片與 HTML', () {
+    expect(sanitizeReleaseNoteHttpsUrl('https://github.com/tapaixx/Tap-Code'), 'https://github.com/tapaixx/Tap-Code');
+    expect(sanitizeReleaseNoteHttpsUrl('http://github.com/tapaixx/Tap-Code'), isNull);
+    expect(sanitizeReleaseNoteHttpsUrl('javascript:alert(1)'), isNull);
+    expect(sanitizeReleaseNoteHttpsUrl('JAVASCRIPT:alert(1)'), isNull);
+    expect(sanitizeReleaseNoteHttpsUrl('data:text/html,<script>alert(1)</script>'), isNull);
+    expect(
+      sanitizeReleaseNoteHttpsUrl('itms-services://?action=download-manifest&url=https://evil.example/a.plist'),
+      isNull,
+    );
+    expect(sanitizeReleaseNoteHttpsUrl('file:///etc/passwd'), isNull);
+    expect(sanitizeReleaseNoteHttpsUrl('https://user:secret@example.com/path'), isNull);
+
+    final malicious = parseReleaseNoteInline(
+      '[脚本](javascript:alert(1)) [明文](http://evil.example/a) [安装](itms-services://?action=download-manifest) '
+      '![追踪图](https://evil.example/track.png) ![](https://evil.example/blank.png) '
+      '<script>alert(1)</script><img src="https://evil.example/x.png" onerror="alert(1)">',
+    );
+    expect(malicious.where((s) => s.url != null), isEmpty);
+    final plain = malicious.map((s) => s.text).join();
+    expect(plain, contains('脚本'));
+    expect(plain, contains('明文'));
+    expect(plain, contains('追踪图'));
+    expect(plain, isNot(contains('blank.png')));
+    expect(plain, contains('<script>alert(1)</script>'));
+  });
 }

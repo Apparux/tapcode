@@ -857,11 +857,14 @@ sealed class Step {
 }
 
 class ThinkingStep extends Step {
-  ThinkingStep({required super.key, super.at, required this.text, this.ms, this.title});
+  ThinkingStep({required super.key, super.at, required this.text, this.ms, this.title, this.summary});
 
-  final String text;
-  final int? ms;
-  final String? title;
+  String text;
+  int? ms;
+  String? title;
+
+  /// 連續幾段思考合併時，最新一段的單行摘要（有粗體標題為標題，無標題為最新一段的第一句）。
+  String? summary;
 }
 
 class ToolStep extends Step {
@@ -984,7 +987,8 @@ String _signature(Item item) => switch (item) {
                   ? '${result.ok ? 1 : 0}.${result.text?.length ?? 0}.${result.diff?.length ?? 0}.${result.images ?? 0}'
                   : '-',
             ].join(':'),
-            ThinkingStep() => '${step.key}:${step.text.length}:${step.ms ?? ''}',
+            ThinkingStep() =>
+              '${step.key}:${step.text.length}:${step.ms ?? ''}:${step.title ?? ''}:${step.summary ?? ''}',
           },
         )
         .join('|'),
@@ -997,7 +1001,7 @@ String _signature(Item item) => switch (item) {
     item.prompt,
     item.recap?.text.length,
   ]),
-  ThoughtItem() => '${item.text?.length ?? 0}:${item.ms ?? ''}',
+  ThoughtItem() => '${item.text?.length ?? 0}:${item.ms ?? ''}:${item.title ?? ''}:${item.summary ?? ''}',
   UserItem() => '${item.text.length}:${item.images ?? 0}:${item.queued == true ? 1 : 0}:${item.origin?.sig ?? ''}',
   CommandItem() => '${item.name}:${item.args ?? ''}',
   PlanItem() => '${item.text.length}:${item.result != null ? (item.result!.ok ? 1 : 0) : '-'}',
@@ -1368,15 +1372,18 @@ class CommandGroup extends StepEntry {
 /// 算在「執行命令」裡的步驟：命令本身、查看背景命令的輸出、停止背景命令。
 const _commandSteps = {'Bash', 'BashOutput', 'KillShell'};
 
-/// 連續執行的命令合成一組（摺起來是「运行了 N 条命令」）：中間夾了別的步驟（讀檔、編輯、思考）
-/// 就斷開，順序不變；至少兩條命令才合，只有一條時照常一列。組的 key 跟著第一個步驟，
-/// 後面再加命令時展開狀態不變。
+/// 命令之後緊接的讀檔與搜尋步驟，一併收進同一命令組。
+const _trailingReadSearchSteps = {'Read', 'Grep', 'Glob', 'WebSearch', 'WebFetch'};
+
+/// 將命令收合為命令組（已完成寫「运行了 N 条命令」、執行中寫「正在执行 N 条命令」）：單條命令亦成組，命令之後緊接的讀檔與
+/// 搜尋一併收進同一組（命令之前的讀檔與搜尋留在外層）；遇到思考、編輯、子代理或其他工具時斷開。組的 key 跟著第一個步驟，
+/// 後面再加命令或讀搜時展開狀態不變。
 List<StepEntry> groupCommands(List<Step> steps) {
   final entries = <StepEntry>[];
   var run = <ToolStep>[];
   void flush() {
     final count = run.where((step) => step.name == 'Bash').length;
-    if (count >= 2) {
+    if (count >= 1) {
       entries.add(CommandGroup(key: 'commands:${run[0].key}', steps: run, count: count));
     } else {
       for (final step in run) {
@@ -1388,6 +1395,8 @@ List<StepEntry> groupCommands(List<Step> steps) {
 
   for (final step in steps) {
     if (step is ToolStep && _commandSteps.contains(step.name)) {
+      run.add(step);
+    } else if (step is ToolStep && _trailingReadSearchSteps.contains(step.name) && run.any((s) => s.name == 'Bash')) {
       run.add(step);
     } else {
       flush();
@@ -1499,7 +1508,7 @@ class AssistantItem extends Item {
 }
 
 class ThoughtItem extends Item {
-  ThoughtItem({required super.key, super.at, this.text, this.ms, this.title});
+  ThoughtItem({required super.key, super.at, this.text, this.ms, this.title, this.summary});
 
   @override
   ItemType get type => ItemType.thought;
@@ -1507,8 +1516,11 @@ class ThoughtItem extends Item {
   String? text;
   int? ms;
 
-  /// 第一段思考的標題（Codex）：收著時寫它。
+  /// 最新一段思考的粗體標題（Codex 等）：收著與進行中狀態列寫它。
   String? title;
+
+  /// 最新一段思考的單行摘要（有粗體標題時即標題，否則為第一句）。
+  String? summary;
 }
 
 class StepsItem extends Item {
@@ -2019,28 +2031,44 @@ TimelineCache? _build(List<TranscriptEvent> events, int length, TimelineCache? c
         // 複製的跟留在摺疊外面的一樣：旁白不算，有份量的說明算。
         if (event.phase != 'commentary' || said.standalone) reply.add(event.text);
       case ThinkingEvent():
-        // 思考跟工具同一級（跟終端裡一樣一條一條排下來）：工具之間有內容的思考自成一行，把步驟分成
-        // 前後兩組。Claude Code 預設不存思考內容、只留下思考時間：工具之間沒有內容的不列出（不然
-        // 一個步驟就斷成一組）；一段工作開頭的照舊寫思考了多久。
+        // 思考收進相鄰的步驟段裡成為其中一列，不再把步驟切碎；尚未出現任何步驟時先維持獨立思考塊，
+        // 待第一個步驟出現時原地併入並沿用同一 key。工具之間沒有文字內容的空思考時間標記（Claude Code
+        // 預設不存思考原文）照舊略過；連續多段思考合併為一列並取最新的標題。
         final text = event.text;
         final ms = event.ms;
-        if (steps != null) {
+        final heading = thoughtHeading(text, title: event.title);
+        final line = heading ?? (text != null && text.trim().isNotEmpty ? thoughtFirstSentence(text) : null);
+        if (steps case final current?) {
           if (text == null || text.isEmpty) break;
-          close();
+          final prev = current.steps.lastOrNull;
+          if (prev is ThinkingStep) {
+            prev.text = prev.text.isNotEmpty ? '${prev.text}\n\n$text' : text;
+            if (ms != null && ms != 0) prev.ms = (prev.ms ?? 0) + ms;
+            if (heading != null) prev.title = heading;
+            if (line != null && line.isNotEmpty) prev.summary = line;
+            break;
+          }
+          current.steps.add(
+            ThinkingStep(key: key('h', event.uuid), at: event.at, text: text, ms: ms, title: heading, summary: line),
+          );
+          break;
         }
         final last = items.lastOrNull;
         if (last is ThoughtItem) {
-          // 連續的思考併成一行。
+          // 連續的思考併成一列，標題更新為最新一段。
           if (text != null && text.isNotEmpty) {
             final before = last.text;
             last.text = before != null && before.isNotEmpty ? '$before\n\n$text' : text;
           }
           if (ms != null && ms != 0) last.ms = (last.ms ?? 0) + ms;
-          last.title ??= event.title;
+          if (heading != null) last.title = heading;
+          if (line != null && line.isNotEmpty) last.summary = line;
           break;
         }
         if ((text != null && text.isNotEmpty) || (ms != null && ms != 0)) {
-          items.add(ThoughtItem(key: key('h', event.uuid), at: event.at, text: text, ms: ms, title: event.title));
+          items.add(
+            ThoughtItem(key: key('h', event.uuid), at: event.at, text: text, ms: ms, title: heading, summary: line),
+          );
         }
       case ToolEvent():
         if (event.name == 'ExitPlanMode') {
@@ -2053,9 +2081,34 @@ TimelineCache? _build(List<TranscriptEvent> events, int length, TimelineCache? c
         }
         var group = steps;
         if (group == null) {
-          group = StepsItem(key: key('s', event.uuid), at: event.at, steps: []);
-          steps = group;
-          items.add(group);
+          final opening = items.lastOrNull;
+          if (opening is ThoughtItem) {
+            final hasOpeningBody =
+                (opening.text != null && opening.text!.trim().isNotEmpty) ||
+                (opening.title != null && opening.title!.trim().isNotEmpty) ||
+                (opening.ms != null && opening.ms! >= 1000);
+            group = StepsItem(
+              key: opening.key,
+              at: opening.at ?? event.at,
+              steps: [
+                if (hasOpeningBody)
+                  ThinkingStep(
+                    key: '${opening.key}:th',
+                    at: opening.at,
+                    text: opening.text ?? '',
+                    ms: opening.ms,
+                    title: opening.title,
+                    summary: opening.summary,
+                  ),
+              ],
+            );
+            items[items.length - 1] = group;
+            steps = group;
+          } else {
+            group = StepsItem(key: key('s', event.uuid), at: event.at, steps: []);
+            steps = group;
+            items.add(group);
+          }
         }
         final step = ToolStep(
           key: key('k', event.id),
@@ -2226,6 +2279,11 @@ TimelineCache? _build(List<TranscriptEvent> events, int length, TimelineCache? c
     final open = last.steps.reversed.whereType<ToolStep>().where((step) => step.result == null).firstOrNull;
     if (open != null) timeline.open = open;
   }
+  // 只有粗體標題、沒有內文的思考，若緊接著的步驟已使用同一句作為說明，不再重複列出一列。
+  for (var at = from?.items ?? 0; at < items.length; at++) {
+    final item = items[at];
+    if (item is StepsItem) pruneRedundantThoughtSteps(item.steps);
+  }
   // 每一輪的編輯增刪行數記在收尾列上（從上一個收尾列之後到這裡的編輯）。存檔點之前的收尾列
   // 已經算好了，從存檔點開始算（存檔點緊接在一個收尾列後面）。
   var added = 0;
@@ -2275,6 +2333,105 @@ List<({String text, bool? title})> thoughtParts(String text) {
 
 final _thoughtTitle = RegExp(r'^\*\*([^\n*][^\n]*?)\*\*', multiLine: true);
 final _blankLine = RegExp(r'^\n\n');
+final _extraBlankLines = RegExp(r'\n(?:[ \t]*\n){2,}');
+final _leadingBlockMark = RegExp(r'^(?:\s*(?:#{1,6}\s+|[-*+]\s+|\d+\.\s+|>\s+))+');
+final _sentenceBreak = RegExp(r'[。！？；]|[.!?](?=\s|$)');
+
+/// 取出思考段落中的最新粗體標題；已由事件給定 [title] 時優先採用。
+String? thoughtHeading(String? text, {String? title}) {
+  final given = title?.trim();
+  if (given != null && given.isNotEmpty) return given;
+  if (text == null) return null;
+  final trimmed = text.trimLeft();
+  if (trimmed.isEmpty) return null;
+  String? latest;
+  for (final match in _thoughtTitle.allMatches(trimmed)) {
+    final candidate = match.group(1)?.trim();
+    if (candidate != null && candidate.isNotEmpty) latest = candidate;
+  }
+  return latest;
+}
+
+/// 判斷思考是否「只有一行粗體標題、沒有任何內文」；若是則傳回該標題，否則傳回 null。
+String? singleHeadingOnlyThought(String? text, {String? title}) {
+  final trimmed = text?.trim() ?? '';
+  final given = title?.trim();
+  if (trimmed.isEmpty) return (given != null && given.isNotEmpty) ? given : null;
+  if (trimmed.length > 4 && trimmed.startsWith('**') && trimmed.endsWith('**') && !trimmed.contains('\n')) {
+    final inner = trimmed.substring(2, trimmed.length - 2);
+    if (!inner.contains('**') && inner.trim().isNotEmpty) {
+      return (given != null && given.isNotEmpty) ? given : inner.trim();
+    }
+  }
+  return null;
+}
+
+/// 移除只有粗體標題、沒有內文，且緊接著的工具步驟已經用同一句作為 [ToolStep.description] 的重複思考列。
+void pruneRedundantThoughtSteps(List<Step> steps) {
+  for (var i = steps.length - 2; i >= 0; i--) {
+    final current = steps[i];
+    final next = steps[i + 1];
+    if (current is! ThinkingStep || next is! ToolStep) continue;
+    final desc = next.description?.trim();
+    if (desc == null || desc.isEmpty) continue;
+    final onlyHeading = singleHeadingOnlyThought(current.text, title: current.title);
+    if (onlyHeading != null && onlyHeading == desc) {
+      steps.removeAt(i);
+    }
+  }
+}
+
+/// 沒有粗體標題時取思考的第一句（去除開頭的 Markdown 區塊記號與行內強調符號）。
+String thoughtFirstSentence(String text) {
+  for (final rawLine in text.replaceAll('\r\n', '\n').split('\n')) {
+    var line = rawLine.trim();
+    if (line.isEmpty) continue;
+    line = line.replaceFirst(_leadingBlockMark, '').trim();
+    line = line.replaceAll('**', '').replaceAll('__', '').replaceAll('`', '').replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (line.isEmpty || RegExp(r'^[-*_]{3,}$').hasMatch(line)) continue;
+    final end = _sentenceBreak.firstMatch(line);
+    return end != null ? line.substring(0, end.end).trim() : line;
+  }
+  return '';
+}
+
+/// 步驟清單裡思考列收合時顯示的一行字：有粗體標題寫標題，沒有就寫第一句。
+String thoughtSummaryLine(String? text, {String? title, String? summary}) {
+  final saved = summary?.trim();
+  if (saved != null && saved.isNotEmpty) return saved;
+  final heading = thoughtHeading(text, title: title);
+  if (heading != null) return heading;
+  return thoughtFirstSentence(text ?? '');
+}
+
+/// 思考展開與對話搜尋共用的正規化全文：去除首尾空白，連續的空行只留一個。
+String normalizeThoughtText(String? text, {String? title}) {
+  final normalized = (text ?? '').replaceAll('\r\n', '\n').trim();
+  final source = normalized.isNotEmpty ? normalized : (title?.trim() ?? '');
+  if (source.isEmpty) return '';
+  return source.replaceAll(_extraBlankLines, '\n\n');
+}
+
+final _standaloneHeadingLine = RegExp(r'^(?:#{1,6}\s+(.+)|\*\*([^*\n]+)\*\*|__([^_\n]+)__)$');
+
+/// 拆分步驟內思考列的單行標題與展開後內文：若原文首行是與 [summary] 相同的獨立 Markdown／粗體標題行，展開區剝除該首行
+/// 以免同一句標題上下重複（[headerStripped] 為真）；若首行是一般正文句子，展開區保留完整原文。
+({String summary, String body, bool headerStripped}) splitThoughtHeaderAndBody(ThinkingStep step) {
+  final rawBody = normalizeThoughtText(step.text, title: step.title);
+  final summary = thoughtSummaryLine(step.text, title: step.title, summary: step.summary);
+  if (rawBody.isEmpty || summary.isEmpty) {
+    return (summary: summary, body: rawBody, headerStripped: false);
+  }
+  final nl = rawBody.indexOf('\n');
+  final firstLine = (nl < 0 ? rawBody : rawBody.substring(0, nl)).trim();
+  final match = _standaloneHeadingLine.firstMatch(firstLine);
+  final headingText = (match?.group(1) ?? match?.group(2) ?? match?.group(3))?.trim();
+  if (headingText == null || headingText != summary.trim()) {
+    return (summary: summary, body: rawBody, headerStripped: false);
+  }
+  final rest = nl < 0 ? '' : rawBody.substring(nl + 1).trimLeft();
+  return (summary: summary, body: rest, headerStripped: true);
+}
 
 // TOOL_LABELS 與 toolLabel 在 tools.dart（檔案開頭轉出去）。
 

@@ -8,27 +8,35 @@
 //! - 執行內核自己的 CPU、記憶體與啟動時間（`process` 只回自己）：`GetProcessTimes`、`K32GetProcessMemoryInfo`。
 //!   會話開的程序（每個會話的 Job Object 裡的）由 job.rs 照同樣的方式讀，「本机」頁照它列；不在 Tap-Code 的 Job
 //!   裡的程序不讀這些。
+//! - 在聽的連接埠（`Listening`）：`GetExtendedTcpTable(TCP_TABLE_OWNER_PID_LISTENER)`（IPv4 與 IPv6）。
 //!
 //! 還沒接上、刻意不做的：整台的程序清單、父程序與命令列、環境變數（要讀別的程序的 PEB），所以 `processes`
 //! 是空的、`args` 與 `env_var` 回 `None`。之後照下列 API 補上，呼叫端不用改：
 //! - 開機時間：`GetTickCount64`。
-//! - 在聽的連接埠：`GetExtendedTcpTable(TCP_TABLE_OWNER_PID_LISTENER)`。
 //! - 開著的檔案：Restart Manager。
 //! - 網路介面：`GetAdaptersAddresses`。
 
 use super::{Cpu, MemoryGuardRead, MemoryPressure, PhysicalInterface, Proc};
 use std::{
+    collections::HashMap,
     ffi::OsString,
     io,
+    mem::{offset_of, size_of},
     os::windows::ffi::OsStringExt,
     path::{Path, PathBuf},
+    ptr::null_mut,
     time::Duration,
 };
 use windows_sys::Win32::{
     Foundation::{
-        CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_MORE_DATA, ERROR_SUCCESS, FILETIME,
-        HANDLE, STILL_ACTIVE,
+        CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, ERROR_MORE_DATA,
+        ERROR_SUCCESS, FILETIME, HANDLE, STILL_ACTIVE,
     },
+    NetworkManagement::IpHelper::{
+        GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCP6TABLE_OWNER_PID, MIB_TCPROW_OWNER_PID,
+        MIB_TCPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
+    },
+    Networking::WinSock::{AF_INET, AF_INET6},
     System::{
         ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
         Registry::{
@@ -461,24 +469,156 @@ pub fn registry_path() -> Vec<String> {
     entries
 }
 
-/// 看不出誰在聽哪個埠。
-pub struct Listening;
+/// 這台在聽的 TCP 連接埠（`GetExtendedTcpTable` 的 IPv4 與 IPv6 listener 表：PID → 已排序去重的連接埠）。
+pub struct Listening {
+    by_pid: HashMap<u32, Vec<u16>>,
+    fingerprint: Option<Vec<u64>>,
+}
+
+fn fetch_tcp_listener_table(af: u32) -> Option<(Vec<u64>, usize)> {
+    let mut size: u32 = 0;
+    // SAFETY：先以空緩衝區查詢所需位元組數。
+    let first = unsafe {
+        GetExtendedTcpTable(
+            null_mut(),
+            &mut size,
+            0,
+            af,
+            TCP_TABLE_OWNER_PID_LISTENER,
+            0,
+        )
+    };
+    if first == ERROR_SUCCESS {
+        return Some((Vec::new(), 0));
+    }
+    if first != ERROR_INSUFFICIENT_BUFFER || size == 0 {
+        return None;
+    }
+
+    for _ in 0..8 {
+        let words = (size as usize).div_ceil(8).max(1);
+        let mut buf = vec![0u64; words];
+        let mut cap = (buf.len() * 8) as u32;
+        // SAFETY：`buf` 為 8 位元組對齊且至少具 `cap` 位元組的可寫空間。
+        let status = unsafe {
+            GetExtendedTcpTable(
+                buf.as_mut_ptr().cast(),
+                &mut cap,
+                0,
+                af,
+                TCP_TABLE_OWNER_PID_LISTENER,
+                0,
+            )
+        };
+        if status == ERROR_SUCCESS {
+            let used = (cap as usize).min(buf.len() * 8);
+            return Some((buf, used));
+        }
+        if status == ERROR_INSUFFICIENT_BUFFER && cap > 0 {
+            size = cap.max(size.saturating_mul(2));
+            continue;
+        }
+        return None;
+    }
+    None
+}
+
+fn decode_win32_port(raw_local_port: u32) -> Option<u16> {
+    let port = u16::from_be((raw_local_port & 0xFFFF) as u16);
+    (port != 0).then_some(port)
+}
 
 impl Listening {
     pub fn now() -> Self {
-        Listening
+        let mut by_pid: HashMap<u32, Vec<u16>> = HashMap::new();
+        let mut any_ok = false;
+
+        if let Some((buf, used)) = fetch_tcp_listener_table(u32::from(AF_INET)) {
+            any_ok = true;
+            let table_offset = offset_of!(MIB_TCPTABLE_OWNER_PID, table);
+            if used >= size_of::<u32>() {
+                // SAFETY：`buf` 8 位元組對齊且 `used >= 4`。
+                let num_entries = unsafe { *buf.as_ptr().cast::<u32>() } as usize;
+                let max_rows =
+                    used.saturating_sub(table_offset) / size_of::<MIB_TCPROW_OWNER_PID>();
+                let count = num_entries.min(max_rows);
+                // SAFETY：`table_offset + count * size_of::<MIB_TCPROW_OWNER_PID>() <= used <= buf.len() * 8`。
+                let rows_ptr = unsafe {
+                    buf.as_ptr()
+                        .cast::<u8>()
+                        .add(table_offset)
+                        .cast::<MIB_TCPROW_OWNER_PID>()
+                };
+                for idx in 0..count {
+                    // SAFETY：`idx < count`，位於有效讀取範圍內。
+                    let row = unsafe { std::ptr::read_unaligned(rows_ptr.add(idx)) };
+                    if let Some(port) = decode_win32_port(row.dwLocalPort) {
+                        by_pid.entry(row.dwOwningPid).or_default().push(port);
+                    }
+                }
+            }
+        }
+
+        if let Some((buf, used)) = fetch_tcp_listener_table(u32::from(AF_INET6)) {
+            any_ok = true;
+            let table_offset = offset_of!(MIB_TCP6TABLE_OWNER_PID, table);
+            if used >= size_of::<u32>() {
+                // SAFETY：`buf` 8 位元組對齊且 `used >= 4`。
+                let num_entries = unsafe { *buf.as_ptr().cast::<u32>() } as usize;
+                let max_rows =
+                    used.saturating_sub(table_offset) / size_of::<MIB_TCP6ROW_OWNER_PID>();
+                let count = num_entries.min(max_rows);
+                // SAFETY：`table_offset + count * size_of::<MIB_TCP6ROW_OWNER_PID>() <= used <= buf.len() * 8`。
+                let rows_ptr = unsafe {
+                    buf.as_ptr()
+                        .cast::<u8>()
+                        .add(table_offset)
+                        .cast::<MIB_TCP6ROW_OWNER_PID>()
+                };
+                for idx in 0..count {
+                    // SAFETY：`idx < count`，位於有效讀取範圍內。
+                    let row = unsafe { std::ptr::read_unaligned(rows_ptr.add(idx)) };
+                    if let Some(port) = decode_win32_port(row.dwLocalPort) {
+                        by_pid.entry(row.dwOwningPid).or_default().push(port);
+                    }
+                }
+            }
+        }
+
+        let mut pids: Vec<u32> = by_pid.keys().copied().collect();
+        pids.sort_unstable();
+        let mut pairs = Vec::new();
+        for pid in pids {
+            if let Some(ports) = by_pid.get_mut(&pid) {
+                ports.sort_unstable();
+                ports.dedup();
+                for &port in ports.iter() {
+                    if port >= 1024 {
+                        pairs.push((u64::from(pid) << 16) | u64::from(port));
+                    }
+                }
+            }
+        }
+
+        Self {
+            by_pid,
+            fingerprint: any_ok.then_some(pairs),
+        }
     }
 
     pub fn empty() -> Self {
-        Listening
+        Self {
+            by_pid: HashMap::new(),
+            fingerprint: Some(Vec::new()),
+        }
     }
 
     pub fn fingerprint(&self) -> Option<Vec<u64>> {
-        None
+        self.fingerprint.clone()
     }
 
-    pub fn ports(&self, _pid: u32) -> Vec<u16> {
-        Vec::new()
+    pub fn ports(&self, pid: u32) -> Vec<u16> {
+        self.by_pid.get(&pid).cloned().unwrap_or_default()
     }
 }
 
@@ -496,5 +636,38 @@ mod tests {
         );
         let sys_root = live_env("SystemRoot").expect("應讀得到 SystemRoot");
         assert!(!sys_root.contains('%'), "SystemRoot 應已展開：{sys_root}");
+    }
+
+    #[test]
+    fn windows_smoke_listening_detects_bound_ipv4_and_ipv6_ports_and_updates_fingerprint() {
+        let me = std::process::id();
+        let v4 = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port4 = v4.local_addr().unwrap().port();
+        let v6 = std::net::TcpListener::bind("[::1]:0").ok();
+        let port6 = v6
+            .as_ref()
+            .and_then(|l| l.local_addr().ok())
+            .map(|a| a.port());
+
+        let snap1 = Listening::now();
+        let own_ports = snap1.ports(me);
+        assert!(
+            own_ports.contains(&port4),
+            "Listening::now() 應包含本程序綁定的 IPv4 埠 {port4}，實際：{own_ports:?}"
+        );
+        if let Some(p6) = port6 {
+            assert!(
+                own_ports.contains(&p6),
+                "Listening::now() 應包含本程序綁定的 IPv6 埠 {p6}，實際：{own_ports:?}"
+            );
+        }
+        let fp1 = snap1.fingerprint().expect("應回傳指紋");
+        assert!(fp1.contains(&((u64::from(me) << 16) | u64::from(port4))));
+
+        drop(v4);
+        drop(v6);
+        let snap2 = Listening::now();
+        assert!(!snap2.ports(me).contains(&port4));
+        assert_ne!(snap2.fingerprint(), Some(fp1));
     }
 }

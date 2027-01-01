@@ -9,7 +9,9 @@ import 'package:flutter/widgets.dart';
 
 import '../api/api.dart';
 import '../logic/project_actions.dart' hide parseSettings;
+import '../logic/worktree_setup.dart';
 import '../state/config_doc.dart';
+import 'worktree_setup_sheet.dart';
 import '../theme/theme.dart';
 import '../ui/agent_pages.dart';
 import '../ui/controls.dart';
@@ -23,10 +25,22 @@ import '../ui/ui_scale.dart';
 import 'session/actions_menu.dart' show actionIcons;
 
 /// 打開「项目动作」（狀態列「更多 → 项目动作」最下面的「编辑动作…／添加动作…」）。收起之後傳回改過沒有（狀態列重讀）。
-Future<void> showActionsSheet(BuildContext context, {required Api api, required String sessionId}) async {
+Future<void> showActionsSheet(
+  BuildContext context, {
+  required Api api,
+  required String sessionId,
+  String? projectId,
+  bool worktreeSetup = false,
+  bool hasWorktree = false,
+}) async {
   final navigator = Navigator.of(context);
   final base = ModalRoute.of(context);
   final model = ActionsModel(
+    api: api,
+    sessionId: sessionId,
+    projectId: projectId,
+    worktreeSetup: worktreeSetup,
+    hasWorktree: hasWorktree,
     doc: ConfigDoc(sessionDoc(api, sessionId, 'actions')),
     closeAll: () => navigator.popUntil((route) => route == base || route.isFirst),
   );
@@ -40,8 +54,21 @@ Future<void> showActionsSheet(BuildContext context, {required Api api, required 
 
 /// 總覽與一個動作的那幾頁共用的：tap-code.json（改了就存）。
 class ActionsModel {
-  ActionsModel({required this.doc, required this.closeAll});
+  ActionsModel({
+    required this.doc,
+    required this.closeAll,
+    this.api,
+    this.sessionId,
+    this.projectId,
+    this.worktreeSetup = false,
+    this.hasWorktree = false,
+  });
 
+  final Api? api;
+  final String? sessionId;
+  final String? projectId;
+  final bool worktreeSetup;
+  final bool hasWorktree;
   final ConfigDoc doc;
   final VoidCallback closeAll;
 
@@ -128,6 +155,31 @@ class ActionsOverview extends StatelessWidget {
                         DocNote(
                           '项目动作保存在项目根目录的 tap-code.json${path != null ? '（$path）' : ''}中，可纳入版本控制，供该项目的所有会话使用。从状态栏的「动作」运行时，命令在以动作命名的终端中执行；若命令仍在运行，将切换到该终端，否则在同一终端中重新执行。最多可添加 $actionLimit 个。',
                         ),
+                        if (model.worktreeSetup &&
+                            model.api != null &&
+                            model.projectId != null &&
+                            model.projectId!.isNotEmpty) ...[
+                          SizedBox(height: 4 * k),
+                          DocCard(
+                            children: [
+                              Entry(
+                                label: 'Worktree 环境准备…',
+                                value:
+                                    worktreeSetupSummary(WorktreeSetupConfig.fromProjectSettings(doc.json)) ?? '尚未配置',
+                                inset: false,
+                                onTap: () => unawaited(
+                                  showWorktreeSetupSheet(
+                                    context,
+                                    api: model.api!,
+                                    projectId: model.projectId!,
+                                    sessionId: model.hasWorktree ? model.sessionId : null,
+                                    onChanged: () => unawaited(doc.reload()),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
                       ],
                     ),
             ),

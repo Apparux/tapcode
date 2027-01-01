@@ -505,11 +505,13 @@ void main() {
       }
       expect(find.text('登录接口'), findsWidgets);
       expect(find.text('搜索结果'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 350));
       await tester.pumpAndSettle();
       expect(kernel.reads('/teams/t1/tasks'), hasLength(1));
       expect(find.text('搜索结果 (2)'), findsOneWidget);
       expect(find.text('登录接口的旧任务'), findsOneWidget);
       await tester.enterText(field, '不存在');
+      await tester.pump(const Duration(milliseconds: 350));
       await tester.pumpAndSettle();
       expect(find.text('没有匹配的任务'), findsOneWidget);
       await tester.tap(find.bySemanticsLabel('清除搜索'));

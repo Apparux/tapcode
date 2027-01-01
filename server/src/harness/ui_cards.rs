@@ -69,7 +69,7 @@ pub fn install(data: &Path, cli: &str, files: &[(&str, String)]) -> io::Result<P
     let mut dirs = BTreeSet::from([folder.clone()]);
     let mut kept = BTreeSet::new();
     for (relative, _) in files {
-        let path = folder.join(relative);
+        let path = resolve_relative(&folder, relative);
         dirs.extend(
             path.ancestors()
                 .skip(1)
@@ -89,7 +89,7 @@ pub fn install(data: &Path, cli: &str, files: &[(&str, String)]) -> io::Result<P
         }
     }
     for (relative, text) in files {
-        let path = folder.join(relative);
+        let path = resolve_relative(&folder, relative);
         if !same(&path, text) {
             write(&shelf, &path, text)?;
         }
@@ -99,72 +99,156 @@ pub fn install(data: &Path, cli: &str, files: &[(&str, String)]) -> io::Result<P
 
 const TEMP: &str = ".tmp-";
 
+fn resolve_relative(folder: &Path, relative: &str) -> PathBuf {
+    relative
+        .split('/')
+        .filter(|seg| !seg.is_empty())
+        .fold(folder.to_path_buf(), |path, seg| path.join(seg))
+}
+
 /// 確定這裡是只給自己的一般資料夾；是連結或檔案時換掉（只移除連結本身，不動它指到的地方）。
 fn own_dir(path: &Path) -> io::Result<()> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_dir() => {}
-        Ok(_) => {
-            fs::remove_file(path)?;
-            access::private_dir().create(path)?;
+    #[cfg(windows)]
+    {
+        match access::inspect_path_no_follow(path)? {
+            Some((true, false, readonly)) => {
+                if readonly {
+                    access::clear_readonly_no_follow(path)?;
+                }
+            }
+            Some(_) => {
+                access::remove_tree_no_follow(path)?;
+                access::create_private_dir(path)?;
+            }
+            None => {
+                access::create_private_dir(path)?;
+            }
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            access::private_dir().create(path)?;
-        }
-        Err(error) => return Err(error),
+        access::set_mode(path, 0o700)
     }
-    access::set_mode(path, 0o700)
+    #[cfg(not(windows))]
+    {
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                fs::remove_file(path)?;
+                access::create_private_dir(path)?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                access::create_private_dir(path)?;
+            }
+            Err(error) => return Err(error),
+        }
+        access::set_mode(path, 0o700)
+    }
 }
 
 fn remove(path: &Path) -> io::Result<()> {
-    if fs::symlink_metadata(path)?.is_dir() {
-        fs::remove_dir_all(path)
-    } else {
-        fs::remove_file(path)
+    #[cfg(windows)]
+    {
+        access::remove_tree_no_follow(path)
+    }
+    #[cfg(not(windows))]
+    {
+        if fs::symlink_metadata(path)?.is_dir() {
+            fs::remove_dir_all(path)
+        } else {
+            fs::remove_file(path)
+        }
     }
 }
 
-/// 是一般檔案（不是符號連結，也沒有別的硬連結）而且內容一樣。
+/// 是一般檔案（不是符號連結／重解析點，也沒有別的硬連結）而且內容一樣。
 fn same(path: &Path, text: &str) -> bool {
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return false;
-    };
-    #[cfg(unix)]
-    if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
-        return false;
+    #[cfg(windows)]
+    {
+        access::is_single_link_regular_file_with_bytes(path, text.as_bytes())
     }
-    meta.is_file()
-        && meta.len() == text.len() as u64
-        && fs::read(path).is_ok_and(|bytes| bytes == text.as_bytes())
+    #[cfg(not(windows))]
+    {
+        let Ok(meta) = fs::symlink_metadata(path) else {
+            return false;
+        };
+        #[cfg(unix)]
+        if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
+            return false;
+        }
+        meta.is_file()
+            && meta.len() == text.len() as u64
+            && fs::read(path).is_ok_and(|bytes| bytes == text.as_bytes())
+    }
 }
 
 /// 先寫暫存檔再改名：讀的人看到的是舊的或新的整份，不會是寫到一半的。
 fn write(shelf: &Path, path: &Path, text: &str) -> io::Result<()> {
-    if fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) {
-        fs::remove_dir_all(path)?;
+    #[cfg(windows)]
+    {
+        if let Some((is_dir, is_reparse, readonly)) = access::inspect_path_no_follow(path)? {
+            if is_dir || is_reparse {
+                access::remove_tree_no_follow(path)?;
+            } else if readonly {
+                access::clear_readonly_no_follow(path)?;
+            }
+        }
+        let temp = shelf.join(format!("{TEMP}{}", uuid::Uuid::new_v4().simple()));
+        let written = access::private_file(&temp)
+            .and_then(|mut file| {
+                file.write_all(text.as_bytes())?;
+                file.sync_all()
+            })
+            .and_then(|()| access::move_replace(&temp, path));
+        if written.is_err() {
+            let _ = access::remove_tree_no_follow(&temp);
+        }
+        written
     }
-    let temp = shelf.join(format!("{TEMP}{}", uuid::Uuid::new_v4().simple()));
-    let written = access::private_file(&temp)
-        .and_then(|mut file| {
-            file.write_all(text.as_bytes())?;
-            file.sync_all()
-        })
-        .and_then(|()| fs::rename(&temp, path));
-    if written.is_err() {
-        let _ = fs::remove_file(&temp);
+    #[cfg(not(windows))]
+    {
+        if fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) {
+            fs::remove_dir_all(path)?;
+        }
+        let temp = shelf.join(format!("{TEMP}{}", uuid::Uuid::new_v4().simple()));
+        let written = access::private_file(&temp)
+            .and_then(|mut file| {
+                file.write_all(text.as_bytes())?;
+                file.sync_all()
+            })
+            .and_then(|()| fs::rename(&temp, path));
+        if written.is_err() {
+            let _ = fs::remove_file(&temp);
+        }
+        written
     }
-    written
 }
 
 #[cfg(test)]
-#[cfg(unix)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{symlink, PermissionsExt};
 
     const FILES: [(&str, &str); 2] = [("a/b/SKILL.md", "说明"), ("top.json", "{}")];
 
     fn files() -> Vec<(&'static str, String)> {
         FILES.map(|(path, text)| (path, text.to_string())).to_vec()
+    }
+
+    fn link_dir(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        access::create_directory_junction(link, target).unwrap();
+    }
+
+    fn is_real_non_reparse_dir(path: &Path) -> bool {
+        #[cfg(windows)]
+        {
+            access::inspect_path_no_follow(path)
+                .unwrap()
+                .is_some_and(|(is_dir, is_reparse, _)| is_dir && !is_reparse)
+        }
+        #[cfg(not(windows))]
+        {
+            fs::symlink_metadata(path).unwrap().is_dir()
+        }
     }
 
     /// 資料夾底下的每個檔案與內容（相對路徑，排好順序）。
@@ -174,10 +258,14 @@ mod tests {
         while let Some(dir) = stack.pop() {
             for item in fs::read_dir(dir).unwrap().flatten() {
                 let path = item.path();
-                if fs::symlink_metadata(&path).unwrap().is_dir() {
+                if is_real_non_reparse_dir(&path) {
                     stack.push(path);
                 } else {
-                    let name = path.strip_prefix(root).unwrap().display().to_string();
+                    let name = path
+                        .strip_prefix(root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/");
                     found.push((name, fs::read_to_string(&path).unwrap_or_default()));
                 }
             }
@@ -197,17 +285,34 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let folder = install(data.path(), "demo", &files()).unwrap();
         assert!(folder.is_absolute());
-        assert!(folder.ends_with("agent-guides/ui-cards/demo"));
+        assert!(folder.ends_with(Path::new("agent-guides").join("ui-cards").join("demo")));
         assert_eq!(tree(&folder), expected());
-        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
-        for dir in [folder.clone(), folder.join("a"), folder.join("a/b")] {
-            assert_eq!(mode(&dir), 0o700, "{}", dir.display());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            for dir in [folder.clone(), folder.join("a"), folder.join("a").join("b")] {
+                assert_eq!(mode(&dir), 0o700, "{}", dir.display());
+            }
+            assert_eq!(mode(&folder.join("top.json")), 0o600);
         }
-        assert_eq!(mode(&folder.join("top.json")), 0o600);
+        #[cfg(windows)]
+        {
+            for dir in [folder.clone(), folder.join("a"), folder.join("a").join("b")] {
+                assert!(
+                    access::only_current_user(&dir).unwrap(),
+                    "{}",
+                    dir.display()
+                );
+            }
+            assert!(access::only_current_user(&folder.join("top.json")).unwrap());
+        }
         // 沒變就不重寫（同一個檔案）。
-        let id = access::path_id(&folder.join("top.json"));
+        let handle_id =
+            |p: &Path| access::file_handle_id(&fs::File::open(p).unwrap()).expect("file_handle_id");
+        let id = handle_id(&folder.join("top.json"));
         assert_eq!(install(data.path(), "demo", &files()).unwrap(), folder);
-        assert_eq!(access::path_id(&folder.join("top.json")), id);
+        assert_eq!(handle_id(&folder.join("top.json")), id);
         // 暫存檔不留下。
         let left: Vec<_> = fs::read_dir(folder.parent().unwrap())
             .unwrap()
@@ -221,10 +326,24 @@ mod tests {
     fn restores_changed_files_and_removes_anything_extra() {
         let data = tempfile::tempdir().unwrap();
         let folder = install(data.path(), "demo", &files()).unwrap();
-        fs::write(folder.join("a/b/SKILL.md"), "被改过").unwrap();
-        fs::write(folder.join("AGENTS.md"), "多出来的说明").unwrap();
-        fs::create_dir_all(folder.join("a/other")).unwrap();
-        fs::write(folder.join("a/other/SKILL.md"), "另一份技能").unwrap();
+        let skill_path = resolve_relative(&folder, "a/b/SKILL.md");
+        fs::write(&skill_path, "被改过").unwrap();
+        let extra_path = folder.join("AGENTS.md");
+        fs::write(&extra_path, "多出来的说明").unwrap();
+        #[cfg(windows)]
+        {
+            for readonly_target in [&skill_path, &extra_path] {
+                let mut perms = fs::metadata(readonly_target).unwrap().permissions();
+                perms.set_readonly(true);
+                fs::set_permissions(readonly_target, perms).unwrap();
+            }
+        }
+        fs::create_dir_all(folder.join("a").join("other")).unwrap();
+        fs::write(
+            folder.join("a").join("other").join("SKILL.md"),
+            "另一份技能",
+        )
+        .unwrap();
         fs::remove_file(folder.join("top.json")).unwrap();
         fs::create_dir(folder.join("top.json")).unwrap();
         install(data.path(), "demo", &files()).unwrap();
@@ -242,20 +361,21 @@ mod tests {
         fs::write(outside.path().join("keep.txt"), "别人的").unwrap();
         let folder = install(data.path(), "demo", &files()).unwrap();
         // 裡面的資料夾、檔案換成連結，內容一樣也算不同。
-        fs::remove_dir_all(folder.join("a/b")).unwrap();
-        symlink(outside.path(), folder.join("a/b")).unwrap();
+        let ab = folder.join("a").join("b");
+        fs::remove_dir_all(&ab).unwrap();
+        link_dir(outside.path(), &ab);
         fs::remove_file(folder.join("top.json")).unwrap();
         fs::write(outside.path().join("top.json"), "{}").unwrap();
         fs::hard_link(outside.path().join("top.json"), folder.join("top.json")).unwrap();
         install(data.path(), "demo", &files()).unwrap();
         assert_eq!(tree(&folder), expected());
-        assert!(fs::symlink_metadata(folder.join("a/b")).unwrap().is_dir());
+        assert!(is_real_non_reparse_dir(&ab));
         // 上層整個換成連結也一樣。
         let guides = data.path().join("agent-guides");
         fs::remove_dir_all(&guides).unwrap();
-        symlink(outside.path(), &guides).unwrap();
+        link_dir(outside.path(), &guides);
         install(data.path(), "demo", &files()).unwrap();
-        assert!(fs::symlink_metadata(&guides).unwrap().is_dir());
+        assert!(is_real_non_reparse_dir(&guides));
         assert_eq!(tree(&folder), expected());
         let mut names: Vec<_> = tree(outside.path())
             .into_iter()

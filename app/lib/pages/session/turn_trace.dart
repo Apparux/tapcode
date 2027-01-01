@@ -215,7 +215,8 @@ class NextWaitingLine extends StatelessWidget {
   }
 }
 
-/// 逐條記錄的那一塊：淡底、細邊，往外多出 16（手機 12），讓裡面的圖示跟正文在同一條左緣上。
+/// 逐條記錄的那一塊：淡底、細邊，左緣對準上方 [TraceHead] 圖示的中心（`6 * k`）、右緣維持往外伸出 [chatOutset]，
+/// 裡面左側不再加外伸補償內距，使整塊記錄位於標題列的下一層。
 class TracePanel extends StatelessWidget {
   const TracePanel({super.key, this.running = false, required this.child});
 
@@ -230,10 +231,12 @@ class TracePanel extends StatelessWidget {
     final c = TapTheme.colorsOf(context);
     final k = cssPx(context);
     final out = chatOutset(context);
-    return Outset.sides(
-      out,
+    final vert = UiScale.mobileOf(context) ? 4.0 : 5.0;
+    return Outset(
+      left: 0,
+      right: out,
       child: Container(
-        margin: const EdgeInsets.fromLTRB(0, 4, 0, 2),
+        margin: EdgeInsets.fromLTRB(6 * k, 4, 0, 2),
         decoration: BoxDecoration(
           color: sunkOf(c),
           border: Border.all(color: c.border),
@@ -244,11 +247,8 @@ class TracePanel extends StatelessWidget {
           child: Stack(
             fit: StackFit.passthrough,
             children: [
-              // 內距扣掉每一列的 6 與 1px 的邊。
-              Padding(
-                padding: EdgeInsets.symmetric(horizontal: out - 7, vertical: UiScale.mobileOf(context) ? 4 : 5),
-                child: child,
-              ),
+              // 左側只留 3px 色條避讓（每一列自身另有 6 的左內距），右緣扣掉每一列的 6 與 1px 的邊以維持原留白。
+              Padding(padding: EdgeInsets.fromLTRB(3 * k, vert, out - 7, vert), child: child),
               if (running)
                 Positioned(
                   left: 0,
@@ -265,7 +265,24 @@ class TracePanel extends StatelessWidget {
   }
 }
 
-/// 從 [since] 起過了多久，每秒更新一次。不到一秒、或時間對不上（超過一天）時不寫。
+/// 從 [since] 到 [now] 已經過的整秒用時文字（0 秒起，按整秒進位，不提前在半秒處進位，首秒內顯示 `0s` 而非小數秒）。
+String liveElapsedText(int since, int now) {
+  final spent = now - since;
+  final wholeSecondsMs = ((spent < 0 ? 0 : (spent > 0x10000000000000 ? 0x10000000000000 : spent)) ~/ 1000) * 1000;
+  return duration(wholeSecondsMs);
+}
+
+/// 距離 [since] 的下一個整秒進位還差多久：讓同一輪的工作膠囊與對話最後一行在同一毫秒同步跳秒。
+Duration nextLiveElapsedTick(int since, int now) {
+  final spent = now - since;
+  if (spent < 0) {
+    final rem = (-spent) % 1000;
+    return Duration(milliseconds: rem == 0 ? 1000 : rem);
+  }
+  return Duration(milliseconds: 1000 - (spent % 1000));
+}
+
+/// 從 [since] 起過了多久，每秒對齊整秒進位更新一次。不到一秒、或時間對不上（超過一天）時不寫。
 class TraceElapsed extends StatefulWidget {
   const TraceElapsed({super.key, required this.since, required this.builder});
 
@@ -279,12 +296,28 @@ class TraceElapsed extends StatefulWidget {
 class _TraceElapsedState extends State<TraceElapsed> {
   Timer? _timer;
 
+  void _scheduleNext() {
+    _timer?.cancel();
+    _timer = null;
+    final now = clock.now().millisecondsSinceEpoch;
+    if (now - widget.since >= 86400000) return;
+    _timer = Timer(nextLiveElapsedTick(widget.since, now), () {
+      if (!mounted) return;
+      setState(() {});
+      _scheduleNext();
+    });
+  }
+
   @override
   void initState() {
     super.initState();
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() {});
-    });
+    _scheduleNext();
+  }
+
+  @override
+  void didUpdateWidget(covariant TraceElapsed oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.since != widget.since) _scheduleNext();
   }
 
   @override
@@ -295,8 +328,9 @@ class _TraceElapsedState extends State<TraceElapsed> {
 
   @override
   Widget build(BuildContext context) {
-    final spent = clock.now().millisecondsSinceEpoch - widget.since;
+    final now = clock.now().millisecondsSinceEpoch;
+    final spent = now - widget.since;
     if (spent < 1000 || spent >= 86400000) return const SizedBox.shrink();
-    return widget.builder(context, duration(spent));
+    return widget.builder(context, liveElapsedText(widget.since, now));
   }
 }

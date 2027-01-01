@@ -337,8 +337,12 @@ fn update(
         .as_deref()
         .filter(|s| matches!(*s, "retry" | "apply_b" | "keep_a" | "restore" | "abandoned"));
     let at = now();
+    // EXIT、斷線查詢及背景對帳可能交錯；在同一筆更新判斷，不讓較早的回覆倒退已知結果。
     let changed=state.store.0.lock().unwrap().execute("UPDATE pool_pushes SET state=?3,tx=COALESCE(?4,tx),message=?5,commit_oid=COALESCE(?6,commit_oid),items=COALESCE(?7,items),resolution=COALESCE(?8,resolution),branch=COALESCE(?10,branch),updated_at=?9
-        WHERE replica_id=?1 AND stream=?2 AND (state IS NOT ?3 OR (?4 IS NOT NULL AND tx IS NOT ?4) OR message IS NOT ?5 OR (?6 IS NOT NULL AND commit_oid IS NOT ?6) OR (?7 IS NOT NULL AND items IS NOT ?7) OR (?8 IS NOT NULL AND resolution IS NOT ?8) OR (?10 IS NOT NULL AND branch IS NOT ?10))",
+        WHERE replica_id=?1 AND stream=?2
+          AND (state IN ('applying','unknown') OR state='conflict' AND ?3 IN ('synced','resolved')
+               OR state='not_received' AND ?3 IN ('synced','resolved','conflict'))
+          AND (state IS NOT ?3 OR (?4 IS NOT NULL AND tx IS NOT ?4) OR message IS NOT ?5 OR (?6 IS NOT NULL AND commit_oid IS NOT ?6) OR (?7 IS NOT NULL AND items IS NOT ?7) OR (?8 IS NOT NULL AND resolution IS NOT ?8) OR (?10 IS NOT NULL AND branch IS NOT ?10))",
         params![row.id,stream,result.state,tx,result.message,commit,result.items,resolution,at,result.branch()]).map_err(PoolError::internal)?;
     if changed > 0 {
         state
@@ -507,6 +511,30 @@ pub(super) async fn recheck(state: &AppState, row: &Replica) -> Result<(), PoolE
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn late_push_results_cannot_reopen_a_terminal_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::for_test(dir.path());
+        let id = "00000000-0000-0000-0000-000000000001";
+        let stream = "00000000-0000-0000-0000-000000000002";
+        state.store.0.lock().unwrap().execute("INSERT INTO pool_replicas (id,server_id,folder_id,name,path,state,epoch,created_at,source_name) VALUES (?1,'server','folder','demo','unused','ready',1,1,'owner')",[id]).unwrap();
+        let row = super::super::replicas::get(&state.store, id).unwrap();
+        start(&state, &row, stream, None).unwrap();
+        for status in [
+            "conflict",
+            "unknown",
+            "resolved",
+            "conflict",
+            "not_received",
+        ] {
+            update(&state, &row, stream, &bare(status, None, None)).unwrap();
+        }
+        assert_eq!(
+            find(&state.store, id, stream).unwrap().unwrap().state,
+            "resolved"
+        );
+    }
+
     #[test]
     fn restarting_marks_incomplete_pushes_unknown_without_rewriting_results() {
         let dir = tempfile::tempdir().unwrap();

@@ -14,6 +14,7 @@ import 'package:tap_code/logic/transcript.dart';
 import 'package:tap_code/logic/turn_rail.dart' show OutlinePrompt;
 import 'package:tap_code/pages/session/chat_minimap.dart';
 import 'package:tap_code/pages/session/chat_search.dart' show ChatSearchButton;
+import 'package:tap_code/pages/session/conversation.dart' show Conversation;
 import 'package:tap_code/pages/session/question_pin.dart';
 import 'package:tap_code/state/transcript_feed.dart';
 import 'package:tap_code/ui/ui_scale.dart';
@@ -345,7 +346,7 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('手機：停在頁頂 8；搜尋鈕與輪次大綱膠囊讓到它下面，不重疊；鍵盤升起時停的還是同一句', (tester) async {
+  testWidgets('手機：停在頁頂 8；搜尋鈕讓到它下面不重疊，左上角無輪次膠囊，無搜尋鈕時不留多餘頂距；鍵盤升起時停的還是同一句', (tester) async {
     await phone(tester);
     await tester.pumpWidget(wrap(railView(_Feed(1, 4)), Brightness.light));
     await _settle(tester);
@@ -353,9 +354,10 @@ void main() {
     final bubble = tester.getRect(find.descendant(of: _pin, matching: find.byType(Container)).first);
     expect(bubble.top, closeTo(8, 0.1));
     final search = tester.getRect(find.bySemanticsLabel('搜索对话'));
-    final outline = tester.getRect(find.bySemanticsLabel(RegExp('^轮次大纲')));
     expect(search.top, greaterThanOrEqualTo(bubble.bottom + 7));
-    expect(outline.top, greaterThanOrEqualTo(bubble.bottom + 7));
+    final outline = tester.getRect(find.bySemanticsLabel(RegExp('^轮次大纲')));
+    expect(outline.left, greaterThan(300), reason: '左上角不再有任何輪次標示');
+    expect(find.bySemanticsLabel(RegExp('^轮次大纲')).hitTestable(), findsNothing, reason: '停下時輪次標示已隱藏不攔截點擊');
     // 停著的那一句整塊都按得到，至少 38 高（加上上方 8 的留白）。
     tester.view.physicalSize = Size(tester.view.physicalSize.width, tester.view.physicalSize.height * 0.55);
     await tester.pump();
@@ -363,9 +365,28 @@ void main() {
     await _settle(tester);
     expect(_pinned(tester), _question(4));
     await tester.pumpWidget(const SizedBox());
+
+    // 沒有搜尋按鈕時頂端只留 14 內距，不為已移走的左上角輪次膠囊留 46 空白。
+    await phone(tester);
+    await tester.pumpWidget(
+      wrap(
+        UiScale(
+          touch: true,
+          child: Conversation(feed: _Feed(1, 4), agent: 'claude', live: false, search: false, onMissing: (_) {}),
+        ),
+        Brightness.light,
+      ),
+    );
+    await _settle(tester);
+    _scroll(tester).jumpTo(_scroll(tester).maxScrollExtent);
+    await _settle(tester);
+    _scroll(tester).jumpTo(_scroll(tester).maxScrollExtent);
+    await _settle(tester);
+    expect(tester.getRect(_inChat(_question(1))).top, closeTo(14 + 10, 2));
+    await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('手機：有一句停著時，搜尋鈕與輪次大綱膠囊停下 2.5 秒後讓開，捲動停下再出現；電腦一直在', (tester) async {
+  testWidgets('手機：有一句停著時，搜尋鈕停下 2.5 秒後讓開，捲動停下再出現；電腦一直在', (tester) async {
     bool hidden() => tester.widget<ChatSearchButton>(find.byType(ChatSearchButton)).hidden;
     await phone(tester);
     await tester.pumpWidget(wrap(railView(_Feed(1, 4)), Brightness.light));
@@ -474,7 +495,7 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
 
-    testWidgets('手機：捲動時出現、停一秒淡出；直接滑過去照樣是捲動，按住才拖動縮影', (tester) async {
+    testWidgets('手機：捲動時出現、停下後淡出；直接滑過去照樣是捲動，按住才拖動縮影', (tester) async {
       await phone(tester);
       await tester.pumpWidget(wrap(railView(_Feed(1, 40)), Brightness.light));
       await _settle(tester);
@@ -504,7 +525,7 @@ void main() {
       await finger.up();
       await tester.pump();
       expect(find.byType(MinimapTip), findsNothing);
-      await tester.pump(const Duration(milliseconds: 1200));
+      await tester.pump(const Duration(milliseconds: 1800));
       await _settle(tester);
       expect(opacity(), 0);
       await tester.pumpWidget(const SizedBox());

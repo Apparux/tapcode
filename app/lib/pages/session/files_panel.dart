@@ -39,14 +39,16 @@ import '../../platform/open_url.dart';
 import '../../platform/platform.dart' show isWebApp;
 import '../../state/git_feed.dart' show GitFeed;
 import '../../state/workspace.dart';
+import '../../ui/cursor_blink.dart';
 import '../config_editor.dart';
 import '../../theme/theme.dart';
 import '../../ui/context_menu.dart';
-import '../../ui/controls.dart' show Spinner, TapButton, TapTextButton, TouchHitPad, mix;
+import '../../ui/controls.dart' show FormError, Spinner, TapButton, TapTextButton, TouchHitPad, mix;
 import '../../ui/float_portal.dart' show RouteBackScope;
 import '../../ui/form.dart' show cssPx, hitOf;
 import '../../ui/key_focus.dart';
 import '../../ui/icon.dart';
+import '../../ui/tap_select.dart' show TapFieldFrame;
 import '../../ui/image_size.dart' show imageSizeOf, isSvg, svgNaturalSize, svgSizeOf;
 import '../../ui/image_viewer.dart' show Checkerboard, showImageViewer;
 import '../../ui/markdown.dart';
@@ -265,9 +267,13 @@ class FilesPanel extends StatefulWidget {
     this.git,
     this.initialLine,
     this.endLine,
+    this.startEditing = false,
+    this.editToken = 0,
     this.previewController,
     this.onBack,
     this.backLabel,
+    this.directEditBack = false,
+    this.readOnly = false,
   });
 
   final ServerSpace space;
@@ -287,6 +293,12 @@ class FilesPanel extends StatefulWidget {
   /// 預覽檔案時的目標結束行（1-based，包含）；可選。
   final int? endLine;
 
+  /// 打開檔案時直接進入編輯模式（例如從「改动」點「编辑文件」或剛新建檔案）。
+  final bool startEditing;
+
+  /// 觸發進入編輯模式的序號（已在看同一檔案預覽時再次要求直接編輯也能立即切換）。
+  final int editToken;
+
   /// 外部提供的預覽與編輯控制柄（供 Inspector 統籌分層返回與未保存保護）。
   final FilePreviewController? previewController;
 
@@ -295,6 +307,12 @@ class FilesPanel extends StatefulWidget {
 
   /// 覆蓋電腦版預覽頂列返回按鈕的無障礙標籤。
   final String? backLabel;
+
+  /// 從「改动」直接點「编辑文件」進入時為 true：編輯模式下點返回直接回到原 Diff，不中停於唯讀預覽。
+  final bool directEditBack;
+
+  /// 非輸入控制端唯讀模式時隱藏「新建文件」。
+  final bool readOnly;
 
   /// 這段對話的檔案；讀不到對話紀錄時是 null。
   final SessionFiles? files;
@@ -309,6 +327,13 @@ class FilesPanel extends StatefulWidget {
 class _FilesPanelState extends State<FilesPanel> {
   late final _query = TextEditingController(text: widget.view.query);
   final _focus = FocusNode(debugLabel: 'files-search');
+  final _newFileCtrl = TextEditingController();
+  final _newFileFocus = FocusNode(debugLabel: 'files-new-file');
+  var _creatingFile = false;
+  var _newFileBusy = false;
+  String? _newFileError;
+  String? _createdEditPath;
+  var _localEditToken = 0;
   late final _scroll = ScrollController(initialScrollOffset: recallScroll(widget.session, 'files'));
   final _localPreview = FilePreviewController();
   ({List<String> files, bool truncated})? _listing;
@@ -329,6 +354,7 @@ class _FilesPanelState extends State<FilesPanel> {
   void initState() {
     super.initState();
     _focus.addListener(_onFocusChanged);
+    _newFileFocus.addListener(_onFocusChanged);
     _scroll.addListener(() {
       if (_scroll.hasClients && widget.view.file == null) rememberScroll(widget.session, 'files', _scroll.offset);
     });
@@ -357,6 +383,9 @@ class _FilesPanelState extends State<FilesPanel> {
     }
     if (old.view.file != widget.view.file) {
       final file = widget.view.file;
+      if (file == null || file.isPlan || file.path != _createdEditPath) {
+        _createdEditPath = null;
+      }
       if (file == null || file.isPlan || (_planJump != null && file.path != _planJump!.path)) {
         _planBack = null;
         _planJump = null;
@@ -403,6 +432,10 @@ class _FilesPanelState extends State<FilesPanel> {
     _preview.removeListener(_onPreviewChanged);
     _localPreview.dispose();
     _query.dispose();
+    _newFileCtrl.dispose();
+    _newFileFocus
+      ..removeListener(_onFocusChanged)
+      ..dispose();
     _focus.removeListener(_onFocusChanged);
     _focus.dispose();
     _scroll.dispose();
@@ -572,11 +605,15 @@ class _FilesPanelState extends State<FilesPanel> {
                     minHeight: 36,
                     child: InspIconButton(
                       icon: TapIcon.arrowLeft,
-                      label: editing ? '回到预览' : (canPop ? '返回上一页' : (widget.backLabel ?? '回到文件列表')),
+                      label: editing && !(widget.directEditBack && widget.onBack != null)
+                          ? '回到预览'
+                          : (canPop ? '返回上一页' : (widget.backLabel ?? '回到文件列表')),
                       small: true,
                       size: 16,
                       onTap: () {
-                        if (editing) {
+                        if (editing && widget.directEditBack && widget.onBack != null) {
+                          widget.onBack!();
+                        } else if (editing) {
                           unawaited(_preview.exitEditing());
                         } else if (canPop) {
                           unawaited(_preview.popHistory());
@@ -621,8 +658,11 @@ class _FilesPanelState extends State<FilesPanel> {
                     session: widget.session,
                     path: resolved.path,
                     folder: widget.sheet,
+                    git: widget.git,
                     initialLine: jump?.line ?? resolved.line,
                     endLine: jump?.endLine ?? resolved.endLine,
+                    startEditing: widget.startEditing || _createdEditPath == resolved.path,
+                    editToken: widget.editToken + _localEditToken,
                     initialAnchor: jump?.anchor,
                     preloadedLink: jump?.preloaded,
                     controller: _preview,
@@ -717,10 +757,13 @@ class _FilesPanelState extends State<FilesPanel> {
       }
     }
     final bottom = widget.sheet ? MediaQuery.viewPaddingOf(context).bottom : 0.0;
+    final canCreateFile =
+        widget.space.capabilities['fileCreate'] == true && widget.session.isNotEmpty && !widget.readOnly;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _search(c, k),
+        _toolbar(c, k, canCreateFile: canCreateFile),
+        if (_creatingFile && canCreateFile) _newFileBar(c, k),
         Expanded(
           child: ListView(
             controller: _scroll,
@@ -729,6 +772,180 @@ class _FilesPanelState extends State<FilesPanel> {
           ),
         ),
       ],
+    );
+  }
+
+  Future<void> _createNewFile() async {
+    if (_newFileBusy || widget.session.isEmpty) return;
+    final err = validateNewFilePath(_newFileCtrl.text);
+    if (err != null) {
+      setState(() => _newFileError = err);
+      return;
+    }
+    final normalized = normalizeNewFilePath(_newFileCtrl.text);
+    setState(() {
+      _newFileBusy = true;
+      _newFileError = null;
+    });
+    try {
+      await widget.space.api.put<Map<String, dynamic>>('/sessions/${Uri.encodeComponent(widget.session)}/file', {
+        'path': normalized,
+        'content': '',
+        'create': true,
+      });
+      if (!mounted) return;
+      unawaited(_load(force: true));
+      unawaited(widget.git?.refresh());
+      setState(() {
+        _creatingFile = false;
+        _newFileCtrl.clear();
+        _newFileError = null;
+        _createdEditPath = normalized;
+        _localEditToken++;
+      });
+      _open(normalized);
+    } catch (error) {
+      if (mounted) {
+        setState(() => _newFileError = error is ApiError ? error.message : '$error');
+      }
+    } finally {
+      if (mounted) setState(() => _newFileBusy = false);
+    }
+  }
+
+  Widget _toolbar(TapColors c, double k, {required bool canCreateFile}) {
+    if (!canCreateFile) return _search(c, k);
+    final touch = UiScale.touchOf(context);
+    final margin = touch
+        ? EdgeInsets.fromLTRB(12 * k, 10 * k, 12 * k, 2 * k)
+        : EdgeInsets.fromLTRB(10 * k, 10 * k, 10 * k, 2 * k);
+    return Padding(
+      padding: margin,
+      child: Row(
+        spacing: 6 * k,
+        children: [
+          Expanded(child: _search(c, k, margin: EdgeInsets.zero)),
+          Semantics(
+            container: true,
+            button: true,
+            expanded: _creatingFile,
+            label: '新建文件',
+            onTap: () {
+              final next = !_creatingFile;
+              setState(() {
+                _creatingFile = next;
+                _newFileError = null;
+              });
+              if (next) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted) _newFileFocus.requestFocus();
+                });
+              }
+            },
+            excludeSemantics: true,
+            child: TapButton(
+              label: '新建文件',
+              icon: TapIcon.plus,
+              iconSize: 13 * k,
+              height: touch ? 38 : 32 * 13 / 14,
+              small: true,
+              on: _creatingFile,
+              onPressed: () {
+                final next = !_creatingFile;
+                setState(() {
+                  _creatingFile = next;
+                  _newFileError = null;
+                });
+                if (next) {
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted) _newFileFocus.requestFocus();
+                  });
+                }
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _newFileBar(TapColors c, double k) {
+    final touch = UiScale.touchOf(context);
+    return Container(
+      margin: touch
+          ? EdgeInsets.fromLTRB(12 * k, 6 * k, 12 * k, 4 * k)
+          : EdgeInsets.fromLTRB(10 * k, 6 * k, 10 * k, 4 * k),
+      padding: EdgeInsets.all(10 * k),
+      decoration: BoxDecoration(
+        color: c.surface,
+        border: Border.all(color: c.border, width: k),
+        borderRadius: BorderRadius.circular(TapSizes.radiusMd * k),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 8 * k,
+        children: [
+          Semantics(
+            label: '新建文件路径',
+            textField: true,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: _newFileFocus.requestFocus,
+              child: TapFieldFrame(
+                focused: _newFileFocus.hasFocus,
+                error: _newFileError != null,
+                height: touch ? 38 : 32 * k,
+                padding: EdgeInsets.symmetric(horizontal: 10 * k),
+                child: CupertinoTextField(
+                  cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
+                  controller: _newFileCtrl,
+                  focusNode: _newFileFocus,
+                  decoration: null,
+                  padding: EdgeInsets.zero,
+                  style: TapText.mono(12.0714, height: 18.1071, color: c.fg),
+                  placeholder: '相对路径，例如 src/utils.ts',
+                  placeholderStyle: TapText.sans(12.0714, height: 18.1071, color: c.mutedFg),
+                  cursorColor: c.brand,
+                  autocorrect: false,
+                  enableSuggestions: platformEnableSuggestions(),
+                  textInputAction: TextInputAction.done,
+                  onChanged: (_) {
+                    if (_newFileError != null) setState(() => _newFileError = null);
+                  },
+                  onSubmitted: (_) => unawaited(_createNewFile()),
+                ),
+              ),
+            ),
+          ),
+          if (_newFileError != null) FormError(_newFileError!),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            spacing: 8 * k,
+            children: [
+              TapTextButton(
+                label: '取消',
+                size: 11.6071,
+                onPressed: _newFileBusy
+                    ? null
+                    : () => setState(() {
+                        _creatingFile = false;
+                        _newFileCtrl.clear();
+                        _newFileError = null;
+                      }),
+              ),
+              TapButton(
+                label: _newFileBusy ? '正在创建…' : '创建并编辑',
+                icon: TapIcon.filePlus2,
+                iconSize: 13 * k,
+                small: true,
+                primary: true,
+                busy: _newFileBusy,
+                onPressed: _newFileBusy ? null : () => unawaited(_createNewFile()),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 
@@ -792,16 +1009,18 @@ class _FilesPanelState extends State<FilesPanel> {
   }
 
   /// 搜尋框（`.files-search`）：32×縮放高（觸控 38），左邊放大鏡，有字時右邊清除鍵；Enter 打開第一個結果。
-  Widget _search(TapColors c, double k) {
+  Widget _search(TapColors c, double k, {EdgeInsetsGeometry? margin}) {
     final touch = UiScale.touchOf(context);
     final focused = _focus.hasFocus;
     final textStyle = TapText.sans(13, height: 19.5, color: c.fg);
     final placeholderStyle = TapText.sans(13, height: 19.5, color: c.mutedFg);
     return Container(
       height: touch ? 38 : 32 * 13 / 14,
-      margin: touch
-          ? EdgeInsets.fromLTRB(12 * k, 10 * k, 12 * k, 2 * k)
-          : EdgeInsets.fromLTRB(10 * k, 10 * k, 10 * k, 2 * k),
+      margin:
+          margin ??
+          (touch
+              ? EdgeInsets.fromLTRB(12 * k, 10 * k, 12 * k, 2 * k)
+              : EdgeInsets.fromLTRB(10 * k, 10 * k, 10 * k, 2 * k)),
       padding: EdgeInsets.fromLTRB(10 * k, 0, 3 * k, 0),
       decoration: BoxDecoration(
         color: c.panelBg,
@@ -820,6 +1039,7 @@ class _FilesPanelState extends State<FilesPanel> {
             SizedBox(width: 6 * k),
             Expanded(
               child: CupertinoTextField(
+                cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                 controller: _query,
                 focusNode: _focus,
                 decoration: null,
@@ -1293,6 +1513,7 @@ class _PlanPreviewState extends State<_PlanPreview> {
                 child: MarkdownView(
                   widget.text,
                   richPreview: true,
+                  blockImages: true,
                   anchors: _anchors,
                   onLink: _handleLink,
                   onFileAt: _handleInlineFile,
@@ -1394,8 +1615,11 @@ class FilePreview extends StatefulWidget {
     required this.path,
     this.folder = true,
     this.inset = 14,
+    this.git,
     this.initialLine,
     this.endLine,
+    this.startEditing = false,
+    this.editToken = 0,
     this.initialAnchor,
     this.preloadedLink,
     this.controller,
@@ -1405,6 +1629,11 @@ class FilePreview extends StatefulWidget {
 
   final ServerSpace space;
   final String session;
+  final GitFeed? git;
+
+  /// 打開時立即進入 `ConfigEditor` 編輯模式。
+  final bool startEditing;
+  final int editToken;
 
   /// 絕對路徑、`~/` 開頭，或相對於會話專案目錄的路徑（未另傳 [initialLine] 時也接受尾端 `:line` / `#Lline`）。
   final String path;
@@ -1525,11 +1754,18 @@ class _FilePreviewState extends State<FilePreview> {
   void initState() {
     super.initState();
     if (_targetLine != null) _source = true;
+    _editing = widget.startEditing;
     widget.controller?._attach(this);
     _editorController.addListener(_onEditorChanged);
     // 插件開關「代码高亮」：照新的畫法重畫。
     markdownPlugins.addListener(_pluginsChanged);
-    unawaited(_load(notify: false, preloadedLink: widget.preloadedLink, scrollAnchor: widget.initialAnchor));
+    if (_editing) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) widget.controller?._notify();
+      });
+    } else {
+      unawaited(_load(notify: false, preloadedLink: widget.preloadedLink, scrollAnchor: widget.initialAnchor));
+    }
   }
 
   @override
@@ -1545,18 +1781,33 @@ class _FilePreviewState extends State<FilePreview> {
       _history.clear();
       _override = null;
       _probeSeq++;
-      _editing = false;
+      _editing = widget.startEditing;
       _readonly = false;
       _scrolledLine = null;
       _anchorKey = null;
       _source = after.line != null;
-      unawaited(_load(notify: false, preloadedLink: widget.preloadedLink, scrollAnchor: widget.initialAnchor));
+      if (_editing) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) widget.controller?._notify();
+        });
+      } else {
+        unawaited(_load(notify: false, preloadedLink: widget.preloadedLink, scrollAnchor: widget.initialAnchor));
+      }
     } else if (_override == null &&
-        (before.line != after.line || before.endLine != after.endLine || old.initialAnchor != widget.initialAnchor)) {
+        (before.line != after.line ||
+            before.endLine != after.endLine ||
+            old.initialAnchor != widget.initialAnchor ||
+            widget.editToken != old.editToken ||
+            (widget.startEditing && !old.startEditing))) {
       _scrolledLine = null;
       _anchorKey = null;
       if (after.line != null) _source = true;
-      if (widget.initialAnchor != null && !_source && _text != null) {
+      if (widget.startEditing && !_editing) {
+        _editing = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) widget.controller?._notify();
+        });
+      } else if (widget.initialAnchor != null && !_source && _text != null) {
         _scheduleScrollToAnchor(widget.initialAnchor!);
       }
     }
@@ -1583,7 +1834,7 @@ class _FilePreviewState extends State<FilePreview> {
     final ok = await _editorController.confirmLeave();
     if (!ok || !mounted) return false;
     _setEditing(false);
-    if (saved) unawaited(_load(evictImages: true));
+    if (saved || _link == null) unawaited(_load(evictImages: saved));
     return true;
   }
 
@@ -2006,6 +2257,7 @@ class _FilePreviewState extends State<FilePreview> {
         popScope: false,
         controller: _editorController,
         readonly: _readonly,
+        initialLine: _targetLine,
         // 語言照專案裡的路徑選（網頁端 FileEditor 拿 path 比對 CodeMirror 的檔名規則）。
         languageName: path,
         load: () async {
@@ -2022,12 +2274,13 @@ class _FilePreviewState extends State<FilePreview> {
             'etag': etag,
             'force': force,
           });
+          unawaited(widget.git?.refresh());
           return result['etag'] is String ? result['etag'] as String : '';
         },
         // 存過了：預覽重新讀並清除圖片快取。
         onClose: (saved) {
           _setEditing(false);
-          if (saved) unawaited(_load(evictImages: true));
+          if (saved || _link == null) unawaited(_load(evictImages: saved));
         },
       );
       if (widget.controller != null) return editor;

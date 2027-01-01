@@ -99,7 +99,21 @@ int fallbackContextWindow(int tokens, {String? modelId, String? modelName}) {
 }
 
 /// 推算不套用會話自訂覆寫時的模型原生視窗大小（供 UI 顯示「自动 1M／自动 272K／自动 200K」）。
-int? nativeContextWindow({Json? line, CliStatus? status, Json? staleLine, AgentModels? models}) {
+/// 當 statusLine 的 `context_window_size` 由 `used_percentage` 推算（含 `raw_context_window_size`）且已反映
+/// 會話自訂上限時，該值即為覆寫值而非預設自動上限，回傳 `null` 讓按鈕僅顯示「自动」。
+int? nativeContextWindow({
+  Json? line,
+  CliStatus? status,
+  Json? staleLine,
+  int? sessionContextWindow,
+  AgentModels? models,
+}) {
+  final overrideWindow = _posInt(sessionContextWindow);
+  final activeUsage = (line ?? staleLine)?['context_window'];
+  if (overrideWindow != null && activeUsage is Map && activeUsage['raw_context_window_size'] != null) {
+    final activeWindow = _posInt(_int(activeUsage['context_window_size']));
+    if (activeWindow == overrideWindow) return null;
+  }
   final usage = line?['context_window'];
   final liveWindow = usage is Map ? _posInt(_int(usage['context_window_size'])) : null;
   if (liveWindow != null) return liveWindow;

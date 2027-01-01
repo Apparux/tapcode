@@ -43,6 +43,7 @@ import '../state/workspace.dart';
 import '../theme/theme.dart';
 import '../ui/agent_icon.dart';
 import '../ui/controls.dart' show TouchHitPad, mix;
+import '../ui/cursor_blink.dart';
 import '../ui/glyph.dart';
 import '../ui/icon.dart';
 import '../ui/ui_scale.dart';
@@ -687,6 +688,7 @@ class _PaletteState extends State<Palette> {
                         const SingleActivator(LogicalKeyboardKey.escape): widget.onClose,
                       },
                       child: CupertinoTextField(
+                        cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                         controller: _query,
                         focusNode: _focus,
                         autofocus: true,

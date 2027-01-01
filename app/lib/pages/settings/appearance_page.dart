@@ -531,7 +531,7 @@ class AppearancePage extends StatelessWidget {
         SettingsSection(
           title: '对话',
           icon: TapIcon.messageSquare,
-          note: wide ? '宽度跟随页面时随窗口与侧栏变化；适中一行字数最好读' : '对话视图的正文与你的消息',
+          note: wide ? '跟随页面时，宽度随窗口与侧栏变化' : '对话视图的正文与你的消息',
           children: [
             SettingAnchor(
               ids: const {'chat-size'},
@@ -556,7 +556,7 @@ class AppearancePage extends StatelessWidget {
                   trailing: SettingsSeg<String>(
                     label: '对话宽度',
                     value: controller.value<String>(DraftPref.chatWidth),
-                    options: const [('readable', '适中'), ('wide', '较宽'), ('full', '跟随页面')],
+                    options: const [('full', '跟随页面'), ('wide', '较宽')],
                     onChanged: (value) => controller.stage(DraftPref.chatWidth, value),
                   ),
                 ),

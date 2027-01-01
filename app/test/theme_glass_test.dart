@@ -191,7 +191,7 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.byType(CupertinoTextField).first);
         await tester.pump();
-        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pump(const Duration(milliseconds: 450));
         await expectLater(find.byKey(_shot), matchesGoldenFile('goldens/glass_${name}_focused.png'));
         FocusManager.instance.primaryFocus?.unfocus();
         await tester.pumpAndSettle();

@@ -217,8 +217,7 @@ void main() {
     expect(feedbackBarText(picks: 2, ready: true, ownShot: true, errors: 3), (count: '已标 2 处', more: '1 张截图 · 3 条报错'));
   });
 
-  test('草稿的鍵：開發伺服器預覽照會話與連接埠，HTML 檔照會話與路徑', () {
-    expect(devDraftKey('s1', 5173), 's1:5173');
+  test('草稿的鍵：HTML 檔照會話與路徑', () {
     expect(fileDraftKey('s1', 'docs/a.html'), 'file:s1:docs/a.html');
   });
 

@@ -543,14 +543,7 @@ pub trait Harness: Send + Sync {
     }
 
     /// 一行紀錄裡的用量、模型、標題、工作目錄，記到 `source`。
-    fn usage_line(
-        &self,
-        _source: &mut usage::Source,
-        _line: &[u8],
-        _fallback: u64,
-        _clock: &mut usage::Clock,
-    ) {
-    }
+    fn usage_line(&self, _source: &mut usage::Source, _line: &[u8], _fallback: u64) {}
 
     /// 對話的名稱（CLI 另外記的，優先於紀錄裡的標題）：對話 ID → 名稱。
     fn names(&self) -> Option<HashMap<String, String>> {

@@ -71,6 +71,8 @@ class InspectorData {
     this.result = const ResultActions(),
     this.onReference,
     this.onComments,
+    this.onFillComposer,
+    this.readOnly = false,
     this.onJump,
     this.onManage,
     this.onAnnotateFile,
@@ -84,6 +86,12 @@ class InspectorData {
     this.fileEndLine,
     this.gitNotice,
   });
+
+  /// 將提示詞片段（如 CI 失敗日誌修復指令）填入會話輸入框但不自動送出。
+  final ValueChanged<String>? onFillComposer;
+
+  /// 輸入權在其他裝置時鎖定寫入類動作。
+  final bool readOnly;
 
   /// 「Git」頂端的提示（工作目錄在共享副本裡、來源有新版本時的「更新」，見 pool_sync_panel.dart 的 PoolUpdateNote）。
   final Widget? gitNotice;
@@ -234,9 +242,20 @@ class Inspector extends StatefulWidget {
 class _InspectorState extends State<Inspector> {
   final _filePreview = FilePreviewController();
 
-  /// 從 Diff 頂列點「查看整个文件」跳轉到「文件」預覽時記住來源，返回時直接回到原 Diff 而非掉回檔案樹。
+  /// 從 Diff 頂列點「查看整个文件」或「编辑文件」跳轉到「文件」預覽時記住來源，返回時直接回到原 Diff 而非掉回檔案樹。
+  FileTarget? _fileContextTarget;
   ({ChangeScope scope, String diff})? _fileBackToDiff;
+  int? _fileJumpLine;
+  var _fileDirectEdit = false;
+  var _fileEditToken = 0;
   var _guarding = false;
+
+  void _clearFileJumpContext() {
+    _fileContextTarget = null;
+    _fileBackToDiff = null;
+    _fileJumpLine = null;
+    _fileDirectEdit = false;
+  }
 
   @override
   void initState() {
@@ -262,8 +281,10 @@ class _InspectorState extends State<Inspector> {
 
   void _onViewChanged() {
     final current = widget.view.value;
-    if (current.tab != InspectorTab.files || current.file == null) {
-      _fileBackToDiff = null;
+    if (current.tab != InspectorTab.files ||
+        current.file == null ||
+        (_fileContextTarget != null && current.file != _fileContextTarget)) {
+      _clearFileJumpContext();
     }
   }
 
@@ -297,7 +318,7 @@ class _InspectorState extends State<Inspector> {
             .confirmLeave()
             .then((ok) {
               if (ok && mounted) {
-                _fileBackToDiff = null;
+                _clearFileJumpContext();
                 _patch((view) => view.patch(tab: next));
               }
             })
@@ -305,7 +326,7 @@ class _InspectorState extends State<Inspector> {
       );
       return;
     }
-    _fileBackToDiff = null;
+    _clearFileJumpContext();
     _patch((view) => view.patch(tab: next));
   }
 
@@ -315,6 +336,23 @@ class _InspectorState extends State<Inspector> {
     if (_isEditing(current, tab)) {
       if (_guarding) return;
       _guarding = true;
+      if (_fileDirectEdit && _fileBackToDiff != null) {
+        unawaited(
+          _filePreview
+              .confirmLeave()
+              .then((ok) {
+                if (ok && mounted) {
+                  final origin = _fileBackToDiff!;
+                  _clearFileJumpContext();
+                  _patch(
+                    (view) => view.patch(tab: InspectorTab.changes, scope: origin.scope, diff: origin.diff, file: null),
+                  );
+                }
+              })
+              .whenComplete(() => _guarding = false),
+        );
+        return;
+      }
       unawaited(
         _filePreview.exitEditing().whenComplete(() {
           _guarding = false;
@@ -334,7 +372,7 @@ class _InspectorState extends State<Inspector> {
     }
     if (tab == InspectorTab.files && _fileBackToDiff != null) {
       final origin = _fileBackToDiff!;
-      _fileBackToDiff = null;
+      _clearFileJumpContext();
       _patch((view) => view.patch(tab: InspectorTab.changes, scope: origin.scope, diff: origin.diff, file: null));
       return;
     }
@@ -421,9 +459,39 @@ class _InspectorState extends State<Inspector> {
           onOpen: (path) => _patch((view) => view.patch(diff: path)),
           onOpenInScope: (scope, diff) => _patch((view) => view.patch(scope: scope, diff: diff)),
           onPreview: (path) {
+            final target = FileTarget.file(path);
+            _fileContextTarget = target;
             _fileBackToDiff = current.diff != null ? (scope: current.scope, diff: current.diff!) : null;
-            _patch((view) => view.patch(tab: InspectorTab.files, file: FileTarget.file(path)));
+            _fileJumpLine = null;
+            _fileDirectEdit = false;
+            _patch((view) => view.patch(tab: InspectorTab.files, file: target));
           },
+          onOpenFile: (path, {bool edit = false, int? line}) {
+            final target = FileTarget.file(path);
+            _fileContextTarget = target;
+            _fileBackToDiff = current.diff != null
+                ? (scope: current.scope, diff: current.diff!)
+                : (scope: current.scope, diff: path);
+            _fileJumpLine = line;
+            _fileDirectEdit = edit;
+            if (edit) _fileEditToken++;
+            _patch((view) => view.patch(tab: InspectorTab.files, file: target));
+          },
+          onOpenPullRequest: ({bool create = false}) => _patch(
+            (view) => view.patch(
+              tab: InspectorTab.git,
+              commit: null,
+              commitFile: null,
+              openPullCreate: create ? view.openPullCreate + 1 : view.openPullCreate,
+            ),
+          ),
+          onFillComposer: data.onFillComposer == null
+              ? null
+              : (text) {
+                  if (sheet) widget.onClose();
+                  data.onFillComposer!(text);
+                },
+          readOnly: data.readOnly,
           onMissing: data.onMissing,
           onReference: data.session.status == 'running' ? data.onReference : null,
           // 手機上收起這一頁回到輸入卡。
@@ -441,11 +509,21 @@ class _InspectorState extends State<Inspector> {
           git: data.git,
           // 「PR 与 CI」只在 git 倉庫裡讀（網頁端 Inspector 的 usePullInfo(…, tab === 'result' && git.repo)）。
           enabled: git?.repo == true,
-          builder: (context, pull, _) => ResultPanel(
+          builder: (context, pull, reload) => ResultPanel(
             timeline: timeline,
             turn: current.result,
             sheet: sheet,
             pull: pull,
+            space: data.space,
+            session: data.session.id,
+            onReloadPull: reload,
+            readOnly: data.readOnly,
+            onFillComposer: data.onFillComposer == null
+                ? null
+                : (text) {
+                    if (sheet) widget.onClose();
+                    data.onFillComposer!(text);
+                  },
             onOpenGit: () => _patch((view) => view.patch(tab: InspectorTab.git)),
             onCommit: git?.repo == true
                 ? (hash) => _patch((view) => view.patch(tab: InspectorTab.git, commit: hash, commitFile: null))
@@ -461,14 +539,6 @@ class _InspectorState extends State<Inspector> {
                 ? ResultActions(
                     goal: data.result.goal,
                     busy: data.result.busy,
-                    ports: data.result.ports,
-                    // 預覽是全屏的一層，畫在會話畫面上：先收起這一頁。
-                    onPreview: data.result.onPreview == null
-                        ? null
-                        : (port) {
-                            widget.onClose();
-                            data.result.onPreview!(port);
-                          },
                     onCheck: data.result.onCheck,
                     onGoal: data.result.onGoal,
                     onRevise: data.result.onRevise == null
@@ -539,11 +609,15 @@ class _InspectorState extends State<Inspector> {
           onView: _patch,
           onAnnotate: data.onAnnotateFile,
           git: data.git,
-          initialLine: data.fileInitialLine,
-          endLine: data.fileEndLine,
+          initialLine: (current.file == _fileContextTarget ? _fileJumpLine : null) ?? data.fileInitialLine,
+          endLine: (current.file == _fileContextTarget && _fileJumpLine != null) ? null : data.fileEndLine,
+          startEditing: current.file == _fileContextTarget && _fileDirectEdit,
+          editToken: _fileEditToken,
+          directEditBack: current.file == _fileContextTarget && _fileDirectEdit && _fileBackToDiff != null,
+          readOnly: data.readOnly,
           previewController: _filePreview,
-          onBack: _fileBackToDiff != null ? _stepBack : null,
-          backLabel: _fileBackToDiff != null ? '回到改动' : null,
+          onBack: current.file == _fileContextTarget && _fileBackToDiff != null ? _stepBack : null,
+          backLabel: current.file == _fileContextTarget && _fileBackToDiff != null ? '回到改动' : null,
         ),
         InspectorTab.git => GitPanel(
           space: data.space,
@@ -568,6 +642,13 @@ class _InspectorState extends State<Inspector> {
           ),
           onMissing: data.onMissing,
           notice: data.gitNotice,
+          readOnly: data.readOnly,
+          onFillComposer: data.onFillComposer == null
+              ? null
+              : (text) {
+                  if (sheet) widget.onClose();
+                  data.onFillComposer!(text);
+                },
         ),
         InspectorTab.agents when feed != null => SubagentsPanel(
           space: data.space,
@@ -644,7 +725,7 @@ class _InspectorState extends State<Inspector> {
         ? null
         : (
             label: inEdit
-                ? '预览'
+                ? (_fileDirectEdit && _fileBackToDiff != null ? '改动' : '预览')
                 : tab == InspectorTab.git && current.commitFile != null
                 ? '提交'
                 : tab == InspectorTab.files && _filePreview.canPop

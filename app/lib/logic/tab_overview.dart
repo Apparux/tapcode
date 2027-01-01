@@ -641,7 +641,7 @@ TranscriptDigest extractTranscriptDigest(List<Item> items) {
     }
   }
   final command = detail.isNotEmpty ? detail : summary;
-  final reason = detail.isNotEmpty && summary.isNotEmpty && summary != detail && !detail.startsWith('$summary\n')
+  final reason = detail.isNotEmpty && summary.isNotEmpty && !summaryPreviewsDetail(summary, detail)
       ? stepText(SessionStep(tool: approval.tool, text: summary))
       : fallbackReason;
   return (command: command, reason: reason);

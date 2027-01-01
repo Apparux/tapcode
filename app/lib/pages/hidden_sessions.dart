@@ -23,6 +23,7 @@ import '../theme/theme.dart';
 import '../ui/agent_icon.dart';
 import '../ui/controls.dart' show Spinner, TouchHitPad, mix;
 import '../ui/css_lines.dart';
+import '../ui/cursor_blink.dart';
 import '../ui/form.dart' show cssPx;
 import '../ui/icon.dart';
 import '../ui/sheet.dart';
@@ -286,6 +287,7 @@ class _HiddenSessionsState extends State<HiddenSessions> {
                                       label: '搜索已隐藏的会话',
                                       textField: true,
                                       child: CupertinoTextField(
+                                        cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                                         controller: _search,
                                         focusNode: _searchFocus,
                                         placeholder: '搜索已隐藏的会话…',

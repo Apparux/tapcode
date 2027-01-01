@@ -173,4 +173,45 @@ void main() {
       );
     });
   });
+
+  test('previewOrigin：解析預覽網址來源，相對路徑與非 http/https 回傳 null', () {
+    expect(previewOrigin('https://tap.example/api/v1/preview/abc/report.html'), 'https://tap.example');
+    expect(previewOrigin('http://127.0.0.1:3001/api/v1/preview/abc/report.html'), 'http://127.0.0.1:3001');
+    expect(previewOrigin('/relative'), isNull);
+    expect(previewOrigin('ftp://a.example/x'), isNull);
+  });
+
+  test('HTML 檔的標注：iframe 加沙盒、不帶 Referer，收不透明來源送的標注腳本訊息、連同這一頁的鑰匙轉給 App，截圖讀成 base64', () {
+    final page = nestedFramePage(
+      Uri.parse('https://tap.example/api/v1/preview/abc/report.html'),
+      title: 'report.html "<x>"',
+      origin: 'null',
+      key: 'k3y',
+      sandboxed: true,
+      bridge: true,
+    );
+    expect(page, contains('title="report.html &quot;&lt;x&gt;&quot;"'));
+    expect(
+      page,
+      contains('sandbox="allow-scripts allow-forms allow-popups allow-modals" referrerpolicy="no-referrer"'),
+    );
+    expect(page, isNot(contains('allow="clipboard')));
+    expect(page, contains('origin="null",key="k3y",bridge=true'));
+    expect(page, contains('window.$nestedFrameChannel'));
+    expect(page, contains('data.tap==="tap-bridge"'));
+    expect(page, contains('JSON.stringify({key:key,data:data})'));
+    expect(page, contains('readAsDataURL(blob)'));
+    // iframe 每次載入完問一次標注腳本在不在。
+    expect(page, contains('frame.addEventListener("load"'));
+    // 標注腳本的框一塊、手繪靠 pointer 事件：外殼頁一樣登記觸控監聽。
+    expect(page, contains('["touchstart","touchmove","touchend"].forEach(function(name){'));
+    expect(page, contains('window.addEventListener(name,function(){},{passive:false});'));
+    // 來源裡有 `<` 時關不掉 script 標籤。
+    final hostile = nestedFramePage(
+      Uri.parse('https://tap.example/a.html'),
+      title: '',
+      origin: 'https://a.example/</script>',
+    );
+    expect('</script>'.allMatches(hostile).length, 1);
+  });
 }

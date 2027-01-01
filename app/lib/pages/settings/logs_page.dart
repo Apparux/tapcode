@@ -13,6 +13,7 @@ import '../../logic/logs.dart';
 import '../../state/workspace.dart' show ServerSpace;
 import '../../theme/theme.dart';
 import '../../ui/controls.dart';
+import '../../ui/cursor_blink.dart';
 import '../../ui/flex_wrap.dart';
 import '../../ui/form.dart' show cssPx;
 import '../../ui/icon.dart';
@@ -643,6 +644,7 @@ class _LogSearchState extends State<_LogSearch> {
           children: [
             Positioned.fill(
               child: CupertinoTextField(
+                cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                 controller: widget.controller,
                 focusNode: _focus,
                 decoration: BoxDecoration(

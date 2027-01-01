@@ -118,14 +118,22 @@ void main() {
   });
 
   group('buildTimeline', () {
-    test('開頭的思考自成一行，工具收成一段步驟，結果接回對應的工具', () {
+    test('尚未出現步驟時開頭思考維持獨立項目；第一個步驟出現後收進同一段步驟並保留首項 key', () {
+      final onlyThinking = buildTimeline([
+        UserEvent(uuid: 'u', at: 1000, text: '看一下'),
+        ThinkingEvent(uuid: 'h0', text: '先看看'),
+      ]);
+      expect(types(onlyThinking.items), ['user', 'thought']);
+      final openingKey = onlyThinking.items[1].key;
+      expect(onlyThinking.items[1], isA<ThoughtItem>().having((item) => item.text, 'text', '先看看'));
+
       final timeline = buildTimeline(events);
-      expect(types(timeline.items), ['user', 'thought', 'steps', 'assistant', 'turn']);
-      expect(timeline.items[1], isA<ThoughtItem>().having((item) => item.text, 'text', '先看看'));
-      final steps = timeline.items[2];
-      expect(steps, isA<StepsItem>().having((item) => item.steps.length, 'steps.length', 2));
+      expect(types(timeline.items), ['user', 'steps', 'assistant', 'turn']);
+      final steps = timeline.items[1];
+      expect(steps, isA<StepsItem>().having((item) => item.steps.length, 'steps.length', 3));
       if (steps is! StepsItem) fail('steps');
-      final edit = steps.steps[1];
+      expect(steps.steps[0], isA<ThinkingStep>().having((step) => step.text, 'text', '先看看'));
+      final edit = steps.steps[2];
       expect(edit, isA<ToolStep>().having((step) => step.result?.added, 'result.added', 1));
       expect(timeline.title, '修复登录页');
       expect(timeline.mode, 'acceptEdits');
@@ -135,9 +143,17 @@ void main() {
       );
       expect(timeline.open, isNull);
       expect(timeline.lastPromptAt, 1000);
+
+      // 同一段從只有思考推進到第一個步驟時，外層段落沿用第一項的 key。
+      final merged = buildTimeline([
+        UserEvent(uuid: 'u', at: 1000, text: '看一下'),
+        ThinkingEvent(uuid: 'h0', text: '先看看'),
+        ToolEvent(uuid: 't1', id: 'c1', name: 'Read', summary: 'a.ts'),
+      ]);
+      expect(merged.items[1], isA<StepsItem>().having((item) => item.key, 'key', openingKey));
     });
 
-    test('思考跟步驟同一級：工具之間有內容的思考自成一行、把步驟分成兩組，沒有內容的不列出', () {
+    test('工具之間有內容的思考收進同一段步驟而不切斷；空思考時間標記不重複列出', () {
       final timeline = buildTimeline([
         UserEvent(uuid: 'u', text: '看一下'),
         ThinkingEvent(uuid: 'a', ms: 2000),
@@ -149,28 +165,25 @@ void main() {
         ToolEvent(uuid: 'f', id: 's', name: 'Read', summary: 'a.test.ts'),
         ThinkingEvent(uuid: 'g'),
       ]);
-      expect(types(timeline.items), ['user', 'thought', 'steps', 'thought', 'steps']);
-      expect(timeline.items[1], isA<ThoughtItem>().having((item) => item.ms, 'ms', 3000));
-      final opening = timeline.items[1];
-      expect(opening is ThoughtItem && (opening.text ?? '').isNotEmpty, isFalse);
-      // 工具之間沒有內容的思考（d、g）不列出，有內容的（e）自成一行。
-      expect(
-        timeline.items[3],
-        isA<ThoughtItem>().having((item) => item.text, 'text', '再看测试').having((item) => item.ms, 'ms', 800),
-      );
-      final first = timeline.items[2];
-      final second = timeline.items[4];
-      if (first is! StepsItem || second is! StepsItem) fail('steps');
-      expect([for (final step in first.steps) step is ToolStep ? step.summary : false], ['a.ts']);
-      expect([for (final step in second.steps) step is ToolStep ? step.summary : false], ['a.test.ts']);
-      // 接在思考後面的提問不是新的一輪（還在同一段工作裡）。
+      expect(types(timeline.items), ['user', 'steps']);
+      final group = timeline.items[1];
+      if (group is! StepsItem) fail('steps');
+      expect(group.key, 'h-a');
+      expect(group.steps.length, 4);
+      expect(group.steps[0], isA<ThinkingStep>().having((s) => s.text, 'text', '').having((s) => s.ms, 'ms', 3000));
+      expect(group.steps[1], isA<ToolStep>().having((s) => s.summary, 'summary', 'a.ts'));
+      // 工具之間沒有內容的思考（d、g）不列出，有內容的（e）作為步驟內的一列，不切斷步驟段。
+      expect(group.steps[2], isA<ThinkingStep>().having((s) => s.text, 'text', '再看测试').having((s) => s.ms, 'ms', 800));
+      expect(group.steps[3], isA<ToolStep>().having((s) => s.summary, 'summary', 'a.test.ts'));
+      // 接在步驟後面的思考也收在同一段步驟裡，下一則提問另起新輪。
       final after = buildTimeline([
         UserEvent(uuid: 'u', text: '看一下'),
         ToolEvent(uuid: 'c', id: 't', name: 'Read', summary: 'a.ts'),
         ThinkingEvent(uuid: 'e', text: '想一下'),
         UserEvent(uuid: 'v', text: '顺便看看测试'),
       ]);
-      expect(types(after.items), ['user', 'steps', 'thought', 'user']);
+      expect(types(after.items), ['user', 'steps', 'user']);
+      expect((after.items[1] as StepsItem).steps.last, isA<ThinkingStep>().having((s) => s.text, 'text', '想一下'));
     });
 
     test('命令帶著 CLI 寫的說明', () {
@@ -188,7 +201,7 @@ void main() {
       );
     });
 
-    test('Codex：跑完才補上的說明換掉先寫的；連續的思考留著第一段的標題，標題寫成粗體不帶星號', () {
+    test('Codex：跑完才補上的說明換掉先寫的；連續的思考合成一列並寫最新的標題；只有標題且與下一步說明相同時去重', () {
       final timeline = buildTimeline([
         UserEvent(uuid: 'u', text: '修复登录'),
         ThinkingEvent(
@@ -201,18 +214,29 @@ void main() {
         ToolEvent(uuid: 'a', id: 'e1', name: 'Bash', summary: "sed -n '1,80p' app.js", description: 'Second part'),
         DescribeEvent(id: 'e1', text: '读取 app.js'),
         ResultEvent(uuid: 'b', id: 'e1', ok: true),
+        // 只有標題、沒有內文，且緊接著的命令已用同一句當說明：不再重複列出一列思考。
+        ThinkingEvent(uuid: 'r2', text: '**Running tests**', title: 'Running tests'),
+        ToolEvent(uuid: 'a2', id: 'e2', name: 'Bash', summary: 'cargo test', description: 'Running tests'),
+        ResultEvent(uuid: 'b2', id: 'e2', ok: true),
+        // 只有標題但下一步說明不同：保留該列思考。
+        ThinkingEvent(uuid: 'r3', text: '**Checking edge cases**', title: 'Checking edge cases'),
+        ToolEvent(uuid: 'a3', id: 'e3', name: 'Read', summary: 'edge.js'),
         // 對不上的不理。
         DescribeEvent(id: 'nope', text: 'x'),
       ]);
-      expect(
-        timeline.items[1],
-        isA<ThoughtItem>()
-            .having((item) => item.title, 'title', 'Reading the code')
-            .having((item) => item.ms, 'ms', 4000),
-      );
-      final steps = timeline.items[2];
+      expect(types(timeline.items), ['user', 'steps']);
+      final steps = timeline.items[1];
       if (steps is! StepsItem) fail('steps');
-      expect(steps.steps[0], isA<ToolStep>().having((step) => step.description, 'description', '读取 app.js'));
+      expect(steps.steps.length, 5);
+      expect(
+        steps.steps[0],
+        isA<ThinkingStep>().having((s) => s.title, 'title', 'Second part').having((s) => s.ms, 'ms', 4000),
+      );
+      expect(steps.steps[1], isA<ToolStep>().having((step) => step.description, 'description', '读取 app.js'));
+      // Running tests 的純標題思考已被去重，直接接 e2。
+      expect(steps.steps[2], isA<ToolStep>().having((step) => step.description, 'description', 'Running tests'));
+      expect(steps.steps[3], isA<ThinkingStep>().having((s) => s.title, 'title', 'Checking edge cases'));
+      expect(steps.steps[4], isA<ToolStep>().having((step) => step.summary, 'summary', 'edge.js'));
       // 標題底下緊接著內容，段落之間照舊空一行。
       expect(thoughtParts('**Reading the code**\n\nbody\n\n**Second part**'), [
         (text: 'Reading the code', title: true),
@@ -222,6 +246,10 @@ void main() {
       // 不在行首的粗體、沒有標題的照原樣。
       expect(thoughtParts('先看 **入口** 再说'), [(text: '先看 **入口** 再说', title: null)]);
       expect(thoughtParts('plain'), [(text: 'plain', title: null)]);
+      // 摘要行提取與連續空行折疊。
+      expect(thoughtSummaryLine('**Running tests**\n\n先跑單元測試'), 'Running tests');
+      expect(thoughtSummaryLine('先檢查慢查詢執行計畫。接著補上複合索引。\n\n第二段'), '先檢查慢查詢執行計畫。');
+      expect(normalizeThoughtText('第一段\n\n\n\n第二段\n  \n\t\n第三段'), '第一段\n\n第二段\n\n第三段');
     });
 
     test('最後一個沒有結果的工具視為正在執行或等批准', () {
@@ -476,32 +504,46 @@ void main() {
         },
     ];
 
-    test('連續的命令合成一組，中間夾了別的步驟就斷開', () {
+    test('單條命令亦成組；命令之後緊接的讀檔與搜尋收進同一組，命令之前的讀檔不併入', () {
+      expect(
+        shape([
+          tool('pre1', 'Read'),
+          tool('pre2', 'Grep'),
+          tool('a', 'Bash'),
+          tool('r1', 'Read'),
+          tool('s1', 'Grep'),
+          tool('s2', 'Glob'),
+          tool('b', 'Bash'),
+          tool('c', 'BashOutput'),
+          tool('w1', 'WebSearch'),
+        ]),
+        ['pre1', 'pre2', '[a,r1,s1,s2,b,c,w1]×2'],
+      );
+    });
+
+    test('思考、編輯與子代理皆會斷開命令組', () {
       expect(
         shape([
           tool('a', 'Bash'),
+          ThinkingStep(key: 't', text: '想一下'),
           tool('b', 'Bash'),
-          tool('c', 'BashOutput'),
-          tool('d', 'Bash'),
           tool('r', 'Read'),
-          tool('e', 'Bash'),
-          tool('f', 'Bash'),
+          tool('ed', 'Edit'),
+          tool('c', 'Bash'),
+          tool('ag', 'Agent'),
+          tool('d', 'Bash'),
+          tool('e', 'BashOutput'),
         ]),
-        ['[a,b,c,d]×3', 'r', '[e,f]×2'],
+        ['[a]×1', 't', '[b,r]×1', 'ed', '[c]×1', 'ag', '[d,e]×1'],
       );
     });
 
-    test('只有一條命令時照常一列；思考也會斷開', () {
-      expect(
-        shape([tool('a', 'Bash'), ThinkingStep(key: 't', text: '想一下'), tool('b', 'Bash'), tool('c', 'BashOutput')]),
-        ['a', 't', 'b', 'c'],
-      );
-    });
-
-    test('組的 key 跟著第一個步驟，後面加命令時不變', () {
-      final first = groupCommands([tool('a', 'Bash'), tool('b', 'Bash')]);
-      final later = groupCommands([tool('a', 'Bash'), tool('b', 'Bash'), tool('c', 'Bash')]);
+    test('組的 key 跟著第一個步驟，後面再加命令或緊接讀搜時不變', () {
+      final first = groupCommands([tool('a', 'Bash')]);
+      final withRead = groupCommands([tool('a', 'Bash'), tool('r', 'Read')]);
+      final later = groupCommands([tool('a', 'Bash'), tool('r', 'Read'), tool('b', 'Bash')]);
       expect(first[0], isA<CommandGroup>().having((entry) => entry.key, 'key', 'commands:a'));
+      expect(withRead[0], isA<CommandGroup>().having((entry) => entry.key, 'key', 'commands:a'));
       expect(later[0], isA<CommandGroup>().having((entry) => entry.key, 'key', 'commands:a'));
     });
   });

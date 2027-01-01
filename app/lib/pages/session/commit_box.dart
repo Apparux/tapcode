@@ -16,6 +16,7 @@ import '../../state/git_runner.dart';
 import '../../state/workspace.dart' show ServerSpace;
 import '../../theme/theme.dart';
 import '../../ui/controls.dart' show TapButton, TapTextButton, TouchHitPad, mix;
+import '../../ui/cursor_blink.dart';
 import '../../ui/drop_menu.dart';
 import '../../ui/form.dart' show cssPx, hitOf;
 import '../../ui/git_notice.dart';
@@ -913,6 +914,7 @@ class _MessageFieldState extends State<_MessageField> {
               const SingleActivator(LogicalKeyboardKey.enter, meta: true): widget.onSubmit,
             },
             child: CupertinoTextField(
+              cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
               controller: widget.controller,
               focusNode: widget.focusNode,
               decoration: null,
@@ -1309,6 +1311,7 @@ List<Widget> fileActions(
   required bool reviewed,
   required VoidCallback onReview,
   required VoidCallback onPreview,
+  VoidCallback? onEdit,
   bool writable = true,
 }) {
   final name = splitPath(file.path).name;
@@ -1339,6 +1342,8 @@ List<Widget> fileActions(
     ),
     if (file.kind != 'deleted')
       GitMenuItem(icon: TapIcon.fileText, label: '查看整个文件', onTap: () => levels.choose(onPreview)),
+    if (file.kind != 'deleted' && !file.binary && writable && onEdit != null)
+      GitMenuItem(icon: TapIcon.pencil, label: '编辑文件', onTap: () => levels.choose(onEdit)),
     if (!conflicted && writable) ...[
       if (file.kind == 'untracked')
         GitMenuItem(

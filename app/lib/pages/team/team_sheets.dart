@@ -18,6 +18,7 @@ import '../../ui/controls.dart';
 import '../../ui/form.dart' show cssPx;
 import '../../ui/icon.dart';
 import '../../ui/ui_scale.dart';
+import '../../ui/view_prefs.dart';
 import '../session/addon_field.dart' show FieldAddons, fieldAddonsFor;
 import '../session/files_panel.dart';
 import '../settings/parts.dart' show ArmedDangerButton, SettingSwitch, SettingsSection;
@@ -442,6 +443,7 @@ class _AddMemberSheetState extends State<TeamAddMemberSheet> {
       _busy = true;
       _error = null;
     });
+    final defaultContextWindows = ViewPrefs.of(context).agentDefaultContextWindows;
     try {
       // 角色說明保存原文；成員實際收到時由執行內核依其 CLI 設定轉換。
       await widget.controller.addMember(
@@ -453,6 +455,7 @@ class _AddMemberSheetState extends State<TeamAddMemberSheet> {
           profile: _profile,
           rolePrompt: _rolePrompt.text,
         ),
+        defaultContextWindows: defaultContextWindows,
       );
       if (!mounted) return;
       widget.onAdded(label);

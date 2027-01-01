@@ -543,7 +543,7 @@ impl Store {
             CREATE TABLE IF NOT EXISTS servers (id TEXT PRIMARY KEY, data TEXT NOT NULL, secret BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS notify_channels (id TEXT PRIMARY KEY, data TEXT NOT NULL, secret BLOB NOT NULL, last TEXT);
             CREATE TABLE IF NOT EXISTS teams (id TEXT PRIMARY KEY, name TEXT NOT NULL, project_id TEXT NOT NULL, auto_worktree INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL DEFAULT 'active', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, idle_sleep_minutes INTEGER NOT NULL DEFAULT 10, notify_leader INTEGER NOT NULL DEFAULT 1, require_plan_approval INTEGER NOT NULL DEFAULT 0, rework_limit INTEGER NOT NULL DEFAULT 3);
-            CREATE TABLE IF NOT EXISTS team_members (team_id TEXT NOT NULL, session_id TEXT NOT NULL, display_name TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'member', use_worktree INTEGER NOT NULL DEFAULT 1, sort_order INTEGER NOT NULL DEFAULT 0, agent TEXT NOT NULL DEFAULT 'claude', args_json TEXT NOT NULL DEFAULT '[]', profile TEXT, sleeping_at INTEGER, briefed_at INTEGER, color_index INTEGER, PRIMARY KEY (team_id, session_id));
+            CREATE TABLE IF NOT EXISTS team_members (team_id TEXT NOT NULL, session_id TEXT NOT NULL, display_name TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'member', use_worktree INTEGER NOT NULL DEFAULT 1, sort_order INTEGER NOT NULL DEFAULT 0, agent TEXT NOT NULL DEFAULT 'claude', args_json TEXT NOT NULL DEFAULT '[]', profile TEXT, sleeping_at INTEGER, briefed_at INTEGER, color_index INTEGER, context_window INTEGER, PRIMARY KEY (team_id, session_id));
             CREATE TABLE IF NOT EXISTS team_leader_terms (
                 term_id TEXT PRIMARY KEY, team_id TEXT NOT NULL, primary_session_id TEXT NOT NULL,
                 deputy_session_id TEXT, phase TEXT NOT NULL, effective_holder_id TEXT, epoch INTEGER NOT NULL,
@@ -902,6 +902,11 @@ impl Store {
                 remote_project_id TEXT NOT NULL,
                 response_json TEXT NOT NULL,
                 created_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS worktree_setup_trust (
+                project_path TEXT PRIMARY KEY,
+                commands_hash TEXT NOT NULL,
+                approved_at INTEGER NOT NULL
             );")?;
         // 副本的畫面摘要與既有的 pool_shares 欄位擴充；既有共享保持 use_gitignore = 0（關閉）。
         for (table, columns) in [
@@ -1133,6 +1138,7 @@ impl Store {
             // 已送進成員 CLI 的團隊規則版本，落後 teams.rules_version 時下一次送任務或訊息重送。
             ("rules_sent_version", "INTEGER NOT NULL DEFAULT 0"),
             ("color_index", "INTEGER"),
+            ("context_window", "INTEGER"),
         ] {
             if !member_cols.iter().any(|name| name == column) {
                 conn.execute(
@@ -3624,6 +3630,48 @@ impl Store {
         tx.commit()?;
         Ok(next_gen as u64)
     }
+
+    /// 查詢專案的 `worktree.setup` 命令雜湊是否已獲使用者明確信任。
+    pub fn is_worktree_setup_trusted(
+        &self,
+        project_path: &str,
+        commands_hash: &str,
+    ) -> Result<bool> {
+        let conn = self.0.lock().unwrap();
+        let stored: Option<String> = conn
+            .query_row(
+                "SELECT commands_hash FROM worktree_setup_trust WHERE project_path=?1",
+                [project_path],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(stored.as_deref() == Some(commands_hash))
+    }
+
+    /// 記錄使用者對指定專案 `worktree.setup` 命令雜湊的信任授權。
+    pub fn approve_worktree_setup(&self, project_path: &str, commands_hash: &str) -> Result<()> {
+        let at = now() as i64;
+        let conn = self.0.lock().unwrap();
+        conn.execute(
+            "INSERT INTO worktree_setup_trust (project_path, commands_hash, approved_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(project_path) DO UPDATE SET
+                commands_hash = excluded.commands_hash,
+                approved_at = excluded.approved_at",
+            params![project_path, commands_hash, at],
+        )?;
+        Ok(())
+    }
+
+    /// 撤銷指定專案的 `worktree.setup` 信任授權。
+    pub fn revoke_worktree_setup(&self, project_path: &str) -> Result<()> {
+        let conn = self.0.lock().unwrap();
+        conn.execute(
+            "DELETE FROM worktree_setup_trust WHERE project_path=?1",
+            [project_path],
+        )?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -4695,6 +4743,7 @@ mod tests {
             base_commit: "abc".into(),
             prefix: String::new(),
             removed_at: None,
+            ..Default::default()
         });
         store.save_session(&info).unwrap();
         let saved: serde_json::Value = serde_json::from_str(&data("b")).unwrap();

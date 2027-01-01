@@ -490,7 +490,21 @@ impl Harness for Antigravity {
                 .filter(|s| !s.is_empty())
                 .map(String::from)
         };
-        let context = &value["context_window"];
+        let mut normalized_ctx;
+        let context = if value["context_window"].is_object()
+            && value["context_window"]
+                .get("raw_context_window_size")
+                .is_none()
+        {
+            normalized_ctx = serde_json::json!({
+                "product": value["product"],
+                "context_window": value["context_window"],
+            });
+            statusline::normalize_context_window(&mut normalized_ctx);
+            &normalized_ctx["context_window"]
+        } else {
+            &value["context_window"]
+        };
         let usage = &context["current_usage"];
         let parts = usage.is_object().then(|| crate::transcript::ContextUsage {
             input: usage["input_tokens"].as_u64().unwrap_or(0),
@@ -1038,13 +1052,7 @@ impl Harness for Antigravity {
         }
         Some(status)
     }
-    fn usage_line(
-        &self,
-        source: &mut usage::Source,
-        line: &[u8],
-        fallback: u64,
-        clock: &mut usage::Clock,
-    ) {
+    fn usage_line(&self, source: &mut usage::Source, line: &[u8], fallback: u64) {
         if memchr::memmem::find(line, b"PLANNER_RESPONSE").is_none() {
             return;
         }
@@ -1064,7 +1072,6 @@ impl Harness for Antigravity {
         let key = usage::key_of(("agy", value["step_index"].as_u64(), at));
         source.put(usage::Record {
             key,
-            day: clock.day(at),
             at,
             model,
             tokens,

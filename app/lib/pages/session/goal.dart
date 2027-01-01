@@ -17,6 +17,7 @@ import '../../logic/review.dart';
 import '../../logic/turn_result.dart' show TestCounts, TestStatus, testLabel;
 import '../../theme/theme.dart';
 import '../../ui/controls.dart';
+import '../../ui/cursor_blink.dart';
 import '../../ui/float_portal.dart';
 import '../../ui/form.dart' show cssPx;
 import '../../ui/icon.dart';
@@ -1136,6 +1137,7 @@ class _FormInputState extends State<_FormInput> {
             boxShadow: [if (focused) BoxShadow(color: c.brand.withValues(alpha: 0.12), spreadRadius: 3)],
           ),
           child: CupertinoTextField(
+            cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
             controller: widget.controller,
             focusNode: _focus,
             decoration: null,

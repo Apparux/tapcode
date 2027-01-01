@@ -191,6 +191,24 @@ class WaitGrace {
   }
 }
 
+final _omittedMiddle = RegExp(r'\s*…（已省略 \d+ [字行]）…\s*');
+
+/// 判斷 [summary] 是否只是 [detail]（或其首行）本身／截短後的預覽，而非獨立的說明文字。
+bool summaryPreviewsDetail(String summary, String detail) {
+  if (summary.isEmpty) return true;
+  if (detail == summary || detail.startsWith('$summary\n')) return true;
+  if (summary.endsWith('…')) {
+    final head = summary.substring(0, summary.length - 1);
+    if (head.isEmpty || detail.startsWith(head)) return true;
+  }
+  final match = _omittedMiddle.firstMatch(summary);
+  if (match != null) {
+    final head = summary.substring(0, match.start);
+    if (head.isNotEmpty && detail.startsWith(head)) return true;
+  }
+  return false;
+}
+
 /// 這個會話的權限確認與提問由執行內核負責：會話所在那台的 `/info` 宣告 `capabilities.screenApprovals`
 /// 而且這個 CLI 走終端畫面審批（[CliAdapter.screenApprovals]），或會話快照帶 `cli.screenApprovals`（只在 CLI 狀態已知時
 /// 才有，當補充）。這時頁面不再把這類面板接手成可以按的卡片（那條路沒有防偽、寫入設定的確認與 Ctrl+G 的提示）。欄位不在

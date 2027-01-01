@@ -17,6 +17,7 @@ import '../../theme/color_mix.dart' show MixSpace;
 import '../../theme/theme.dart';
 import '../../ui/agent_pages.dart' show SaveState, StatusLine;
 import '../../ui/controls.dart';
+import '../../ui/cursor_blink.dart';
 import '../../ui/form.dart' show cssPx, hitOf;
 import '../../ui/icon.dart';
 import '../../ui/key_focus.dart';
@@ -2053,6 +2054,7 @@ class _InlineNumberStepper extends StatelessWidget {
         SizedBox(
           width: 84 * k,
           child: CupertinoTextField(
+            cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
             key: fieldKey,
             focusNode: focusNode,
             controller: controller,
@@ -2459,6 +2461,7 @@ class _ThresholdFieldRow extends StatelessWidget {
                         if (!focused) onCommit();
                       },
                       child: CupertinoTextField(
+                        cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                         key: fieldKey,
                         controller: controller,
                         enabled: enabled,

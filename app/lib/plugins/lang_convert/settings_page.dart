@@ -22,6 +22,7 @@ import '../../theme/theme.dart';
 import '../../ui/agent_pages.dart' show SaveStatus;
 import '../../ui/context_menu.dart';
 import '../../ui/controls.dart';
+import '../../ui/cursor_blink.dart';
 import '../../ui/form.dart' show cssPx;
 import '../../ui/icon.dart';
 import '../../ui/key_focus.dart';
@@ -531,6 +532,7 @@ class _DictInputState extends State<_DictInput> {
             boxShadow: [if (focused) BoxShadow(color: c.brand.withValues(alpha: 0.12), spreadRadius: 3 * k)],
           ),
           child: CupertinoTextField(
+            cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
             controller: widget.controller,
             focusNode: _focus,
             decoration: null,

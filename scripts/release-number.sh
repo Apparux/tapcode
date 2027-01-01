@@ -3,8 +3,8 @@
 #
 # 子命令：
 #   scripts/release-number.sh plan <commit> [--ref-type branch|tag] [--ref-name NAME] [--line core|app|both] [--channel preview|dev|stable]
-#   scripts/release-number.sh plan <commit> --status [text|kv] [--channel preview|dev|stable]
-#     只讀：列出兩條線最新已發佈的版本、有沒有未發佈的改動、建議的下一個標籤（kv 給腳本讀）。
+#   scripts/release-number.sh plan <commit> --status [text|table|kv] [--channel preview|dev|stable]
+#     只讀：列出兩條線最新已發佈的版本、有沒有未發佈的改動、建議的下一個標籤（kv 給腳本讀，table 省略推送命令提示）。
 #   scripts/release-number.sh reserve <core|app> <preview|stable> <commit> [--version VER] [--platforms CSV] [--min-core VER] [--since-commit SHA] [--meta-out PATH] [--pushed-tag]
 #   scripts/release-number.sh find-for-commit <core|app> <commit> [--tag TAG] [--platform PLAT]
 #   scripts/release-number.sh fetch-web <tag|auto> <out_dir> [--channel preview|stable]
@@ -715,7 +715,7 @@ function lineStatus(line, releases, info, channel) {
   };
 }
 
-function printStatus(releases, info, channel, format) {
+function printStatus(releases, info, channel, format, commitRef = 'HEAD') {
   const lines = ['core', 'app'].map((line) => [line, lineStatus(line, releases, info, channel)]);
   if (format === 'kv') {
     for (const [line, status] of lines) {
@@ -728,6 +728,19 @@ function printStatus(releases, info, channel, format) {
     const changed = status.changed === 'true' ? '有' : (status.missing ? `没有，但缺少 ${status.missing} 的附件` : '没有');
     const next = status.changed === 'true' || status.missing ? `\`${status.next}\`` : '无需发布';
     console.log(`| ${line === 'core' ? '执行内核' : '客户端'} | ${status.latest || '尚未发布'} | ${changed} | ${next} |`);
+  }
+  if (format !== 'table') {
+    const [, coreStatus] = lines[0];
+    const [, appStatus] = lines[1];
+    const needCore = coreStatus.changed === 'true' || Boolean(coreStatus.missing);
+    const needApp = appStatus.changed === 'true' || Boolean(appStatus.missing);
+    if (needCore && needApp) {
+      const ref = commitRef || 'HEAD';
+      console.log(
+        `\n两边都有未发布的改动，可一次推送两个标签（同一次核准、同时公开）：\n` +
+          `git tag ${coreStatus.next} ${ref} && git tag ${appStatus.next} ${ref} && git push origin ${coreStatus.next} ${appStatus.next}`,
+      );
+    }
   }
 }
 
@@ -760,7 +773,7 @@ function cmdPlan(pos, opts) {
   const pubAppStable = publishedOfLine(releases, 'app', { stableOnly: true });
 
   if (opts.status) {
-    printStatus(releases, info, requestedChannel, opts.status);
+    printStatus(releases, info, requestedChannel, opts.status, commitInput);
     return;
   }
 

@@ -46,7 +46,7 @@ const requestedScenes = (scenesArgIdx >= 0 ? argv[scenesArgIdx + 1] : 'a,b,c,d,e
   .split(',')
   .map((s) => s.trim())
   .filter(Boolean);
-const SPECIAL_SCENES = new Set(['activity', 'no-requirements', 'detail-markdown']);
+const SPECIAL_SCENES = new Set(['activity', 'no-requirements', 'detail-markdown', 'queued']);
 
 const DETAIL_MARKDOWN_INSTRUCTION = [
   '### 阅读页夜间配色适配要点',
@@ -364,6 +364,42 @@ async function startDiagramProxy(backendUrl, state) {
             { at: 1800001800000, text: '已生成 **夜间色板** 令牌与 `reading_theme.dart` 映射' },
             { at: 1800001980000, text: '完成目录抽屉与批注浮层的 4.5:1 对比度核对' },
           ],
+        };
+      } else if (state.scene === 'queued' && baseSample.selected) {
+        const r14 = baseSample.requirements.find((r) => r.id === 'R14');
+        if (r14) {
+          r14.activeCount = 2;
+          r14.taskCount = 4;
+          r14.doneCount = 1;
+          r14.summary = '同时进行 2 项 · 排队 1 项';
+        }
+        const m1Id = state.memberIdMap?.m1 || 'pending:m1';
+        baseSample.selected.nodes.push({
+          id: 'task:T4',
+          kind: 'task',
+          title: '阅读页夜间高对比标注同步',
+          stage: 'develop',
+          state: 'queued',
+          ownerId: m1Id,
+          startedAt: null,
+          endedAt: null,
+          result: null,
+          taskCode: 'T4',
+          batchId: 'B8',
+          round: 1,
+          reworkOf: null,
+          reviewOf: null,
+          quota: null,
+          changes: null,
+          waitingForTask: 'T2',
+        });
+        const pIdx = baseSample.selected.rows.findIndex((r) => Array.isArray(r) && r.includes('task:T2'));
+        if (pIdx >= 0) {
+          baseSample.selected.rows[pIdx] = ['task:T2', 'task:T3', 'task:T4'];
+        }
+        baseSample.selected.details['task:T4'] = {
+          instruction: '在前序主题令牌完成后，同步高对比标注色板与选中态边框。',
+          events: [],
         };
       }
 
@@ -1025,7 +1061,7 @@ try {
           );
           await sleep(400);
           await ensureControlTaken(page, view);
-          await click(page, view, /^开发,\s*切换与阅读页适配/, { role: 'button' });
+          await click(page, view, /^开发,(?:\s*任务\s+[^,]+,)?\s*切换与阅读页适配/, { role: 'button' });
           await waitText(page, '阅读页夜间配色适配要点', { timeout: 10000 });
           await until(
             `[detail-markdown/${view.id}] 长派工说明默认收合并露出展开全文`,
@@ -1118,9 +1154,10 @@ try {
         }
 
         // 等待當前場景的需求流程圖載入完成
+        const sceneSample = rawSamples[scene] || rawSamples.a;
         const expectedReqTitle =
-          rawSamples[scene].requirements.find((r) => r.id === rawSamples[scene].selected.id)?.title ||
-          rawSamples[scene].selected.id;
+          sceneSample.requirements.find((r) => r.id === sceneSample.selected.id)?.title ||
+          sceneSample.selected.id;
         await until(
           `[${scene}/${view.id}] 流程图加载 ${expectedReqTitle}`,
           async () => {
@@ -1132,11 +1169,17 @@ try {
         await sleep(450);
         await ensureControlTaken(page, view);
 
-        // 預設選中指定節點：a 選 task:T3、c 桌面端選 review:22（注意 kit.mjs normalize() 會將全形逗號轉為半形 ','）
+        // 預設選中指定節點：a 選 task:T3、queued 桌面端選 task:T4、c 桌面端選 review:22（注意 kit.mjs normalize() 會將全形逗號轉為半形 ','）
         if (scene === 'a' && !view.mobile) {
-          const t3 = await find(page, /^开发,\s*切换与阅读页适配/, { role: 'button', timeout: 5000 }).catch(() => null);
+          const t3 = await find(page, /^开发,(?:\s*任务\s+[^,]+,)?\s*切换与阅读页适配/, { role: 'button', timeout: 5000 }).catch(() => null);
           if (t3) {
-            await click(page, view, /^开发,\s*切换与阅读页适配/, { role: 'button' });
+            await click(page, view, /^开发,(?:\s*任务\s+[^,]+,)?\s*切换与阅读页适配/, { role: 'button' });
+            await sleep(350);
+          }
+        } else if (scene === 'queued' && !view.mobile) {
+          const t4 = await find(page, /^开发,(?:\s*任务\s+[^,]+,)?\s*阅读页夜间高对比标注同步/, { role: 'button', timeout: 5000 }).catch(() => null);
+          if (t4) {
+            await click(page, view, /^开发,(?:\s*任务\s+[^,]+,)?\s*阅读页夜间高对比标注同步/, { role: 'button' });
             await sleep(350);
           }
         } else if (scene === 'c' && !view.mobile) {
@@ -1283,6 +1326,36 @@ try {
             (n) => normalize(n.label).includes('退回 1 次') && normalize(n.label).includes('已修复'),
           );
           report.check(view, '[e] 显示「退回 1 次」与「已修复」回路标注', hasReturnLoopLabel, hasReturnLoopLabel ? '通过' : '未命中');
+        }
+
+        // 場景 a：任務節點必須帶任務編號（任务 T1、T2、T3）
+        if (scene === 'a') {
+          const semNodes = await nodes(page);
+          const joinedA = semNodes.map((n) => normalize(n.label)).join(' | ');
+          const codesOk = ['任务 T1', '任务 T2', '任务 T3'].every((c) => joinedA.includes(c));
+          report.check(view, '[a] 任务节点完整暴露任务编号 T1／T2／T3', codesOk, codesOk ? '通过' : '缺少任务编号');
+        }
+
+        // 場景 queued：排隊中任務顯示「排队中」且不寫「进行中」或耗時，並排標頭寫「同时进行 2 项 · 排队 1 项」
+        if (scene === 'queued') {
+          const semNodes = await nodes(page);
+          const t4Card = semNodes.find(
+            (n) => n.role === 'button' && normalize(n.label).includes('任务 T4'),
+          );
+          const t4Label = t4Card ? normalize(t4Card.label) : '';
+          const joinedQ = semNodes.map((n) => normalize(n.label)).join(' | ');
+          const headerOk = joinedQ.includes('同时进行 2 项 · 排队 1 项');
+          const t4QueuedOk =
+            Boolean(t4Card) &&
+            t4Label.includes('排队中') &&
+            !t4Label.includes('进行中') &&
+            !/\d+\s*(分钟|小时|秒)/.test(t4Label);
+          report.check(
+            view,
+            '[queued] 排队节点显示「排队中」且不显示「进行中」与计时，并排分组分开计数',
+            headerOk && t4QueuedOk,
+            `headerOk=${headerOk}, t4Label=${t4Label}`,
+          );
         }
 
         // 檢查無水平溢出與禁出現內部提示字樣、重複冒號、「0 次退回」、原始模型代號或「已等 不到」

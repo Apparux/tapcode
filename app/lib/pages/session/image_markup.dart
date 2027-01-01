@@ -20,6 +20,7 @@ import '../../logic/markup.dart';
 import '../../platform/platform.dart' show encodeJpeg;
 import '../../theme/theme.dart';
 import '../../ui/controls.dart' show Spinner;
+import '../../ui/cursor_blink.dart';
 import '../../ui/dark_screen.dart';
 import '../../ui/form.dart' show cssPx;
 import '../../ui/icon.dart';
@@ -1018,6 +1019,7 @@ class _TypeBar extends StatelessWidget {
                       child: Semantics(
                         label: '标注文字',
                         child: CupertinoTextField(
+                          cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                           controller: controller,
                           focusNode: focusNode,
                           decoration: null,

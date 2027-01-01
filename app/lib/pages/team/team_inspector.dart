@@ -20,6 +20,7 @@ import '../../state/workspace.dart' show ServerSpace;
 import '../../theme/theme.dart';
 import '../../ui/context_menu.dart';
 import '../../ui/controls.dart';
+import '../../ui/cursor_blink.dart';
 import '../../ui/float_portal.dart' show RouteBackScope;
 import '../../ui/form.dart' show cssPx;
 import '../../ui/icon.dart';
@@ -1233,6 +1234,7 @@ class _TeamInspectorState extends State<TeamInspector> with WidgetsBindingObserv
               child: Focus(
                 onFocusChange: (_) => setState(() {}),
                 child: CupertinoTextField(
+                  cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                   controller: _taskQuery,
                   focusNode: _taskSearchFocus,
                   decoration: null,

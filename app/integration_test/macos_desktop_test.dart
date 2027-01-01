@@ -628,23 +628,19 @@ void main() {
     expect(focusedText(), contains('menu ok'), reason: '再點輸入卡打得進字：${_focusInfo()}');
     await _press(tester, 'a', ['cmd']);
     await _press(tester, 'backspace');
-    // 頂欄「⋯」→「预览开发服务器…」：換到下一層時焦點放進選單，這時 ⌥↓ 不換會話；Tab 移動；兩次 Esc 收起。
+    // 頂欄「⋯」：打開時焦點放進選單，這時 ⌥↓ 不換會話；Tab 移動；Esc 收起。
     await _clickOn(tester, _label('更多操作'));
-    await _until(tester, () => _shown(_label('预览开发服务器…')), what: '頂欄「⋯」');
+    await _until(tester, () => _shown(_label('标注这个画面…')), what: '頂欄「⋯」');
     await tester.pump(const Duration(milliseconds: 200));
-    await _clickOn(tester, _label('预览开发服务器…'));
-    await _until(tester, () => _shown(_label(RegExp('^其他端口'))), what: '「预览开发服务器」那一層');
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(focusedText(), isNull, reason: '換到下一層時焦點放進選單：${_focusInfo()}');
+    expect(focusedText(), isNull, reason: '打開選單時焦點放進選單：${_focusInfo()}');
     final before = prefs.lastSession;
     await _press(tester, 'down', ['alt']);
     await _frames(tester, 10);
     expect(prefs.lastSession, before, reason: '焦點在選單裡時 ⌥↓ 不換會話');
     await _press(tester, 'tab');
-    await _shot(tester, 'g2-dev-ports-tab');
+    await _shot(tester, 'g2-more-menu-tab');
     await _press(tester, 'escape');
-    await _press(tester, 'escape');
-    await _until(tester, () => !_shown(_label(RegExp('^其他端口'))), what: '兩次 Esc 收起選單');
+    await _until(tester, () => !_shown(_label('标注这个画面…')), what: 'Esc 收起選單');
     // 輸入卡的「+」：按鈕在輸入卡裡，點了輸入框不失焦；Esc 收起後焦點回輸入框，接著打字。
     await _clickOn(tester, _label('会话输入'));
     await _type(tester, 'plus');
@@ -991,60 +987,6 @@ void main() {
     debugPrint('审批模式：${tester.widget<Text>(value).data}，選單 ${tester.getRect(mode.first)}，字 ${tester.getRect(value)}');
     await _shot(tester, 'n4-permissions');
     expect(paragraph.didExceedMaxLines, isFalse, reason: '選中的那一項不省略');
-    await _press(tester, 'escape');
-    await tester.pump(const Duration(milliseconds: 500));
-    await close(tester);
-  });
-
-  testWidgets('電腦版：開發伺服器預覽從狀態列打開，WKWebView 的外殼頁載得到開發伺服器的頁面', (tester) async {
-    // 假的 Claude Code 收到「开发服务器 <埠>」在自己的程序樹裡開 http.server（列出專案的檔案）。預覽照網頁端只能在
-    // iframe 裡打開：原生版先載一頁只有一個 iframe 的外殼頁（dev_preview.dart），這裡確認 macOS 的 WKWebView 這條路通。
-    // 用乙（前面幾項的回退、收尾列都在甲上，甲多一輪會改到它們重跑時的樣子）。
-    final first = ids['乙：整理样式']!;
-    await _api('POST', '/sessions/$first/queue', {'text': '开发服务器 5174'});
-    for (var i = 0; i < 60; i++) {
-      final ports = (await _api('GET', '/sessions/$first/ports'))! as Map;
-      if ((ports['ports'] as List).any((item) => (item as Map)['port'] == 5174)) break;
-      await Future<void>.delayed(const Duration(milliseconds: 250));
-    }
-    await open(tester);
-    await _clickOn(tester, _inSidebar('乙：整理样式'));
-    await _until(tester, () => prefs.lastSession == first, what: '看乙');
-    final chip = _label(RegExp(r'^预览开发服务器，端口 .*5174'));
-    await _until(tester, () => _shown(chip), seconds: 15, what: '狀態列的「:5174」');
-    await _clickOn(tester, chip);
-    final view = find.byType(WebViewWidget);
-    await _until(tester, () => _shown(view), seconds: 15, what: '預覽的框');
-    final frame = tester.widget<WebViewWidget>(view.first).platform.params.controller;
-    // 外殼頁裡的 iframe 是開發伺服器的頁面（另一個來源，讀不到內容）：等外殼頁載好、iframe 的大小撐滿外殼頁。
-    Object? state;
-    for (var i = 0; i < 100 && state != 'complete'; i++) {
-      await tester.pump(const Duration(milliseconds: 100));
-      try {
-        state = await frame.runJavaScriptReturningResult('document.readyState');
-      } on Object {
-        state = null;
-      }
-    }
-    expect(state, 'complete', reason: '外殼頁載入完成');
-    final frames = await frame.runJavaScriptReturningResult('document.querySelectorAll("iframe").length') as num;
-    // 外殼頁的 baseUrl 是預覽的來源（cookie 才算同一個網站），iframe 跟它同源：讀得到框裡的字就是開發伺服器的頁面載進來了
-    // （http.server 列出專案的檔案：「Directory listing for /」）。讀不到（跨來源）也代表框已經離開空白頁，照實記下。
-    const probe =
-        '(function(){var f=document.getElementById("frame");try{var d=f.contentDocument;'
-        'return d&&d.body?d.body.innerText.slice(0,60):"";}catch(e){return "cross-origin";}})()';
-    var inner = '';
-    for (var i = 0; i < 100 && !inner.contains('Directory listing') && inner != 'cross-origin'; i++) {
-      await tester.pump(const Duration(milliseconds: 100));
-      inner = '${await frame.runJavaScriptReturningResult(probe)}';
-    }
-    final shown = tester.getRect(view.first);
-    debugPrint('開發伺服器預覽：框在畫面上 $shown，外殼頁裡 iframe $frames 個，框裡：$inner');
-    await _shot(tester, 'p1-dev-preview');
-    expect(frames, 1, reason: '外殼頁裡有一個 iframe');
-    expect(inner.contains('Directory listing') || inner == 'cross-origin', isTrue, reason: '框裡載入了開發伺服器的頁面');
-    // 停靠還是全屏照會話區的寬（780 以上才停靠，dev_preview_test 驗）：前面幾項打開過右側欄時會話區不夠寬，照設計全屏。
-    expect(shown.width, greaterThan(300), reason: '預覽的框有畫出來');
     await _press(tester, 'escape');
     await tester.pump(const Duration(milliseconds: 500));
     await close(tester);

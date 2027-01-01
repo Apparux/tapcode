@@ -386,7 +386,7 @@ class _AgentDetailState extends State<AgentDetail> {
               SizedBox(height: 22 * k),
               SettingsSection(
                 title: '会话默认',
-                note: const DocNote('新建 Antigravity 会话未单独指定时，默认带入此上下文上限。'),
+                note: const DocNote('新建 Antigravity 会话未单独指定时，默认带入此上下文上限；达到此上限时，Antigravity 会自动压缩对话。'),
                 children: [
                   SettingRow(
                     title: '默认上下文上限',

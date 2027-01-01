@@ -433,8 +433,6 @@ const _knownDurationMs = <String, int>{
   'test/conversation_test.dart': 5442,
   'test/desktop_layout_test.dart': 3041,
   'test/desktop_px_test.dart': 1013,
-  'test/dev_preview_session_test.dart': 3832,
-  'test/dev_preview_test.dart': 1367,
   'test/direct_server_test.dart': 5179,
   'test/direct_settings_test.dart': 3092,
   'test/dispatch_test.dart': 2513,

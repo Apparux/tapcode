@@ -193,6 +193,37 @@ class _WorktreeSheetState extends State<WorktreeSheet> {
           spacing: 18 * k,
           children: [
             _Summary(worktree: worktree, status: status),
+            if (worktree.setupState == 'failed')
+              _Note(
+                warning: true,
+                text:
+                    'Worktree 初始化命令执行失败${(worktree.setupError ?? '').trim().isNotEmpty ? '：${worktree.setupError!.trim()}' : ''}',
+                children: [
+                  Wrap(
+                    spacing: 8 * k,
+                    runSpacing: 6 * k,
+                    children: [
+                      TapButton(
+                        label: '复制错误信息',
+                        icon: TapIcon.copy,
+                        iconSize: 13,
+                        small: true,
+                        onPressed: () {
+                          final errText = (worktree.setupError ?? '').trim();
+                          final prompt = 'Worktree 初始化命令执行失败，请排查原因：\n$errText';
+                          final put = SessionHandles.feedback(session.id, ComposerFeedback(compose: (_) => prompt));
+                          if (put != null) {
+                            unawaited(put);
+                            widget.onClose();
+                          } else {
+                            unawaited(Clipboard.setData(ClipboardData(text: prompt)));
+                          }
+                        },
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             if (status != null && !status.exists)
               const _Note(warning: true, text: 'worktree 目录已经不在了（可能在别处删掉了）。分支还在的话仍然可以合并回去；要清掉这个记录，用「删除 worktree…」。'),
             if (status == null)
@@ -287,6 +318,14 @@ class _Summary extends StatelessWidget {
               Text(worktree.base, style: code),
             ],
           ),
+          if (worktree.linked.isNotEmpty || worktree.copied.isNotEmpty)
+            Text(
+              [
+                if (worktree.linked.isNotEmpty) '已共享 ${worktree.linked.join('、')}',
+                if (worktree.copied.isNotEmpty) '已复制 ${worktree.copied.join('、')}',
+              ].join(' · '),
+              style: TapText.sans(11.1429, height: 16.7143, color: c.mutedFg),
+            ),
           if (status != null)
             Text(
               compareText(status, worktree.base) +

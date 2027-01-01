@@ -67,7 +67,12 @@ String? shownThought(List<Item> items, ToolStep? open) {
   for (var index = items.length - 1; index >= 0; index--) {
     final item = items[index];
     if (item is NoticeItem || item is CompactItem) continue;
-    return item is ThoughtItem ? item.title : null;
+    if (item is ThoughtItem) return item.title;
+    if (item is StepsItem) {
+      final last = item.steps.lastOrNull;
+      return last is ThinkingStep ? last.title : null;
+    }
+    return null;
   }
   return null;
 }

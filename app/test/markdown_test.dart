@@ -4,9 +4,10 @@
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph, RenderRepaintBoundary, SelectedContent;
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:tap_code/theme/theme.dart';
 import 'package:tap_code/ui/markdown.dart';
@@ -687,5 +688,296 @@ void main() {
     final imgRect = tester.getRect(find.byKey(const ValueKey('tall-excerpt-image')));
     final mdRect = tester.getRect(find.byType(MarkdownView));
     expect(mdRect.bottom, greaterThanOrEqualTo(imgRect.bottom - 0.5), reason: '高圖必須完整顯示，不可在末行文字處截斷');
+  });
+
+  group('對話回覆圖片與文字分行、同段相鄰並排', () {
+    Widget fakeImg(String src, {double width = 100, double height = 54}) =>
+        SizedBox(key: ValueKey('img-$src'), width: width, height: height);
+
+    Rect paragraphBox(WidgetTester tester, String prefix) {
+      final finder = find.byWidgetPredicate((w) => w is RichText && w.text.toPlainText().startsWith(prefix));
+      final rp = tester.renderObject<RenderParagraph>(finder);
+      final parent = rp.parent! as RenderBox;
+      return parent.localToGlobal(Offset.zero) & parent.size;
+    }
+
+    testWidgets('文字緊接圖片、兩張並排（含換行／硬換行相鄰與上緣對齊）、句中圖片：與文字分行且沿用段落間距', (tester) async {
+      await phone(tester);
+      const md =
+          '文字紧接下一行图片\n'
+          '![第一张](one.png)\n\n'
+          '![并列甲](two-a.png) ![并列乙](two-b.png)  \n![硬换行丙](two-c.png)\n\n'
+          '句子前半段 ![句中图](mid.png) 句子后半段。';
+
+      SelectedContent? selected;
+      await tester.pumpWidget(
+        wrap(
+          SelectionArea(
+            onSelectionChanged: (c) => selected = c,
+            child: MarkdownView(
+              md,
+              fontSize: 14,
+              image: (src, alt, missing) => switch (src) {
+                'two-b.png' => fakeImg(src, width: 92, height: 76),
+                _ => fakeImg(src, width: 96, height: 52),
+              },
+            ),
+          ),
+          Brightness.light,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final pTight = paragraphBox(tester, '文字紧接下一行图片');
+      final imgOne = tester.getRect(find.byKey(const ValueKey('img-one.png')));
+      final imgTwoA = tester.getRect(find.byKey(const ValueKey('img-two-a.png')));
+      final imgTwoB = tester.getRect(find.byKey(const ValueKey('img-two-b.png')));
+      final imgTwoC = tester.getRect(find.byKey(const ValueKey('img-two-c.png')));
+      final pMidBefore = paragraphBox(tester, '句子前半段');
+      final imgMid = tester.getRect(find.byKey(const ValueKey('img-mid.png')));
+      final pMidAfter = paragraphBox(tester, '句子后半段。');
+
+      const expectedGap = 14 * 0.7;
+      for (final r in [imgOne, imgTwoA, pMidBefore, imgMid, pMidAfter]) {
+        expect(r.left, closeTo(pTight.left, 0.01));
+      }
+      // 同段僅隔空白、換行或硬換行的三張圖並排成一排、上緣對齊、水平間距 6。
+      expect(imgTwoB.top, closeTo(imgTwoA.top, 0.01));
+      expect(imgTwoC.top, closeTo(imgTwoA.top, 0.01));
+      expect(imgTwoB.left - imgTwoA.right, closeTo(6.0, 0.01));
+      expect(imgTwoC.left - imgTwoB.right, closeTo(6.0, 0.01));
+
+      // 與上下文字及不同段落保持標準段落間距 0.7 * 14 = 9.8（以該排最高的 two-b 底緣起算）。
+      expect(imgOne.top - pTight.bottom, closeTo(expectedGap, 0.1));
+      expect(imgTwoA.top - imgOne.bottom, closeTo(expectedGap, 0.1));
+      expect(pMidBefore.top - imgTwoB.bottom, closeTo(expectedGap, 0.1));
+      expect(imgMid.top - pMidBefore.bottom, closeTo(expectedGap, 0.1));
+      expect(pMidAfter.top - imgMid.bottom, closeTo(expectedGap, 0.1));
+
+      // 拆開後的下段沒有行首空格，且搜尋與全選文字順序正常。
+      final afterRich = tester.widget<RichText>(
+        find.byWidgetPredicate((w) => w is RichText && w.text.toPlainText().contains('句子后半段')),
+      );
+      expect(afterRich.text.toPlainText(), '句子后半段。');
+      expect(markdownFindCount(md, '句子后半段'), 1);
+
+      tester.state<SelectableRegionState>(find.byType(SelectableRegion)).selectAll(SelectionChangedCause.keyboard);
+      await tester.pump();
+      expect(selected?.plainText, '文字紧接下一行图片\n句子前半段\n句子后半段。');
+    });
+
+    testWidgets('放不下換排、圖＋文字＋圖、跨段不合併', (tester) async {
+      await phone(tester);
+      // 固定欄寬 320：100 寬的圖片一排最多放 3 張（100 + 6 + 100 + 6 + 100 = 312），第 4 張換到下一排。
+      const md =
+          '![一](w1.png) ![二](w2.png) ![三](w3.png) ![四](w4.png)\n\n'
+          '![前甲](b1.png) ![前乙](b2.png) 中间夹一段文字 ![后甲](a1.png) ![后乙](a2.png)\n\n'
+          '![跨段甲](s1.png)\n\n'
+          '![跨段乙](s2.png)';
+
+      await tester.pumpWidget(
+        wrap(
+          Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(
+              width: 320,
+              child: MarkdownView(
+                md,
+                fontSize: 14,
+                image: (src, alt, missing) => switch (src) {
+                  'w2.png' => fakeImg(src, width: 100, height: 64),
+                  _ => fakeImg(src, width: 100, height: 48),
+                },
+              ),
+            ),
+          ),
+          Brightness.light,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. 放不下換排：前三張同排上緣對齊、水平隔 6；第四張換到下一排左對齊，與第一排最高的 w2 底緣隔 6。
+      final w1 = tester.getRect(find.byKey(const ValueKey('img-w1.png')));
+      final w2 = tester.getRect(find.byKey(const ValueKey('img-w2.png')));
+      final w3 = tester.getRect(find.byKey(const ValueKey('img-w3.png')));
+      final w4 = tester.getRect(find.byKey(const ValueKey('img-w4.png')));
+      expect(w2.top, closeTo(w1.top, 0.01));
+      expect(w3.top, closeTo(w1.top, 0.01));
+      expect(w2.left - w1.right, closeTo(6.0, 0.01));
+      expect(w3.left - w2.right, closeTo(6.0, 0.01));
+      expect(w4.left, closeTo(w1.left, 0.01));
+      expect(w4.top - w2.bottom, closeTo(6.0, 0.01));
+
+      // 2. 圖、文字、圖：前後圖片各自並排成一排，中間文字自成一段。
+      final b1 = tester.getRect(find.byKey(const ValueKey('img-b1.png')));
+      final b2 = tester.getRect(find.byKey(const ValueKey('img-b2.png')));
+      final midText = paragraphBox(tester, '中间夹一段文字');
+      final a1 = tester.getRect(find.byKey(const ValueKey('img-a1.png')));
+      final a2 = tester.getRect(find.byKey(const ValueKey('img-a2.png')));
+      expect(b2.top, closeTo(b1.top, 0.01));
+      expect(b2.left - b1.right, closeTo(6.0, 0.01));
+      expect(midText.top - b1.bottom, closeTo(14 * 0.7, 0.1));
+      expect(a1.top - midText.bottom, closeTo(14 * 0.7, 0.1));
+      expect(a2.top, closeTo(a1.top, 0.01));
+      expect(a2.left - a1.right, closeTo(6.0, 0.01));
+
+      // 3. 跨段不合併：即使兩張 100 寬的圖一排放得下，中間有空行就各自成一排並隔段落間距 9.8。
+      final s1 = tester.getRect(find.byKey(const ValueKey('img-s1.png')));
+      final s2 = tester.getRect(find.byKey(const ValueKey('img-s2.png')));
+      expect(s1.left, closeTo(w1.left, 0.01));
+      expect(s2.left, closeTo(w1.left, 0.01));
+      expect(s2.top - s1.bottom, closeTo(14 * 0.7, 0.1));
+    });
+
+    testWidgets('清單項目、引用與表格格子：緊湊清單與引用內相鄰圖片並排並保留縮排，表格格子內圖片留在格內', (tester) async {
+      await phone(tester);
+      const md =
+          '- 清单说明文字\n'
+          '  ![清单甲](list-a.png) ![清单乙](list-b.png)\n'
+          '  清单后续说明\n\n'
+          '> 引用前文 ![引用甲](quote-a.png) ![引用乙](quote-b.png) 引用后文\n\n'
+          '| 栏一 | 栏二 |\n'
+          '|---|---|\n'
+          '| 单元格 ![格内图](cell.png) 同行 | 值 |';
+
+      await tester.pumpWidget(
+        wrap(
+          MarkdownView(md, fontSize: 14, image: (src, alt, missing) => fakeImg(src, width: 48, height: 28)),
+          Brightness.light,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final listBefore = paragraphBox(tester, '清单说明文字');
+      final listImgA = tester.getRect(find.byKey(const ValueKey('img-list-a.png')));
+      final listImgB = tester.getRect(find.byKey(const ValueKey('img-list-b.png')));
+      final listAfter = paragraphBox(tester, '清单后续说明');
+      expect(listBefore.left, greaterThan(15), reason: '清單項目具備清單縮排');
+      expect(listImgA.left, closeTo(listBefore.left, 0.01), reason: '清單內圖片保留項目縮排');
+      expect(listImgB.top, closeTo(listImgA.top, 0.01));
+      expect(listImgB.left - listImgA.right, closeTo(6.0, 0.01));
+      expect(listAfter.left, closeTo(listBefore.left, 0.01));
+      expect(listImgA.top - listBefore.bottom, closeTo(14 * 0.7, 0.1));
+      expect(listAfter.top - listImgA.bottom, closeTo(14 * 0.7, 0.1));
+
+      final quoteBefore = paragraphBox(tester, '引用前文');
+      final quoteImgA = tester.getRect(find.byKey(const ValueKey('img-quote-a.png')));
+      final quoteImgB = tester.getRect(find.byKey(const ValueKey('img-quote-b.png')));
+      final quoteAfter = paragraphBox(tester, '引用后文');
+      expect(quoteBefore.left, greaterThan(10), reason: '引用具備左內距');
+      expect(quoteImgA.left, closeTo(quoteBefore.left, 0.01), reason: '引用內圖片保留引用縮排');
+      expect(quoteImgB.top, closeTo(quoteImgA.top, 0.01));
+      expect(quoteImgB.left - quoteImgA.right, closeTo(6.0, 0.01));
+      expect(quoteImgA.top - quoteBefore.bottom, closeTo(14 * 0.7, 0.1));
+      expect(quoteAfter.top - quoteImgA.bottom, closeTo(14 * 0.7, 0.1));
+
+      // 表格格子內的圖片維持在同一個單元格段落內（WidgetSpan），不拆出格子。
+      final cellImg = tester.getRect(find.byKey(const ValueKey('img-cell.png')));
+      final tableRect = tester.getRect(find.byType(Table));
+      expect(tableRect.contains(cellImg.center), isTrue);
+      final cellRich = find.byWidgetPredicate(
+        (w) => w is RichText && w.text.toPlainText().contains('单元格') && w.text.toPlainText().contains('同行'),
+      );
+      expect(cellRich, findsOneWidget);
+    });
+
+    testWidgets('連結與粗斜體包裹圖片並排（點擊與鍵盤 Enter）、讀不到圖片同排、不畫的圖不佔位且不留多餘間距；檔案預覽保留行內徽章', (tester) async {
+      await phone(tester);
+      final openedLinks = <String>[];
+
+      // 1. 連結、粗體連結、斜體與讀不到的圖片相鄰：全部排在同一排、上緣對齊、不與前後文字同行；點擊與鍵盤皆可觸發連結。
+      const linkedAndMissing =
+          '点击查看 [![架构甲](arch-a.png)](https://example.com/a) '
+          '**[![架构乙](arch-b.png)](https://example.com/b)** '
+          '*![缺失图](gone.png)* 详情';
+      await tester.pumpWidget(
+        wrap(
+          MarkdownView(
+            linkedAndMissing,
+            fontSize: 14,
+            onLink: openedLinks.add,
+            image: (src, alt, missing) => src == 'gone.png' ? missing : fakeImg(src, width: 76, height: 40),
+          ),
+          Brightness.light,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final pClick = paragraphBox(tester, '点击查看');
+      final archA = tester.getRect(find.byKey(const ValueKey('img-arch-a.png')));
+      final archB = tester.getRect(find.byKey(const ValueKey('img-arch-b.png')));
+      final missingBox = tester.getRect(find.ancestor(of: find.text('缺失图'), matching: find.byType(CustomPaint)).first);
+      final pTail = paragraphBox(tester, '详情');
+      expect(archA.top - pClick.bottom, closeTo(14 * 0.7, 0.1));
+      expect(archB.top, closeTo(archA.top, 0.01));
+      expect(missingBox.top, closeTo(archA.top, 0.01), reason: '讀不到的圖片替代標記與相鄰圖片同排且上緣對齊');
+      expect(archB.left - archA.right, closeTo(6.0, 0.01));
+      expect(missingBox.left - archB.right, closeTo(6.0, 0.01));
+      expect(pTail.top - archA.bottom, closeTo(14 * 0.7, 0.1));
+
+      await tester.tap(find.byKey(const ValueKey('img-arch-a.png')));
+      await tester.pump();
+      expect(openedLinks, ['https://example.com/a']);
+
+      // 鍵盤焦點移至第二張連結圖片並按 Enter 觸發。
+      final secondFocus = tester.widget<Focus>(
+        find.ancestor(of: find.byKey(const ValueKey('img-arch-b.png')), matching: find.byType(Focus)).first,
+      );
+      secondFocus.focusNode!.requestFocus();
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(openedLinks, ['https://example.com/a', 'https://example.com/b']);
+
+      // 2. 不畫的圖（image 回傳 null）：夾在兩張圖中間時不佔位、不留多餘間距；整段略過時不留空行。
+      await tester.pumpWidget(
+        wrap(
+          MarkdownView(
+            '![左图](left.png) ![略过](skip.png) ![右图](right.png)',
+            fontSize: 14,
+            image: (src, alt, missing) => src == 'skip.png' ? null : fakeImg(src, width: 80, height: 40),
+          ),
+          Brightness.light,
+        ),
+      );
+      await tester.pumpAndSettle();
+      final leftImg = tester.getRect(find.byKey(const ValueKey('img-left.png')));
+      final rightImg = tester.getRect(find.byKey(const ValueKey('img-right.png')));
+      expect(rightImg.top, closeTo(leftImg.top, 0.01));
+      expect(rightImg.left - leftImg.right, closeTo(6.0, 0.01), reason: '被略過的圖片不得留下多餘間距');
+
+      await tester.pumpWidget(
+        wrap(MarkdownView('上段文字\n![略过图](skip.png)\n下段文字', fontSize: 14, image: (_, _, _) => null), Brightness.light),
+      );
+      await tester.pumpAndSettle();
+      final skippedGap = paragraphBox(tester, '下段文字').top - paragraphBox(tester, '上段文字').bottom;
+      expect(skippedGap, closeTo(14 * 0.7, 0.1));
+
+      await tester.pumpWidget(
+        wrap(MarkdownView('仅一段文字\n![末尾略过图](skip.png)', fontSize: 14, image: (_, _, _) => null), Brightness.light),
+      );
+      await tester.pumpAndSettle();
+      final mdOnlyOne = tester.getRect(find.byType(MarkdownView));
+      final pOnlyOne = paragraphBox(tester, '仅一段文字');
+      expect(mdOnlyOne.height, closeTo(pOnlyOne.height, 0.1), reason: '末尾不畫的圖不得留下空白高度');
+
+      // 3. 檔案預覽（richPreview: true）保留行內小徽章與文字並排在同一行。
+      await tester.pumpWidget(
+        wrap(
+          MarkdownView(
+            'Tap-Code ![CI](ci.svg) ![License](lic.svg)',
+            fontSize: 14,
+            richPreview: true,
+            richImage: (req) => SizedBox(key: ValueKey('badge-${req.src}'), width: 52, height: 18),
+          ),
+          Brightness.light,
+        ),
+      );
+      await tester.pumpAndSettle();
+      final b1 = tester.getRect(find.byKey(const ValueKey('badge-ci.svg')));
+      final b2 = tester.getRect(find.byKey(const ValueKey('badge-lic.svg')));
+      expect((b1.top - b2.top).abs(), lessThan(1.0), reason: '檔案預覽中的行內徽章應維持同一行並排');
+      expect(b2.left, greaterThan(b1.right));
+    });
   });
 }

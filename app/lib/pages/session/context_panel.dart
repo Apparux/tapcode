@@ -76,7 +76,8 @@ class ContextPanel extends StatelessWidget {
     final high = percent >= 80;
     final hPad = (touch ? 12 : 14) * k;
     final tiny = TapText.sans(touch ? 10.2 : 10.5, height: 15.0, color: c.mutedFg);
-    final context_ = cliOf(agent)?.context;
+    final cli = cliOf(agent);
+    final context_ = cli?.context;
 
     final segments = parts != null && !high
         ? [
@@ -185,6 +186,7 @@ class ContextPanel extends StatelessWidget {
                   disabled: updatingLimit || limitDisabled || readOnly,
                   onSelect: onSetContextWindow!,
                 ),
+                if (cli?.notes.contextLimit case final limitNote?) Text(limitNote, style: tiny),
               ],
             ),
           ),

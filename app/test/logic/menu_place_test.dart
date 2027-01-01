@@ -104,7 +104,7 @@ void main() {
 
     test('没有名称或太长时写「返回」', () {
       expect(backLabel(null), '返回');
-      expect(backLabel('预览开发服务器'), '返回');
+      expect(backLabel('更改终端字号'), '返回');
     });
   });
 }

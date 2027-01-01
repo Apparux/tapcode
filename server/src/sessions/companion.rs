@@ -234,7 +234,34 @@ impl Runtime {
             let name = crate::system::name(u32::try_from(group).ok()?);
             Some(name.unwrap_or_else(|| "程序".into()))
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            let shell = self.pid?;
+            let self_pid = std::process::id();
+            let session_id = self.info.lock().unwrap().id.clone();
+            let job = crate::system::job::get(&session_id)?;
+            for pid in job.members().ok()? {
+                if pid == 0 || pid == shell || pid == self_pid {
+                    continue;
+                }
+                if !crate::system::alive(pid) {
+                    continue;
+                }
+                let name = crate::system::name(pid);
+                if let Some(ref exe) = name {
+                    if exe.eq_ignore_ascii_case("conhost")
+                        || exe.eq_ignore_ascii_case("conhost.exe")
+                        || exe.eq_ignore_ascii_case("openconsole")
+                        || exe.eq_ignore_ascii_case("openconsole.exe")
+                    {
+                        continue;
+                    }
+                }
+                return Some(name.unwrap_or_else(|| "运行中的程序".into()));
+            }
+            None
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             None
         }
@@ -711,13 +738,28 @@ mod tests {
         let runtime = fixture.manager.find(&shell.id).unwrap();
         // 等殼層準備好（印出提示字元）再下指令。
         assert!(wait_until(|| runtime.journal.lock().unwrap().latest() > 0));
-        runtime.write(b"sleep 30\r").unwrap();
-        assert!(wait_until(
-            || runtime.foreground().as_deref() == Some("sleep")
-        ));
-        // Ctrl+C 之後回到殼層。
-        runtime.write(b"\x03").unwrap();
-        assert!(wait_until(|| runtime.foreground().is_none()));
+        #[cfg(unix)]
+        {
+            runtime.write(b"sleep 30\r").unwrap();
+            assert!(wait_until(
+                || runtime.foreground().as_deref() == Some("sleep")
+            ));
+            // Ctrl+C 之後回到殼層。
+            runtime.write(b"\x03").unwrap();
+            assert!(wait_until(|| runtime.foreground().is_none()));
+        }
+        #[cfg(windows)]
+        {
+            assert!(runtime.foreground().is_none());
+            runtime.write(b"ping -n 4 127.0.0.1\r\n").unwrap();
+            assert!(wait_until(|| {
+                runtime
+                    .foreground()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("ping"))
+            }));
+            // ping 結束後回到殼層。
+            assert!(wait_until(|| runtime.foreground().is_none()));
+        }
         fixture.manager.shutdown();
     }
 }

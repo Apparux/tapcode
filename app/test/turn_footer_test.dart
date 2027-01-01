@@ -113,12 +113,21 @@ void main() {
 
     testWidgets('這一輪還在進行（CLI 在工作）：不補', (tester) async {
       await phone(tester);
-      await tester.pumpWidget(
-        wrap(phoneChat(round('1', from: at(3, 20), closed: false), live: true), Brightness.light),
-      );
-      await tester.pump(const Duration(milliseconds: 500));
-      expect(label('复制这一轮的回复'), findsNothing);
-      expect(find.text('工作中'), findsWidgets);
+      final semHandle = tester.ensureSemantics();
+      try {
+        await tester.pumpWidget(
+          wrap(phoneChat(round('1', from: at(3, 20), closed: false), live: true), Brightness.light),
+        );
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(label('复制这一轮的回复'), findsNothing);
+        expect(find.byType(LivePill), findsOneWidget);
+        expect(
+          find.descendant(of: find.byType(LivePill), matching: find.bySemanticsLabel(RegExp('工作中'))),
+          findsOneWidget,
+        );
+      } finally {
+        semHandle.dispose();
+      }
       await tester.pumpWidget(const SizedBox());
     });
 

@@ -13,6 +13,7 @@ import '../../api/models.dart';
 import '../../theme/color_mix.dart' show MixSpace;
 import '../../theme/theme.dart';
 import '../../ui/controls.dart';
+import '../../ui/cursor_blink.dart';
 import '../../ui/key_focus.dart';
 import '../../ui/no_select_tap.dart';
 import '../../ui/ui_scale.dart' show UiScale, desktopPx;
@@ -435,6 +436,7 @@ class _WriteInState extends State<_WriteIn> {
           children: [
             Expanded(
               child: CupertinoTextField(
+                cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                 key: const ValueKey('screen-choice-input'),
                 controller: widget.controller,
                 placeholder: '输入说明',

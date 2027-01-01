@@ -13,11 +13,12 @@ import '../cli/session.dart' show LastSettings;
 import '../logic/agent_kinds.dart';
 import '../logic/dispatch.dart';
 import '../logic/worktree.dart';
+import '../logic/worktree_setup.dart';
 import '../state/workspace.dart';
 import '../theme/theme.dart';
 import '../ui/agent_pages.dart' show CardFrame, DocScroll, SettingSwitch;
 import '../ui/controls.dart';
-import '../ui/form.dart' show cssPx;
+import '../ui/form.dart' show FormNote, cssPx;
 import '../ui/icon.dart';
 import '../ui/sheet.dart';
 import 'settings/parts.dart' show SettingsSeg;
@@ -91,6 +92,9 @@ class _DispatchSheetState extends State<DispatchSheet> {
   var _isolated = true;
   var _busy = false;
   var _error = '';
+  var _pendingNotice = '';
+  var _preparingWorktree = false;
+  Timer? _worktreeHintTimer;
 
   /// 派出去的會話在同一台：列那台裝了的、有對話紀錄的 CLI。
   List<String> get _agents => [
@@ -110,6 +114,7 @@ class _DispatchSheetState extends State<DispatchSheet> {
 
   @override
   void dispose() {
+    _worktreeHintTimer?.cancel();
     _text.dispose();
     super.dispose();
   }
@@ -134,10 +139,19 @@ class _DispatchSheetState extends State<DispatchSheet> {
   Future<void> _send() async {
     final task = _text.text.trim();
     if (task.isEmpty || _agent.isEmpty || _busy) return;
+    _worktreeHintTimer?.cancel();
+    final withWorktree = _repo && _isolated;
     setState(() {
       _busy = true;
       _error = '';
+      _pendingNotice = '';
+      _preparingWorktree = false;
     });
+    if (withWorktree) {
+      _worktreeHintTimer = Timer(worktreePrepareHintDelay, () {
+        if (mounted && _busy) setState(() => _preparingWorktree = true);
+      });
+    }
     final session = widget.session;
     try {
       // 派出去的會話跟派它的在同一台（專案屬於那台）。
@@ -145,7 +159,7 @@ class _DispatchSheetState extends State<DispatchSheet> {
         projectId: session.projectId,
         agent: _agent,
         args: freshArgs(session, _agent, widget.last()),
-        worktree: _repo && _isolated ? (name: (widget.worktreeName ?? dispatchWorktreeName)(), base: null) : null,
+        worktree: withWorktree ? (name: (widget.worktreeName ?? dispatchWorktreeName)(), base: null) : null,
         extra: {'origin': session.id},
       );
       // 排進新會話的佇列：CLI 準備好就送進去。
@@ -156,11 +170,26 @@ class _DispatchSheetState extends State<DispatchSheet> {
         widget.onUnqueued?.call(created.id, task);
       }
       widget.onDispatched(created);
+    } on WorktreeCreatePendingException catch (pending) {
+      if (mounted) {
+        setState(() {
+          _pendingNotice = pending.message;
+          _error = '';
+        });
+      }
     } on ApiError catch (failure) {
       if (mounted) {
         setState(() {
           _error = failure.message.isNotEmpty ? failure.message : '没能派出去';
+        });
+      }
+    } finally {
+      _worktreeHintTimer?.cancel();
+      _worktreeHintTimer = null;
+      if (mounted) {
+        setState(() {
           _busy = false;
+          _preparingWorktree = false;
         });
       }
     }
@@ -252,6 +281,20 @@ class _DispatchSheetState extends State<DispatchSheet> {
               ),
             ),
             if (_error.isNotEmpty) FormError(_error),
+            if (_pendingNotice.isNotEmpty) FormNote([(_pendingNotice, false)]),
+            if (_busy && _preparingWorktree)
+              Row(
+                spacing: 8 * k,
+                children: [
+                  Spinner(size: 13 * k, color: c.brand),
+                  Expanded(
+                    child: Semantics(
+                      liveRegion: true,
+                      child: Text(worktreePreparingHint, style: TapText.sans(12.0714, height: 18.1071, color: c.fg2)),
+                    ),
+                  ),
+                ],
+              ),
             TapButton(
               label: _busy ? '正在派出去…' : '派出去',
               icon: TapIcon.forward,

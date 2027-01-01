@@ -39,6 +39,18 @@ pub fn file_id(meta: &Metadata) -> Option<u64> {
     imp::file_id(meta)
 }
 
+/// 已開啟檔案代碼的跨平台唯一識別（Unix 為 `(dev, ino)`，Windows 為 `(VolumeSerialNumber, 128-bit FileId)`）。
+pub fn file_handle_id(file: &File) -> Option<(u64, u128)> {
+    imp::file_handle_id(file)
+}
+
+/// 跨程序排他檔案鎖（Unix `flock(LOCK_EX)`，Windows `LockFileEx(LOCKFILE_EXCLUSIVE_LOCK)`），釋放時自動解鎖。
+pub struct ExclusiveFileLock(#[allow(dead_code)] imp::ExclusiveFileLock);
+
+pub fn lock_exclusive(path: &Path) -> io::Result<ExclusiveFileLock> {
+    imp::lock_exclusive(path).map(ExclusiveFileLock)
+}
+
 /// 這個路徑上的檔案的識別（不跟著連結）：Unix 的 inode，Windows 的檔案索引。同一個路徑換成別的檔案時會變；
 /// 不在了、讀不到時是 `None`。保管程序照它看自己的 socket（Windows 是寫著 pipe 名稱的標記檔）還在不在。
 pub fn path_id(path: &Path) -> Option<u64> {
@@ -72,10 +84,16 @@ pub(crate) fn only_current_user(path: &Path) -> io::Result<bool> {
     imp::only_user(path, &imp::User::current()?)
 }
 
-/// Windows：建立資料夾時一併套用「只給目前使用者」的受保護可繼承 DACL（不留下短暫的寬權限空窗）。
-#[cfg(windows)]
-pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
-    imp::create_private_dir(path)
+/// 建立僅目前使用者可存取的私有資料夾（Unix 為 `0700`，Windows 建立時一併套用受保護可繼承 DACL）。
+pub fn create_private_dir(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        imp::create_private_dir(path)
+    }
+    #[cfg(not(windows))]
+    {
+        private_dir().create(path)
+    }
 }
 
 /// Windows：以不跟隨重解析點的 handle 核對路徑類型、本機固定 NTFS 卷、擁有者與私有 DACL。
@@ -108,6 +126,17 @@ pub(crate) fn move_replace(from: &Path, to: &Path) -> io::Result<()> {
 pub(crate) fn remove_tree_no_follow(path: &Path) -> io::Result<()> {
     imp::remove_tree_no_follow(path)
 }
+
+#[cfg(windows)]
+#[allow(unused_imports)]
+pub(crate) use imp::{
+    apply_preserved_security_before_replace, apply_project_inherited_dacl_before_create,
+    clear_readonly_no_follow, create_directory_junction, create_unprivileged_file_symlink,
+    inspect_path_no_follow, is_single_link_regular_file_with_bytes, open_regular_for_secret_env,
+    path_others_readable, replace_verified_regular_file, restore_preserved_security_after_replace,
+    restore_project_inherited_dacl_after_create, verify_dir_no_follow, DirCheck,
+    WindowsOpenRegularError, WindowsOpenedRegularFile, WindowsPreservedSecurity,
+};
 
 /// Windows：checkout 完成後逐段枚舉長名稱、reparse 與 128 位元 file ID，確認無 8.3 短名覆蓋或重解析點。
 #[cfg(windows)]
@@ -171,6 +200,42 @@ mod imp {
 
     pub fn file_id(meta: &Metadata) -> Option<u64> {
         Some(meta.ino())
+    }
+
+    pub fn file_handle_id(file: &File) -> Option<(u64, u128)> {
+        let meta = file.metadata().ok()?;
+        Some((meta.dev(), u128::from(meta.ino())))
+    }
+
+    pub struct ExclusiveFileLock(File);
+
+    impl Drop for ExclusiveFileLock {
+        fn drop(&mut self) {
+            use std::os::fd::AsRawFd;
+            // SAFETY：`self.0` 仍開啟；解鎖失敗不影響緊接著關閉 fd。
+            let _ = unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+        }
+    }
+
+    pub fn lock_exclusive(path: &Path) -> io::Result<ExclusiveFileLock> {
+        use std::os::fd::AsRawFd;
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .mode(0o600)
+            .open(path)?;
+        loop {
+            // SAFETY：`file` 為有效的開啟檔案描述子。
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
+                return Ok(ExclusiveFileLock(file));
+            }
+            let err = io::Error::last_os_error();
+            if err.kind() != io::ErrorKind::Interrupted {
+                return Err(err);
+            }
+        }
     }
 
     pub fn path_id(path: &Path) -> Option<u64> {
@@ -240,54 +305,66 @@ mod imp {
 mod imp {
     use std::{
         collections::{HashMap, HashSet},
-        ffi::c_void,
-        fs::{DirBuilder, File, Metadata},
-        io,
+        ffi::{c_void, OsString},
+        fs::{DirBuilder, File, Metadata, OpenOptions},
+        io::{self, Read},
         mem::size_of,
         os::windows::{
-            ffi::OsStrExt,
+            ffi::{OsStrExt, OsStringExt},
             io::{AsRawHandle, FromRawHandle, OwnedHandle},
         },
         path::{Component, Path, PathBuf, Prefix},
-        ptr::null_mut,
+        ptr::{null, null_mut},
     };
     use windows_sys::Win32::{
         Foundation::{
-            LocalFree, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_FILES, GENERIC_READ, GENERIC_WRITE,
-            HANDLE, INVALID_HANDLE_VALUE,
+            LocalFree, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_FILES, GENERIC_ALL, GENERIC_READ,
+            GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
         },
         Security::{
-            AddAccessAllowedAceEx,
+            AddAccessAllowedAceEx, AddAce,
             Authorization::{
                 ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-                GetNamedSecurityInfoW, GetSecurityInfo, SetNamedSecurityInfoW, SDDL_REVISION_1,
-                SE_FILE_OBJECT,
+                GetNamedSecurityInfoW, GetSecurityInfo, SetNamedSecurityInfoW, SetSecurityInfo,
+                SDDL_REVISION_1, SE_FILE_OBJECT,
             },
-            EqualSid, GetAce, GetLengthSid, GetSecurityDescriptorControl, GetTokenInformation,
-            InitializeAcl, InitializeSecurityDescriptor, SetSecurityDescriptorControl,
-            SetSecurityDescriptorDacl, SetSecurityDescriptorOwner, TokenOwner, TokenUser,
-            ACCESS_ALLOWED_ACE, ACE_FLAGS, ACL, ACL_REVISION, CONTAINER_INHERIT_ACE,
-            DACL_SECURITY_INFORMATION, INHERITED_ACE, OBJECT_INHERIT_ACE,
+            CreateWellKnownSid, EqualSid, GetAce, GetLengthSid, GetSecurityDescriptorControl,
+            GetTokenInformation, InitializeAcl, InitializeSecurityDescriptor,
+            SetSecurityDescriptorControl, SetSecurityDescriptorDacl, SetSecurityDescriptorOwner,
+            TokenOwner, TokenUser, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+            ACCESS_ALLOWED_ACE, ACE_FLAGS, ACE_HEADER, ACL, ACL_REVISION, CONTAINER_INHERIT_ACE,
+            DACL_SECURITY_INFORMATION, INHERITED_ACE, INHERIT_ONLY_ACE, OBJECT_INHERIT_ACE,
             OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
-            SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SE_DACL_PROTECTED, TOKEN_OWNER, TOKEN_QUERY,
-            TOKEN_USER,
+            SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SECURITY_MAX_SID_SIZE, SE_DACL_PROTECTED,
+            TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER, UNPROTECTED_DACL_SECURITY_INFORMATION,
+            WELL_KNOWN_SID_TYPE,
         },
         Storage::FileSystem::{
-            CreateDirectoryW, CreateFileW, DeleteFileW, FileAttributeTagInfo, FileIdInfo,
-            FindClose, FindFirstFileW, FindNextFileW, GetDriveTypeW, GetFileInformationByHandle,
-            GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW,
-            MoveFileExW, RemoveDirectoryW, SetFileAttributesW, BY_HANDLE_FILE_INFORMATION,
-            CREATE_NEW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
-            FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
+            CreateDirectoryW, CreateFileW, CreateSymbolicLinkW, DeleteFileW, FileAttributeTagInfo,
+            FileBasicInfo, FileIdInfo, FindClose, FindFirstFileW, FindNextFileW, GetDriveTypeW,
+            GetFileInformationByHandle, GetFileInformationByHandleEx, GetFileType,
+            GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, LockFileEx, MoveFileExW,
+            RemoveDirectoryW, SetFileAttributesW, SetFileInformationByHandle, UnlockFileEx,
+            BY_HANDLE_FILE_INFORMATION, CREATE_NEW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_DIRECTORY,
+            FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO,
             FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO,
-            FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-            FILE_SHARE_WRITE, MOVEFILE_REPLACE_EXISTING, OPEN_EXISTING, READ_CONTROL,
-            VOLUME_NAME_DOS, WIN32_FIND_DATAW,
+            FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE,
+            FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK, FILE_WRITE_ATTRIBUTES,
+            LOCKFILE_EXCLUSIVE_LOCK, MOVEFILE_REPLACE_EXISTING, OPEN_EXISTING, READ_CONTROL,
+            SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE, VOLUME_NAME_DOS, WIN32_FIND_DATAW,
+            WRITE_DAC,
         },
-        System::Threading::{
-            GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+        System::{
+            SystemServices::IO_REPARSE_TAG_MOUNT_POINT,
+            Threading::{
+                GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+            },
+            IO::{DeviceIoControl, OVERLAPPED},
         },
     };
+
+    const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
 
     /// `DRIVE_FIXED`（winbase.h）：本機固定磁碟。
     const DRIVE_FIXED: u32 = 3;
@@ -694,8 +771,8 @@ mod imp {
         // SAFETY：路徑結尾有 0；`attributes` 與它指的描述元、ACL 都活到這次呼叫結束。
         let handle = unsafe {
             CreateFileW(
-                wide(path).as_ptr(),
-                GENERIC_WRITE,
+                wide_long(path).as_ptr(),
+                GENERIC_WRITE | WRITE_DAC,
                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                 &attributes,
                 CREATE_NEW,
@@ -924,14 +1001,14 @@ mod imp {
     }
 
     pub fn move_no_replace(from: &Path, to: &Path) -> io::Result<()> {
-        check(unsafe { MoveFileExW(wide(from).as_ptr(), wide(to).as_ptr(), 0) })
+        check(unsafe { MoveFileExW(wide_long(from).as_ptr(), wide_long(to).as_ptr(), 0) })
     }
 
     pub fn move_replace(from: &Path, to: &Path) -> io::Result<()> {
         check(unsafe {
             MoveFileExW(
-                wide(from).as_ptr(),
-                wide(to).as_ptr(),
+                wide_long(from).as_ptr(),
+                wide_long(to).as_ptr(),
                 MOVEFILE_REPLACE_EXISTING,
             )
         })
@@ -1279,6 +1356,856 @@ mod imp {
         None
     }
 
+    pub fn file_handle_id(file: &File) -> Option<(u64, u128)> {
+        handle_file_id(file.as_raw_handle())
+            .ok()
+            .map(|(vol, id)| (vol, u128::from_le_bytes(id)))
+    }
+
+    pub struct ExclusiveFileLock(File);
+
+    impl Drop for ExclusiveFileLock {
+        fn drop(&mut self) {
+            // SAFETY：全零 OVERLAPPED 解鎖位移 0、長度 1 的排他區間；隨後關閉控制代碼。
+            let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+            let _ = unsafe { UnlockFileEx(self.0.as_raw_handle(), 0, 1, 0, &mut overlapped) };
+        }
+    }
+
+    pub fn lock_exclusive(path: &Path) -> io::Result<ExclusiveFileLock> {
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path)?;
+        // SAFETY：全零 OVERLAPPED 鎖定位移 0、長度 1 的排他區間（阻塞直到取得鎖）。
+        let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+        check(unsafe {
+            LockFileEx(
+                file.as_raw_handle(),
+                LOCKFILE_EXCLUSIVE_LOCK,
+                0,
+                1,
+                0,
+                &mut overlapped,
+            )
+        })?;
+        Ok(ExclusiveFileLock(file))
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum DirCheck {
+        Ok((u64, u128)),
+        ReparsePoint,
+        NotADirectory,
+    }
+
+    pub(crate) fn verify_dir_no_follow(path: &Path) -> io::Result<DirCheck> {
+        let handle = unsafe {
+            CreateFileW(
+                wide_long(path).as_ptr(),
+                FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        let owned = unsafe { OwnedHandle::from_raw_handle(handle) };
+        let tag = handle_attribute_tag(owned.as_raw_handle())?;
+        if tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Ok(DirCheck::ReparsePoint);
+        }
+        if tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
+            return Ok(DirCheck::NotADirectory);
+        }
+        let (vol, id) = handle_file_id(owned.as_raw_handle())?;
+        Ok(DirCheck::Ok((vol, u128::from_le_bytes(id))))
+    }
+
+    /// 不跟隨重解析點查詢 `(is_dir, is_reparse, is_readonly)`；不存在時回傳 `Ok(None)`。
+    pub(crate) fn inspect_path_no_follow(path: &Path) -> io::Result<Option<(bool, bool, bool)>> {
+        let handle = unsafe {
+            CreateFileW(
+                wide_long(path).as_ptr(),
+                FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            let err = io::Error::last_os_error();
+            return if err.kind() == io::ErrorKind::NotFound {
+                Ok(None)
+            } else {
+                Err(err)
+            };
+        }
+        let owned = unsafe { OwnedHandle::from_raw_handle(handle) };
+        let tag = handle_attribute_tag(owned.as_raw_handle())?;
+        let is_dir = tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+        let is_reparse = tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+        let is_readonly = tag.FileAttributes & FILE_ATTRIBUTE_READONLY != 0;
+        Ok(Some((is_dir, is_reparse, is_readonly)))
+    }
+
+    pub(crate) fn clear_readonly_no_follow(path: &Path) -> io::Result<()> {
+        if let Some((_, is_reparse, is_readonly)) = inspect_path_no_follow(path)? {
+            if !is_reparse && is_readonly {
+                let handle = unsafe {
+                    CreateFileW(
+                        wide_long(path).as_ptr(),
+                        FILE_READ_ATTRIBUTES,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        null(),
+                        OPEN_EXISTING,
+                        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                        null_mut(),
+                    )
+                };
+                if handle != INVALID_HANDLE_VALUE {
+                    let owned = unsafe { OwnedHandle::from_raw_handle(handle) };
+                    if let Ok(tag) = handle_attribute_tag(owned.as_raw_handle()) {
+                        drop(owned);
+                        let wide_path = wide_long(path);
+                        let _ = unsafe {
+                            SetFileAttributesW(
+                                wide_path.as_ptr(),
+                                tag.FileAttributes & !FILE_ATTRIBUTE_READONLY,
+                            )
+                        };
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 以 `FILE_FLAG_OPEN_REPARSE_POINT` 核對路徑為單一連結、非重解析點、非唯讀的一般檔案，且內容與 `expected` 完全一致。
+    pub(crate) fn is_single_link_regular_file_with_bytes(path: &Path, expected: &[u8]) -> bool {
+        let handle = unsafe {
+            CreateFileW(
+                wide_long(path).as_ptr(),
+                GENERIC_READ,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return false;
+        }
+        let file = unsafe { File::from_raw_handle(handle) };
+        if unsafe { GetFileType(file.as_raw_handle()) } != FILE_TYPE_DISK {
+            return false;
+        }
+        let Ok(tag) = handle_attribute_tag(file.as_raw_handle()) else {
+            return false;
+        };
+        let bad_attrs =
+            FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY;
+        if tag.FileAttributes & bad_attrs != 0 {
+            return false;
+        }
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+            return false;
+        }
+        if info.dwFileAttributes & bad_attrs != 0 || info.nNumberOfLinks != 1 {
+            return false;
+        }
+        let len = (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow);
+        if len != expected.len() as u64 {
+            return false;
+        }
+        let mut buf = Vec::with_capacity(expected.len().saturating_add(1));
+        file.take(expected.len() as u64 + 1)
+            .read_to_end(&mut buf)
+            .is_ok()
+            && buf == expected
+    }
+
+    struct WellKnownSid(Vec<u64>);
+
+    impl WellKnownSid {
+        fn new(kind: WELL_KNOWN_SID_TYPE) -> io::Result<Self> {
+            let mut size = SECURITY_MAX_SID_SIZE;
+            let mut buf = vec![0u64; (size as usize).div_ceil(8)];
+            check(unsafe {
+                CreateWellKnownSid(kind, null_mut(), buf.as_mut_ptr().cast(), &mut size)
+            })?;
+            Ok(Self(buf))
+        }
+
+        fn sid(&self) -> *mut c_void {
+            self.0.as_ptr().cast_mut().cast()
+        }
+    }
+
+    fn dacl_others_readable(dacl: *const ACL) -> io::Result<bool> {
+        if dacl.is_null() {
+            return Ok(true);
+        }
+        let user = User::current()?;
+        let owner = TokenDefaultOwner::current()?;
+        let system = WellKnownSid::new(WinLocalSystemSid)?;
+        let admins = WellKnownSid::new(WinBuiltinAdministratorsSid)?;
+        let count = unsafe { (*dacl).AceCount };
+        let read_mask = FILE_READ_DATA | GENERIC_READ | GENERIC_ALL;
+        for idx in 0..count {
+            let mut ace: *mut c_void = null_mut();
+            if unsafe { GetAce(dacl, u32::from(idx), &mut ace) } == 0 || ace.is_null() {
+                continue;
+            }
+            let header = unsafe { &*ace.cast::<ACE_HEADER>() };
+            if header.AceType != ACCESS_ALLOWED_ACE_TYPE {
+                continue;
+            }
+            if u32::from(header.AceFlags) & INHERIT_ONLY_ACE != 0 {
+                continue;
+            }
+            let allowed = unsafe { &*ace.cast::<ACCESS_ALLOWED_ACE>() };
+            if allowed.Mask & read_mask == 0 {
+                continue;
+            }
+            let sid: *mut c_void = (&allowed.SidStart as *const u32).cast_mut().cast();
+            let trusted = unsafe {
+                EqualSid(sid, user.sid()) != 0
+                    || EqualSid(sid, owner.sid()) != 0
+                    || EqualSid(sid, system.sid()) != 0
+                    || EqualSid(sid, admins.sid()) != 0
+            };
+            if !trusted {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// 從既有 `ACL` 複製指定條件的 ACE（並依 `filter_map_flags` 調整旗標），建立新的對齊 `ACL` 緩衝區。
+    fn rebuild_acl(
+        dacl: *const ACL,
+        mut filter_map_flags: impl FnMut(&ACE_HEADER) -> Option<u8>,
+    ) -> io::Result<Vec<u64>> {
+        let revision = if dacl.is_null() {
+            ACL_REVISION
+        } else {
+            u32::from(unsafe { (*dacl).AclRevision }).max(ACL_REVISION)
+        };
+        let mut raw_aces: Vec<Vec<u8>> = Vec::new();
+        let mut total_bytes = size_of::<ACL>();
+        if !dacl.is_null() {
+            let count = unsafe { (*dacl).AceCount };
+            for idx in 0..count {
+                let mut ace: *mut c_void = null_mut();
+                check(unsafe { GetAce(dacl, u32::from(idx), &mut ace) })?;
+                let header = unsafe { &*ace.cast::<ACE_HEADER>() };
+                let ace_len = usize::from(header.AceSize);
+                if ace_len < size_of::<ACE_HEADER>() {
+                    continue;
+                }
+                if let Some(new_flags) = filter_map_flags(header) {
+                    let slice = unsafe { std::slice::from_raw_parts(ace.cast::<u8>(), ace_len) };
+                    let mut copy = slice.to_vec();
+                    copy[1] = new_flags;
+                    total_bytes += copy.len();
+                    raw_aces.push(copy);
+                }
+            }
+        }
+        let words = total_bytes.div_ceil(8).max(1);
+        let mut buf = vec![0u64; words];
+        let acl_ptr = buf.as_mut_ptr().cast::<ACL>();
+        check(unsafe { InitializeAcl(acl_ptr, (words * 8) as u32, revision) })?;
+        for ace in &raw_aces {
+            check(unsafe {
+                AddAce(
+                    acl_ptr,
+                    revision,
+                    u32::MAX,
+                    ace.as_ptr().cast(),
+                    ace.len() as u32,
+                )
+            })?;
+        }
+        Ok(buf)
+    }
+
+    pub(crate) struct WindowsPreservedSecurity {
+        all_aces_acl: Option<Vec<u64>>,
+        explicit_aces_acl: Option<Vec<u64>>,
+        was_protected: bool,
+        hidden: bool,
+    }
+
+    pub(crate) struct WindowsOpenedRegularFile {
+        pub file: File,
+        pub len: u64,
+        pub id: (u64, u128),
+        pub others_readable: bool,
+        pub security: WindowsPreservedSecurity,
+    }
+
+    pub(crate) enum WindowsOpenRegularError {
+        Io,
+        ReparsePoint,
+        NotRegularFile,
+        Hardlink,
+        ReadOnly,
+    }
+
+    pub(crate) fn open_regular_for_secret_env(
+        path: &Path,
+        require_writable: bool,
+    ) -> Result<Option<WindowsOpenedRegularFile>, WindowsOpenRegularError> {
+        let handle = unsafe {
+            CreateFileW(
+                wide_long(path).as_ptr(),
+                GENERIC_READ | READ_CONTROL,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            let err = io::Error::last_os_error();
+            return if err.kind() == io::ErrorKind::NotFound {
+                Ok(None)
+            } else {
+                Err(WindowsOpenRegularError::Io)
+            };
+        }
+        let file = unsafe { File::from_raw_handle(handle) };
+        let tag =
+            handle_attribute_tag(file.as_raw_handle()).map_err(|_| WindowsOpenRegularError::Io)?;
+        if tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(WindowsOpenRegularError::ReparsePoint);
+        }
+        if tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+            return Err(WindowsOpenRegularError::NotRegularFile);
+        }
+        if unsafe { GetFileType(file.as_raw_handle()) } != FILE_TYPE_DISK {
+            return Err(WindowsOpenRegularError::NotRegularFile);
+        }
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+            return Err(WindowsOpenRegularError::Io);
+        }
+        if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(WindowsOpenRegularError::ReparsePoint);
+        }
+        if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+            return Err(WindowsOpenRegularError::NotRegularFile);
+        }
+        if info.nNumberOfLinks > 1 {
+            return Err(WindowsOpenRegularError::Hardlink);
+        }
+        if info.nNumberOfLinks == 0 {
+            return Err(WindowsOpenRegularError::Io);
+        }
+        if require_writable && (info.dwFileAttributes & FILE_ATTRIBUTE_READONLY != 0) {
+            return Err(WindowsOpenRegularError::ReadOnly);
+        }
+        let len = (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow);
+        let (vol, raw_id) =
+            handle_file_id(file.as_raw_handle()).map_err(|_| WindowsOpenRegularError::Io)?;
+        let id = (vol, u128::from_le_bytes(raw_id));
+
+        let mut dacl: *mut ACL = null_mut();
+        let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+        let status = unsafe {
+            GetSecurityInfo(
+                file.as_raw_handle(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                &mut dacl,
+                null_mut(),
+                &mut descriptor,
+            )
+        };
+        if status != 0 {
+            return Err(WindowsOpenRegularError::Io);
+        }
+        let descriptor = Described(descriptor);
+        let mut control = 0u16;
+        let mut revision = 0u32;
+        check(unsafe { GetSecurityDescriptorControl(descriptor.0, &mut control, &mut revision) })
+            .map_err(|_| WindowsOpenRegularError::Io)?;
+        let was_protected = control & SE_DACL_PROTECTED != 0;
+        let others_readable =
+            dacl_others_readable(dacl).map_err(|_| WindowsOpenRegularError::Io)?;
+        let all_aces_acl = if dacl.is_null() {
+            None
+        } else {
+            Some(
+                rebuild_acl(dacl, |hdr| Some(hdr.AceFlags & !(INHERITED_ACE as u8)))
+                    .map_err(|_| WindowsOpenRegularError::Io)?,
+            )
+        };
+        let explicit_aces_acl = if !dacl.is_null() && !was_protected {
+            Some(
+                rebuild_acl(dacl, |hdr| {
+                    (u32::from(hdr.AceFlags) & INHERITED_ACE == 0).then_some(hdr.AceFlags)
+                })
+                .map_err(|_| WindowsOpenRegularError::Io)?,
+            )
+        } else {
+            None
+        };
+
+        Ok(Some(WindowsOpenedRegularFile {
+            file,
+            len,
+            id,
+            others_readable,
+            security: WindowsPreservedSecurity {
+                all_aces_acl,
+                explicit_aces_acl,
+                was_protected,
+                hidden: info.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN != 0,
+            },
+        }))
+    }
+
+    pub(crate) fn path_others_readable(path: &Path) -> bool {
+        let handle = unsafe {
+            CreateFileW(
+                wide_long(path).as_ptr(),
+                READ_CONTROL | FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return false;
+        }
+        let owned = unsafe { OwnedHandle::from_raw_handle(handle) };
+        let Ok(tag) = handle_attribute_tag(owned.as_raw_handle()) else {
+            return false;
+        };
+        if tag.FileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY) != 0 {
+            return false;
+        }
+        let mut dacl: *mut ACL = null_mut();
+        let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+        let status = unsafe {
+            GetSecurityInfo(
+                owned.as_raw_handle(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                &mut dacl,
+                null_mut(),
+                &mut descriptor,
+            )
+        };
+        if status != 0 {
+            return false;
+        }
+        let _descriptor = Described(descriptor);
+        dacl_others_readable(dacl).unwrap_or(false)
+    }
+
+    pub(crate) fn apply_preserved_security_before_replace(
+        tmp_file: &File,
+        tmp_path: &Path,
+        security: &WindowsPreservedSecurity,
+    ) -> io::Result<()> {
+        let pdacl: *const ACL = security
+            .all_aces_acl
+            .as_ref()
+            .map_or(null(), |buf| buf.as_ptr().cast());
+        let status = unsafe {
+            SetSecurityInfo(
+                tmp_file.as_raw_handle(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                pdacl,
+                null(),
+            )
+        };
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        if security.hidden {
+            check(unsafe {
+                SetFileAttributesW(wide_long(tmp_path).as_ptr(), FILE_ATTRIBUTE_HIDDEN)
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Windows：替換經 128-bit file ID 驗證的一般檔案。若目標檔帶有 `FILE_ATTRIBUTE_HIDDEN` 且 `MoveFileExW`
+    /// 因目標隱藏屬性回傳 `PermissionDenied`，先經不跟隨連結且核對同一 `expected_target_id` 的 handle 暫清目標隱藏位元，
+    /// 再以已帶 `FILE_ATTRIBUTE_HIDDEN` 的來源檔原子替換（替換失敗時還原目標隱藏位元）。
+    pub(crate) fn replace_verified_regular_file(
+        from: &Path,
+        to: &Path,
+        expected_target_id: (u64, u128),
+        security: &WindowsPreservedSecurity,
+    ) -> io::Result<()> {
+        match move_replace(from, to) {
+            Ok(()) => Ok(()),
+            Err(err) if security.hidden && err.kind() == io::ErrorKind::PermissionDenied => {
+                let handle = unsafe {
+                    CreateFileW(
+                        wide_long(to).as_ptr(),
+                        FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        null(),
+                        OPEN_EXISTING,
+                        FILE_FLAG_OPEN_REPARSE_POINT,
+                        null_mut(),
+                    )
+                };
+                if handle == INVALID_HANDLE_VALUE {
+                    return Err(err);
+                }
+                let owned = unsafe { OwnedHandle::from_raw_handle(handle) };
+                let tag = handle_attribute_tag(owned.as_raw_handle())?;
+                if tag.FileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)
+                    != 0
+                {
+                    return Err(err);
+                }
+                let (vol, raw_id) = handle_file_id(owned.as_raw_handle())?;
+                if (vol, u128::from_le_bytes(raw_id)) != expected_target_id {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        "target file changed during replace",
+                    ));
+                }
+                let cleared =
+                    (tag.FileAttributes & !FILE_ATTRIBUTE_HIDDEN).max(FILE_ATTRIBUTE_NORMAL);
+                let basic = FILE_BASIC_INFO {
+                    CreationTime: 0,
+                    LastAccessTime: 0,
+                    LastWriteTime: 0,
+                    ChangeTime: 0,
+                    FileAttributes: cleared,
+                };
+                check(unsafe {
+                    SetFileInformationByHandle(
+                        owned.as_raw_handle(),
+                        FileBasicInfo,
+                        (&basic as *const FILE_BASIC_INFO).cast(),
+                        size_of::<FILE_BASIC_INFO>() as u32,
+                    )
+                })?;
+                drop(owned);
+                match move_replace(from, to) {
+                    Ok(()) => Ok(()),
+                    Err(retry_err) => {
+                        let _ = unsafe {
+                            SetFileAttributesW(wide_long(to).as_ptr(), tag.FileAttributes)
+                        };
+                        Err(retry_err)
+                    }
+                }
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// 讀取父目錄中可被子檔案繼承（`OBJECT_INHERIT_ACE`）的允許 ACE，轉為檔案直接可用的 `ACL`。
+    fn parent_inheritable_file_acl(parent_dir: &Path) -> io::Result<Option<Vec<u64>>> {
+        let handle = unsafe {
+            CreateFileW(
+                wide_long(parent_dir).as_ptr(),
+                READ_CONTROL | FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        let owned = unsafe { OwnedHandle::from_raw_handle(handle) };
+        let mut dacl: *mut ACL = null_mut();
+        let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+        let status = unsafe {
+            GetSecurityInfo(
+                owned.as_raw_handle(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                &mut dacl,
+                null_mut(),
+                &mut descriptor,
+            )
+        };
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        let _descriptor = Described(descriptor);
+        if dacl.is_null() {
+            return Ok(None);
+        }
+        let mut has_allow = false;
+        let strip_mask =
+            (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE | INHERIT_ONLY_ACE | INHERITED_ACE) as u8;
+        let acl = rebuild_acl(dacl, |hdr| {
+            if u32::from(hdr.AceFlags) & OBJECT_INHERIT_ACE == 0 {
+                return None;
+            }
+            if hdr.AceType == ACCESS_ALLOWED_ACE_TYPE {
+                has_allow = true;
+            }
+            Some(hdr.AceFlags & !strip_mask)
+        })?;
+        Ok(has_allow.then_some(acl))
+    }
+
+    fn apply_unprotected_dacl_to_verified_target(
+        target_path: &Path,
+        expected_id: (u64, u128),
+        explicit_acl: *const ACL,
+    ) -> io::Result<()> {
+        let handle = unsafe {
+            CreateFileW(
+                wide_long(target_path).as_ptr(),
+                WRITE_DAC | FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        let owned = unsafe { OwnedHandle::from_raw_handle(handle) };
+        let tag = handle_attribute_tag(owned.as_raw_handle())?;
+        if tag.FileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY) != 0 {
+            return Ok(());
+        }
+        let (vol, raw_id) = handle_file_id(owned.as_raw_handle())?;
+        if (vol, u128::from_le_bytes(raw_id)) != expected_id {
+            return Ok(());
+        }
+        let status = unsafe {
+            SetSecurityInfo(
+                owned.as_raw_handle(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                explicit_acl,
+                null(),
+            )
+        };
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn restore_preserved_security_after_replace(
+        target_path: &Path,
+        expected_id: (u64, u128),
+        parent_dir: &Path,
+        security: &WindowsPreservedSecurity,
+    ) -> io::Result<()> {
+        if security.was_protected {
+            return Ok(());
+        }
+        let Some(explicit) = &security.explicit_aces_acl else {
+            return Ok(());
+        };
+        if parent_inheritable_file_acl(parent_dir)?.is_none() {
+            return Ok(());
+        }
+        apply_unprotected_dacl_to_verified_target(
+            target_path,
+            expected_id,
+            explicit.as_ptr().cast(),
+        )
+    }
+
+    pub(crate) fn apply_project_inherited_dacl_before_create(
+        tmp_file: &File,
+        parent_dir: &Path,
+    ) -> io::Result<()> {
+        let Some(inherited) = parent_inheritable_file_acl(parent_dir)? else {
+            return Ok(());
+        };
+        let status = unsafe {
+            SetSecurityInfo(
+                tmp_file.as_raw_handle(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                inherited.as_ptr().cast(),
+                null(),
+            )
+        };
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn restore_project_inherited_dacl_after_create(
+        target_path: &Path,
+        expected_id: (u64, u128),
+        parent_dir: &Path,
+    ) -> io::Result<()> {
+        if parent_inheritable_file_acl(parent_dir)?.is_none() {
+            return Ok(());
+        }
+        let empty = rebuild_acl(null(), |_| None)?;
+        apply_unprotected_dacl_to_verified_target(target_path, expected_id, empty.as_ptr().cast())
+    }
+
+    fn normalize_local_junction_target(target: &Path) -> io::Result<PathBuf> {
+        let canonical = target
+            .canonicalize()
+            .unwrap_or_else(|_| target.to_path_buf());
+        let wide: Vec<u16> = canonical.as_os_str().encode_wide().collect();
+        let stripped = if wide.starts_with(&[b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16])
+            || wide.starts_with(&[b'\\' as u16, b'?' as u16, b'?' as u16, b'\\' as u16])
+        {
+            PathBuf::from(OsString::from_wide(&wide[4..]))
+        } else {
+            canonical
+        };
+        let raw: Vec<u16> = stripped.as_os_str().encode_wide().collect();
+        if raw.len() < 3
+            || !u8::try_from(raw[0]).is_ok_and(|b| b.is_ascii_alphabetic())
+            || raw[1] != b':' as u16
+            || (raw[2] != b'\\' as u16 && raw[2] != b'/' as u16)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "目录联结目标必须为本机磁盘绝对路径",
+            ));
+        }
+        Ok(stripped)
+    }
+
+    /// 建立不需管理員權限或開發者模式的 NTFS 目錄聯結（`IO_REPARSE_TAG_MOUNT_POINT`）。
+    pub(crate) fn create_directory_junction(junction: &Path, target: &Path) -> io::Result<()> {
+        let clean_target = normalize_local_junction_target(target)?;
+        let print_u16: Vec<u16> = clean_target.as_os_str().encode_wide().collect();
+        let mut sub_u16: Vec<u16> = vec![b'\\' as u16, b'?' as u16, b'?' as u16, b'\\' as u16];
+        sub_u16.extend_from_slice(&print_u16);
+
+        let sub_bytes = u16::try_from(sub_u16.len() * 2)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "目录联结路径过长"))?;
+        let print_bytes = u16::try_from(print_u16.len() * 2)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "目录联结路径过长"))?;
+        let print_offset = sub_bytes
+            .checked_add(2)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "目录联结路径过长"))?;
+        let path_buf_bytes = print_offset
+            .checked_add(print_bytes)
+            .and_then(|v| v.checked_add(2))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "目录联结路径过长"))?;
+        let reparse_data_len = path_buf_bytes
+            .checked_add(8)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "目录联结路径过长"))?;
+        let total_len = 8 + usize::from(reparse_data_len);
+
+        let mut buf = vec![0u8; total_len];
+        buf[0..4].copy_from_slice(&IO_REPARSE_TAG_MOUNT_POINT.to_le_bytes());
+        buf[4..6].copy_from_slice(&reparse_data_len.to_le_bytes());
+        buf[6..8].copy_from_slice(&0u16.to_le_bytes());
+        buf[8..10].copy_from_slice(&0u16.to_le_bytes());
+        buf[10..12].copy_from_slice(&sub_bytes.to_le_bytes());
+        buf[12..14].copy_from_slice(&print_offset.to_le_bytes());
+        buf[14..16].copy_from_slice(&print_bytes.to_le_bytes());
+
+        let mut cursor = 16usize;
+        for &ch in &sub_u16 {
+            buf[cursor..cursor + 2].copy_from_slice(&ch.to_le_bytes());
+            cursor += 2;
+        }
+        cursor += 2;
+        for &ch in &print_u16 {
+            buf[cursor..cursor + 2].copy_from_slice(&ch.to_le_bytes());
+            cursor += 2;
+        }
+
+        let wide_junc = wide_long(junction);
+        check(unsafe { CreateDirectoryW(wide_junc.as_ptr(), null()) })?;
+        let set_res = (|| -> io::Result<()> {
+            let handle = unsafe {
+                CreateFileW(
+                    wide_junc.as_ptr(),
+                    GENERIC_WRITE,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    null(),
+                    OPEN_EXISTING,
+                    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                    null_mut(),
+                )
+            };
+            if handle == INVALID_HANDLE_VALUE {
+                return Err(io::Error::last_os_error());
+            }
+            let owned = unsafe { OwnedHandle::from_raw_handle(handle) };
+            let mut returned = 0u32;
+            check(unsafe {
+                DeviceIoControl(
+                    owned.as_raw_handle(),
+                    FSCTL_SET_REPARSE_POINT,
+                    buf.as_ptr().cast(),
+                    total_len as u32,
+                    null_mut(),
+                    0,
+                    &mut returned,
+                    null_mut(),
+                )
+            })
+        })();
+        if let Err(err) = set_res {
+            let _ = unsafe { RemoveDirectoryW(wide_junc.as_ptr()) };
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    /// 嘗試以非特權旗標建立單檔符號連結（開發者模式未開啟時可能失敗，由呼叫端回落至硬連結或複製）。
+    pub(crate) fn create_unprivileged_file_symlink(link: &Path, target: &Path) -> io::Result<()> {
+        let ok = unsafe {
+            CreateSymbolicLinkW(
+                wide_long(link).as_ptr(),
+                wide_long(target).as_ptr(),
+                SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE,
+            )
+        };
+        if !ok {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
     /// 檔案索引（GetFileInformationByHandle）：只要讀屬性的權限、跟別人共用讀寫刪（後端同時在刪、換這個檔也
     /// 不擋），不跟著連結（FILE_FLAG_OPEN_REPARSE_POINT），資料夾也打得開（FILE_FLAG_BACKUP_SEMANTICS）。
     pub fn path_id(path: &Path) -> Option<u64> {
@@ -1343,6 +2270,22 @@ mod imp {
 
     pub fn file_id(_meta: &Metadata) -> Option<u64> {
         None
+    }
+
+    pub fn file_handle_id(_file: &File) -> Option<(u64, u128)> {
+        None
+    }
+
+    pub struct ExclusiveFileLock(File);
+
+    pub fn lock_exclusive(path: &Path) -> io::Result<ExclusiveFileLock> {
+        OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path)
+            .map(ExclusiveFileLock)
     }
 
     pub fn path_id(_path: &Path) -> Option<u64> {
@@ -1436,6 +2379,16 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read(&dst).unwrap(), b"FIRST=1\n");
         assert!(src2.exists());
+
+        let opened_dst = File::open(&dst).unwrap();
+        let opened_src2 = File::open(&src2).unwrap();
+        assert!(file_handle_id(&opened_dst).is_some());
+        assert_ne!(file_handle_id(&opened_dst), file_handle_id(&opened_src2));
+
+        let lock_file = dir.path().join("test.lock");
+        let guard = lock_exclusive(&lock_file).unwrap();
+        drop(guard);
+        let _guard2 = lock_exclusive(&lock_file).unwrap();
     }
 }
 
@@ -1604,5 +2557,56 @@ mod windows_smoke {
         assert_eq!(std::fs::read(outside.join("keep.txt")).unwrap(), b"stay");
 
         let _ = remove_tree_no_follow(&junction);
+    }
+
+    #[test]
+    fn windows_smoke_file_handle_id_junction_and_lock_exclusive_work() {
+        let root = tempfile::tempdir().unwrap();
+        let f1_path = root.path().join("a.txt");
+        let f2_path = root.path().join("b.txt");
+        std::fs::write(&f1_path, b"one").unwrap();
+        std::fs::write(&f2_path, b"two").unwrap();
+        let f1 = File::open(&f1_path).unwrap();
+        let f1_dup = File::open(&f1_path).unwrap();
+        let f2 = File::open(&f2_path).unwrap();
+        let id1 = file_handle_id(&f1).expect("NTFS 應可讀取 128-bit file_handle_id");
+        assert_eq!(Some(id1), file_handle_id(&f1_dup));
+        assert_ne!(Some(id1), file_handle_id(&f2));
+
+        let target_dir = root.path().join("shared-target");
+        std::fs::create_dir(&target_dir).unwrap();
+        std::fs::write(target_dir.join("hello.txt"), b"world").unwrap();
+        let junc = root.path().join("junc");
+        create_directory_junction(&junc, &target_dir).unwrap();
+        assert_eq!(std::fs::read(junc.join("hello.txt")).unwrap(), b"world");
+        assert_eq!(
+            inspect_path_no_follow(&junc).unwrap(),
+            Some((true, true, false))
+        );
+        remove_tree_no_follow(&junc).unwrap();
+        assert!(!junc.exists());
+        assert_eq!(
+            std::fs::read(target_dir.join("hello.txt")).unwrap(),
+            b"world"
+        );
+
+        let lock_path = root.path().join("state.lock");
+        let guard = lock_exclusive(&lock_path).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let lock_path2 = lock_path.clone();
+        let handle = std::thread::spawn(move || {
+            tx.send("waiting").unwrap();
+            let _g2 = lock_exclusive(&lock_path2).unwrap();
+            tx.send("acquired").unwrap();
+        });
+        assert_eq!(rx.recv().unwrap(), "waiting");
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        assert!(rx.try_recv().is_err());
+        drop(guard);
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(),
+            "acquired"
+        );
+        handle.join().unwrap();
     }
 }
