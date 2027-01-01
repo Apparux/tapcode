@@ -537,6 +537,148 @@ function Invoke-TapHealthCheck {
     }
 }
 
+function Format-TapWindowsArg {
+    param([AllowEmptyString()][string]$Value)
+    if ($null -eq $Value -or $Value.Length -eq 0) { return '""' }
+    if ($Value -notmatch '[\s"]') { return $Value }
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append('"')
+    $bs = 0
+    foreach ($ch in $Value.ToCharArray()) {
+        if ($ch -eq '\') {
+            $bs++
+        } elseif ($ch -eq '"') {
+            [void]$sb.Append([char]'\', ($bs * 2) + 1)
+            [void]$sb.Append('"')
+            $bs = 0
+        } else {
+            if ($bs -gt 0) {
+                [void]$sb.Append([char]'\', $bs)
+                $bs = 0
+            }
+            [void]$sb.Append($ch)
+        }
+    }
+    if ($bs -gt 0) {
+        [void]$sb.Append([char]'\', $bs * 2)
+    }
+    [void]$sb.Append('"')
+    return $sb.ToString()
+}
+
+function Test-TapCurrentProcessInNonBreakawayJob {
+    if ([System.Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT) {
+        return $false
+    }
+    try {
+        if (-not ('TapCodeNativeJobCheck' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class TapCodeNativeJobCheck {
+    private const int JobObjectExtendedLimitInformation = 9;
+    private const uint JOB_OBJECT_LIMIT_BREAKAWAY_OK = 0x00000800;
+    private const uint JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK = 0x00001000;
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentProcess();
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsProcessInJob(IntPtr processHandle, IntPtr jobHandle, out bool result);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryInformationJobObject(
+        IntPtr jobHandle,
+        int jobObjectInformationClass,
+        IntPtr jobObjectInformation,
+        uint jobObjectInformationLength,
+        out uint returnLength);
+
+    public static bool IsInNonBreakawayJob() {
+        bool inJob = false;
+        if (!IsProcessInJob(GetCurrentProcess(), IntPtr.Zero, out inJob) || !inJob) {
+            return false;
+        }
+        int size = IntPtr.Size == 8 ? 144 : 112;
+        IntPtr buf = Marshal.AllocHGlobal(size);
+        try {
+            for (int i = 0; i < size; i++) {
+                Marshal.WriteByte(buf, i, 0);
+            }
+            uint retLen = 0;
+            if (!QueryInformationJobObject(IntPtr.Zero, JobObjectExtendedLimitInformation, buf, (uint)size, out retLen)) {
+                return true;
+            }
+            uint flags = (uint)Marshal.ReadInt32(buf, 16);
+            return (flags & (JOB_OBJECT_LIMIT_BREAKAWAY_OK | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK)) == 0;
+        } finally {
+            Marshal.FreeHGlobal(buf);
+        }
+    }
+}
+'@ -ErrorAction Stop
+        }
+        return [bool][TapCodeNativeJobCheck]::IsInNonBreakawayJob()
+    } catch {
+        return $false
+    }
+}
+
+function Build-TapMergedEnvironmentList {
+    param([hashtable]$Environment)
+    $merged = New-Object 'System.Collections.Generic.Dictionary[string, string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $current = [System.Environment]::GetEnvironmentVariables()
+    foreach ($entry in $current.GetEnumerator()) {
+        $name = [string]$entry.Key
+        if (-not [string]::IsNullOrEmpty($name) -and -not $name.Contains('=')) {
+            $merged[$name] = [string]$entry.Value
+        }
+    }
+    if ($null -ne $Environment) {
+        foreach ($k in $Environment.Keys) {
+            $name = [string]$k
+            if (-not [string]::IsNullOrEmpty($name) -and -not $name.Contains('=')) {
+                $merged[$name] = [string]$Environment[$k]
+            }
+        }
+    }
+    $keys = @($merged.Keys) | Sort-Object
+    $list = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($k in $keys) {
+        $list.Add("$k=$($merged[$k])")
+    }
+    return [string[]]$list.ToArray()
+}
+
+function Invoke-TapWmiCreateBackend {
+    param(
+        [string]$CommandLine,
+        [string]$WorkingDirectory,
+        [string[]]$EnvironmentList
+    )
+    $startupClass = Get-CimClass -Namespace 'root/cimv2' -ClassName 'Win32_ProcessStartup' -ErrorAction Stop
+    $startupProps = @{
+        ShowWindow = [uint16]0
+    }
+    if ($null -ne $EnvironmentList -and $EnvironmentList.Count -gt 0) {
+        $startupProps['EnvironmentVariables'] = [string[]]$EnvironmentList
+    }
+    $startup = New-CimInstance -CimClass $startupClass -ClientOnly -Property $startupProps -ErrorAction Stop
+    $res = Invoke-CimMethod -Namespace 'root/cimv2' -ClassName 'Win32_Process' -MethodName 'Create' -Arguments @{
+        CommandLine               = $CommandLine
+        CurrentDirectory          = $WorkingDirectory
+        ProcessStartupInformation = $startup
+    } -ErrorAction Stop
+    if ($null -eq $res -or [uint32]$res.ReturnValue -ne 0 -or -not $res.ProcessId -or [uint32]$res.ProcessId -le 0) {
+        $rv = if ($null -ne $res) { $res.ReturnValue } else { 'null' }
+        throw "Win32_Process.Create 返回失败（ReturnValue=$rv）"
+    }
+    return [int][uint32]$res.ProcessId
+}
+
 function Start-TapBackendProcess {
     param(
         [string]$ExePath,
@@ -544,18 +686,32 @@ function Start-TapBackendProcess {
         [string]$WorkingDirectory,
         [hashtable]$Environment
     )
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = $ExePath
     $quotedArgs = @()
     foreach ($a in $Arguments) {
-        if ($a -match '[\s"]') {
-            $escaped = $a.Replace('"', '\"')
-            $quotedArgs += "`"$escaped`""
-        } else {
-            $quotedArgs += $a
+        $quotedArgs += (Format-TapWindowsArg -Value $a)
+    }
+    $argString = ($quotedArgs -join ' ')
+
+    if (Test-TapCurrentProcessInNonBreakawayJob) {
+        $quotedExe = Format-TapWindowsArg -Value $ExePath
+        $cmdLine = if ([string]::IsNullOrEmpty($argString)) { $quotedExe } else { "$quotedExe $argString" }
+        $envList = Build-TapMergedEnvironmentList -Environment $Environment
+        try {
+            $wmiPid = Invoke-TapWmiCreateBackend -CommandLine $cmdLine -WorkingDirectory $WorkingDirectory -EnvironmentList $envList
+            if ($wmiPid -gt 0) {
+                return [PSCustomObject]@{
+                    Id   = [int]$wmiPid
+                    Path = $ExePath
+                }
+            }
+        } catch {
+            Write-TapInfo "提示：未能脱离计划任务作业启动执行内核（$($_.Exception.Message)），改用当前进程直接启动。"
         }
     }
-    $psi.Arguments = ($quotedArgs -join ' ')
+
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $ExePath
+    $psi.Arguments = $argString
     $psi.WorkingDirectory = $WorkingDirectory
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
@@ -743,40 +899,9 @@ function Wait-TapBackendHealthy {
 function Start-TapServiceChecked {
     param([PSCustomObject]$Paths)
 
-    if (Test-TapLogonTaskExists -TaskName $Paths.TaskName) {
-        $taskStarted = $false
-        try {
-            Start-TapScheduledTask -TaskName $Paths.TaskName
-            $taskStarted = $true
-        } catch {
-            Write-TapInfo "提示：未能通过登录计划任务启动（$($_.Exception.Message)），改用直接启动。"
-        }
-        if ($taskStarted) {
-            # 先等待登录任务拉起进程并通过健康检查；在非互动会话（如 SSH）下 Interactive 任务可能不会启动进程，
-            # 若规定时间内始终未见实例进程，再回退为直接启动；若进程已起但健康检查失败则照常返回失败（供回滚判断）。
-            $taskWait = [Math]::Min($script:TapHealthTimeoutSec, 10)
-            if (Wait-TapBackendHealthy -Paths $Paths -TimeoutSec $taskWait) {
-                $running = Get-TapRunningBackend -Paths $Paths
-                $listen = Get-TapListenAddress -Paths $Paths
-                $pidText = if ($running) { "PID $($running.Id)，" } else { '' }
-                Write-TapInfo "执行内核已通过登录任务启动（${pidText}监听 $listen）。"
-                return $true
-            }
-            if (Get-TapRunningBackend -Paths $Paths) {
-                $remaining = $script:TapHealthTimeoutSec - $taskWait
-                if ($remaining -gt 0 -and (Wait-TapBackendHealthy -Paths $Paths -TimeoutSec $remaining)) {
-                    $running = Get-TapRunningBackend -Paths $Paths
-                    $listen = Get-TapListenAddress -Paths $Paths
-                    $pidText = if ($running) { "PID $($running.Id)，" } else { '' }
-                    Write-TapInfo "执行内核已通过登录任务启动（${pidText}监听 $listen）。"
-                    return $true
-                }
-                return $false
-            }
-            Write-TapInfo '提示：登录计划任务未拉起执行内核，改用直接启动。'
-        }
-    }
-
+    # 直接拉起执行内核，不调用 Start-ScheduledTask：计划任务宿主会将子进程放入不允许脱离（Breakaway）的 Job Object，
+    # 导致执行内核无法启用会话保管程序（tap-code-server hold）。登录自启仍由已注册的 @AtLogOn 计划任务负责，
+    # 且由计划任务触发 start 时，Start-TapBackendProcess 会经 WMI 脱离受限 Job。
     $rc = Invoke-TapStartBackend -Paths $Paths
     return ($rc -eq 0)
 }

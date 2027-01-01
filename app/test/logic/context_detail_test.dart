@@ -1,6 +1,6 @@
 // 搬自 web/src/contextPanel.test.ts：同一批案例、同樣的預期值。
 import 'package:flutter_test/flutter_test.dart';
-import 'package:tap_code/api/models.dart' show Json;
+import 'package:tap_code/api/models.dart' show AgentDefaults, AgentModel, AgentModels, Json;
 import 'package:tap_code/logic/context_detail.dart';
 import 'package:tap_code/logic/transcript.dart';
 
@@ -92,6 +92,77 @@ void main() {
       expect(statusLineWindow(stale('claude-opus-5-5', window: 0), recorded()), isNull);
       expect(statusLineWindow({'at': 1000}, recorded()), isNull);
       expect(statusLineWindow(null, recorded()), isNull);
+    });
+  });
+
+  group('Antigravity 正規化後的自動壓縮上限', () {
+    test('經後端正規化的 statusLine 由 contextDetailFor 與 nativeContextWindow 得到 412K / 512K、自动 512K 與 80%', () {
+      const models = AgentModels(
+        models: [AgentModel(id: 'Gemini 4 Neon (High)', name: 'Gemini 4 Neon (High)', contextWindow: 1048576)],
+        defaults: AgentDefaults(model: 'Gemini 4 Neon (High)', contextWindow: 1048576),
+      );
+      final normalizedLine = <String, dynamic>{
+        'at': 1700000000000,
+        'product': 'antigravity',
+        'model': {'id': 'Gemini 4 Neon (High)', 'display_name': 'Gemini 4 Neon (High)', 'effort': 'high'},
+        'context_window': {
+          'total_input_tokens': 411925,
+          'used_percentage': 80.4541015625,
+          'context_window_size': 512000,
+          'raw_context_window_size': 1048576,
+        },
+      };
+
+      final detail = contextDetailFor(line: normalizedLine, staleLine: normalizedLine, models: models);
+      expect(detail, isNotNull);
+      expect(detail!.tokens, 411925);
+      expect(detail.window, 512000);
+      expect(detail.percent, 80);
+      expect('${formatContextWindow(detail.tokens)} / ${formatContextWindow(detail.window)}', '412K / 512K');
+
+      final nativeWin = nativeContextWindow(line: normalizedLine, staleLine: normalizedLine, models: models);
+      expect(nativeWin, 512000);
+      expect('自动 ${formatContextWindow(nativeWin!)}', '自动 512K');
+
+      // 會話自訂上下文上限仍最優先，且「自动」檔位標籤維持原生壓縮上限 512K。
+      final overridden = contextDetailFor(
+        line: normalizedLine,
+        staleLine: normalizedLine,
+        sessionContextWindow: 200000,
+        models: models,
+      );
+      expect(overridden!.window, 200000);
+      expect(overridden.percent, 100);
+      expect(
+        nativeContextWindow(
+          line: normalizedLine,
+          staleLine: normalizedLine,
+          sessionContextWindow: 200000,
+          models: models,
+        ),
+        512000,
+      );
+
+      // 重連後 AGY_CLI_AUTO_COMPACT_OVERRIDE 生效，statusLine 推算出的視窗已等於自訂上限時，
+      // 「自动」檔位回傳 null（顯示「自动」而非「自动 500K」或「自动 1M」）。
+      final reconnected500k = <String, dynamic>{
+        ...normalizedLine,
+        'context_window': {
+          'total_input_tokens': 152000,
+          'used_percentage': 30.4,
+          'context_window_size': 500000,
+          'raw_context_window_size': 1048576,
+        },
+      };
+      expect(
+        nativeContextWindow(
+          line: reconnected500k,
+          staleLine: reconnected500k,
+          sessionContextWindow: 500000,
+          models: models,
+        ),
+        isNull,
+      );
     });
   });
 }

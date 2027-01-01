@@ -276,6 +276,7 @@ class FlowDiagramNode {
     this.quota,
     this.changes,
     this.model,
+    this.waitingForTask,
     this.ofNodeId,
     this.counts,
     this.reason,
@@ -292,42 +293,47 @@ class FlowDiagramNode {
     this.target,
   });
 
-  factory FlowDiagramNode.fromJson(Map<String, Object?> json) => FlowDiagramNode(
-    id: _asNonEmptyString(json['id']) ?? '',
-    kind: _asNonEmptyString(json['kind']) ?? 'task',
-    title: _asNonEmptyString(json['title']) ?? '',
-    stage: _asNonEmptyString(json['stage']) ?? 'other',
-    state: _asNonEmptyString(json['state']) ?? 'unknown',
-    ownerId: _asNonEmptyString(json['ownerId']),
-    startedAt: _asNullableInt(json['startedAt']),
-    endedAt: _asNullableInt(json['endedAt']),
-    result: _asNonEmptyString(json['result']),
-    taskCode: _asNonEmptyString(json['taskCode']),
-    batchId: _asNonEmptyString(json['batchId']),
-    round: _asNullableInt(json['round']),
-    reworkOf: _asNonEmptyString(json['reworkOf']),
-    reviewOf: _asNonEmptyString(json['reviewOf']),
-    quota: json['quota'] is Map ? FlowNodeQuota.fromJson(_asMap(json['quota'])) : null,
-    changes: json['changes'] is Map ? FlowNodeChanges.fromJson(_asMap(json['changes'])) : null,
-    model: _asNonEmptyString(json['model']),
-    ofNodeId: _asNonEmptyString(json['of']),
-    counts: json['counts'] is Map ? FlowReviewCounts.fromJson(_asMap(json['counts'])) : null,
-    reason: _asNonEmptyString(json['reason']),
-    jobId: _asNonEmptyString(json['jobId']),
-    mergedCommit: _asNonEmptyString(json['mergedCommit']),
-    waitId: _asNonEmptyString(json['waitId']),
-    revision: _asNullableInt(json['revision']),
-    gateType: _asNonEmptyString(json['gateType']),
-    resolution: json['resolution'] is Map ? FlowDiagramWaitResolution.fromJson(_asMap(json['resolution'])) : null,
-    options: [
-      for (final item in _asList(json['options']))
-        if (item is Map) FlowDiagramWaitOption.fromJson(_asMap(item)),
-    ],
-    document: json['document'] is Map ? FlowPlanDocument.fromJson(_asMap(json['document'])) : null,
-    returns: [for (final item in _asList(json['returns'])) ?_asNonEmptyString(item)],
-    candidateIds: [for (final item in _asList(json['candidateIds'])) ?_asNonEmptyString(item)],
-    target: _asNonEmptyString(json['target']),
-  );
+  factory FlowDiagramNode.fromJson(Map<String, Object?> json) {
+    final parsedState = _asNonEmptyString(json['state']) ?? 'unknown';
+    return FlowDiagramNode(
+      id: _asNonEmptyString(json['id']) ?? '',
+      kind: _asNonEmptyString(json['kind']) ?? 'task',
+      title: _asNonEmptyString(json['title']) ?? '',
+      stage: _asNonEmptyString(json['stage']) ?? 'other',
+      state: parsedState,
+      ownerId: _asNonEmptyString(json['ownerId']),
+      // 排隊中一律不採用 startedAt，相容仍會送出排隊時刻的舊版執行內核。
+      startedAt: parsedState == 'queued' ? null : _asNullableInt(json['startedAt']),
+      endedAt: _asNullableInt(json['endedAt']),
+      result: _asNonEmptyString(json['result']),
+      taskCode: _asNonEmptyString(json['taskCode']),
+      batchId: _asNonEmptyString(json['batchId']),
+      round: _asNullableInt(json['round']),
+      reworkOf: _asNonEmptyString(json['reworkOf']),
+      reviewOf: _asNonEmptyString(json['reviewOf']),
+      quota: json['quota'] is Map ? FlowNodeQuota.fromJson(_asMap(json['quota'])) : null,
+      changes: json['changes'] is Map ? FlowNodeChanges.fromJson(_asMap(json['changes'])) : null,
+      model: _asNonEmptyString(json['model']),
+      waitingForTask: parsedState == 'queued' ? _asNonEmptyString(json['waitingForTask']) : null,
+      ofNodeId: _asNonEmptyString(json['of']),
+      counts: json['counts'] is Map ? FlowReviewCounts.fromJson(_asMap(json['counts'])) : null,
+      reason: _asNonEmptyString(json['reason']),
+      jobId: _asNonEmptyString(json['jobId']),
+      mergedCommit: _asNonEmptyString(json['mergedCommit']),
+      waitId: _asNonEmptyString(json['waitId']),
+      revision: _asNullableInt(json['revision']),
+      gateType: _asNonEmptyString(json['gateType']),
+      resolution: json['resolution'] is Map ? FlowDiagramWaitResolution.fromJson(_asMap(json['resolution'])) : null,
+      options: [
+        for (final item in _asList(json['options']))
+          if (item is Map) FlowDiagramWaitOption.fromJson(_asMap(item)),
+      ],
+      document: json['document'] is Map ? FlowPlanDocument.fromJson(_asMap(json['document'])) : null,
+      returns: [for (final item in _asList(json['returns'])) ?_asNonEmptyString(item)],
+      candidateIds: [for (final item in _asList(json['candidateIds'])) ?_asNonEmptyString(item)],
+      target: _asNonEmptyString(json['target']),
+    );
+  }
 
   final String id;
   final String kind;
@@ -348,6 +354,7 @@ class FlowDiagramNode {
   final FlowNodeQuota? quota;
   final FlowNodeChanges? changes;
   final String? model;
+  final String? waitingForTask;
 
   // review
   final String? ofNodeId;
@@ -371,7 +378,8 @@ class FlowDiagramNode {
   final List<String> candidateIds;
   final String? target;
 
-  bool get isRunning => state == 'running' || state == 'queued';
+  bool get isRunning => state == 'running';
+  bool get isQueued => state == 'queued';
   bool get isQuota => state == 'quota' || (quota?.exhausted ?? false);
   bool get isOpenWait => kind == 'wait' && state == 'open';
   bool get isResolvedWait => kind == 'wait' && state == 'resolved';
@@ -643,11 +651,11 @@ String? formatFlowModelDisplayName(String? raw, {String? agent}) {
   return turnModel(trimmed) ?? trimmed;
 }
 
-/// 歷史模型無快照時不把現任模型當歷史：優先讀 `node.model`，僅執行中才退回 `owner.model`，並統一轉為顯示名稱。
+/// 歷史模型無快照時不把現任模型當歷史：優先讀 `node.model`，僅未結束（執行中或排隊中）才退回 `owner.model`，並統一轉為顯示名稱。
 String? resolveFlowNodeModel(FlowDiagramNode node, FlowDiagramMember? owner) {
   final fromNode = formatFlowModelDisplayName(node.model, agent: owner?.agent);
   if (fromNode != null) return fromNode;
-  if (node.isRunning) return formatFlowModelDisplayName(owner?.model, agent: owner?.agent);
+  if (node.isRunning || node.isQueued) return formatFlowModelDisplayName(owner?.model, agent: owner?.agent);
   return null;
 }
 
@@ -710,8 +718,9 @@ String formatFlowClock(int epochMs, {int? utcOffsetMinutes}) {
   return '$hh:$mm';
 }
 
-/// 計算單一節點耗時（毫秒）：舊資料已結束但無 `startedAt`／`endedAt` 時回傳 null，不猜測。
+/// 計算單一節點耗時（毫秒）：排隊中不計時；舊資料已結束但無 `startedAt`／`endedAt` 時回傳 null，不猜測。
 int? flowNodeElapsedMs(FlowDiagramNode node, {required int asOf}) {
+  if (node.isQueued) return null;
   final start = node.startedAt;
   if (start == null || start <= 0) return null;
   if (node.endedAt != null && node.endedAt! >= start) {
@@ -721,6 +730,27 @@ int? flowNodeElapsedMs(FlowDiagramNode node, {required int asOf}) {
     return math.max(0, asOf - start);
   }
   return null;
+}
+
+/// 並排分組標頭文字：「同时进行 N 项」只統計實際執行中的節點，存在排隊節點時另寫「排队 M 项」（全排隊時只寫「排队 M 项」）。
+String formatFlowParallelGroupLabel(Iterable<FlowDiagramNode> nodes, {String? stagePrefix}) {
+  final list = nodes.toList();
+  var running = 0;
+  var queued = 0;
+  for (final n in list) {
+    if (n.isRunning) {
+      running++;
+    } else if (n.isQueued) {
+      queued++;
+    }
+  }
+  final String body;
+  if (queued > 0) {
+    body = running > 0 ? '同时进行 $running 项 · 排队 $queued 项' : '排队 $queued 项';
+  } else {
+    body = '同时进行 ${list.length} 项';
+  }
+  return (stagePrefix != null && stagePrefix.isNotEmpty) ? '$stagePrefix · $body' : body;
 }
 
 /// 組裝在「需求」分頁發給統籌時的訊息前綴（全局模式、已帶前綴或 `/` 命令不加）。
@@ -750,6 +780,8 @@ class FlowProjectedCard {
   const FlowProjectedCard({
     required this.primary,
     this.pairedTask,
+    this.reviewedTaskCode,
+    this.priorTaskCodes = const [],
     this.reworkRoundCount = 1,
     this.reworkReturnCount = 0,
     this.cumulativeDurationMs,
@@ -764,6 +796,12 @@ class FlowProjectedCard {
 
   /// 合成審查卡配對的審查任務節點（`reviewOf == verdict.of && ownerId == verdict.ownerId`）。
   final FlowDiagramNode? pairedTask;
+
+  /// 審查節點或審查任務對應的被審任務編號（合成審查卡在卡面主要顯示此編號，詳情同時列出審查任務編號）。
+  final String? reviewedTaskCode;
+
+  /// 多輪返工任務在此輪之前的歷輪任務編號（按輪次由舊到新，供步驟詳情列出以便按舊編號查找）。
+  final List<String> priorTaskCodes;
 
   /// 此任務在返工鏈中的輪次（1 表示無返工或首輪）。
   final int reworkRoundCount;
@@ -797,6 +835,26 @@ class FlowProjectedCard {
   String get displayStage => isSynthesizedReview ? pairedTask!.stage : primary.stage;
 
   String? get displayOwnerId => primary.ownerId ?? pairedTask?.ownerId;
+
+  /// 節點卡面上主要顯示的任務編號：
+  /// - 合成審查卡主要顯示被審任務編號（缺失時退回審查任務自身編號）；
+  /// - 一般任務卡顯示自身 `taskCode`；
+  /// - 合入、驗證、等待、未合成的獨立驗收等非任務節點為 null。
+  String? get displayTaskCode {
+    if (isSynthesizedReview) {
+      return reviewedTaskCode ?? pairedTask?.taskCode;
+    }
+    if (primary.kind == 'task') return primary.taskCode;
+    return null;
+  }
+
+  /// 合成審查卡配對的審查任務自身編號（當與 [displayTaskCode] 不同時，供步驟詳情一併列出）。
+  String? get pairedReviewTaskCode {
+    if (!isSynthesizedReview) return null;
+    final code = pairedTask?.taskCode;
+    if (code == null || code.isEmpty || code == displayTaskCode) return null;
+    return code;
+  }
 
   /// 查詢此卡對應的 `details`（優先精確命中選中 ID，其次主 ID，再其次配對任務 ID）。
   FlowDiagramNodeDetail? resolveDetail(Map<String, FlowDiagramNodeDetail> details, {String? selectedNodeId}) {
@@ -909,10 +967,23 @@ List<FlowDisplayBlock> projectFlowDiagramBlocks(
     }
   }
 
+  String? taskCodeForRef(String? refNodeId) {
+    if (refNodeId == null || refNodeId.isEmpty) return null;
+    return byId[refNodeId]?.taskCode;
+  }
+
+  final priorCodesByTaskId = <String, List<String>>{};
   final returnIndexByVerdictId = <String, int>{};
   for (final entry in chainTasksByRoot.entries) {
     var retIdx = 0;
+    final seenCodes = <String>[];
     for (final t in entry.value) {
+      if (seenCodes.isNotEmpty) {
+        priorCodesByTaskId[t.id] = List<String>.unmodifiable(seenCodes);
+      }
+      if (t.taskCode != null && t.taskCode!.isNotEmpty) {
+        seenCodes.add(t.taskCode!);
+      }
       for (final v in verdictByTargetTask[t.id] ?? const <FlowDiagramNode>[]) {
         if (v.state == 'rework') {
           retIdx++;
@@ -924,13 +995,20 @@ List<FlowDisplayBlock> projectFlowDiagramBlocks(
 
   FlowProjectedCard makeBaseCard(FlowDiagramNode node) {
     if (node.kind == 'review') {
+      final paired = pairedTaskForVerdict[node.id];
       return FlowProjectedCard(
         primary: node,
-        pairedTask: pairedTaskForVerdict[node.id],
+        pairedTask: paired,
+        reviewedTaskCode: taskCodeForRef(node.ofNodeId ?? paired?.reviewOf),
         returnIndex: returnIndexByVerdictId[node.id],
       );
     }
-    return FlowProjectedCard(primary: node, reworkRoundCount: node.round ?? 1);
+    return FlowProjectedCard(
+      primary: node,
+      reviewedTaskCode: node.kind == 'task' ? taskCodeForRef(node.reviewOf) : null,
+      priorTaskCodes: priorCodesByTaskId[node.id] ?? const [],
+      reworkRoundCount: node.round ?? 1,
+    );
   }
 
   // 標記在折疊態下被收進最新輪代表卡、或附掛到並行鏈分支尾端的節點 ID。
@@ -982,6 +1060,8 @@ List<FlowDisplayBlock> projectFlowDiagramBlocks(
         }
         collapsedReplacementAtRoot[rootId] = FlowProjectedCard(
           primary: latestTask,
+          reviewedTaskCode: taskCodeForRef(latestTask.reviewOf),
+          priorTaskCodes: priorCodesByTaskId[latestTask.id] ?? const [],
           reworkRoundCount: latestTask.round ?? chainTasks.length,
           reworkReturnCount: totalReturns,
           cumulativeDurationMs: hasDur ? totalDur : null,
@@ -993,6 +1073,8 @@ List<FlowDisplayBlock> projectFlowDiagramBlocks(
         // 單線返工鏈（如場景 `e`）：前序輪次隱藏，最新輪留在原位並攜帶折疊歷史與累計耗時。
         collapsedReplacementAtRoot[latestTask.id] = FlowProjectedCard(
           primary: latestTask,
+          reviewedTaskCode: taskCodeForRef(latestTask.reviewOf),
+          priorTaskCodes: priorCodesByTaskId[latestTask.id] ?? const [],
           reworkRoundCount: latestTask.round ?? chainTasks.length,
           reworkReturnCount: totalReturns,
           cumulativeDurationMs: hasDur ? totalDur : null,
@@ -1012,6 +1094,8 @@ List<FlowDisplayBlock> projectFlowDiagramBlocks(
         trailing.add(
           FlowProjectedCard(
             primary: t,
+            reviewedTaskCode: taskCodeForRef(t.reviewOf),
+            priorTaskCodes: priorCodesByTaskId[t.id] ?? const [],
             reworkRoundCount: t.round ?? (i + 1),
             reworkReturnCount: totalReturns,
             chainRootId: rootId,
@@ -1025,6 +1109,8 @@ List<FlowDisplayBlock> projectFlowDiagramBlocks(
       }
       collapsedReplacementAtRoot[rootId] = FlowProjectedCard(
         primary: chainTasks.first,
+        reviewedTaskCode: taskCodeForRef(chainTasks.first.reviewOf),
+        priorTaskCodes: priorCodesByTaskId[chainTasks.first.id] ?? const [],
         reworkRoundCount: chainTasks.first.round ?? 1,
         reworkReturnCount: totalReturns,
         chainRootId: rootId,
@@ -1199,6 +1285,7 @@ enum FlowSummaryItemTone { running, success, warning, danger, quota, neutral }
 class FlowRequirementSummaryItem {
   const FlowRequirementSummaryItem({
     required this.nodeId,
+    this.taskCode,
     required this.at,
     required this.title,
     this.detail,
@@ -1208,6 +1295,7 @@ class FlowRequirementSummaryItem {
   });
 
   final String nodeId;
+  final String? taskCode;
   final int at;
   final String title;
   final String? detail;
@@ -1312,6 +1400,7 @@ List<FlowRequirementSummaryItem> buildRequirementSummaryItems(
           items.add(
             FlowRequirementSummaryItem(
               nodeId: n.id,
+              taskCode: n.taskCode,
               at: at,
               title: '${flowStageLabel(n.stage)}进行中：${cleanFlowInlineText(n.title)}',
               detail: ownerName,
@@ -1319,11 +1408,25 @@ List<FlowRequirementSummaryItem> buildRequirementSummaryItems(
               tone: FlowSummaryItemTone.running,
             ),
           );
+        } else if (n.isQueued) {
+          final waitHint = n.waitingForTask != null ? '等待 ${n.waitingForTask} 完成' : null;
+          final parts = [?ownerName, ?waitHint];
+          items.add(
+            FlowRequirementSummaryItem(
+              nodeId: n.id,
+              taskCode: n.taskCode,
+              at: 0,
+              title: '${flowStageLabel(n.stage)}排队中：${cleanFlowInlineText(n.title)}',
+              detail: parts.isEmpty ? null : parts.join(' · '),
+              tone: FlowSummaryItemTone.neutral,
+            ),
+          );
         } else if (n.isQuota) {
           final reset = n.quota?.resetsAt != null ? '预计 ${formatFlowClock(n.quota!.resetsAt!)} 重置' : null;
           items.add(
             FlowRequirementSummaryItem(
               nodeId: n.id,
+              taskCode: n.taskCode,
               at: at,
               title: '额度已用尽：${cleanFlowInlineText(n.title)}',
               detail: [?ownerName, ?reset].isEmpty ? null : [?ownerName, ?reset].join(' · '),
@@ -1334,6 +1437,7 @@ List<FlowRequirementSummaryItem> buildRequirementSummaryItems(
           items.add(
             FlowRequirementSummaryItem(
               nodeId: n.id,
+              taskCode: n.taskCode,
               at: at,
               title: '${flowStageLabel(n.stage)}异常：${cleanFlowInlineText(n.title)}',
               detail: _cleanOptionalInline(n.result) ?? ownerName,
@@ -1347,6 +1451,7 @@ List<FlowRequirementSummaryItem> buildRequirementSummaryItems(
           items.add(
             FlowRequirementSummaryItem(
               nodeId: n.id,
+              taskCode: n.taskCode,
               at: at,
               title: '${flowStageLabel(n.stage)}$roundLabel：$cleanedResult',
               detail: ownerName,
@@ -1357,6 +1462,7 @@ List<FlowRequirementSummaryItem> buildRequirementSummaryItems(
           );
         }
       case 'review':
+        final reviewedCode = n.ofNodeId != null ? selected.nodeById[n.ofNodeId!]?.taskCode : null;
         if (n.state == 'rework') {
           reworkSeq++;
           final must = n.counts?.must ?? 0;
@@ -1365,6 +1471,7 @@ List<FlowRequirementSummaryItem> buildRequirementSummaryItems(
           items.add(
             FlowRequirementSummaryItem(
               nodeId: n.id,
+              taskCode: reviewedCode,
               at: at,
               title: '第 $reworkSeq 次退回',
               detail: parts.isEmpty ? ownerName : parts.join(' · '),
@@ -1375,6 +1482,7 @@ List<FlowRequirementSummaryItem> buildRequirementSummaryItems(
           items.add(
             FlowRequirementSummaryItem(
               nodeId: n.id,
+              taskCode: reviewedCode,
               at: at,
               title: '审查通过',
               detail: _cleanOptionalInline(n.reason) ?? ownerName,

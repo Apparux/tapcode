@@ -1,8 +1,7 @@
-// 放網頁、PDF 的框（右側欄「文件」的預覽：網頁端 Preview.tsx 的 Frame 裡那個 iframe；開發伺服器的預覽：DevPreview.tsx 的
-// iframe，見 [WebFrame.dev]）。平台的框在 platform/frame.dart（原生是 WebView、網頁版是 iframe），這裡加上網頁端沙盒的規矩：
+// 放網頁、PDF 的框（右側欄「文件」的預覽、HTML 檔標注）。平台的框在 platform/frame.dart（原生是 WebView、網頁版是 iframe），
+// 這裡加上網頁端沙盒的規矩：
 // - 框裡換網址照 logic/file_preview.dart 的 frameStep：同一個預覽底下的照常打開，點了外部連結交給系統的瀏覽器，頁面自己
-//   跳的擋下（網頁端的 iframe 不能換掉整個頁面，新視窗開在新分頁）。開發伺服器的預覽照 logic/dev_preview.dart 的
-//   devFrameStep（預覽在框裡的 iframe 那一層換頁，換掉整個框的照上面那一條）。
+//   跳的擋下（網頁端的 iframe 不能換掉整個頁面，新視窗開在新分頁）。
 // - 腳本的 alert、confirm、prompt（網頁端的 allow-modals）用系統樣式的對話框。
 // - 框裡的網頁捲到右邊、還能往左捲時，往右滑收起右側欄讓給網頁（ui/swipe_yield.dart）。
 // - 框裡的輸入框用 WebView 自己的鍵盤（上方有系統的「完成」），App 不另加「收起键盘」那一列（ui/keyboard_bar.dart）。
@@ -10,7 +9,6 @@
 import 'package:clock/clock.dart';
 import 'package:cupertino_ui/cupertino_ui.dart';
 
-import '../logic/dev_preview.dart' show devFrameStep;
 import '../logic/file_preview.dart';
 import '../platform/frame.dart';
 import '../platform/open_url.dart';
@@ -56,7 +54,6 @@ class WebFrame extends StatefulWidget {
     required this.title,
     required this.onLoad,
     required this.onError,
-    this.dev = false,
     this.nested = false,
     this.onMessage,
     this.channel,
@@ -67,12 +64,7 @@ class WebFrame extends StatefulWidget {
 
   final Uri url;
 
-  /// 開發伺服器的預覽（[url] 是帶票的預覽網址）：後端只讓 iframe 裡打開，原生的框裡先放一層 iframe（[FrameSpec.nested]），
-  /// 換網址照 devFrameStep。
-  final bool dev;
-
-  /// 預覽放在一層 iframe 裡（HTML 檔的標注：標注腳本只跟上一層說話，見 [FrameSpec.nested]）；換網址照 frameStep。開發伺服器的
-  /// 預覽（[dev]）一定是。
+  /// 預覽放在一層 iframe 裡（HTML 檔的標注：標注腳本只跟上一層說話，見 [FrameSpec.nested]）；換網址照 frameStep。
   final bool nested;
 
   /// 原生的外殼頁放在哪個來源、框裡的頁面的來源、轉標注腳本的訊息（見 [FrameSpec.shellOrigin]、[FrameSpec.frameOrigin]、
@@ -125,9 +117,7 @@ class _WebFrameState extends State<WebFrame> {
   }
 
   bool _navigate(Uri url, bool mainFrame) {
-    final step = widget.dev
-        ? devFrameStep(url, widget.url, mainFrame: mainFrame, tapped: _tapped)
-        : frameStep(url, widget.url, mainFrame: mainFrame, tapped: _tapped);
+    final step = frameStep(url, widget.url, mainFrame: mainFrame, tapped: _tapped);
     switch (step) {
       case FrameStep.stay:
         return true;
@@ -225,7 +215,7 @@ class _WebFrameState extends State<WebFrame> {
       url: widget.url,
       sandboxed: widget.sandboxed,
       title: widget.title,
-      nested: widget.dev || widget.nested,
+      nested: widget.nested,
       channel: widget.channel,
       shellOrigin: widget.shellOrigin,
       frameOrigin: widget.frameOrigin,

@@ -23,6 +23,7 @@ import '../../ui/form.dart' show cssPx;
 import '../../ui/icon.dart';
 import '../../ui/image_viewer.dart' show Checkerboard, showImageViewer;
 import '../../ui/key_focus.dart' show FocusTap;
+import '../../ui/markdown.dart' show MarkdownStandaloneImage;
 import 'chat_images.dart'
     show
         CachedImageData,
@@ -582,6 +583,7 @@ class _MdPreviewImageState extends State<MdPreviewImage> {
   Widget build(BuildContext context) {
     final c = TapTheme.colorsOf(context);
     final k = cssPx(context);
+    final standalone = MarkdownStandaloneImage.standaloneOf(context);
     final rawSrc = _effectiveSrc(context);
     final resolved = _resolve(rawSrc);
 
@@ -589,7 +591,7 @@ class _MdPreviewImageState extends State<MdPreviewImage> {
       final reason = _decodeFailed ? '格式不支持' : _errorReason!;
       final label = _failureLabel(resolved);
       final chip = Container(
-        margin: EdgeInsets.fromLTRB(0, 4 * k, 6 * k, 4 * k),
+        margin: standalone ? EdgeInsets.zero : EdgeInsets.fromLTRB(0, 4 * k, 6 * k, 4 * k),
         padding: EdgeInsets.symmetric(horizontal: 8 * k, vertical: 5 * k),
         decoration: BoxDecoration(
           color: c.muted,
@@ -717,7 +719,7 @@ class _MdPreviewImageState extends State<MdPreviewImage> {
               );
 
         return Padding(
-          padding: EdgeInsets.fromLTRB(0, 4 * k, 6 * k, 4 * k),
+          padding: standalone ? EdgeInsets.zero : EdgeInsets.fromLTRB(0, 4 * k, 6 * k, 4 * k),
           child: FocusTap(
             onTap: onTap,
             unit: k,

@@ -1,116 +1,250 @@
 {
   "version": 1,
-  "syncId": "2026-12-29.1",
-  "appBuild": 935,
-  "serverVersion": 684,
+  "syncId": "2027-01-01.1",
+  "appBuild": 959,
+  "serverVersion": 699,
   "notes": [
     {
-      "zh": "公开仓库已改名为 tapaixx/Tap-Code，更新与下载改用新地址，旧地址仍可使用。",
-      "en": "The public repository is now tapaixx/Tap-Code; updates and downloads use the new address, and the old address keeps working.",
+      "zh": "对话中的步骤按层级缩进：命令收在「运行了 N 条命令」标题下，思考只显示标题，更容易看清每一步属于哪里。",
+      "en": "Steps in a conversation are now indented by level: commands sit under their group title and thoughts show only their heading, so it is easier to see what belongs where.",
       "lines": [
-        "core",
         "app"
       ]
     },
     {
-      "zh": "Antigravity 提问的选项较长或较多时也会显示完整的提问卡片；未能识别选项时显示等待回应，发送的消息不会再误选选项。",
-      "en": "Antigravity questions with long or many options now show a complete question card; when options can't be read, the session shows as waiting for you, and messages you send no longer pick an option by accident.",
+      "zh": "修正 Windows 上 Codex 的 hook 已信任、设置页仍显示“尚未信任”的问题。",
+      "en": "Fixed the settings page on Windows showing Codex hooks as not trusted after they had been trusted.",
       "lines": [
         "core"
       ]
     },
     {
-      "zh": "停留在团队的需求页时不再每分钟重新读取，有变动时才更新，经过时间照常推进。",
-      "en": "The team requirements view no longer reloads every minute; it updates only when something changes, while elapsed times keep advancing.",
-      "lines": [
-        "app"
-      ]
-    },
-    {
-      "zh": "团队页打开与更新更快：已结束的任务、角色说明与评价改为需要时才读取，更新时只传有变动的内容。",
-      "en": "The team page opens and updates faster: finished tasks, role instructions and reviews load only when needed, and updates carry only what changed.",
-      "lines": [
-        "core",
-        "app"
-      ]
-    },
-    {
-      "zh": "团队成员的中途进度不再自动唤醒统筹，可用 team progress 随时查看进度；成员汇报完成时会核对工作树是否留有未提交的文件。",
-      "en": "Mid-task progress from team members no longer wakes the lead; use `team progress` to check on demand. Reporting a task as done now checks the worktree for uncommitted files.",
+      "zh": "修正 Windows 上整台电脑的 Codex 配置已设置 developer_instructions 时，仍被互动式卡片说明覆盖的问题。",
+      "en": "Fixed interactive card guidance on Windows overriding developer_instructions set in the machine-wide Codex configuration.",
       "lines": [
         "core"
       ]
     },
     {
-      "zh": "需求步骤详情中的派工说明、审查说明与交付结果支持 Markdown 显示，内容较长时默认收合，可展开查看全文。",
-      "en": "Step instructions, review notes, and delivery results in requirement details now render as Markdown, and long ones are collapsed by default.",
+      "zh": "iOS 开发版在「应用内签名更新」点击「检查更新」时立即同步新版本，更新说明支持排版与中文、英文切换。",
+      "en": "In-app signing updates on iOS dev builds now sync new versions as soon as you tap Check for updates, with formatted release notes in Chinese or English.",
       "lines": [
         "app"
       ]
     },
     {
-      "zh": "团队页改为「对话／需求／统计」三页，需求以流程图显示进度、并行分支与退回，可直接在图上确认方案与处理退回；手机同样显示完整流程图。",
-      "en": "The team page now has Chat, Requirements and Stats tabs, with a flow diagram for each requirement showing progress, parallel work and rework, and letting you approve plans or settle rework in place, on phones too.",
+      "zh": "对话中的图片不再与文字挤在同一行，相邻的多张图片并排显示。",
+      "en": "Images in conversations no longer share a line with text, and adjacent images appear side by side.",
       "lines": [
         "app"
       ]
     },
     {
-      "zh": "团队协作支持按需求查看流程，可开启方案确认，并在连续退回达到上限时先询问你。",
-      "en": "Teams can now track work by requirement, with optional plan approval and a prompt when work is sent back too many times in a row.",
+      "zh": "补齐网页版内置字体的界面用字，部分文字不再延迟显示。",
+      "en": "Added missing interface characters to the web app's built-in fonts so some text no longer appears late.",
+      "lines": [
+        "app"
+      ]
+    },
+    {
+      "zh": "修正网页版在 Safari 与 Firefox 首次打开时多下载约 4 MB 未使用文件的问题。",
+      "en": "Fixed the web app downloading about 4 MB of unused files on first load in Safari and Firefox.",
+      "lines": [
+        "app"
+      ]
+    },
+    {
+      "zh": "需求流程图中排队的任务显示「排队中」与正在等待的任务，送达成员后才开始计时。",
+      "en": "Queued tasks in the requirement flow chart now show as queued, with the task they are waiting for, and start timing only once delivered.",
+      "lines": [
+        "core",
+        "app"
+      ]
+    },
+    {
+      "zh": "需求流程图的任务卡片、步骤详情与摘要显示任务编号。",
+      "en": "Task cards, step details and the summary in the requirement flow chart now show task numbers.",
+      "lines": [
+        "app"
+      ]
+    },
+    {
+      "zh": "对话过程中的思考收进步骤列表，每段只占一行，点击可展开全文，并在本轮结束或中断后随步骤一起收起。",
+      "en": "Thoughts now sit inside the step list as single rows that expand on click, and fold away with the steps when a turn finishes or is interrupted.",
+      "lines": [
+        "app"
+      ]
+    },
+    {
+      "zh": "修复团队「需求 → 按时间」页面无法上下滚动的问题，与「按需求」切换时各自保留滚动位置。",
+      "en": "Fixed the team \"Requirements → By time\" page not scrolling; it and \"By requirement\" now keep their own scroll positions.",
+      "lines": [
+        "app"
+      ]
+    },
+    {
+      "zh": "移除按端口打开的开发服务器预览，后续由内置浏览器提供；文件预览与标注不受影响。",
+      "en": "Removed the port-based dev server preview, to be replaced by a built-in browser; file preview and annotation are unaffected.",
+      "lines": [
+        "core",
+        "app"
+      ]
+    },
+    {
+      "zh": "工作中自动展开最新的步骤，便于查看进度；步骤较多时只列出最近几步，本轮结束后收为一行。",
+      "en": "The latest steps now expand automatically while a session is working, showing only the most recent ones when there are many, and collapse to a single line when the turn ends.",
+      "lines": [
+        "app"
+      ]
+    },
+    {
+      "zh": "iOS 开发版可连接自建的 HTTPS 签名服务，在应用内直接检查更新、签名并安装。",
+      "en": "iOS dev builds can connect to a self-hosted HTTPS signing service to check for updates, sign, and install directly in the app.",
+      "lines": [
+        "app"
+      ]
+    },
+    {
+      "zh": "手机对话页的轮次标示移到右侧对话缩影的下方，停止滚动后随缩影一起淡出，不再遮挡正文。",
+      "en": "On phones, the turn indicator now sits below the conversation minimap and fades out with it, so it no longer covers text.",
+      "lines": [
+        "app"
+      ]
+    },
+    {
+      "zh": "批准卡片支持完整显示超过 300 字的单行命令，内容超出上限时保留开头与结尾并提示仅显示部分内容。",
+      "en": "Approval cards now display single-line commands over 300 characters in full, and preserve both the beginning and end with a partial-content warning when truncated.",
+      "lines": [
+        "core",
+        "app"
+      ]
+    },
+    {
+      "zh": "修复共享文件夹断线重连后状态偶尔不更新，以及首次下载较大文件夹时可能因来源变更而中断的问题。",
+      "en": "Fixed shared folders occasionally showing outdated status after reconnecting, and first-time downloads of large folders being interrupted when the source changed.",
       "lines": [
         "core"
       ]
     },
     {
-      "zh": "手机上查看图片时，打开后即可用双指缩放，不再需要先双击放大。",
-      "en": "On phones, you can now pinch to zoom as soon as an image opens, without double-tapping first.",
+      "zh": "修复机器繁忙时会话重新连接可能将启动后立即异常退出的 CLI 误判为连接成功的问题。",
+      "en": "Fix session reconnection under heavy system load falsely reporting success when the replacement CLI exits shortly after startup.",
+      "lines": [
+        "core"
+      ]
+    },
+    {
+      "zh": "工作胶囊固定显示模型与已用时间，不再随滚动位置改变内容。",
+      "en": "The working pill always shows the model and elapsed time, regardless of scroll position.",
       "lines": [
         "app"
       ]
     },
     {
-      "zh": "新增「互动式卡片」插件并默认启用：Claude Code、Codex、Antigravity 在方案对比、测试结果、指标与步骤清单中会以卡片、表格与图表呈现，对新开的会话生效，可在「设置 → 插件 → 互动式卡片」按 Agent 关闭。",
-      "en": "New \"Interactive Cards\" plugin, on by default: Claude Code, Codex and Antigravity present option comparisons, test results, metrics and steps as cards, tables and charts. It applies to new sessions and can be turned off per agent in Settings → Plugins.",
+      "zh": "电脑端对话宽度默认改为「跟随页面」，宽度选项精简为「跟随页面」与「较宽」。",
+      "en": "Conversation width on desktop now follows the page by default, with Follow page and Wide as the two options.",
+      "lines": [
+        "app"
+      ]
+    },
+    {
+      "zh": "「执行中」会话的状态记号改为缓慢明暗变化的短条，不再使用类似页面重新加载的转圈动画。",
+      "en": "Running sessions now show a slowly fading bar instead of a spinner that looked like a page reload.",
+      "lines": [
+        "app"
+      ]
+    },
+    {
+      "zh": "停留在输入框时页面不再持续重绘，降低网页版、Windows 与 Android 客户端的处理器占用。",
+      "en": "The page no longer repaints continuously while an input field is focused, lowering CPU usage on the web, Windows, and Android.",
+      "lines": [
+        "app"
+      ]
+    },
+    {
+      "zh": "首次打开网页版或更换时区后，不再重复读取全部对话记录，减少更新后的短时高负载。",
+      "en": "Conversation history is no longer read again when the browser time zone differs, reducing the brief CPU spike after an update.",
+      "lines": [
+        "core"
+      ]
+    },
+    {
+      "zh": "Antigravity 的会话上下文上限、新会话上限、默认上下文上限与团队成员上限现已实际控制自动压缩时机，运行中调整后自动重新连接生效。",
+      "en": "Context window limits in sessions, new sessions, defaults, and team members now configure Antigravity's auto-compaction threshold and reconnect active sessions to apply changes.",
       "lines": [
         "core",
         "app"
       ]
     },
     {
-      "zh": "会话输入框的「+」菜单新增「私密写入 .env」，密钥直接写入项目的环境文件，不进入对话记录。",
-      "en": "Added \"Private write to .env\" to the composer \"+\" menu, which saves a secret straight to the project's environment file without it entering the conversation.",
+      "zh": "修复 Antigravity 会话上下文浮层与自动档位的总量未按实际自动压缩上限显示的问题。",
+      "en": "Fix Antigravity session context total and automatic limit label to reflect the active auto-compaction ceiling.",
+      "lines": [
+        "core"
+      ]
+    },
+    {
+      "zh": "修复保存 Worktree 环境准备时可能未经确认就信任初始化命令的问题，并改进环境准备较久时的提示、PR 状态更新与只读限制。",
+      "en": "Fix saving Worktree setup possibly trusting init commands without confirmation, and improve long-running setup feedback, PR status updates and read-only restrictions.",
+      "lines": [
+        "app"
+      ]
+    },
+    {
+      "zh": "修复合并 fork PR 时可能误删同名分支、未推送的本地分支被选为 PR 目标，以及 fork PR 无法查看检查日志的问题。",
+      "en": "Fix merging fork PRs possibly deleting a same-named upstream branch, unpushed local branches being offered as PR bases, and check logs being unavailable for fork PRs.",
+      "lines": [
+        "core"
+      ]
+    },
+    {
+      "zh": "修复新建 Worktree 执行初始化命令期间阻塞其他会话启动、Windows 初始化命令双引号失效及授权与排除文件写入的边界问题。",
+      "en": "Fix global session launch blocking during worktree setup commands, preserve double quotes in Windows setup commands, and tighten setup trust and git exclude handling.",
+      "lines": [
+        "core"
+      ]
+    },
+    {
+      "zh": "客户端新增「Worktree 环境准备」配置与会话内初始化授权提示，并支持在新会话页「从 Issue 开始」直接基于 GitHub Issue 建立 Worktree 会话。",
+      "en": "Add Worktree environment setup UI with in-session setup trust notices and support starting new Worktree sessions directly from GitHub Issues.",
+      "lines": [
+        "app"
+      ]
+    },
+    {
+      "zh": "支持从「改动」Diff 一键定位至变更行编辑文件、在「文件」面板新建文件，并提供完整的 PR 预填与合并管理、CI 失败日志内联查看及一键填入输入框修复。",
+      "en": "Support jumping directly from diffs to edit at the changed line, creating new files in the Files panel, and managing PRs with inline CI failure logs and one-click composer fix prompts.",
+      "lines": [
+        "app"
+      ]
+    },
+    {
+      "zh": "支持在新建 worktree 时共享依赖目录、复制环境文件并经信任确认后执行初始化命令。",
+      "en": "Support dependency sharing, environment file copying, and trust-gated setup commands when creating worktrees.",
+      "lines": [
+        "core"
+      ]
+    },
+    {
+      "zh": "支持在会话文件面板直接新建文件，并提供完整的 GitHub PR 管理、CI 失败日志查看与 Issues 列表接口。",
+      "en": "Support creating new files in the session file editor and add complete GitHub PR management, CI failure log viewing, and Issues listing APIs.",
+      "lines": [
+        "core"
+      ]
+    },
+    {
+      "zh": "Windows 执行内核现已支持「私密写入 .env」、互动式卡片说明自动注入、开发服务器端口自动检测、附属终端运行提醒以及会话跨内核重启不中断。",
+      "en": "The Windows execution kernel now supports private `.env` secret writing, automatic interactive card guide injection, automatic dev-server port detection, companion terminal active-process prompts, and uninterrupted sessions across kernel restarts.",
       "lines": [
         "core",
         "app"
       ]
     },
     {
-      "zh": "电脑版顶栏的「对话／终端」改为带文字的切换条，当前所在的一侧更清楚。",
-      "en": "The Chat/Terminal control in the desktop top bar is now a labelled switch, making the current view easier to see.",
-      "lines": [
-        "app"
-      ]
-    },
-    {
-      "zh": "对话与文件预览中的表格（5 行以上）可点击表头排序、切换为长条图或折线图、复制为 Markdown 或 CSV，并可整页查看；手机上轻点表格即可打开整页。",
-      "en": "Tables with five or more rows in conversations and file previews can now be sorted by column, shown as bar or line charts, copied as Markdown or CSV, and opened full page; on phones, tap a table to open it full page.",
-      "lines": [
-        "app"
-      ]
-    },
-    {
-      "zh": "Antigravity 的模型在回复中自行写入的「系统消息」或「用户消息」不再显示为正文，改为一行收合的说明并标示未经证实，点击可查看原文；团队结论、通知、搜索与导出不再包含这些内容。",
-      "en": "System or user messages that Antigravity models write into their own replies no longer appear as reply text; they are collapsed into a single line marked as unverified, with the original text one click away, and are left out of team conclusions, notifications, search and exports.",
+      "zh": "Windows 与 macOS 执行内核现已支持 Antigravity 独立配置目录多账号管理与切换。",
+      "en": "The Windows and macOS execution kernels now support Antigravity multi-account profile management and switching.",
       "lines": [
         "core",
-        "app"
-      ]
-    },
-    {
-      "zh": "手机上的 Markdown 表格不再挤成每行两三个字：短标签与文件路径保持完整，内容较多时可左右滑动查看。",
-      "en": "Markdown tables on phones no longer squeeze into two or three characters per line: short labels and file paths stay intact, and wider tables scroll sideways.",
-      "lines": [
         "app"
       ]
     }

@@ -1,0 +1,868 @@
+# 执行内核与客户端的统一发布流程：推送 core-* 或 app-* 标签从它指向的提交构建、汇总、经一次核准后公开。
+# - 标签、Release 页面、附件文件名、版本号与更新说明仍分为两条独立的 Release 线：
+#   预览版 core-pre-<aa.bb.cc>、app-pre-<aa.bb.cc>；正式版 core-<aa.bb>、app-<aa.bb>；
+#   仓库变量 RELEASE_TAG_KIND 设为 dev 时，只接受开发版 core-dev-<aa.bb.cc>、app-dev-<aa.bb.cc>。
+# - 该推哪些标签：scripts/release-number.sh plan <提交> --status。标签必须指向 main 上的提交。
+# - 两个标签指向同一个提交时，统一由 core-* 的那次运行一并打包并发布两边，app-* 的运行在 Plan 直接成功结束并在摘要说明。
+# - 手动执行（workflow_dispatch）只做演练：两边全部平台完整构建与扫描，不使用签名密钥，不创建 Release，也不写入 main。
+#
+# 顺序：检查（只读）→ 各平台构建与扫描 → 汇总（Review）→ 一次核准与客户端签名（release 环境）→ 建立草稿、核对并同时公开 → 更新公开仓库根目录文件
+# - 同一次运行只有一个任务（sign）引用 release 环境，只发执行内核、只发客户端、两边一起发都只核准一次；只发执行内核时不读取任何签名密钥。
+# - 签名密钥只给 sign 任务（不构建，不运行 npm、Gradle 或 Cargo，无写入权限）；构建与发布任务都拿不到签名密钥。
+# - 核准与签名绑定文件清单的 SHA-256：签名与发布之前都重新计算并比对，不符就停止。
+# - 两边同发时：两边都建立草稿、上传并逐件核对齐全后，才先公开执行内核、紧接着公开客户端；公开之前任一边失败，两边都不公开并只删除这次新建的草稿；
+#   执行内核公开后客户端失败时不删除任何东西，重新执行即可补完客户端。
+# - 工作流默认只读，只有 publish 与 public_files 可以写入，两者都不运行构建产物。
+# - 构建机器默认使用 GitHub 标准机器；仓库变量 RELEASE_RUNNER_LINUX、RELEASE_RUNNER_BACKEND、RELEASE_RUNNER_APP、
+#   RELEASE_RUNNER_MACOS、RELEASE_RUNNER_IOS、RELEASE_RUNNER_WINDOWS、RELEASE_RUNNER_SIGN 可改用指定机器。
+# - 自架机器：RELEASE_CONTAINER_LINUX 设为容器（例如 "ubuntu:24.04"）时，除网页版与 Android 以外的 Linux 任务都在用完即丢的容器里执行。
+# - 分不到机器时由 release-retry.yml 自动重跑失败的任务，最多 3 次；已完成的任务不会重做。
+# - 任务之间以 .github/actions/pass-files 与 take-files 传递文件：公开仓库用构建产物，私有仓库用 Actions 缓存并在发布成功后删除。
+name: Release
+
+on:
+  push:
+    tags:
+      - 'core-*'
+      - 'app-*'
+  # 演练：没有要填的选项。
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 两条标签线与演练分属不同组，同时推送 core-* 与 app-* 时两边都不会因为同组只留一个排队而被取消。
+concurrency:
+  group: release-${{ github.event_name == 'push' && (startsWith(github.ref_name, 'core-') && 'core' || 'app') || 'rehearsal' }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  TAP_CODE_REPO: ${{ github.repository }}
+  REPO_PRIVATE: ${{ github.event.repository.private }}
+  CARGO_TERM_COLOR: never
+
+jobs:
+  prepare:
+    name: Plan
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_LINUX || '"ubuntu-24.04"') }}
+    container: ${{ fromJSON(vars.RELEASE_CONTAINER_LINUX || '""') }}
+    timeout-minutes: 15
+    # 读 release 环境有没有设置核准人。
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      commit: ${{ steps.plan.outputs.commit }}
+      channel: ${{ steps.plan.outputs.channel }}
+      publish_core: ${{ steps.plan.outputs.publish_core }}
+      publish_app: ${{ steps.plan.outputs.publish_app }}
+      sync_core: ${{ steps.plan.outputs.sync_core }}
+      sync_app: ${{ steps.plan.outputs.sync_app }}
+      core_version: ${{ steps.plan.outputs.core_version }}
+      core_since: ${{ steps.plan.outputs.core_since }}
+      core_format: ${{ steps.plan.outputs.core_format }}
+      core_web_source: ${{ steps.plan.outputs.core_web_source }}
+      core_web_tag: ${{ steps.plan.outputs.core_web_tag }}
+      build_web: ${{ steps.plan.outputs.build_web }}
+      web_version: ${{ steps.plan.outputs.web_version }}
+      app_version: ${{ steps.plan.outputs.app_version }}
+      app_since: ${{ steps.plan.outputs.app_since }}
+      app_build_name: ${{ steps.plan.outputs.app_build_name }}
+      app_min_core: ${{ steps.plan.outputs.app_min_core }}
+      app_build: ${{ steps.plan.outputs.app_build }}
+      server_version: ${{ steps.plan.outputs.server_version }}
+    steps:
+      - &container_tools
+        name: Prepare the container
+        if: vars.RELEASE_CONTAINER_LINUX != ''
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          set -euo pipefail
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ca-certificates curl git openssh-client python3 unzip >/dev/null
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          # 自架机器沿用上一个任务的工作目录：只取出部分文件的任务会留下设置，不清除时这次的完整取出会缺少文件。
+          git -C "$GITHUB_WORKSPACE" config --local --unset-all core.sparseCheckout || true
+          rm -f "$GITHUB_WORKSPACE/.git/info/sparse-checkout"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+      - name: Check the version and the commit
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_KIND: ${{ vars.RELEASE_TAG_KIND || 'public' }}
+        run: |
+          set -euo pipefail
+          scripts/public-release/prepare.sh | tee -a "$GITHUB_OUTPUT"
+      # 容器以 root 执行：把文件还给机器的用户，之后的任务才清理得掉。
+      - &container_done
+        name: Hand the files back
+        if: always() && vars.RELEASE_CONTAINER_LINUX != ''
+        run: chown -R "$(stat -c %u:%g "$RUNNER_TEMP")" "$RUNNER_TEMP" "$GITHUB_WORKSPACE"
+
+  web:
+    name: Web client
+    needs: prepare
+    if: needs.prepare.outputs.build_web == 'true'
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_APP || vars.RELEASE_RUNNER_LINUX || '"ubuntu-24.04"') }}
+    timeout-minutes: 60
+    env:
+      BUILD_DIR: /var/tmp/tap-code-build/web-${{ github.run_id }}
+      # 网页版由执行内核提供更新，不必知道私有仓库：留空就用默认的公开仓库。
+      TAP_CODE_REPO: ${{ !github.event.repository.private && github.repository || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+      - name: Install Flutter
+        run: scripts/public-release/toolchain.sh /var/tmp/tap-code-tools flutter
+      - name: Build
+        env:
+          TAP_CODE_CLIENT_BUILD: ${{ needs.prepare.outputs.app_build }}
+          TAP_CODE_CLIENT_VERSION: ${{ needs.prepare.outputs.web_version }}
+        run: |
+          set -euo pipefail
+          # 在中性的路径构建，产物里不留 runner 的工作目录。
+          rm -rf "$BUILD_DIR"
+          git worktree prune
+          git worktree add --detach "$BUILD_DIR" HEAD
+          cd "$BUILD_DIR"
+          npm ci --no-audit --no-fund
+          npm run build
+          test -f bridge/dist/tap-bridge.js
+          app/build-web.sh
+      - name: Pack built web files for transition core
+        if: needs.prepare.outputs.core_web_source == 'current'
+        run: |
+          set -euo pipefail
+          cd "$BUILD_DIR"
+          tar -cf "$RUNNER_TEMP/web-build.tar" app/build/web bridge/dist plugins/default/*/dist
+      - if: needs.prepare.outputs.core_web_source == 'current'
+        uses: ./.github/actions/pass-files
+        with:
+          name: build-web
+          path: ${{ runner.temp }}/web-build.tar
+          compression-level: '6'
+          retention-days: '3'
+      - name: Package and scan
+        if: needs.prepare.outputs.publish_app == 'true'
+        env:
+          TAP_CODE_APP_VERSION: ${{ needs.prepare.outputs.app_version }}
+          TAP_CODE_CHANNEL: ${{ needs.prepare.outputs.channel }}
+          TAP_CODE_APP_BUILD: ${{ needs.prepare.outputs.app_build }}
+          TAP_CODE_APP_MIN_CORE: ${{ needs.prepare.outputs.app_min_core }}
+        run: |
+          set -euo pipefail
+          cd "$BUILD_DIR"
+          scripts/package-release.sh --web "$RUNNER_TEMP/out"
+          scripts/public-release/audit.sh "$RUNNER_TEMP"/out/*.tar.gz
+      - if: needs.prepare.outputs.publish_app == 'true'
+        uses: ./.github/actions/pass-files
+        with:
+          name: app-web
+          path: ${{ runner.temp }}/out/
+      - name: Remove the build directory
+        if: always()
+        run: rm -rf "$BUILD_DIR"
+
+  backend_linux:
+    name: Core (Linux)
+    needs: prepare
+    if: needs.prepare.outputs.publish_core == 'true'
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_BACKEND || vars.RELEASE_RUNNER_LINUX || '"ubuntu-24.04"') }}
+    container: ${{ fromJSON(vars.RELEASE_CONTAINER_LINUX || '""') }}
+    timeout-minutes: 60
+    steps:
+      - *container_tools
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
+      - name: Install a C toolchain
+        if: vars.RELEASE_CONTAINER_LINUX != ''
+        run: apt-get install -y -qq --no-install-recommends build-essential pkg-config >/dev/null
+      - name: Install Rust
+        run: scripts/public-release/toolchain.sh /var/tmp/tap-code-tools rust
+      - name: Build
+        env:
+          TAP_CODE_SERVER_VERSION: ${{ needs.prepare.outputs.server_version }}
+        run: |
+          set -euo pipefail
+          CARGO_ENCODED_RUSTFLAGS=$(scripts/release-rustflags.sh)
+          export CARGO_ENCODED_RUSTFLAGS
+          cargo build --release --locked --manifest-path server/Cargo.toml
+          [[ $(server/target/release/tap-code-server --version) == "tap-code-server $TAP_CODE_SERVER_VERSION" ]]
+          scripts/public-release/check-glibc.sh server/target/release/tap-code-server 2.39
+          tar -C server/target/release -cf "$RUNNER_TEMP/backend.tar" tap-code-server
+      - uses: ./.github/actions/pass-files
+        with:
+          name: build-backend-linux
+          path: ${{ runner.temp }}/backend.tar
+          compression-level: '6'
+          retention-days: '3'
+      - *container_done
+
+  backend_macos:
+    name: Core (macOS)
+    needs: prepare
+    if: needs.prepare.outputs.publish_core == 'true'
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_MACOS || '"xcode-27"') }}
+    timeout-minutes: 120
+    env:
+      # 标准机器只有 7 GB 内存。
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
+      - name: Install Rust
+        run: scripts/public-release/toolchain.sh /private/var/tmp/tap-code-tools rust
+      - name: Build
+        env:
+          TAP_CODE_SERVER_VERSION: ${{ needs.prepare.outputs.server_version }}
+        run: |
+          set -euo pipefail
+          CARGO_ENCODED_RUSTFLAGS=$(scripts/release-rustflags.sh)
+          export CARGO_ENCODED_RUSTFLAGS
+          cargo build --release --locked --manifest-path server/Cargo.toml
+          [[ $(server/target/release/tap-code-server --version) == "tap-code-server $TAP_CODE_SERVER_VERSION" ]]
+          [[ $(lipo -archs server/target/release/tap-code-server) == arm64 ]]
+          tar -C server/target/release -cf "$RUNNER_TEMP/backend.tar" tap-code-server
+      - uses: ./.github/actions/pass-files
+        with:
+          name: build-backend-macos
+          path: ${{ runner.temp }}/backend.tar
+          compression-level: '6'
+          retention-days: '3'
+
+  backend_windows:
+    name: Core (Windows)
+    needs: prepare
+    if: needs.prepare.outputs.publish_core == 'true'
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_WINDOWS || '"windows-2025"') }}
+    timeout-minutes: 90
+    steps:
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
+      - name: Install Rust
+        run: scripts/public-release/toolchain.sh /c/tap-code-tools rust
+      - name: Build
+        env:
+          TAP_CODE_SERVER_VERSION: ${{ needs.prepare.outputs.server_version }}
+        run: |
+          set -euo pipefail
+          CARGO_ENCODED_RUSTFLAGS=$(scripts/release-rustflags.sh)
+          export CARGO_ENCODED_RUSTFLAGS
+          cargo build --release --locked --manifest-path server/Cargo.toml
+          [[ $(server/target/release/tap-code-server.exe --version | tr -d '\r') == "tap-code-server $TAP_CODE_SERVER_VERSION" ]]
+          tar -C server/target/release -cf "$(cygpath -u "$RUNNER_TEMP")/backend.tar" \
+            tap-code-server.exe git-remote-tap-pool.exe
+      - uses: ./.github/actions/pass-files
+        with:
+          name: build-backend-windows
+          path: ${{ runner.temp }}/backend.tar
+          compression-level: '6'
+          retention-days: '3'
+
+  core:
+    name: Package core
+    needs: [prepare, web, backend_linux, backend_macos, backend_windows]
+    if: >-
+      !cancelled() &&
+      needs.prepare.result == 'success' &&
+      needs.prepare.outputs.publish_core == 'true' &&
+      needs.backend_linux.result == 'success' &&
+      needs.backend_macos.result == 'success' &&
+      needs.backend_windows.result == 'success' &&
+      (needs.web.result == 'success' || needs.prepare.outputs.core_web_source != 'current')
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_LINUX || '"ubuntu-24.04"') }}
+    container: ${{ fromJSON(vars.RELEASE_CONTAINER_LINUX || '""') }}
+    timeout-minutes: 30
+    steps:
+      - *container_tools
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+      - if: needs.prepare.outputs.core_web_source == 'current'
+        uses: ./.github/actions/take-files
+        with:
+          name: build-web
+          path: ${{ runner.temp }}/build/build-web
+      - uses: ./.github/actions/take-files
+        with:
+          name: build-backend-linux
+          path: ${{ runner.temp }}/build/build-backend-linux
+      - uses: ./.github/actions/take-files
+        with:
+          name: build-backend-macos
+          path: ${{ runner.temp }}/build/build-backend-macos
+      - uses: ./.github/actions/take-files
+        with:
+          name: build-backend-windows
+          path: ${{ runner.temp }}/build/build-backend-windows
+      - name: Fetch the published web client
+        if: needs.prepare.outputs.core_web_source == 'reuse'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+          WEB_TAG: ${{ needs.prepare.outputs.core_web_tag }}
+        run: scripts/release-number.sh fetch-web "$WEB_TAG" "$RUNNER_TEMP/published-web" --channel "$CHANNEL"
+      - name: Package and scan
+        env:
+          TAP_CODE_CORE_VERSION: ${{ needs.prepare.outputs.core_version }}
+          TAP_CODE_CHANNEL: ${{ needs.prepare.outputs.channel }}
+          TAP_CODE_SERVER_VERSION: ${{ needs.prepare.outputs.server_version }}
+          TAP_CODE_CORE_FORMAT: ${{ needs.prepare.outputs.core_format }}
+          TAP_CODE_WEB_VERSION: ${{ needs.prepare.outputs.web_version }}
+          TAP_CODE_WEB_BUILD: ${{ needs.prepare.outputs.app_build }}
+          TAP_CODE_WEB_MIN_CORE: ${{ needs.prepare.outputs.core_version }}
+          CORE_WEB_SOURCE: ${{ needs.prepare.outputs.core_web_source }}
+          CORE_VERSION: ${{ needs.prepare.outputs.core_version }}
+          RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
+        run: |
+          set -euo pipefail
+          for platform in macos windows; do
+            mkdir -p "$RUNNER_TEMP/$platform"
+            tar -xf "$RUNNER_TEMP/build/build-backend-$platform/backend.tar" -C "$RUNNER_TEMP/$platform"
+          done
+          mkdir -p server/target/release
+          tar -xf "$RUNNER_TEMP/build/build-backend-linux/backend.tar" -C server/target/release
+          web=()
+          case $CORE_WEB_SOURCE in
+            reuse) web=(--web-dir "$RUNNER_TEMP/published-web/tap-code-web") ;;
+            current) tar -xf "$RUNNER_TEMP/build/build-web/web-build.tar" ;;
+          esac
+          scripts/package-release.sh "${web[@]}" "$RUNNER_TEMP/linux"
+          scripts/core-bundle-check.sh "$TAP_CODE_CORE_FORMAT" "$RUNNER_TEMP"/linux/*-linux-x64.tar.gz
+          scripts/public-release/audit.sh "$RUNNER_TEMP"/linux/*.tar.gz
+          scripts/public-release/assemble-core.sh "$RUNNER_TEMP/linux" "$RUNNER_TEMP/macos/tap-code-server" \
+            "$RUNNER_TEMP/windows/tap-code-server.exe" "$RUNNER_TEMP/out"
+      - uses: ./.github/actions/pass-files
+        with:
+          name: core
+          path: ${{ runner.temp }}/out/
+      - *container_done
+
+  ios_app:
+    name: Client (iOS)
+    needs: prepare
+    if: needs.prepare.outputs.publish_app == 'true'
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_IOS || '"xcode-27"') }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
+      - name: Free disk space
+        run: scripts/public-release/free-disk.sh
+      - name: Install Flutter
+        run: scripts/public-release/toolchain.sh /private/var/tmp/tap-code-tools flutter
+      - name: Build and scan
+        env:
+          TAP_CODE_NEUTRAL_ROOT: /private/var/tmp/tap-code-build
+          TAP_CODE_CLIENT_VERSION: ${{ needs.prepare.outputs.app_version }}
+          TAP_CODE_IOS_BUILD: ${{ needs.prepare.outputs.app_build }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/out"
+          name="Tap-Code-$TAP_CODE_CLIENT_VERSION-ios-unsigned.ipa"
+          app/build-ipa.sh "$RUNNER_TEMP/out/$name"
+          scripts/public-release/audit.sh "$RUNNER_TEMP/out/$name"
+          cd "$RUNNER_TEMP/out"
+          shasum -a 256 "$name" >"$name.sha256"
+      - uses: ./.github/actions/pass-files
+        with:
+          name: app-ios
+          path: ${{ runner.temp }}/out/
+
+  macos_app:
+    name: Client (macOS)
+    needs: [prepare, web]
+    if: needs.prepare.outputs.publish_app == 'true' && needs.web.result == 'success'
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_MACOS || '"xcode-27"') }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
+      - uses: ./.github/actions/take-files
+        with:
+          name: app-web
+          path: ${{ runner.temp }}/web
+      # 网页版包里的大文件只有 .br：附带进安装包之前要还原成原文件。自架机器上不一定有 node。
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.1
+      - name: Free disk space
+        run: scripts/public-release/free-disk.sh
+      - name: Install Flutter
+        run: scripts/public-release/toolchain.sh /private/var/tmp/tap-code-tools flutter
+      - name: Build and scan
+        env:
+          TAP_CODE_NEUTRAL_ROOT: /private/var/tmp/tap-code-build
+          TAP_CODE_CLIENT_VERSION: ${{ needs.prepare.outputs.app_version }}
+          TAP_CODE_MACOS_BUILD: ${{ needs.prepare.outputs.app_build }}
+          TAP_CODE_REQUIRE_WEB_BUNDLE: '1'
+        run: |
+          set -euo pipefail
+          tar -xzf "$RUNNER_TEMP/web/Tap-Code-$TAP_CODE_CLIENT_VERSION-web.tar.gz" -C "$RUNNER_TEMP/web"
+          export TAP_CODE_WEB_BUNDLE_DIR="$RUNNER_TEMP/web/tap-code-web"
+          mkdir -p "$RUNNER_TEMP/out"
+          name="Tap-Code-$TAP_CODE_CLIENT_VERSION-macos-unsigned.dmg"
+          app/build-macos.sh "$RUNNER_TEMP/out/$name"
+          scripts/public-release/audit.sh "$RUNNER_TEMP/out/$name"
+          cd "$RUNNER_TEMP/out"
+          shasum -a 256 "$name" >"$name.sha256"
+      - uses: ./.github/actions/pass-files
+        with:
+          name: app-macos
+          path: ${{ runner.temp }}/out/
+
+  android_app:
+    name: Client (Android)
+    needs: prepare
+    if: needs.prepare.outputs.publish_app == 'true'
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_APP || vars.RELEASE_RUNNER_LINUX || '"ubuntu-24.04"') }}
+    timeout-minutes: 90
+    env:
+      GRADLE_USER_HOME: /var/tmp/tap-code-tools/gradle
+      GRADLE_OPTS: -Dorg.gradle.daemon=false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
+      - name: Free disk space
+        run: scripts/public-release/free-disk.sh
+      - name: Install Flutter, JDK and Android SDK
+        run: scripts/public-release/toolchain.sh /var/tmp/tap-code-tools jdk android-sdk flutter
+      - name: Build, remove the debug signature and scan
+        env:
+          TAP_CODE_NEUTRAL_ROOT: /var/tmp/tap-code-build
+          TAP_CODE_CLIENT_VERSION: ${{ needs.prepare.outputs.app_version }}
+          TAP_CODE_ANDROID_BUILD: ${{ needs.prepare.outputs.app_build }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/out"
+          name="Tap-Code-$TAP_CODE_CLIENT_VERSION-android-arm64-unsigned.apk"
+          app/build-apk.sh "$RUNNER_TEMP/debug-signed.apk"
+          scripts/public-release/strip-apk-signature.py "$RUNNER_TEMP/debug-signed.apk" "$RUNNER_TEMP/out/$name"
+          scripts/public-release/audit.sh "$RUNNER_TEMP/out/$name"
+          cd "$RUNNER_TEMP/out"
+          sha256sum "$name" >"$name.sha256"
+      - uses: ./.github/actions/pass-files
+        with:
+          name: app-android
+          path: ${{ runner.temp }}/out/
+
+  windows_app:
+    name: Client (Windows)
+    needs: [prepare, web]
+    if: needs.prepare.outputs.publish_app == 'true' && needs.web.result == 'success'
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_WINDOWS || '"windows-2025"') }}
+    timeout-minutes: 90
+    steps:
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
+      - uses: ./.github/actions/take-files
+        with:
+          name: app-web
+          path: ${{ runner.temp }}/web
+      # 用途与 macOS 相同：还原网页版的 .br 文件。
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+      - name: Install Flutter
+        run: scripts/public-release/toolchain.sh /c/tap-code-tools flutter
+      - name: Build and scan
+        env:
+          # 安装脚本默认从这里下载执行内核；私有仓库要登录，留空就用默认的公开仓库。
+          TAP_CODE_REPO: ${{ !github.event.repository.private && github.repository || '' }}
+          TAP_CODE_CLIENT_VERSION: ${{ needs.prepare.outputs.app_version }}
+          TAP_CODE_BUILD_NAME: ${{ needs.prepare.outputs.app_build_name }}
+          TAP_CODE_WINDOWS_BUILD: ${{ needs.prepare.outputs.app_build }}
+        run: |
+          set -euo pipefail
+          tmp=$(cygpath -u "$RUNNER_TEMP")
+          tar -xzf "$tmp/web/Tap-Code-$TAP_CODE_CLIENT_VERSION-web.tar.gz" -C "$tmp/web"
+          scripts/public-release/build-windows-client.sh "$tmp/web/tap-code-web" "$tmp/out"
+      - uses: ./.github/actions/pass-files
+        with:
+          name: app-windows
+          path: ${{ runner.temp }}/out/
+
+  # 逐个核对本次参与发布的平台都必须为 success：分不到机器的任务，结果不一定是 failure 或 cancelled，只排除这两种会漏掉它。
+  review:
+    name: Review
+    needs: [prepare, core, web, ios_app, macos_app, android_app, windows_app]
+    if: >-
+      !cancelled() &&
+      needs.prepare.result == 'success' &&
+      (needs.prepare.outputs.publish_core == 'true' || needs.prepare.outputs.publish_app == 'true') &&
+      (needs.prepare.outputs.publish_core != 'true' || needs.core.result == 'success') &&
+      (needs.prepare.outputs.publish_app != 'true' || (
+        needs.web.result == 'success' &&
+        needs.ios_app.result == 'success' &&
+        needs.macos_app.result == 'success' &&
+        needs.android_app.result == 'success' &&
+        needs.windows_app.result == 'success'
+      ))
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_LINUX || '"ubuntu-24.04"') }}
+    container: ${{ fromJSON(vars.RELEASE_CONTAINER_LINUX || '""') }}
+    timeout-minutes: 15
+    outputs:
+      core_digest: ${{ steps.review.outputs.core_digest }}
+      app_digest: ${{ steps.review.outputs.app_digest }}
+    steps:
+      - *container_tools
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+      - if: needs.prepare.outputs.publish_core == 'true'
+        uses: ./.github/actions/take-files
+        with:
+          name: core
+          path: ${{ runner.temp }}/build/core
+      - &take_web
+        if: needs.prepare.outputs.publish_app == 'true'
+        uses: ./.github/actions/take-files
+        with:
+          name: app-web
+          path: ${{ runner.temp }}/build/app/app-web
+      - &take_ios
+        if: needs.prepare.outputs.publish_app == 'true'
+        uses: ./.github/actions/take-files
+        with:
+          name: app-ios
+          path: ${{ runner.temp }}/build/app/app-ios
+      - &take_macos
+        if: needs.prepare.outputs.publish_app == 'true'
+        uses: ./.github/actions/take-files
+        with:
+          name: app-macos
+          path: ${{ runner.temp }}/build/app/app-macos
+      - &take_android
+        if: needs.prepare.outputs.publish_app == 'true'
+        uses: ./.github/actions/take-files
+        with:
+          name: app-android
+          path: ${{ runner.temp }}/build/app/app-android
+      - &take_windows
+        if: needs.prepare.outputs.publish_app == 'true'
+        uses: ./.github/actions/take-files
+        with:
+          name: app-windows
+          path: ${{ runner.temp }}/build/app/app-windows
+      - name: List the files to be released
+        id: review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ github.event_name != 'push' }}
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+          RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
+          CORE_VERSION: ${{ needs.prepare.outputs.publish_core == 'true' && needs.prepare.outputs.core_version || '' }}
+          CORE_FORMAT: ${{ needs.prepare.outputs.core_format }}
+          SERVER_VERSION: ${{ needs.prepare.outputs.server_version }}
+          APP_VERSION: ${{ needs.prepare.outputs.publish_app == 'true' && needs.prepare.outputs.app_version || '' }}
+          APP_BUILD: ${{ needs.prepare.outputs.app_build }}
+          APP_MIN_CORE: ${{ needs.prepare.outputs.app_min_core }}
+        run: scripts/public-release/review.sh "$RUNNER_TEMP/build"
+      - *container_done
+
+  # 唯一引用 release 环境的任务：整次发版只在这里核准一次；也是唯一能读取客户端签名密钥的任务。
+  # 只发执行内核时同样经过这次核准，但跳过所有取包与签名步骤，不读取任何签名密钥。
+  sign:
+    name: Approve and sign
+    needs: [prepare, review]
+    if: >-
+      !cancelled() &&
+      github.event_name == 'push' &&
+      needs.prepare.result == 'success' &&
+      needs.review.result == 'success'
+    # 不跟构建共用机器：RELEASE_RUNNER_LINUX 不影响这里。
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_SIGN || '"ubuntu-24.04"') }}
+    container: ${{ fromJSON(vars.RELEASE_CONTAINER_LINUX || '""') }}
+    timeout-minutes: 20
+    environment: release
+    outputs:
+      digest: ${{ steps.sign.outputs.digest }}
+    steps:
+      - *container_tools
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/
+            /scripts/public-release/
+            /scripts/sign-client-artifact.sh
+            /app/signing/client-update-pubkeys.txt
+            /app/android/release-cert.sha256
+      - *take_web
+      - *take_ios
+      - *take_macos
+      - *take_android
+      - *take_windows
+      - name: Install apksigner
+        if: needs.prepare.outputs.publish_app == 'true'
+        # 每次都装到新建的目录：重新下载并核对，不沿用机器上已有的工具。
+        run: |
+          set -euo pipefail
+          tools=$(mktemp -d "$RUNNER_TEMP/signing-tools.XXXXXX")
+          scripts/public-release/toolchain.sh "$tools" jdk build-tools
+      - name: Sign and verify
+        id: sign
+        if: needs.prepare.outputs.publish_app == 'true'
+        env:
+          FILES_DIGEST: ${{ needs.review.outputs.app_digest }}
+          APP_VERSION: ${{ needs.prepare.outputs.app_version }}
+          ANDROID_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          ANDROID_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
+          ANDROID_RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
+          CLIENT_UPDATE_SIGNING_KEY_BASE64: ${{ secrets.CLIENT_UPDATE_SIGNING_KEY_BASE64 }}
+        run: scripts/public-release/sign.sh "$RUNNER_TEMP/build/app" "$RUNNER_TEMP/signed"
+      - if: needs.prepare.outputs.publish_app == 'true'
+        uses: ./.github/actions/pass-files
+        with:
+          name: signed
+          path: ${{ runner.temp }}/signed/
+      - name: Record core-only approval
+        if: needs.prepare.outputs.publish_app != 'true'
+        env:
+          CORE_VERSION: ${{ needs.prepare.outputs.core_version }}
+          CORE_DIGEST: ${{ needs.review.outputs.core_digest }}
+        run: |
+          set -euo pipefail
+          [[ -n $CORE_VERSION && -n $CORE_DIGEST ]]
+          printf '已核准公开执行内核 `core-%s`（文件清单 SHA-256：`%s`），本次未读取任何签名密钥。\n' "$CORE_VERSION" "$CORE_DIGEST" >>"$GITHUB_STEP_SUMMARY"
+      - *container_done
+
+  publish:
+    name: Publish
+    needs: [prepare, review, sign]
+    if: >-
+      !cancelled() &&
+      github.event_name == 'push' &&
+      needs.prepare.result == 'success' &&
+      needs.review.result == 'success' &&
+      needs.sign.result == 'success'
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_LINUX || '"ubuntu-24.04"') }}
+    container: ${{ fromJSON(vars.RELEASE_CONTAINER_LINUX || '""') }}
+    # 只发客户端且所需执行内核在较早提交尚在构建时，最多等待 60 分钟。
+    timeout-minutes: 120
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - *container_tools
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+      - if: needs.prepare.outputs.publish_core == 'true'
+        uses: ./.github/actions/take-files
+        with:
+          name: core
+          path: ${{ runner.temp }}/release-core
+      - if: needs.prepare.outputs.publish_app == 'true'
+        uses: ./.github/actions/take-files
+        with:
+          name: signed
+          path: ${{ runner.temp }}/release-app
+      - name: Publish the releases and verify the downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH_CORE: ${{ needs.prepare.outputs.publish_core }}
+          PUBLISH_APP: ${{ needs.prepare.outputs.publish_app }}
+          RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+          CORE_VERSION: ${{ needs.prepare.outputs.core_version }}
+          CORE_SINCE: ${{ needs.prepare.outputs.core_since }}
+          CORE_FORMAT: ${{ needs.prepare.outputs.core_format }}
+          CORE_FILES_DIGEST: ${{ needs.review.outputs.core_digest }}
+          APP_VERSION: ${{ needs.prepare.outputs.app_version }}
+          APP_SINCE: ${{ needs.prepare.outputs.app_since }}
+          APP_BUILD: ${{ needs.prepare.outputs.app_build }}
+          APP_MIN_CORE: ${{ needs.prepare.outputs.app_min_core }}
+          APP_FILES_DIGEST: ${{ needs.sign.outputs.digest }}
+        run: scripts/public-release/publish.sh plan "$RUNNER_TEMP/release-core" "$RUNNER_TEMP/release-app"
+      - *container_done
+
+  # 私有仓库经缓存传递的文件（一次约 500 MB）占用仓库 10 GB 的缓存额度：正式发布完成或演练汇总成功后立即删除；
+  # 失败的运行保留缓存以便「Re-run failed jobs」，七天没有使用后由 GitHub 清除。
+  drop_artifacts:
+    name: Remove passed files
+    needs: [review, publish]
+    if: >-
+      !cancelled() &&
+      github.event.repository.private &&
+      (
+        (github.event_name == 'push' && needs.publish.result == 'success') ||
+        (github.event_name == 'workflow_dispatch' && needs.review.result == 'success')
+      )
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_LINUX || '"ubuntu-24.04"') }}
+    container: ${{ fromJSON(vars.RELEASE_CONTAINER_LINUX || '""') }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - *container_tools
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /scripts/public-release/drop-artifacts.py
+      - name: Remove the files passed in this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/public-release/drop-artifacts.py
+      - *container_done
+
+  # 只有公开仓库需要：附件都能匿名下载之后，照各自是否发布更新根目录的说明、安装与卸载脚本、配图，以及 iOS 订阅源。
+  # 这一步失败不影响已公开的 Release，可以重跑。
+  public_files:
+    name: Update public repository files
+    needs: [prepare, publish]
+    if: >-
+      !cancelled() &&
+      github.event_name == 'push' &&
+      !github.event.repository.private &&
+      needs.prepare.result == 'success' &&
+      (needs.prepare.outputs.sync_core == 'true' || needs.prepare.outputs.sync_app == 'true') &&
+      (needs.publish.result == 'success' || (
+        needs.prepare.outputs.publish_core == 'false' &&
+        needs.prepare.outputs.publish_app == 'false'
+      ))
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_LINUX || '"ubuntu-24.04"') }}
+    container: ${{ fromJSON(vars.RELEASE_CONTAINER_LINUX || '""') }}
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - *container_tools
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+      # 重新执行已发布的标签时不再构建，发布任务被略过：在这里补做下载核对。
+      - name: Verify the published core downloads
+        if: needs.publish.result != 'success' && needs.prepare.outputs.sync_core == 'true'
+        env:
+          VERSION: ${{ needs.prepare.outputs.core_version }}
+          CORE_FORMAT: ${{ needs.prepare.outputs.core_format }}
+        run: scripts/public-release/check-published.sh core "$VERSION" "$CORE_FORMAT"
+      - name: Verify the published client downloads
+        if: needs.publish.result != 'success' && needs.prepare.outputs.sync_app == 'true'
+        env:
+          VERSION: ${{ needs.prepare.outputs.app_version }}
+        run: scripts/public-release/check-published.sh app "$VERSION" ''
+      - name: Update the README and install scripts
+        if: needs.prepare.outputs.sync_core == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.core_version }}
+          RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
+        run: >-
+          scripts/sync-install-script.sh --verify-release "core-$VERSION" --release-version "$VERSION"
+          --source-commit "$RELEASE_COMMIT" "$GITHUB_REPOSITORY"
+      - name: Update the iOS source
+        if: needs.prepare.outputs.sync_app == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+          VERSION: ${{ needs.prepare.outputs.app_version }}
+        run: |
+          set -euo pipefail
+          RELEASE_AUDIT_EXTRA_DENY=$(scripts/release-committers.sh)
+          export RELEASE_AUDIT_EXTRA_DENY
+          scripts/ios-source.sh sync --channel "$CHANNEL" --verify-tag "app-$VERSION" "$GITHUB_REPOSITORY"
+      - *container_done
+
+  # 只发执行内核并完成公开文件更新与缓存清理后，唯读复检一次公开过程中是否在同一提交补推了客户端标签。
+  check_late_app:
+    name: Check for late client tag
+    needs: [prepare, publish, drop_artifacts, public_files]
+    if: >-
+      !cancelled() &&
+      github.event_name == 'push' &&
+      needs.prepare.result == 'success' &&
+      needs.prepare.outputs.publish_core == 'true' &&
+      needs.prepare.outputs.publish_app != 'true' &&
+      needs.publish.result == 'success'
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER_LINUX || '"ubuntu-24.04"') }}
+    container: ${{ fromJSON(vars.RELEASE_CONTAINER_LINUX || '""') }}
+    timeout-minutes: 10
+    steps:
+      - *container_tools
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+      - name: Check for a client tag pushed during core publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+          RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
+          CORE_VERSION: ${{ needs.prepare.outputs.core_version }}
+        run: scripts/public-release/check-late-app.sh
+      - *container_done

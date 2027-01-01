@@ -13,7 +13,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../../api/models.dart' show Approval, ApprovalOption, ApprovalQuestion;
-import '../../logic/approval_flow.dart' show ApprovalDecide, Decision, optionDecision;
+import '../../logic/approval_flow.dart' show ApprovalDecide, Decision, optionDecision, summaryPreviewsDetail;
 import '../../logic/team.dart';
 import '../../theme/color_mix.dart' show MixSpace;
 import '../../theme/theme.dart';
@@ -253,10 +253,11 @@ class _TeamApprovalCardState extends State<TeamApprovalCard> {
     );
   }
 
-  /// 標題列右邊寫什麼：工具與摘要，照原文完整換行；摘要就是下面預覽框的內容時只寫工具。
+  /// 標題列右邊寫什麼：工具與摘要，照原文完整換行；摘要就是下面單行預覽框的內容時只寫工具。
   String _reason(String tool, String summary) {
     final detail = (widget.event.approvalDetail ?? '').trim();
-    return summary.isEmpty || detail.isEmpty || detail == summary ? tool : '$tool · $summary';
+    final singleLineSame = !detail.contains('\n') && summaryPreviewsDetail(summary, detail);
+    return summary.isEmpty || detail.isEmpty || detail == summary || singleLineSame ? tool : '$tool · $summary';
   }
 
   /// 泡泡裡的標頭：圖示、工具與摘要（照原文完整換行，不省略截斷）。

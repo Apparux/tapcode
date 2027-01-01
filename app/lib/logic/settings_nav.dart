@@ -70,7 +70,7 @@ const sections = <SectionId, SectionMeta>{
       SettingItem('ui-weight', '字重', 'font weight zizhong 粗细 加粗 发虚 模糊'),
       SettingItem('chat-size', '对话字号', 'chat size'),
       SettingItem('chat-font', '对话字体', 'chat font 宋体 衬线'),
-      SettingItem('chat-width', '对话宽度', 'chat width 适中 较宽 跟随页面'),
+      SettingItem('chat-width', '对话宽度', 'chat width 跟随页面 较宽'),
       SettingItem('term-size', '终端字号', 'terminal size 双指'),
       SettingItem('mono-font', '等宽字体', 'mono font terminal 终端字体 代码'),
       SettingItem('weave', '织线', 'weave ribbon cloth 编织 布面 织带 团队流程'),
@@ -78,12 +78,11 @@ const sections = <SectionId, SectionMeta>{
   ),
   SectionId.input: SectionMeta(
     label: '输入',
-    detail: '回车发送、终端按键与预览自动加载标注',
+    detail: '回车发送与终端按键',
     keywords: 'input keyboard shuru',
     items: [
       SettingItem('enter-sends', '回车直接发送', 'enter send 换行 shift'),
       SettingItem('keybar', '显示终端按键', 'keybar keys esc ctrl 方向键 键帽'),
-      SettingItem('preview-bridge', '预览自动加载标注', 'preview annotate bridge 标注 预览 脚本 授权 撤回 自动加载'),
     ],
   ),
   SectionId.notify: SectionMeta(

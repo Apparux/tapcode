@@ -22,6 +22,7 @@ import '../../logic/usage.dart' show formatUsd;
 import '../../theme/theme.dart';
 import '../../theme/theme_paint.dart';
 import '../../ui/controls.dart' show Spinner, TouchHitPad, mix;
+import '../../ui/cursor_blink.dart';
 import '../../ui/icon.dart';
 import '../../ui/key_focus.dart';
 import '../../ui/theme_surface.dart';
@@ -1289,6 +1290,7 @@ class TurnListState extends State<TurnList> {
                       child: Semantics(
                         label: '筛选轮次',
                         child: CupertinoTextField(
+                          cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                           controller: _filterInput,
                           focusNode: _filterFocus,
                           decoration: null,

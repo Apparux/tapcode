@@ -281,19 +281,6 @@ void main() {
     expect(overview, findsOneWidget);
     // 沒有額度圈與數字時畫圖示，不是只剩角上的點。
     expect(find.descendant(of: overview, matching: find.byType(TapIconView)), findsOneWidget);
-    // 開發伺服器在跑：「更多」的名稱先寫它。
-    await tester.pumpWidget(
-      wrap(
-        h.build(
-          git: repo,
-          more: const StatusMoreInfo(ports: [5173, 3000], actions: true),
-        ),
-        Brightness.light,
-      ),
-    );
-    expect(find.bySemanticsLabel('更多状态：开发服务器 :5173、:3000，项目动作'), findsOneWidget);
-    await tester.pumpWidget(wrap(h.build(git: repo, more: const StatusMoreInfo(hidden: 5173)), Brightness.light));
-    expect(find.bySemanticsLabel('更多状态：预览已收起（:5173）'), findsOneWidget);
   });
 
   testWidgets('額度圈的名稱跟網頁端注入同一份額度時一樣；只有一個時間窗時一行數字、整顆換色', (tester) async {

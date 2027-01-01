@@ -7,9 +7,12 @@ void main() {
   test('沒設定過時照網頁端的預設：觸控與滑鼠不同', () {
     const touch = ViewPrefsData.defaults(touch: true);
     expect((touch.uiSize, touch.chatSize, touch.enterSends, touch.keybar, touch.mascots), (13, 14, false, true, true));
-    expect((touch.chatFont, touch.chatWidth, touch.shellDock), ('ui', 'readable', 'side'));
+    expect((touch.chatFont, touch.chatWidth, touch.shellDock), ('ui', 'full', 'side'));
     const mouse = ViewPrefsData.defaults(touch: false);
-    expect((mouse.uiSize, mouse.chatSize, mouse.enterSends, mouse.keybar), (14, 15, true, false));
+    expect(
+      (mouse.uiSize, mouse.chatSize, mouse.enterSends, mouse.keybar, mouse.chatWidth),
+      (14, 15, true, false, 'full'),
+    );
     // 織线：對話頁預設關閉，團隊流程的布面預設開啟，兩個分開存。
     expect((mouse.weave, mouse.weaveCloth), (false, true));
   });
@@ -42,15 +45,16 @@ void main() {
     expect(fontNote((id: 'ui', name: '跟随界面', kind: 'sans', note: '和界面用同一种字体'), system: false, web: false), '和界面用同一种字体');
   });
 
-  test('對話欄的寬度：跟隨頁面取 78%（760 到 1180），適中 760，較寬 1040', () {
+  test('對話欄的寬度：預設跟隨頁面取 78%（760 到 1180），較寬 1040，舊存檔值換算為跟隨頁面', () {
     expect(chatColumn(1008, 'full'), closeTo(786.24, 1e-9));
     expect(chatColumn(800, 'full'), 760);
     expect(chatColumn(2000, 'full'), 1180);
-    expect(chatColumn(1008, 'readable'), 760);
     expect(chatColumn(1008, 'wide'), 1040);
+    // 未知或舊值同樣落入跟隨頁面算法。
+    expect(chatColumn(1008, 'legacy'), closeTo(786.24, 1e-9));
     // 滑鼠操作時 CSS 像素是 13/14。
-    expect(chatColumn(936, 'readable', px: 13 / 14), closeTo(705.714, 1e-3));
     expect(chatColumn(936, 'full', px: 13 / 14), closeTo(730.08, 1e-9));
+    expect(chatColumn(936, 'wide', px: 13 / 14), closeTo(1040 * 13 / 14, 1e-9));
   });
 
   test('限寬置中時左右的留白', () {

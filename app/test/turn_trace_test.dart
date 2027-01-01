@@ -45,7 +45,7 @@ List<TranscriptEvent> _round() => [
 Widget _chat(
   List<TranscriptEvent> events, {
   bool live = false,
-  bool stepsOpen = false,
+  bool stepsOpen = true,
   ({String title, VoidCallback open})? next,
 }) => Builder(
   builder: (context) => ColoredBox(
@@ -145,20 +145,22 @@ void main() {
       ),
     ];
 
-    testWidgets('預設收成一行：圓弧、目前的動作、已用的時間；點了展開成記錄，那一行改寫類別', (tester) async {
+    testWidgets('預設自動展開成記錄：圓弧、類別統計與已用時間；點了收成一行改寫目前的動作', (tester) async {
       await phone(tester);
       await _show(tester, _chat(running(), live: true));
-      expect(find.byType(TracePanel), findsNothing);
+      expect(find.byType(TracePanel), findsOneWidget);
       expect(find.descendant(of: traceHead(), matching: find.byType(TurningArc)), findsOneWidget);
-      expect(find.descendant(of: traceHead(), matching: find.textContaining('构建导出模块')), findsOneWidget);
+      expect(traceHead('读 1\u3000运行 1'), findsOneWidget);
       expect(find.descendant(of: traceHead(), matching: find.text('40s')), findsOneWidget);
+      expect(find.descendant(of: traceHead(), matching: find.textContaining('构建导出模块')), findsNothing);
       await withClock(Clock.fixed(_today), () async {
         await tester.tap(traceButton());
         await tester.pump(const Duration(milliseconds: 400));
       });
-      expect(find.byType(TracePanel), findsOneWidget);
-      expect(traceHead('读 1\u3000运行 1'), findsOneWidget);
-      expect(find.descendant(of: traceHead(), matching: find.textContaining('构建导出模块')), findsNothing);
+      expect(find.byType(TracePanel), findsNothing);
+      expect(find.descendant(of: traceHead(), matching: find.byType(TurningArc)), findsOneWidget);
+      expect(find.descendant(of: traceHead(), matching: find.textContaining('构建导出模块')), findsOneWidget);
+      expect(find.descendant(of: traceHead(), matching: find.text('40s')), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
     });
 
@@ -229,13 +231,21 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
     }
 
-    testWidgets('電腦：一句話的寫在「思考」後面，跟它同一行；分段的直接顯示內容', (tester) async {
+    testWidgets('電腦：預設也收成一行（顯示粗體標題或第一句，不寫「思考」二字，讀屏保留「思考」），點擊才展開內容', (tester) async {
       await open(tester, '先看现有的排序写法。', desk: true);
-      expect(tester.getRect(find.text('先看现有的排序写法。')).center.dy, closeTo(tester.getRect(find.text('思考')).center.dy, 2));
+      expect(find.text('思考'), findsNothing);
+      expect(find.bySemanticsLabel('思考：先看现有的排序写法。'), findsOneWidget);
+      expect(find.text('先看现有的排序写法。'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
       await open(tester, '**排序写法**\n\n按最近的动静排列。', desk: true);
+      expect(find.text('思考'), findsNothing);
+      expect(find.bySemanticsLabel('思考：排序写法'), findsOneWidget);
+      final headingRect = tester.getRect(find.text('排序写法'));
+      expect(find.textContaining('按最近的动静排列', findRichText: true), findsNothing);
+      await tester.tap(find.text('排序写法'));
+      await tester.pump(const Duration(milliseconds: 200));
       final body = find.textContaining('按最近的动静排列', findRichText: true);
-      expect(tester.getRect(body.first).top, greaterThan(tester.getRect(find.text('思考')).bottom - 1));
+      expect(tester.getRect(body.first).top, greaterThan(headingRect.bottom - 1));
     });
 
     testWidgets('手機：先收成一行，標題不帶 Markdown 的記號', (tester) async {
@@ -397,6 +407,126 @@ void main() {
     expect(opened, 1);
     await _show(tester, _chat(_round()));
     expect(find.byType(NextWaitingLine), findsNothing);
+  });
+
+  group('步驟層級縮排與圖示對齊', () {
+    testWidgets('記錄面板左緣對準標題圖示中心，記錄內第一層圖示在標題圖示右側，組內命令圖示再縮排一層且同層圖示對齊', (tester) async {
+      final liveEvents = <TranscriptEvent>[
+        UserEvent(uuid: 'u1', at: _at(11, 59, 10), text: '核对索引与测试'),
+        ToolEvent(uuid: 't0', at: _at(11, 59, 12), id: 'pre_read', name: 'Read', summary: 'lib/pre.dart'),
+        ResultEvent(uuid: 'r0', at: _at(11, 59, 13), id: 'pre_read', ok: true, text: 'int a = 1;'),
+        ThinkingEvent(uuid: 'th1', at: _at(11, 59, 15), text: '**检查构建与测试**\n\n执行回归用例。', title: '检查构建与测试', ms: 1200),
+        ToolEvent(
+          uuid: 't1',
+          at: _at(11, 59, 18),
+          id: 'c_fail',
+          name: 'Bash',
+          summary: 'npm run lint',
+          description: '检查代码风格',
+        ),
+        ResultEvent(uuid: 'r1', at: _at(11, 59, 20), id: 'c_fail', ok: false, text: 'lint failed'),
+        ToolEvent(
+          uuid: 't2',
+          at: _at(11, 59, 22),
+          id: 'c_ok',
+          name: 'Bash',
+          summary: 'npm run build',
+          description: '构建模块',
+        ),
+        ResultEvent(uuid: 'r2', at: _at(11, 59, 25), id: 'c_ok', ok: true, text: 'built'),
+        ToolEvent(uuid: 't3', at: _at(11, 59, 28), id: 'c_run', name: 'Bash', summary: 'npm test', description: '运行测试'),
+      ];
+
+      for (final isDesktop in [true, false]) {
+        if (isDesktop) {
+          await _desktop(tester);
+        } else {
+          await phone(tester);
+        }
+        await _show(tester, _chat(liveEvents, live: true, stepsOpen: true), desk: isDesktop);
+
+        // 0. 標題列圖示（TurningArc）與整塊記錄面板（TracePanel 帶邊框的 DecoratedBox）
+        final headIconRect = tester.getRect(find.descendant(of: traceHead(), matching: find.byType(TurningArc)));
+        final panelBoxFinder = find
+            .descendant(
+              of: find.byType(TracePanel),
+              matching: find.byWidgetPredicate(
+                (w) =>
+                    w is DecoratedBox &&
+                    w.decoration is BoxDecoration &&
+                    (w.decoration as BoxDecoration).border != null,
+              ),
+            )
+            .first;
+        final panelRect = tester.getRect(panelBoxFinder);
+        // 面板左外緣對準標題圖示水平中心（誤差 1px 內）。
+        expect(panelRect.left, closeTo(headIconRect.center.dx, 1.0));
+
+        // 1. 面板內第一層（前置讀檔、思考列、正在执行的命令組標題列）：圖示均在標題圖示右側，且彼此左緣嚴格對齊。
+        Rect leadingIconLeftOfRowText(String labelText) {
+          final rows = find.ancestor(of: find.text(labelText, findRichText: true), matching: find.byType(Row));
+          for (final rowEl in rows.evaluate()) {
+            final rowFinder = find.byWidget(rowEl.widget);
+            final icons = find.descendant(
+              of: rowFinder,
+              matching: find.byWidgetPredicate((w) => w.runtimeType.toString() == 'TapIconView'),
+            );
+            if (icons.evaluate().isNotEmpty) {
+              return tester.getRect(icons.first);
+            }
+          }
+          fail('找不到包含 TapIconView 的祖先 Row: $labelText');
+        }
+
+        final readIcon = leadingIconLeftOfRowText('读取');
+        final thinkIcon = leadingIconLeftOfRowText('检查构建与测试');
+        final groupIcon = leadingIconLeftOfRowText('正在执行 3 条命令');
+        expect(readIcon.left, greaterThan(headIconRect.right + 1.0));
+        expect(thinkIcon.left, closeTo(readIcon.left, 0.2));
+        expect(groupIcon.left, closeTo(readIcon.left, 0.2));
+
+        // 展開中的執行命令組標題列不加底色，避免與組內執行中步驟雙層底色相疊。
+        final groupContainer = tester.widget<Container>(
+          find.ancestor(of: find.text('正在执行 3 条命令'), matching: find.byType(Container)).first,
+        );
+        expect((groupContainer.decoration as BoxDecoration?)?.color, isNull);
+
+        // 2. 展開命令組內的子步驟（失敗、已完成、正在執行）：圖示均在命令組標題圖示右側，且三列圖示左緣嚴格對齊（無偏移）。
+        final failIcon = leadingIconLeftOfRowText('检查代码风格');
+        final doneIcon = leadingIconLeftOfRowText('构建模块');
+        final runningIcon = leadingIconLeftOfRowText('运行测试');
+        expect(failIcon.left, greaterThan(groupIcon.right));
+        expect(doneIcon.left, closeTo(failIcon.left, 0.2));
+        expect(runningIcon.left, closeTo(failIcon.left, 0.2));
+
+        await tester.pumpWidget(const SizedBox());
+      }
+
+      // 3. 已結束後手動展開的記錄亦套用同一套縮排。
+      await _desktop(tester);
+      await _show(tester, _chat(_round()), desk: true);
+      await tester.tap(traceButton());
+      await tester.pump(const Duration(milliseconds: 400));
+      final doneHeadChevron = tester.getRect(
+        find
+            .descendant(
+              of: traceHead(),
+              matching: find.byWidgetPredicate((w) => w.runtimeType.toString() == 'TapIconView'),
+            )
+            .first,
+      );
+      final doneGroupRow = find.ancestor(of: find.text('运行了 2 条命令'), matching: find.byType(Row)).first;
+      final doneGroupIcon = tester.getRect(
+        find
+            .descendant(
+              of: doneGroupRow,
+              matching: find.byWidgetPredicate((w) => w.runtimeType.toString() == 'TapIconView'),
+            )
+            .first,
+      );
+      expect(doneGroupIcon.left, greaterThan(doneHeadChevron.right + 1.0));
+      await tester.pumpWidget(const SizedBox());
+    });
   });
 
   group('共用的小元件', () {

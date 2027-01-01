@@ -142,7 +142,6 @@ class Calls {
 Widget scene(
   FakeSpace space,
   Calls calls, {
-  List<int> ports = const [5173, 8080],
   bool locked = false,
   ValueListenable<bool>? lockedLater,
   bool actions = true,
@@ -170,9 +169,7 @@ Widget scene(
                     devices: devices,
                     self: 'me',
                     mine: true,
-                    ports: ports,
                     locked: locked,
-                    onPort: (port) => calls.list.add('预览 $port'),
                     actions: actions
                         ? (
                             space: space,
@@ -204,14 +201,13 @@ Future<void> show(
   FakeSpace space,
   Calls calls, {
   Brightness brightness = Brightness.light,
-  List<int> ports = const [5173, 8080],
   bool locked = false,
   bool actions = true,
 }) async {
   await phone(tester);
   // 先拿掉上一個情境（同一個測試裡換資料時，小框的狀態不沿用）。
   await tester.pumpWidget(const SizedBox());
-  await tester.pumpWidget(wrap(scene(space, calls, ports: ports, locked: locked, actions: actions), brightness));
+  await tester.pumpWidget(wrap(scene(space, calls, locked: locked, actions: actions), brightness));
   // 小框在下一格才打開（StatusPopover 的 _sync），再等冒出來的過場與 tap-code.json 讀進來。
   await tester.pump();
   await tester.pumpAndSettle();
@@ -254,7 +250,7 @@ void main() {
   });
 
   for (final brightness in lightOnly) {
-    testWidgets('「更多」小框：開發伺服器、项目动作、设备、插件（${brightness.name}）', (tester) async {
+    testWidgets('「更多」小框：项目动作、设备、插件（${brightness.name}）', (tester) async {
       final api = FakeApi();
       await show(tester, spaceWith(api, [shell('sh-dev', '开发')]), Calls(), brightness: brightness);
       expect(find.bySemanticsLabel('项目动作 3 个'), findsOneWidget);
@@ -270,16 +266,16 @@ void main() {
     });
   }
 
-  testWidgets('第一層的排法：一列 34 高、隔 2，開發伺服器是品牌色，小框寬度依手機比例收斂', (tester) async {
+  testWidgets('第一層的排法：一列 34 高、隔 2，小框寬度依手機比例收斂', (tester) async {
     final api = FakeApi();
     await show(tester, spaceWith(api), Calls());
     final pop = tester.getRect(find.bySemanticsLabel('更多状态'));
-    // 手機寬度依 320 * 13/14 * 0.88 收斂為 261.49；內距 5 加框 1 共 6，5 列 34 高、隔 2 共 190 高。
+    // 手機寬度依 320 * 13/14 * 0.88 收斂為 261.49；內距 5 加框 1 共 6，3 列 34 高、隔 2 共 118 高。
     expect(pop.left, moreOrLessEquals(12, epsilon: 0.1));
     expect(pop.width, moreOrLessEquals(261.49, epsilon: 0.1));
     expect(pop.bottom, moreOrLessEquals(837.9, epsilon: 0.1));
-    expect(pop.height, moreOrLessEquals(190, epsilon: 0.5));
-    final labels = ['预览开发服务器 :5173', '预览开发服务器 :8080', '项目动作 3 个', '设备 1 台 · 这个页面正在输入', '插件 3 个启用中'];
+    expect(pop.height, moreOrLessEquals(118, epsilon: 0.5));
+    final labels = ['项目动作 3 个', '设备 1 台 · 这个页面正在输入', '插件 3 个启用中'];
     for (final (index, label) in labels.indexed) {
       final row = tester.getRect(find.bySemanticsLabel(label));
       expect(row.top - pop.top, moreOrLessEquals(6 + index * 36.0, epsilon: 0.1), reason: label);
@@ -287,53 +283,39 @@ void main() {
       expect(row.width, moreOrLessEquals(249.49, epsilon: 0.1), reason: label);
     }
     // 名稱從 x=48 開始（框+內距 6、列左內距 8、圖示 14、間隔 8）。
-    final name = tester.getRect(find.text('预览开发服务器').first);
+    final name = tester.getRect(find.text('项目动作'));
     expect(name.left, moreOrLessEquals(48, epsilon: 0.1));
-    expect(tester.widget<Text>(find.text('预览开发服务器').first).style!.fontSize, moreOrLessEquals(11.8, epsilon: 0.001));
-    expect(tester.widget<Text>(find.text(':5173')).style!.fontSize, moreOrLessEquals(11.0, epsilon: 0.001));
-    // 值靠右：沒有箭頭的貼著右邊留的 8，有箭頭的在箭頭（13.5）左邊 8。
-    expect(tester.getRect(find.text(':5173')).right, moreOrLessEquals(259.49, epsilon: 0.2));
+    expect(tester.widget<Text>(find.text('项目动作')).style!.fontSize, moreOrLessEquals(11.8, epsilon: 0.001));
+    // 值靠右：有箭頭的在箭頭（13.5）左邊 8。
     expect(tester.getRect(find.text('3 个')).right, moreOrLessEquals(237.99, epsilon: 0.2));
   });
 
-  testWidgets('點開發伺服器：收起小框、打開那個連接埠的預覽；輸入在另一台時預覽與插件按不下，设备照樣能點', (tester) async {
-    final api = FakeApi();
-    final calls = Calls();
-    await show(tester, spaceWith(api), calls);
-    await tester.tap(find.bySemanticsLabel('预览开发服务器 :8080'));
-    await tester.pump();
-    expect(calls.list, ['收起', '预览 8080']);
-
+  testWidgets('輸入在另一台時插件按不下，设备照樣能點', (tester) async {
     final locked = Calls();
     await show(tester, spaceWith(FakeApi()), locked, locked: true);
-    expect(enabled(tester, '预览开发服务器 :5173'), isFalse);
     expect(enabled(tester, '插件 3 个启用中'), isFalse);
     expect(enabled(tester, '设备 1 台 · 这个页面正在输入'), isTrue);
-    await tester.tap(find.bySemanticsLabel('预览开发服务器 :5173'));
-    await tester.pump();
-    expect(locked.list, isEmpty);
     // 设备照樣點得進去。
     await tester.tap(find.bySemanticsLabel('设备 1 台 · 这个页面正在输入'));
     await tester.pumpAndSettle();
     expect(find.text('连接此会话的设备'), findsOneWidget);
   });
 
-  testWidgets('小框開著時輸入換到另一台：預覽那一列跟著按不下', (tester) async {
+  testWidgets('小框開著時輸入換到另一台：插件那一列跟著按不下', (tester) async {
     final locked = ValueNotifier(false);
     await phone(tester);
     await tester.pumpWidget(wrap(scene(spaceWith(FakeApi()), Calls(), lockedLater: locked), Brightness.light));
     await tester.pump();
     await tester.pumpAndSettle();
-    expect(enabled(tester, '预览开发服务器 :5173'), isTrue);
+    expect(enabled(tester, '插件 3 个启用中'), isTrue);
     locked.value = true;
     await tester.pump();
-    expect(enabled(tester, '预览开发服务器 :5173'), isFalse);
+    expect(enabled(tester, '插件 3 个启用中'), isFalse);
   });
 
-  testWidgets('沒有開發伺服器時沒有那幾列；終端會話沒有「项目动作」；tap-code.json 還在讀時那一列空著、讀到了寫幾個', (tester) async {
+  testWidgets('終端會話沒有「项目动作」；tap-code.json 還在讀時那一列空著、讀到了寫幾個', (tester) async {
     final api = FakeApi();
-    await show(tester, spaceWith(api), Calls(), ports: const [], actions: false);
-    expect(find.text('预览开发服务器'), findsNothing);
+    await show(tester, spaceWith(api), Calls(), actions: false);
     expect(find.text('项目动作'), findsNothing);
     expect(api.requests, isEmpty);
 

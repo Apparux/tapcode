@@ -10,6 +10,7 @@ import '../theme/color_mix.dart';
 import '../theme/theme.dart';
 import '../theme/theme_paint.dart';
 import 'css_paint.dart' show CssPaint;
+import 'cursor_blink.dart';
 import 'icon.dart';
 import 'key_focus.dart';
 import 'no_select_tap.dart';
@@ -697,6 +698,7 @@ class FieldBox extends StatelessWidget {
           alignment: Alignment.centerLeft,
           // 用 Cupertino 的輸入框：長按選字、「粘贴」這些照 iOS 原生的行為（「一比一」允許的差異）。
           child: CupertinoTextField(
+            cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
             controller: controller,
             focusNode: focus,
             autofocus: autofocus,

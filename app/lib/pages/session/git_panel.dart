@@ -30,6 +30,7 @@ import '../../state/workspace.dart';
 import '../../theme/theme.dart';
 import '../../ui/context_menu.dart' show BrowserContextMenuGuard;
 import '../../ui/controls.dart' show Spinner, TapTextButton, TouchHitPad, mix;
+import '../../ui/cursor_blink.dart';
 import '../../ui/drop_menu.dart';
 import '../../ui/form.dart' show cssPx;
 import '../../ui/git_notice.dart';
@@ -89,11 +90,16 @@ class GitPanel extends StatefulWidget {
     required this.onView,
     required this.onChanges,
     required this.onMissing,
+    this.onFillComposer,
+    this.readOnly = false,
     this.split = false,
     this.onSplit,
     this.prefs,
     this.notice,
   });
+
+  final ValueChanged<String>? onFillComposer;
+  final bool readOnly;
 
   final ServerSpace space;
   final String session;
@@ -173,6 +179,10 @@ class _GitPanelState extends State<GitPanel> {
     agent: widget.agent,
     onChanges: ({bool compose = false}) => widget.onChanges(compose: compose),
     onCommit: (hash) => widget.onView((view) => view.patch(commit: hash, commitFile: null)),
+    onOpenPullRequest: () {
+      widget.onView((view) => view.patch(commit: null, commitFile: null));
+      if (_scroll.hasClients) _scroll.jumpTo(0);
+    },
     prefs: widget.prefs,
     context: () => context,
     look: look,
@@ -571,6 +581,12 @@ class _GitPanelState extends State<GitPanel> {
                     runner: _runner,
                     onReload: reload,
                     onLink: (url) => openUrl(context, url),
+                    openCreateToken: view.openPullCreate,
+                    onConsumeCreateToken: () => widget.onView(
+                      (current) => current.openPullCreate == 0 ? current : current.patch(openPullCreate: 0),
+                    ),
+                    onFillComposer: widget.onFillComposer,
+                    readOnly: widget.readOnly,
                   ),
                 ),
                 if (operation != null)
@@ -913,6 +929,7 @@ class _GitPanelState extends State<GitPanel> {
                       child: CallbackShortcuts(
                         bindings: {const SingleActivator(LogicalKeyboardKey.escape): _clearSearch},
                         child: CupertinoTextField(
+                          cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                           controller: _draft,
                           focusNode: _searchFocus,
                           autofocus: true,

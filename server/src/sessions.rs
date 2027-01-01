@@ -490,6 +490,8 @@ pub struct Runtime {
     /// 是我們結束它的（结束、隐藏、删除、重新连接）：程序結束時馬上記成結束，不必等著看後端是不是
     /// 也在關（見讀取執行緒的收尾）。
     pub ending: AtomicBool,
+    /// 讀取執行緒已收屍或收到保管程序的結束通知時立即寫入退出碼（早於本機終端 500 毫秒停機觀察窗與資料庫更新）。
+    reaped_exit: std::sync::OnceLock<Option<u32>>,
     /// 為節省記憶體而休眠結束：程序退出保存狀態時一併標記 `hibernated = true`。
     pub hibernating: AtomicBool,
     /// 保管程序拿著這個 CLI（見 holder.rs）：調大小、後端要關時斷開都經它；本機開的終端沒有。
@@ -656,6 +658,35 @@ pub struct Launch {
     pub pool_replica_id: Option<String>,
 }
 
+/// 在 worktree 建立後若會話未能順利進入 `Started`，離開作用域時自動收回剛建立的 worktree。
+struct CreatedWorktreeGuard {
+    armed: Option<(PathBuf, crate::worktree::Worktree)>,
+}
+
+impl CreatedWorktreeGuard {
+    fn new(project: PathBuf, worktree: crate::worktree::Worktree) -> Self {
+        Self {
+            armed: Some((project, worktree)),
+        }
+    }
+
+    fn worktree(&self) -> Option<crate::worktree::Worktree> {
+        self.armed.as_ref().map(|(_, wt)| wt.clone())
+    }
+
+    fn disarm(&mut self) {
+        self.armed = None;
+    }
+}
+
+impl Drop for CreatedWorktreeGuard {
+    fn drop(&mut self) {
+        if let Some((project, worktree)) = self.armed.take() {
+            crate::worktree::discard(&project, &worktree);
+        }
+    }
+}
+
 enum LaunchOutcome {
     Started(SessionInfo),
     Existing(SessionInfo),
@@ -696,17 +727,23 @@ impl std::error::Error for NativeConflict {}
 fn window_flag(agent: &str) -> Option<(&'static str, &'static str)> {
     Kind::of(agent).cli()?.context_window_flag()
 }
-fn window_arg(agent: &str, args: &[String]) -> Option<u64> {
+fn window_env(agent: &str) -> Option<&'static str> {
+    Kind::of(agent).cli()?.context_window_env()
+}
+fn supports_live_window(agent: &str) -> bool {
+    window_flag(agent).is_some() || window_env(agent).is_some()
+}
+pub(crate) fn window_arg(agent: &str, args: &[String]) -> Option<u64> {
     Kind::of(agent).cli()?.window_overrides(args).last()?.1
 }
-fn check_window(window: Option<u64>) -> Result<()> {
+pub(crate) fn check_window(window: Option<u64>) -> Result<()> {
     anyhow::ensure!(
         window.is_none_or(|w| (32000..=10000000).contains(&w)),
         "上下文大小超出允许范围"
     );
     Ok(())
 }
-fn set_window_args(agent: &str, args: &mut Vec<String>, window: Option<u64>) {
+pub(crate) fn set_window_args(agent: &str, args: &mut Vec<String>, window: Option<u64>) {
     if let Some(cli) = Kind::of(agent).cli() {
         for (span, _) in cli.window_overrides(args).into_iter().rev() {
             args.drain(span);
@@ -968,7 +1005,11 @@ impl Manager {
         Uuid::parse_str(id).ok()?;
         let text =
             std::fs::read_to_string(self.statusline_dir()?.join(format!("{id}.json"))).ok()?;
-        serde_json::from_str(&text).ok()
+        let mut value: Value = serde_json::from_str(&text).ok()?;
+        for cli in crate::harness::cli::CLIS {
+            cli.normalize_statusline(&mut value);
+        }
+        Some(value)
     }
 
     /// hook 命令與團隊協調命令的開頭要用的：Tap-Code 自己的執行檔（見 `server_program`）與資料目錄（絕對路徑）。
@@ -2928,7 +2969,7 @@ impl Manager {
             Some(g) => (**g).clone(),
             None => self.store.session(id)?,
         };
-        let reconnect = apply && info.status == "running" && window_flag(&info.agent).is_some();
+        let reconnect = apply && info.status == "running" && supports_live_window(&info.agent);
         if reconnect {
             drop(guard);
             return Ok(match self.reconnect_window(id, Some(window))? {
@@ -3002,9 +3043,25 @@ impl Manager {
         extra_env: Vec<(String, String)>,
         team: crate::teams::SessionTeam,
     ) -> Result<SessionInfo> {
+        self.create_team_session_with_window(request, extra_env, team, None)
+    }
+
+    pub fn create_team_session_with_window(
+        &self,
+        mut request: Launch,
+        extra_env: Vec<(String, String)>,
+        team: crate::teams::SessionTeam,
+        window: Option<u64>,
+    ) -> Result<SessionInfo> {
+        let context_window = window.or_else(|| window_arg(&request.agent, &request.args));
+        check_window(context_window)?;
+        if window.is_some() {
+            set_window_args(&request.agent, &mut request.args, window);
+        }
         self.create_with_options(
             request,
             LaunchOptions {
+                context_window: context_window.map(Some),
                 extra_env,
                 initial_team: Some(team),
                 ..LaunchOptions::default()
@@ -3017,6 +3074,7 @@ impl Manager {
     }
 
     /// 候任席的 ID 在 SQLite 登記之後才啟動，重啟可核對同一程序與會話。
+    #[cfg(test)]
     pub(crate) fn create_handoff_candidate(
         &self,
         request: Launch,
@@ -3025,10 +3083,28 @@ impl Manager {
         id: String,
         team: Option<crate::teams::SessionTeam>,
     ) -> Result<SessionInfo> {
+        self.create_handoff_candidate_with_window(request, directory, extra_env, id, team, None)
+    }
+
+    pub(crate) fn create_handoff_candidate_with_window(
+        &self,
+        mut request: Launch,
+        directory: PathBuf,
+        extra_env: Vec<(String, String)>,
+        id: String,
+        team: Option<crate::teams::SessionTeam>,
+        window: Option<u64>,
+    ) -> Result<SessionInfo> {
         Uuid::parse_str(&id)?;
+        let context_window = window.or_else(|| window_arg(&request.agent, &request.args));
+        check_window(context_window)?;
+        if window.is_some() {
+            set_window_args(&request.agent, &mut request.args, window);
+        }
         self.create_with_options(
             request,
             LaunchOptions {
+                context_window: context_window.map(Some),
                 directory: Some(directory),
                 extra_env,
                 reserved_id: Some(id),
@@ -3151,6 +3227,140 @@ impl Manager {
             .expect("啟動階段必須傳回會話"))
     }
 
+    /// 建立新 worktree 前的快速預檢：明顯無效的請求（專案不存在或正在移除、CLI 不支援或未安裝、參數超限、
+    /// 連線數已滿等）在執行可能耗時 120 秒的初始化命令前立即拒絕。
+    /// 回傳 `Ok(true)` 表示應在鎖外先建立 worktree；`Ok(false)` 表示已有執行中的接替會話，交由鎖內直接沿用。
+    fn preflight_new_worktree_launch(
+        &self,
+        request: &Launch,
+        options: &LaunchOptions,
+    ) -> Result<bool> {
+        if self.is_project_removing(&request.project_id) {
+            bail!("所属项目正在移除");
+        }
+        let existing_projects = self.store.projects()?;
+        let ensure_project_usable = |project_id: &str| -> Result<()> {
+            if self.is_project_removing(project_id) {
+                bail!("所属项目正在移除");
+            }
+            if !existing_projects
+                .iter()
+                .any(|project| project.id == project_id)
+            {
+                bail!("项目不存在");
+            }
+            Ok(())
+        };
+        ensure_project_usable(&request.project_id)?;
+        let project = existing_projects
+            .iter()
+            .find(|project| project.id == request.project_id)
+            .context("项目不存在")?;
+
+        if let Some(previous) = request.replaces.as_deref() {
+            if !self.store.has_session(previous)? {
+                if !options.from_http {
+                    bail!("会话已删除");
+                }
+            } else {
+                if let Ok(prev_info) = self.store.session(previous) {
+                    if self.is_project_removing(&prev_info.project_id) {
+                        bail!("所属项目正在移除");
+                    }
+                    if !existing_projects
+                        .iter()
+                        .any(|p| p.id == prev_info.project_id)
+                        && !options.from_http
+                    {
+                        bail!("项目不存在");
+                    }
+                }
+                let reserved: Option<String> = self
+                    .store
+                    .0
+                    .lock()
+                    .unwrap()
+                    .query_row(
+                        "SELECT w.target_session_id FROM team_leader_leave_work w JOIN team_leader_transfers x ON x.id=w.operation_id
+                         JOIN team_leader_terms t ON t.term_id=x.term_id WHERE t.primary_session_id=?1
+                         AND x.direction='inbound' AND x.state='frozen' AND w.target_owned=1",
+                        [previous],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .flatten();
+                anyhow::ensure!(
+                    reserved == options.reserved_id,
+                    "原统筹会话正在为归还交接恢复，或交接已撤回"
+                );
+                if let Some(existing) = self.running_replacement(previous)? {
+                    if options.phase != LaunchPhase::Start {
+                        return Err(self.replacement_conflict(&existing));
+                    }
+                    if options.reserved_id.is_some() {
+                        return Err(self.native_conflict(&existing));
+                    }
+                    return Ok(false);
+                }
+            }
+        }
+        if let Some(parent) = request.parent.as_deref() {
+            if !self.store.has_session(parent)? {
+                bail!("会话已删除");
+            }
+            if let Ok(parent_info) = self.store.session(parent) {
+                ensure_project_usable(&parent_info.project_id)?;
+            }
+        }
+        if request.args.len() > 64
+            || request
+                .args
+                .iter()
+                .any(|arg| arg.len() > 4096 || arg.contains('\0'))
+        {
+            bail!("CLI 参数超过上限");
+        }
+        if let Some(prompt) = request
+            .initial_prompt
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())
+        {
+            crate::queue::validate_text(prompt)?;
+        }
+        if let Some(dir) = options
+            .directory
+            .as_ref()
+            .map(|d| crate::winpath::strip_verbatim_path(d.clone()))
+        {
+            #[cfg(any(unix, windows))]
+            crate::pool::replicas::check_session_directory(&self.store, &dir)?;
+            if !dir.is_dir() {
+                bail!("工作目录不存在或不是目录：{}", dir.display());
+            }
+        } else {
+            let proj_dir = crate::winpath::strip_verbatim_path(PathBuf::from(&project.path));
+            #[cfg(any(unix, windows))]
+            crate::pool::replicas::check_session_directory(&self.store, &proj_dir)?;
+            if !proj_dir.is_dir() {
+                bail!("工作目录不存在或不是目录：{}", proj_dir.display());
+            }
+        }
+        let agent = self.agent(&request.agent)?;
+        if !agent.available {
+            bail!("执行机器未找到此 CLI，请在后端所属用户环境安装并登录后重试");
+        }
+        let profiles = self.profiles(&request.agent)?;
+        if let Some(id) = request.profile.as_deref() {
+            if !profiles.has(id) {
+                bail!("没有这组配置（可能刚删掉了），换一组再开始");
+            }
+        }
+        if let Some(id) = options.reserved_id.as_deref() {
+            anyhow::ensure!(self.store.session(id).is_err(), "会话编号已使用");
+        }
+        Ok(true)
+    }
+
     fn create_in_phase(
         &self,
         mut request: Launch,
@@ -3183,111 +3393,158 @@ impl Manager {
                 }
             }
         }
-        let launch = self.launch.lock().unwrap();
-        // 接替團隊成員的會話（恢復、重新連接、改模型或配置）：帶上團隊的環境變數（Leader 照它用協調
-        // 子命令），建好後團隊改指新的會話（見 teams.rs 的 `adopt_replacement`）。
-        // 交接使用預留 ID，等團隊重新核對任期才採用候任；一般恢復照舊立即改指。
+
         let adopt_immediately = options.reserved_id.is_none();
-        let mut replaces = request.replaces.clone();
-        if self.is_project_removing(&request.project_id) {
-            bail!("所属项目正在移除");
-        }
-        let existing_projects = self.store.projects()?;
-        let ensure_project_usable = |project_id: &str| -> Result<()> {
-            if self.is_project_removing(project_id) {
+        let mut force_prepare = false;
+        let (replaces, agent, from_http, outcome) = loop {
+            // 新建 worktree（含依賴共享、複製與最長 120 秒的初始化命令）在全域 `self.launch` 鎖外完成，
+            // 避免阻塞整台其他會話的新建與恢復；守衛宣告在 `launch` 鎖之前，任何提前返回都會先釋放鎖再收回 worktree。
+            let mut created_worktree = if request.worktree.is_some()
+                && options.phase != LaunchPhase::ReconnectCheck
+            {
+                if force_prepare || self.preflight_new_worktree_launch(&request, &options)? {
+                    let (wt, project) = self.launch_worktree(&request)?;
+                    match (project, wt) {
+                        (Some(project), Some(wt)) => Some(CreatedWorktreeGuard::new(project, wt)),
+                        _ => None,
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            let launch = self.launch.lock().unwrap();
+            // 接替團隊成員的會話（恢復、重新連接、改模型或配置）：帶上團隊的環境變數（Leader 照它用協調
+            // 子命令），建好後團隊改指新的會話（見 teams.rs 的 `adopt_replacement`）。
+            // 交接使用預留 ID，等團隊重新核對任期才採用候任；一般恢復照舊立即改指。
+            let mut replaces = request.replaces.clone();
+            if self.is_project_removing(&request.project_id) {
                 bail!("所属项目正在移除");
             }
-            if !existing_projects
-                .iter()
-                .any(|project| project.id == project_id)
-            {
-                bail!("项目不存在");
-            }
-            Ok(())
-        };
-        ensure_project_usable(&request.project_id)?;
-        if let Some(previous) = replaces.clone() {
-            if !self.store.has_session(&previous)? {
-                if options.from_http {
-                    replaces = None;
-                    request.replaces = None;
-                } else {
-                    bail!("会话已删除");
-                }
-            } else if let Ok(prev_info) = self.store.session(&previous) {
-                if self.is_project_removing(&prev_info.project_id) {
+            let existing_projects = self.store.projects()?;
+            let ensure_project_usable = |project_id: &str| -> Result<()> {
+                if self.is_project_removing(project_id) {
                     bail!("所属项目正在移除");
                 }
                 if !existing_projects
                     .iter()
-                    .any(|project| project.id == prev_info.project_id)
+                    .any(|project| project.id == project_id)
                 {
+                    bail!("项目不存在");
+                }
+                Ok(())
+            };
+            ensure_project_usable(&request.project_id)?;
+            if let Some(previous) = replaces.clone() {
+                if !self.store.has_session(&previous)? {
                     if options.from_http {
                         replaces = None;
                         request.replaces = None;
                     } else {
-                        bail!("项目不存在");
+                        bail!("会话已删除");
+                    }
+                } else if let Ok(prev_info) = self.store.session(&previous) {
+                    if self.is_project_removing(&prev_info.project_id) {
+                        bail!("所属项目正在移除");
+                    }
+                    if !existing_projects
+                        .iter()
+                        .any(|project| project.id == prev_info.project_id)
+                    {
+                        if options.from_http {
+                            replaces = None;
+                            request.replaces = None;
+                        } else {
+                            bail!("项目不存在");
+                        }
                     }
                 }
             }
-        }
-        if let Some(previous) = replaces.as_deref() {
-            let reserved: Option<String> = self.store.0.lock().unwrap().query_row(
-                "SELECT w.target_session_id FROM team_leader_leave_work w JOIN team_leader_transfers x ON x.id=w.operation_id
-                 JOIN team_leader_terms t ON t.term_id=x.term_id WHERE t.primary_session_id=?1
-                 AND x.direction='inbound' AND x.state='frozen' AND w.target_owned=1",
-                [previous], |row| row.get(0),
-            ).optional()?.flatten();
-            anyhow::ensure!(
-                reserved == options.reserved_id,
-                "原统筹会话正在为归还交接恢复，或交接已撤回"
-            );
-            // spawn 在釋放 launch 前已把接替者以 running 寫入 SQLite；不必等團隊改指。
-            if let Some(existing) = self.running_replacement(previous)? {
-                // 交接必須啟動預留的會話，不能採用其他操作已恢復的那一筆。
-                if options.phase != LaunchPhase::Start {
-                    return Err(self.replacement_conflict(&existing));
+            if let Some(previous) = replaces.as_deref() {
+                let reserved: Option<String> = self
+                    .store
+                    .0
+                    .lock()
+                    .unwrap()
+                    .query_row(
+                        "SELECT w.target_session_id FROM team_leader_leave_work w JOIN team_leader_transfers x ON x.id=w.operation_id
+                         JOIN team_leader_terms t ON t.term_id=x.term_id WHERE t.primary_session_id=?1
+                         AND x.direction='inbound' AND x.state='frozen' AND w.target_owned=1",
+                        [previous],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .flatten();
+                anyhow::ensure!(
+                    reserved == options.reserved_id,
+                    "原统筹会话正在为归还交接恢复，或交接已撤回"
+                );
+                // spawn 在釋放 launch 前已把接替者以 running 寫入 SQLite；不必等團隊改指。
+                if let Some(existing) = self.running_replacement(previous)? {
+                    // 交接必須啟動預留的會話，不能採用其他操作已恢復的那一筆。
+                    if options.phase != LaunchPhase::Start {
+                        return Err(self.replacement_conflict(&existing));
+                    }
+                    if !adopt_immediately {
+                        return Err(self.native_conflict(&existing));
+                    }
+                    drop(launch);
+                    drop(created_worktree);
+                    return Ok(Some(reuse_session(existing)));
                 }
-                if !adopt_immediately {
-                    return Err(self.native_conflict(&existing));
-                }
+            }
+            if request.worktree.is_some()
+                && options.phase != LaunchPhase::ReconnectCheck
+                && created_worktree.is_none()
+            {
                 drop(launch);
-                return Ok(Some(reuse_session(existing)));
+                force_prepare = true;
+                continue;
             }
-            for (name, value) in crate::teams::replacement_env(&self.store, previous) {
-                if !options
-                    .extra_env
-                    .iter()
-                    .any(|(existing, _)| *existing == name)
-                {
-                    options.extra_env.push((name, value));
+            if let Some(previous) = replaces.as_deref() {
+                for (name, value) in crate::teams::replacement_env(&self.store, previous) {
+                    if !options
+                        .extra_env
+                        .iter()
+                        .any(|(existing, _)| *existing == name)
+                    {
+                        options.extra_env.push((name, value));
+                    }
+                }
+                if options.initial_team.is_none() {
+                    options.initial_team = crate::teams::replacement_team(&self.store, previous);
                 }
             }
-            if options.initial_team.is_none() {
-                options.initial_team = crate::teams::replacement_team(&self.store, previous);
+            if let Some(parent) = request.parent.as_deref() {
+                if !self.store.has_session(parent)? {
+                    bail!("会话已删除");
+                }
+                if let Ok(parent_info) = self.store.session(parent) {
+                    ensure_project_usable(&parent_info.project_id)?;
+                }
             }
-        }
-        if let Some(parent) = request.parent.as_deref() {
-            if !self.store.has_session(parent)? {
-                bail!("会话已删除");
-            }
-            if let Ok(parent_info) = self.store.session(parent) {
-                ensure_project_usable(&parent_info.project_id)?;
-            }
-        }
 
-        // 在自己的 worktree 裡工作：新的先建好（git 可能要幾秒，不佔著會話清單），恢復時沿用
-        // 原會話的；啟動失敗時收回剛建好的（見 `worktree`）。
-        let (worktree, created) = self.launch_worktree(&request)?;
-        let agent = request.agent.clone();
-        let from_http = options.from_http;
-        let outcome = self.spawn(request, worktree.clone(), options);
-        if !matches!(&outcome, Ok(LaunchOutcome::Started(_))) {
-            if let (Some(project), Some(worktree)) = (created, &worktree) {
-                crate::worktree::discard(&project, worktree);
+            let worktree = if let Some(guard) = created_worktree.as_ref() {
+                guard.worktree()
+            } else if request.worktree.is_none() {
+                self.launch_worktree(&request)?.0
+            } else {
+                None
+            };
+            let agent = request.agent.clone();
+            let from_http = options.from_http;
+            let outcome = self.spawn(request, worktree, options);
+            if matches!(&outcome, Ok(LaunchOutcome::Started(_))) {
+                if let Some(guard) = created_worktree.as_mut() {
+                    guard.disarm();
+                }
             }
-        }
-        drop(launch);
+            drop(launch);
+            drop(created_worktree);
+            break (replaces, agent, from_http, outcome);
+        };
         let mut launched = match outcome {
             Ok(LaunchOutcome::Checked) => return Ok(None),
             Ok(LaunchOutcome::Started(info)) => Ok(info),
@@ -3368,7 +3625,12 @@ impl Manager {
                 .find(|project| project.id == request.project_id)
                 .context("项目不存在")?;
             let path = PathBuf::from(project.path);
-            let worktree = crate::worktree::create(&path, &wanted.name, wanted.base.as_deref())?;
+            let worktree = crate::worktree::create_with_store(
+                &path,
+                &wanted.name,
+                wanted.base.as_deref(),
+                Some(&self.store),
+            )?;
             return Ok((Some(worktree), Some(path)));
         }
         let inherited = request
@@ -3693,6 +3955,20 @@ impl Manager {
                 account_generation,
             ));
         }
+        let previous = request
+            .replaces
+            .as_deref()
+            .filter(|id| Uuid::parse_str(id).is_ok())
+            .and_then(|id| self.store.session(id).ok());
+        let resolved_context_window = options.context_window.unwrap_or_else(|| {
+            previous
+                .as_ref()
+                .map_or_else(|| window_arg(&request.agent, &args), |p| p.context_window)
+        });
+        if let (Some(w), Some(var)) = (resolved_context_window, window_env(&request.agent)) {
+            env.retain(|(name, _)| name != var);
+            env.push((var.to_string(), w.to_string()));
+        }
         let trust_launch_binding = agent_session_id.as_ref().is_some_and(|id| {
             kind.cli()
                 .and_then(|cli| cli.explicit_conversation(&launch_args))
@@ -3789,11 +4065,6 @@ impl Manager {
             id.clone()
                 .filter(|id| Uuid::parse_str(id).is_ok() && self.store.session(id).is_ok())
         };
-        let previous = request
-            .replaces
-            .as_deref()
-            .filter(|id| Uuid::parse_str(id).is_ok())
-            .and_then(|id| self.store.session(id).ok());
         let review_of = existing(&request.review_of).or_else(|| {
             previous
                 .as_ref()
@@ -3858,11 +4129,7 @@ impl Manager {
         let pool_replica_id = clean_opt(request.pool_replica_id)
             .or_else(|| pool_source.as_ref().and_then(|p| p.pool_replica_id.clone()));
         let info = SessionInfo {
-            context_window: options.context_window.unwrap_or_else(|| {
-                previous
-                    .as_ref()
-                    .map_or_else(|| window_arg(&request.agent, &args), |p| p.context_window)
-            }),
+            context_window: resolved_context_window,
             id: id.clone(),
             project_id: project.id,
             title: request
@@ -4067,6 +4334,7 @@ impl Manager {
             cli_extra: Default::default(),
             step: Default::default(),
             ending: AtomicBool::new(false),
+            reaped_exit: Default::default(),
             hibernating: AtomicBool::new(false),
             held: Mutex::new(held),
             held_ack: Default::default(),
@@ -4323,6 +4591,7 @@ impl Manager {
             cli_extra: Default::default(),
             step: Default::default(),
             ending: AtomicBool::new(false),
+            reaped_exit: Default::default(),
             hibernating: AtomicBool::new(false),
             held: Mutex::new(None),
             held_ack: Default::default(),
@@ -5346,6 +5615,7 @@ impl Pump {
         let Ended::Exited { code, local } = ended else {
             return;
         };
+        let _ = runtime.reaped_exit.set(code);
         // 本機開的終端，後端正在關（部署、重啟）時被結束的：不記成結束，資料庫裡留著「執行中」，
         // 下次啟動時標成這次重啟停掉的（頁面提示一鍵恢復）。systemd 會同時送信號給整組程序，CLI
         // 可能比後端先收到：不是我們自己結束的，就等一下下看後端是不是也在關。
@@ -5553,6 +5823,45 @@ fn stored_entry(
 }
 
 impl Runtime {
+    /// 子程序這一刻是否仍在執行（未收屍、非殭屍態、PID 未被重用）：
+    /// 供重新連接在判定成功前直接覆核，避免程序剛退出而 `info.status` 尚未更新時誤判成功。
+    pub(super) fn process_running(&self) -> bool {
+        if self.reaped_exit.get().is_some() || self.info.lock().unwrap().status != "running" {
+            return false;
+        }
+        let Some(pid) = self.pid else {
+            return true;
+        };
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let Some(proc) = crate::system::process(pid) else {
+                return false;
+            };
+            if proc.zombie {
+                return false;
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(root) = &self.guard_root {
+                if proc.start != root.identity.start_ticks {
+                    return false;
+                }
+            }
+            true
+        }
+        #[cfg(windows)]
+        {
+            crate::system::alive(pid)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        {
+            let _ = pid;
+            true
+        }
+    }
+
+    pub(super) fn reaped_exit(&self) -> Option<Option<u32>> {
+        self.reaped_exit.get().copied()
+    }
     pub fn snapshot(&self) -> Value {
         let mut value = serde_json::to_value(self.info.lock().unwrap().clone()).unwrap_or_default();
         // 團隊成員席位的記憶體上限狀態（團隊頁照它標「未受内存上限保护」；見 teams/member_limits.rs）。
@@ -9278,6 +9587,7 @@ mod tests {
             cli_extra: Default::default(),
             step: Default::default(),
             ending: AtomicBool::new(false),
+            reaped_exit: Default::default(),
             hibernating: AtomicBool::new(false),
             held: Mutex::new(None),
             held_ack: Default::default(),
@@ -13388,6 +13698,7 @@ mod tests {
             cli_extra: Default::default(),
             step: Default::default(),
             ending: AtomicBool::new(false),
+            reaped_exit: Default::default(),
             hibernating: AtomicBool::new(false),
             held: Mutex::new(None),
             held_ack: Default::default(),
@@ -13803,6 +14114,7 @@ mod tests {
             cli_extra: Default::default(),
             step: Default::default(),
             ending: AtomicBool::new(false),
+            reaped_exit: Default::default(),
             hibernating: AtomicBool::new(false),
             held: Mutex::new(None),
             held_ack: Default::default(),
@@ -14528,6 +14840,36 @@ mod tests {
         );
     }
 
+    #[test]
+    fn manager_statusline_normalizes_legacy_saved_antigravity_files_on_read() {
+        let fixture = fixture();
+        let sl_dir = fixture.manager.statusline_dir().unwrap();
+        fs::create_dir_all(&sl_dir).unwrap();
+        let sid = Uuid::new_v4().to_string();
+        // 模擬升級前已寫入磁碟、尚未帶 raw_context_window_size 的狀態列檔案。
+        let legacy = serde_json::json!({
+            "product": "antigravity",
+            "at": 1_700_000_000_000_u64,
+            "model": {
+                "id": "Gemini 4 Neon (High)",
+                "display_name": "Gemini 4 Neon (High)"
+            },
+            "context_window": {
+                "total_input_tokens": 411_925,
+                "used_percentage": 80.4541015625,
+                "context_window_size": 1_048_576
+            }
+        });
+        fs::write(sl_dir.join(format!("{sid}.json")), legacy.to_string()).unwrap();
+
+        let loaded = fixture.manager.statusline(&sid).unwrap();
+        assert_eq!(loaded["context_window"]["context_window_size"], 512_000);
+        assert_eq!(
+            loaded["context_window"]["raw_context_window_size"],
+            1_048_576
+        );
+    }
+
     fn launch(fixture: &Fixture, worktree: Option<&str>, replaces: Option<&str>) -> Launch {
         Launch {
             origin: None,
@@ -15053,6 +15395,288 @@ mod tests {
             .map(|_| ())
             .unwrap_err();
         assert!(error.to_string().contains("名称只能用"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn slow_worktree_setup_does_not_block_other_launches_and_discards_on_failure() {
+        let fixture = fixture();
+        let root = git_project(&fixture);
+        let scratch = fixture._directory.path();
+
+        let wait_until = |path: &Path| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while !path.exists() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out waiting for {}",
+                    path.display()
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        let approve_setup = |project_dir: &Path, cmd: &str| {
+            let cfg = serde_json::json!({
+                "worktree": {
+                    "setup": [cmd]
+                }
+            });
+            fs::write(project_dir.join("tap-code.json"), cfg.to_string()).unwrap();
+            let parsed = crate::worktree::read_project_config(project_dir).unwrap();
+            let key = crate::worktree::canonical_project_key(project_dir);
+            let hash = crate::worktree::commands_hash(project_dir, &parsed.setup);
+            fixture.store.approve_worktree_setup(&key, &hash).unwrap();
+        };
+
+        // 0. 明顯無效的請求（專案不存在、正在移除、CLI 不支援或不存在）在執行 setup 命令前即拒絕。
+        let forbidden_marker = scratch.join("invalid-must-not-run");
+        approve_setup(
+            &root,
+            &format!("touch '{}'", forbidden_marker.to_str().unwrap()),
+        );
+        let mut missing_proj = launch(&fixture, Some("wt-bad-proj"), None);
+        missing_proj.project_id = "nonexistent-project".into();
+        assert!(fixture
+            .manager
+            .create(missing_proj)
+            .map(|_| ())
+            .unwrap_err()
+            .to_string()
+            .contains("项目不存在"));
+        let mut bad_cli = launch(&fixture, Some("wt-bad-cli"), None);
+        bad_cli.agent = "nonexistent-cli".into();
+        assert!(fixture
+            .manager
+            .create(bad_cli)
+            .map(|_| ())
+            .unwrap_err()
+            .to_string()
+            .contains("不支持此 CLI"));
+        let added_json = serde_json::json!([{
+            "id": "custom-missing",
+            "name": "Missing CLI",
+            "command": "/nonexistent/tap-missing-binary",
+            "interrupt": "control"
+        }])
+        .to_string();
+        fixture
+            .store
+            .set_setting(defs::ADDED_KEY, Some(&added_json))
+            .unwrap();
+        let mut unavail_cli = launch(&fixture, Some("wt-unavail-cli"), None);
+        unavail_cli.agent = "custom-missing".into();
+        assert!(fixture
+            .manager
+            .create(unavail_cli)
+            .map(|_| ())
+            .unwrap_err()
+            .to_string()
+            .contains("未找到此 CLI"));
+        fixture
+            .manager
+            .removing_projects
+            .lock()
+            .unwrap()
+            .insert(fixture.project_id.clone());
+        assert!(fixture
+            .manager
+            .create(launch(&fixture, Some("wt-removing-pre"), None))
+            .map(|_| ())
+            .unwrap_err()
+            .to_string()
+            .contains("正在移除"));
+        fixture
+            .manager
+            .removing_projects
+            .lock()
+            .unwrap()
+            .remove(&fixture.project_id);
+        assert!(
+            !forbidden_marker.exists(),
+            "預檢失敗時不得執行 worktree setup 命令"
+        );
+
+        struct ReleaseFileOnDrop(PathBuf);
+        impl Drop for ReleaseFileOnDrop {
+            fn drop(&mut self) {
+                let _ = fs::write(&self.0, "abort");
+            }
+        }
+
+        // 1. 會話 A 正在執行初始化命令時，會話 B 的新建與既有會話的恢復都可立即完成，不被全域 launch 鎖擋住。
+        let started_a = scratch.join("setup-a-started");
+        let release_a = scratch.join("setup-a-release");
+        approve_setup(
+            &root,
+            &format!(
+                "touch '{}' && while [ ! -f '{}' ]; do sleep 0.01; done",
+                started_a.to_str().unwrap(),
+                release_a.to_str().unwrap()
+            ),
+        );
+        let req_a = launch(&fixture, Some("wt-concurrent"), None);
+        let created_a = std::thread::scope(|scope| {
+            let _guard_a = ReleaseFileOnDrop(release_a.clone());
+            let handle_a = scope.spawn(|| fixture.manager.create(req_a));
+            wait_until(&started_a);
+
+            // 此時 A 卡在 setup 命令內（尚未寫入 release_a）；若 A 持有 launch 鎖，下面這兩次呼叫將永遠卡死。
+            let sibling = fixture
+                .manager
+                .create(launch(&fixture, None, None))
+                .expect("另一個新建會話不應被 setup 阻塞");
+            assert_eq!(sibling.status, "running");
+            fixture.manager.terminate(&sibling.id).unwrap();
+            let resumed = fixture
+                .manager
+                .create(launch(&fixture, None, Some(&sibling.id)))
+                .expect("恢復會話不應被 setup 阻塞");
+            assert_eq!(resumed.status, "running");
+            fixture.manager.terminate(&resumed.id).unwrap();
+
+            fs::write(&release_a, "go").unwrap();
+            handle_a.join().unwrap().unwrap()
+        });
+        assert_eq!(
+            created_a
+                .worktree
+                .as_ref()
+                .and_then(|w| w.setup_state.as_deref()),
+            Some("ok")
+        );
+        fixture.manager.terminate(&created_a.id).unwrap();
+
+        // 2. 準備完成後啟動階段失敗（例如準備期間連線數已達上限）：剛建立的 worktree 與分支必須收回；
+        //    但沿用原會話 worktree 的恢復失敗不得收回原 worktree。
+        let started_b = scratch.join("setup-b-started");
+        let release_b = scratch.join("setup-b-release");
+        approve_setup(
+            &root,
+            &format!(
+                "touch '{}' && while [ ! -f '{}' ]; do sleep 0.01; done",
+                started_b.to_str().unwrap(),
+                release_b.to_str().unwrap()
+            ),
+        );
+        let req_b = launch(&fixture, Some("wt-post-fail"), None);
+        std::thread::scope(|scope| {
+            let _guard_b = ReleaseFileOnDrop(release_b.clone());
+            let handle_b = scope.spawn(|| fixture.manager.create(req_b));
+            wait_until(&started_b);
+            assert!(root.join(".tap-code/worktrees/wt-post-fail").exists());
+
+            let killer = Killer::default();
+            for _ in 0..SESSION_LIMIT {
+                running(&fixture, &killer);
+            }
+            // 沿用 created_a 的 worktree 嘗試恢復也會因上限失敗，但 created_a 的 worktree 必須保留。
+            let resume_err = fixture
+                .manager
+                .create(launch(&fixture, None, Some(&created_a.id)))
+                .map(|_| ())
+                .unwrap_err();
+            assert!(resume_err.to_string().contains("上限"), "{resume_err}");
+            assert!(
+                root.join(".tap-code/worktrees/wt-concurrent").exists(),
+                "沿用原會話的 worktree 不得在恢復失敗時被收回"
+            );
+
+            fs::write(&release_b, "go").unwrap();
+            let err_b = handle_b.join().unwrap().map(|_| ()).unwrap_err();
+            assert!(err_b.to_string().contains("上限"), "{err_b}");
+            assert!(!root.join(".tap-code/worktrees/wt-post-fail").exists());
+            let branch_b = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["branch", "--list", "tap/wt-post-fail"])
+                .output()
+                .unwrap();
+            assert!(branch_b.stdout.is_empty());
+            fixture.manager.live.lock().unwrap().clear();
+            drop(killer);
+        });
+
+        // 3. 準備期間專案正在移除或已被刪除：取得 launch 鎖重檢時拒絕，且剛建立的 worktree 與分支已被收回。
+        let started_c1 = scratch.join("setup-c1-started");
+        let release_c1 = scratch.join("setup-c1-release");
+        approve_setup(
+            &root,
+            &format!(
+                "touch '{}' && while [ ! -f '{}' ]; do sleep 0.01; done",
+                started_c1.to_str().unwrap(),
+                release_c1.to_str().unwrap()
+            ),
+        );
+        let req_c1 = launch(&fixture, Some("wt-proj-removing"), None);
+        std::thread::scope(|scope| {
+            let _guard_c1 = ReleaseFileOnDrop(release_c1.clone());
+            let handle_c1 = scope.spawn(|| fixture.manager.create(req_c1));
+            wait_until(&started_c1);
+            assert!(root.join(".tap-code/worktrees/wt-proj-removing").exists());
+
+            fixture
+                .manager
+                .removing_projects
+                .lock()
+                .unwrap()
+                .insert(fixture.project_id.clone());
+            fs::write(&release_c1, "go").unwrap();
+            let err_c1 = handle_c1.join().unwrap().map(|_| ()).unwrap_err();
+            assert!(err_c1.to_string().contains("正在移除"), "{err_c1}");
+            assert!(!root.join(".tap-code/worktrees/wt-proj-removing").exists());
+            let branch_c1 = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["branch", "--list", "tap/wt-proj-removing"])
+                .output()
+                .unwrap();
+            assert!(branch_c1.stdout.is_empty());
+            fixture
+                .manager
+                .removing_projects
+                .lock()
+                .unwrap()
+                .remove(&fixture.project_id);
+        });
+
+        for existing in fixture.store.sessions().unwrap() {
+            let _ = fixture.manager.terminate(&existing.id);
+            fixture.store.delete_session(&existing.id).unwrap();
+        }
+        fixture.manager.live.lock().unwrap().clear();
+
+        let started_c2 = scratch.join("setup-c2-started");
+        let release_c2 = scratch.join("setup-c2-release");
+        approve_setup(
+            &root,
+            &format!(
+                "touch '{}' && while [ ! -f '{}' ]; do sleep 0.01; done",
+                started_c2.to_str().unwrap(),
+                release_c2.to_str().unwrap()
+            ),
+        );
+        let req_c2 = launch(&fixture, Some("wt-proj-removed"), None);
+        std::thread::scope(|scope| {
+            let _guard_c2 = ReleaseFileOnDrop(release_c2.clone());
+            let handle_c2 = scope.spawn(|| fixture.manager.create(req_c2));
+            wait_until(&started_c2);
+            assert!(root.join(".tap-code/worktrees/wt-proj-removed").exists());
+
+            fixture.store.delete_project(&fixture.project_id).unwrap();
+            fs::write(&release_c2, "go").unwrap();
+            let err_c2 = handle_c2.join().unwrap().map(|_| ()).unwrap_err();
+            assert!(err_c2.to_string().contains("项目不存在"), "{err_c2}");
+            assert!(!root.join(".tap-code/worktrees/wt-proj-removed").exists());
+            let branch_c2 = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["branch", "--list", "tap/wt-proj-removed"])
+                .output()
+                .unwrap();
+            assert!(branch_c2.stdout.is_empty());
+        });
+
+        fixture.manager.shutdown();
     }
 
     #[test]

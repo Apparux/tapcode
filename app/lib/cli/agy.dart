@@ -44,6 +44,7 @@ const agy = CliAdapter(
   notes: CliNotes(
     bell: '在 agy 的 `/config` 中启用通知，或在 settings.json 设置 `notifications: true`。',
     limits: '订阅额度来自 Antigravity 的状态列；Gemini 与 Claude and GPT 分别计算。状态栏默认显示 Gemini 额度。百分比表示已用比例，不代表 API 花费。',
+    contextLimit: '达到此上限时，Antigravity 会自动压缩对话。',
   ),
   hooksNote: 'Tap-Code 启动 Antigravity 时，通过仅用于当前会话的 --settings 加上状态列脚本，读取对话标识、模型、上下文与工作状态，不写入全局设置；工具审批与提问直接在对话页操作。',
 );

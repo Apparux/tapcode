@@ -38,6 +38,7 @@ fn sample_member_rec(
         agent: agent.into(),
         args: Vec::new(),
         profile: None,
+        context_window: None,
         role_prompt: None,
         sleeping_at: None,
         vacation_since: None,

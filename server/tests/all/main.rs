@@ -77,3 +77,5 @@ mod update_releases;
 mod update_status;
 mod usage;
 mod web_decouple;
+#[cfg(unix)]
+mod worktree_pr_loop;

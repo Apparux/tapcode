@@ -75,6 +75,7 @@ void main() {
     );
     expect(decidableApproval(approval({'drive': true})), isFalse);
     expect(decidableApproval(approval({'tool': 'ExitPlanMode'})), isFalse);
+    expect(decidableApproval(approval({'truncated': true})), isFalse);
     // agy 的終端畫面審批要帶頁面的輸入權才能替你按鍵：通知上不提供按鈕。
     expect(decidableApproval(approval({'tool': 'Command', 'screenFingerprint': 'fp-1'})), isFalse);
   });

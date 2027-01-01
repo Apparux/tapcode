@@ -45,20 +45,18 @@ StitchKind _kindOf(ToolStep step) => switch (step.name) {
   _ => StitchKind.other,
 };
 
-/// 把步驟換成一段一段的線。[live] 是這段步驟還在進行：沒有結果的那一步算進行中，不算失敗。
+/// 把步驟換成一段一段的線（思考不算步驟，織帶照舊只計工具步驟）。[live] 是這段步驟還在進行：沒有結果的那一步算進行中，不算失敗。
 List<Stitch> stitchesOf(Iterable<Step> steps, {bool live = false}) => [
   for (final step in steps)
-    switch (step) {
-      ThinkingStep(:final ms) => Stitch(StitchKind.think, ms: ms),
-      ToolStep(:final result) => Stitch(
-        result != null && !result.ok ? StitchKind.fail : _kindOf(step),
-        ms: switch ((step.at, result?.at)) {
+    if (step is ToolStep)
+      Stitch(
+        step.result != null && !step.result!.ok ? StitchKind.fail : _kindOf(step),
+        ms: switch ((step.at, step.result?.at)) {
           (final start?, final end?) when end > start => end - start,
           _ => null,
         },
-        open: live && result == null,
+        open: live && step.result == null,
       ),
-    },
 ];
 
 /// 織帶有幾條緯線（含上下兩條邊）。帶子是對話的附註，不能比一行字還高。

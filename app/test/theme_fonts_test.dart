@@ -749,15 +749,25 @@ void main() {
       expect(all.where((text) => text.strutStyle?.forceStrutHeight != true).map(plain), isEmpty);
     });
 
-    testWidgets('有圖片的段落、官方的字型照舊不固定行高', (tester) async {
+    testWidgets('行內圖片佔位（檔案預覽或表格格內）與官方的字型照舊不固定行高；對話段落圖片拆成獨立行後文字維持固定行高', (tester) async {
       await phone(tester);
-      // 讀不到的圖是比行高的佔位：固定行高時不會把那一行撐高、會蓋到上下行，那一段照舊。
-      await tester.pumpWidget(_app(reply('中文 Archivo 混排的一段\n\n有图 ![图](missing.png) 的一段'), Brightness.light));
+      // 檔案預覽保留行內圖片佔位：固定行高時不會把那一行撐高、會蓋到上下行，那一段維持 looseStrut（forceStrutHeight == null）；
+      // 對話模式下圖片已拆為獨立行，前後文字段落不含行內圖片佔位，照主題字體固定行高。
+      await tester.pumpWidget(_app(reply('中文 Archivo 混排的一段\n\n对话拆图 ![图](missing.png) 的一段'), Brightness.light));
       await tester.pumpAndSettle();
       bool? forced(String start) =>
           paragraphs(tester).firstWhere((text) => plain(text).startsWith(start)).strutStyle?.forceStrutHeight;
       expect(forced('中文'), isTrue);
-      expect(forced('有图'), isNull);
+      expect(forced('对话拆图'), isTrue);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(
+        _app(
+          const SingleChildScrollView(child: MarkdownView('预览行内 ![图](missing.png) 的一段', richPreview: true)),
+          Brightness.light,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(forced('预览行内'), isNull);
       // 官方的字型（Inter 建置時照思源黑體調過上下高度，混排不會撐高）：strut 跟以前一模一樣。
       await tester.pumpWidget(const SizedBox());
       await tester.pumpWidget(wrap(reply('中文 Inter 混排的一段'), Brightness.light));

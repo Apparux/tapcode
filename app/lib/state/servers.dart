@@ -635,6 +635,12 @@ abstract class ServerStore {
   /// 儲存或清除原生用戶端本機開發環境的 GitHub 訪問權杖；null 或空字串代表刪除。
   Future<void> saveClientDevToken(String? token);
 
+  /// 讀取 iOS 開發版自建簽名服務的客戶端訪問權杖（儲存於系統鑰匙圈，不進 Prefs JSON）。
+  Future<String?> loadIosSignerToken();
+
+  /// 儲存或清除 iOS 開發版自建簽名服務的客戶端訪問權杖；null 或空字串代表刪除。
+  Future<void> saveIosSignerToken(String? token);
+
   /// 系統鑰匙圈用不了，憑據改存在 App 資料夾裡、未加密的檔案（見 [KeychainStore]）：設定頁照它說明權杖存在哪裡。
   bool get inFile;
 }
@@ -668,6 +674,7 @@ PairingProgress? _decodePairing(String? text) {
 const _serversFile = 'servers';
 const _pairingFile = 'pairing';
 const _clientDevTokenFile = 'client-dev-token';
+const _iosSignerTokenFile = 'ios-signer-token';
 
 class KeychainStore implements ServerStore {
   KeychainStore({
@@ -678,6 +685,7 @@ class KeychainStore implements ServerStore {
   static const _key = 'tap-code.servers';
   static const _pairingKey = 'tap-code.pairing';
   static const _clientDevTokenKey = 'tap-code.client-dev-token';
+  static const _iosSignerTokenKey = 'tap-code.ios-signer-token';
   final FlutterSecureStorage _storage;
   final Future<LocalFile> Function(String name) _open;
 
@@ -702,6 +710,7 @@ class KeychainStore implements ServerStore {
     await _storage.delete(key: _key);
     await _storage.delete(key: _pairingKey);
     await _storage.delete(key: _clientDevTokenKey);
+    await _storage.delete(key: _iosSignerTokenKey);
     marker.write('');
   }
 
@@ -782,6 +791,18 @@ class KeychainStore implements ServerStore {
     final cleaned = token?.trim();
     return _write(_clientDevTokenKey, _clientDevTokenFile, cleaned == null || cleaned.isEmpty ? null : cleaned);
   }
+
+  @override
+  Future<String?> loadIosSignerToken() async {
+    final text = await _read(_iosSignerTokenKey, _iosSignerTokenFile);
+    return text == null || text.isEmpty ? null : text;
+  }
+
+  @override
+  Future<void> saveIosSignerToken(String? token) {
+    final cleaned = token?.trim();
+    return _write(_iosSignerTokenKey, _iosSignerTokenFile, cleaned == null || cleaned.isEmpty ? null : cleaned);
+  }
 }
 
 /// 網頁版：跟 React 網頁端一樣存在這個網站的 localStorage（瀏覽器沒有鑰匙圈；頁面不是 https 時也沒有 WebCrypto，
@@ -810,14 +831,22 @@ class BrowserStore implements ServerStore {
   Future<void> saveClientDevToken(String? token) async {}
 
   @override
+  Future<String?> loadIosSignerToken() async => null;
+
+  @override
+  Future<void> saveIosSignerToken(String? token) async {}
+
+  @override
   bool get inFile => false;
 }
 
 class MemoryStore implements ServerStore {
-  MemoryStore([List<Server>? servers, this._pairing, this._clientDevToken]) : _servers = [...?servers];
+  MemoryStore([List<Server>? servers, this._pairing, this._clientDevToken, this._iosSignerToken])
+    : _servers = [...?servers];
   List<Server> _servers;
   PairingProgress? _pairing;
   String? _clientDevToken;
+  String? _iosSignerToken;
 
   /// 測試用：當成鑰匙圈用不了、存在檔案裡。
   @override
@@ -846,6 +875,18 @@ class MemoryStore implements ServerStore {
     final cleaned = token?.trim();
     _clientDevToken = cleaned == null || cleaned.isEmpty ? null : cleaned;
   }
+
+  @override
+  Future<String?> loadIosSignerToken() async {
+    final token = _iosSignerToken?.trim();
+    return token == null || token.isEmpty ? null : token;
+  }
+
+  @override
+  Future<void> saveIosSignerToken(String? token) async {
+    final cleaned = token?.trim();
+    _iosSignerToken = cleaned == null || cleaned.isEmpty ? null : cleaned;
+  }
 }
 
 /// 記住的伺服器清單。不記住此設備時只留在記憶體，App 關掉就沒了（跟網頁端關掉分頁一樣）。
@@ -859,6 +900,12 @@ class Servers extends ChangeNotifier {
 
   /// 儲存或清除本機鑰匙圈中的用戶端開發版 GitHub 訪問權杖。
   Future<void> saveClientDevToken(String? token) => _store.saveClientDevToken(token);
+
+  /// 讀取本機鑰匙圈中的 iOS 開發版自建簽名服務訪問權杖。
+  Future<String?> loadIosSignerToken() => _store.loadIosSignerToken();
+
+  /// 儲存或清除本機鑰匙圈中的 iOS 開發版自建簽名服務訪問權杖。
+  Future<void> saveIosSignerToken(String? token) => _store.saveIosSignerToken(token);
 
   /// 鑰匙圈用不了，憑據存在 App 資料夾裡的檔案（[ServerStore.inFile]）。
   bool get storedInFile => _store.inFile;

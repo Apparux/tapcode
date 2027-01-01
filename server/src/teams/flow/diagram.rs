@@ -118,6 +118,8 @@ pub(super) struct DiagramTaskNode {
     pub changes: Option<DiagramChanges>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waiting_for_task: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -325,7 +327,7 @@ pub(super) struct DiagramInput {
     pub requirements: Vec<TeamRequirement>,
     pub batches: Vec<TeamBatch>,
     pub tasks: Vec<DiagramTaskRow>,
-    pub attempt_stats: Vec<FlowAttemptStats>,
+    pub first_written_at: HashMap<String, u64>,
     pub attempts: Vec<FlowAttempt>,
     pub reviews: Vec<DiagramReviewRow>,
     pub steps: Vec<StepRow>,
@@ -454,6 +456,7 @@ fn verify_state_str(status: &str) -> &'static str {
 fn diagram_task_state(
     task: &FlowTask,
     attempts: &[&FlowAttempt],
+    has_recorded_write: bool,
     member: Option<&DiagramMemberInput>,
     has_blocked_report: bool,
     has_stall_incident: bool,
@@ -494,7 +497,13 @@ fn diagram_task_state(
                     }
                 }
             }
-            ("queued", None)
+            let has_written =
+                has_recorded_write || attempts.iter().any(|a| a.write_state == "written");
+            if task.delivered_at.is_some() || has_written {
+                ("running", None)
+            } else {
+                ("queued", None)
+            }
         }
         "running" | "waiting_approval" => {
             if let Some(m) = member.filter(|m| {
@@ -515,7 +524,8 @@ fn diagram_task_state(
             if has_stall_incident {
                 return ("blocked", None);
             }
-            let has_written_attempt = attempts.iter().any(|a| a.write_state == "written");
+            let has_written_attempt =
+                has_recorded_write || attempts.iter().any(|a| a.write_state == "written");
             if task.delivered_at.is_none() && !has_written_attempt && task.status == "running" {
                 ("queued", None)
             } else {
@@ -523,6 +533,25 @@ fn diagram_task_state(
             }
         }
         _ => ("unknown", None),
+    }
+}
+
+fn task_first_written_at(
+    task_id: &str,
+    input: &DiagramInput,
+    attempts: &[&FlowAttempt],
+) -> Option<u64> {
+    let from_map = input.first_written_at.get(task_id).copied();
+    let from_live = attempts
+        .iter()
+        .filter(|a| a.write_state == "written")
+        .filter_map(|a| a.written_at)
+        .min();
+    match (from_map, from_live) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
     }
 }
 
@@ -589,7 +618,6 @@ struct AttributedData<'a> {
     batches_by_req: HashMap<usize, Vec<usize>>,
     reviews_by_task: HashMap<&'a str, Vec<&'a DiagramReviewRow>>,
     attempts_by_task: HashMap<&'a str, Vec<&'a FlowAttempt>>,
-    stats_by_task: HashMap<&'a str, &'a FlowAttemptStats>,
     steps_by_req: HashMap<usize, Vec<&'a StepRow>>,
     deliveries_by_req: HashMap<usize, Vec<&'a DeliveryRow>>,
     waits_by_req: HashMap<usize, Vec<&'a WaitRow>>,
@@ -746,11 +774,6 @@ fn attribute<'a>(input: &'a DiagramInput) -> AttributedData<'a> {
             .or_default()
             .push(att);
     }
-    let stats_by_task: HashMap<&str, &FlowAttemptStats> = input
-        .attempt_stats
-        .iter()
-        .map(|s| (s.task_id.as_str(), s))
-        .collect();
 
     let mut steps_by_req: HashMap<usize, Vec<&StepRow>> = HashMap::new();
     for step in &input.steps {
@@ -932,7 +955,6 @@ fn attribute<'a>(input: &'a DiagramInput) -> AttributedData<'a> {
         batches_by_req,
         reviews_by_task,
         attempts_by_task,
-        stats_by_task,
         steps_by_req,
         deliveries_by_req,
         waits_by_req,
@@ -1009,12 +1031,26 @@ fn requirement_fingerprint(ri: usize, input: &DiagramInput, attr: &AttributedDat
                 attr.stall_incident_tasks
                     .contains(t.id.as_str())
                     .hash(&mut h);
+                let first_written = input.first_written_at.get(&t.id).copied();
+                first_written.hash(&mut h);
                 if let Some(atts) = attr.attempts_by_task.get(t.id.as_str()) {
                     atts.iter().any(|a| a.write_state == "written").hash(&mut h);
+                    atts.iter()
+                        .filter(|a| a.write_state == "written")
+                        .filter_map(|a| a.written_at)
+                        .min()
+                        .hash(&mut h);
                 }
                 if let Some(m) = nonempty(&t.assignee).and_then(|s| attr.members_map.get(s)) {
                     m.live_state.hash(&mut h);
-                    (m.turn_task_id.as_deref() == Some(t.id.as_str())).hash(&mut h);
+                    m.turn_task_id.hash(&mut h);
+                    if let Some(other_idx) =
+                        nonempty(&m.turn_task_id).and_then(|tid| attr.id_to_idx.get(tid).copied())
+                    {
+                        let other = &input.tasks[other_idx].base;
+                        other.code.hash(&mut h);
+                        other.status.hash(&mut h);
+                    }
                     if let Some(q) = &m.quota {
                         q.exhausted.hash(&mut h);
                         q.resets_at.hash(&mut h);
@@ -1149,8 +1185,15 @@ fn build_requirement_row(
             .get(&task.id)
             .is_some_and(|ev| ev.latest_blocked.is_some());
         let has_stall = attr.stall_incident_tasks.contains(task.id.as_str());
-        let (state, quota) =
-            diagram_task_state(task, attempts, owner, has_blocked_report, has_stall);
+        let has_recorded_write = input.first_written_at.contains_key(&task.id);
+        let (state, quota) = diagram_task_state(
+            task,
+            attempts,
+            has_recorded_write,
+            owner,
+            has_blocked_report,
+            has_stall,
+        );
         match state {
             "done" => done_count += 1,
             "quota" => {
@@ -1361,7 +1404,11 @@ fn compute_requirement_summary(
         });
     }
     if active_count >= 2 {
-        return Some(format!("同时进行 {active_count} 项"));
+        return Some(if queued_count > 0 {
+            format!("同时进行 {active_count} 项 · 排队 {queued_count} 项")
+        } else {
+            format!("同时进行 {active_count} 项")
+        });
     }
     if let Some(ti) = single_active_idx {
         let task = &input.tasks[ti].base;
@@ -1398,7 +1445,11 @@ fn compute_requirement_summary(
             "deliver" => "交付中",
             _ => "开发中",
         };
-        return Some(label.to_string());
+        return Some(if queued_count > 0 {
+            format!("{label} · 排队 {queued_count} 项")
+        } else {
+            label.to_string()
+        });
     }
     if verify_running {
         return Some("验证中".to_string());
@@ -1411,6 +1462,9 @@ fn compute_requirement_summary(
     }
     if quota_count > 0 {
         return Some("等待额度恢复".to_string());
+    }
+    if queued_count >= 2 {
+        return Some(format!("排队 {queued_count} 项"));
     }
     if queued_count > 0 {
         return Some("排队中".to_string());
@@ -1512,14 +1566,33 @@ fn build_selected(ri: usize, input: &DiagramInput, attr: &AttributedData<'_>) ->
             .get(&task.id)
             .is_some_and(|ev| ev.latest_blocked.is_some());
         let has_stall = attr.stall_incident_tasks.contains(task.id.as_str());
-        let (state, quota) =
-            diagram_task_state(task, attempts, owner_member, has_blocked_report, has_stall);
+        let has_recorded_write = input.first_written_at.contains_key(&task.id);
+        let (state, quota) = diagram_task_state(
+            task,
+            attempts,
+            has_recorded_write,
+            owner_member,
+            has_blocked_report,
+            has_stall,
+        );
 
-        let started_at = task.delivered_at.or_else(|| {
-            attr.stats_by_task
-                .get(task.id.as_str())
-                .and_then(|s| s.first_at)
-        });
+        let started_at = if state == "queued" {
+            None
+        } else {
+            task.delivered_at
+                .or_else(|| task_first_written_at(&task.id, input, attempts))
+        };
+        let waiting_for_task = if state == "queued" {
+            owner_member
+                .and_then(|m| nonempty(&m.turn_task_id))
+                .filter(|&tid| tid != task.id.as_str())
+                .and_then(|tid| attr.id_to_idx.get(tid).copied())
+                .map(|idx| &input.tasks[idx].base)
+                .filter(|other| is_open_task(other) && !other.code.trim().is_empty())
+                .map(|other| other.code.clone())
+        } else {
+            None
+        };
         let is_ended = matches!(task.status.as_str(), "done" | "cancelled");
         // 舊資料已結束無 finished_at 時保持 null，不憑 updated_at 猜耗時。
         let ended_at = if is_ended { task.finished_at } else { None };
@@ -1594,6 +1667,7 @@ fn build_selected(ri: usize, input: &DiagramInput, attr: &AttributedData<'_>) ->
                 quota,
                 changes,
                 model,
+                waiting_for_task,
             }),
             task_group: Some(TaskGroupMeta {
                 task_idx: ti,
@@ -2258,6 +2332,26 @@ fn read_diagram_tasks(conn: &Connection, team_id: &str) -> Result<Vec<DiagramTas
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
+}
+
+fn read_first_written_at(conn: &Connection, team_id: &str) -> Result<HashMap<String, u64>> {
+    let mut stmt = conn.prepare(
+        "SELECT task_id, MIN(written_at)
+         FROM team_task_attempts
+         WHERE team_id = ?1 AND write_state = 'written' AND written_at IS NOT NULL
+         GROUP BY task_id",
+    )?;
+    let mut out = HashMap::new();
+    let rows = stmt.query_map([team_id], |row| {
+        Ok((row.get::<_, String>(0)?, opt_u64(row.get(1)?)))
+    })?;
+    for item in rows {
+        let (tid, at) = item?;
+        if let Some(ts) = at {
+            out.insert(tid, ts);
+        }
+    }
+    Ok(out)
 }
 
 fn read_diagram_reviews(conn: &Connection, team_id: &str) -> Result<Vec<DiagramReviewRow>> {
@@ -2960,7 +3054,7 @@ fn build_diagram_with_store(
         requirements,
         batches,
         tasks,
-        attempt_stats,
+        first_written_at,
         attempts,
         reviews,
         steps,
@@ -2983,7 +3077,7 @@ fn build_diagram_with_store(
         let requirements = dashboard::read_requirements(&tx, &team.id)?;
         let batches = dashboard::read_batches(&tx, &team.id)?;
         let tasks = read_diagram_tasks(&tx, &team.id)?;
-        let attempt_stats = read_attempt_stats(&tx, &team.id)?;
+        let first_written_at = read_first_written_at(&tx, &team.id)?;
         let attempts = read_live_attempts(&tx, &team.id)?;
         let reviews = read_diagram_reviews(&tx, &team.id)?;
         let steps = flow_records::read_steps(&tx, &team.id)?;
@@ -3003,7 +3097,7 @@ fn build_diagram_with_store(
             requirements,
             batches,
             tasks,
-            attempt_stats,
+            first_written_at,
             attempts,
             reviews,
             steps,
@@ -3038,7 +3132,7 @@ fn build_diagram_with_store(
             requirements,
             batches,
             tasks,
-            attempt_stats,
+            first_written_at,
             attempts,
             reviews,
             steps,

@@ -88,14 +88,30 @@ fn config_files(native: &Native, cwd: Option<&Path>) -> Vec<PathBuf> {
     files.extend(
         cwd.into_iter()
             .flat_map(Path::ancestors)
-            .map(|dir| dir.join(".codex/config.toml")),
+            .map(|dir| dir.join(".codex").join("config.toml")),
     );
     if cfg!(unix) {
         files.extend(
             ["config.toml", "managed_config.toml"].map(|name| Path::new("/etc/codex").join(name)),
         );
     }
+    if cfg!(windows) {
+        files.push(windows_system_config(
+            std::env::var_os("PROGRAMDATA").as_deref(),
+        ));
+    }
     files
+}
+
+/// Windows 上整台機器的設定檔（0.157.0 至 0.180.0 的原始碼）。Codex 的設定目錄裡也可能有 `managed_config.toml`，但它在 Windows
+/// 上只提示已忽略、不採用內容，所以不看。
+fn windows_system_config(program_data: Option<&std::ffi::OsStr>) -> PathBuf {
+    program_data
+        .filter(|value| !value.is_empty())
+        .map_or_else(|| PathBuf::from(r"C:\ProgramData"), PathBuf::from)
+        .join("OpenAI")
+        .join("Codex")
+        .join("config.toml")
 }
 
 /// 這個設定檔有沒有設 `key`（最上層，或舊寫法的 `[profiles.<名稱>]`）；讀不到時是 Err。只看有沒有，不取出內容。
@@ -255,8 +271,17 @@ pub fn without_hooks(args: Vec<String>) -> Vec<String> {
     out
 }
 
+/// 信任紀錄的鍵屬於啟動參數（`-c`）加上的 hook 時，取出來源之後的部分。來源不是真的檔案，Codex 仍把它寫成絕對路徑：
+/// Unix 是 `/<session-flags>/config.toml`，Windows 是 `C:\<session-flags>\config.toml`（0.166.0 至 0.180.0 的原始碼）。
+/// 兩種都認，不看這台電腦的系統。
+fn session_flags_key(key: &str) -> Option<&str> {
+    ["/<session-flags>/", r"C:\<session-flags>\"]
+        .iter()
+        .find_map(|source| key.strip_prefix(source))
+}
+
 /// 信任過的、經啟動參數（`-c`）加上的 hook 事件：它把信任記在 config.toml 的
-/// `[hooks.state."/<session-flags>/config.toml:<事件>:<組>:<序>"]`，帶著 `trusted_hash`（0.166.0 實測）。
+/// `[hooks.state."<來源>:<事件>:<組>:<序>"]`，帶著 `trusted_hash`（來源見 `session_flags_key`）。
 /// 雜湊照 hook 的內容算，命令換了它會再問一次（對話頁上的信任卡片）；這裡只看記錄在不在。
 pub fn trusted(config: &str) -> Vec<String> {
     let Ok(table) = config.parse::<toml::Table>() else {
@@ -271,7 +296,7 @@ pub fn trusted(config: &str) -> Vec<String> {
     };
     let mut events = Vec::new();
     for (key, entry) in state {
-        let Some(rest) = key.strip_prefix("/<session-flags>/") else {
+        let Some(rest) = session_flags_key(key) else {
             continue;
         };
         let trusted = entry
@@ -1228,6 +1253,28 @@ enabled = true
         assert_eq!(HOOKS[1].trust_key, Some("pre_tool_use"));
     }
 
+    /// Windows 上同一個來源寫成 `C:\<session-flags>\config.toml`；TOML 的鍵可能是字面字串或跳脫過的。
+    #[test]
+    fn trust_records_written_on_windows_are_read_too() {
+        let config = r#"
+[hooks.state]
+[hooks.state.'C:\<session-flags>\config.toml:permission_request:0:0']
+trusted_hash = "sha256:aa"
+[hooks.state."C:\\<session-flags>\\config.toml:session_start:0:0"]
+trusted_hash = "sha256:bb"
+[hooks.state.'C:\<session-flags>\config.toml:pre_tool_use:0:0']
+trusted_hash = "sha256:cc"
+enabled = false
+[hooks.state.'C:\Users\me\.codex\config.toml:stop:0:0']
+trusted_hash = "sha256:dd"
+[hooks.state.'C:\work\<session-flags>\config.toml:pre_compact:0:0']
+trusted_hash = "sha256:ee"
+"#;
+        let mut events = trusted(config);
+        events.sort();
+        assert_eq!(events, ["permission_request", "session_start"]);
+    }
+
     #[test]
     fn the_folder_trust_cursor_points_at_trust_and_continue() {
         let screen: &[u8] = include_bytes!("testdata/trust-folder.bin");
@@ -1372,5 +1419,15 @@ enabled = true
         ] {
             assert_eq!(valid_standalone_release_name(invalid), None, "{invalid:?}");
         }
+    }
+
+    #[test]
+    fn windows_system_config_is_where_codex_reads_it() {
+        let config = |root: Option<&str>| windows_system_config(root.map(std::ffi::OsStr::new));
+        let expected = |root: &str| Path::new(root).join("OpenAI/Codex/config.toml");
+        for unset in [None, Some(""), Some(r"C:\ProgramData")] {
+            assert_eq!(config(unset), expected(r"C:\ProgramData"));
+        }
+        assert_eq!(config(Some(r"D:\Data")), expected(r"D:\Data"));
     }
 }

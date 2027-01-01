@@ -421,9 +421,9 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  // ── 膠囊放不下時依序省略（先拿掉模型、再省略號截斷等待文字），字級維持不縮放、用時與分頁標示完整、讀屏標籤完整 ──
+  // ── 膠囊放不下時：用時與分頁標示完整顯示、字級不縮放，模型名稱以省略號截斷（不再整個拿掉），讀屏標籤保留完整資訊且不含用時 ──
   for (final width in [390.0, 360.0, 320.0]) {
-    testWidgets('手機寬度 ${width.toInt()} 最長工作膠囊（等子代理＋团队动态）：字級不縮小、先省略模型、保留用時與分頁標示', (tester) async {
+    testWidgets('手機寬度 ${width.toInt()} 最長工作膠囊（等子代理＋团队动态）：字級不縮小、模型省略號截斷、保留用時與分頁標示', (tester) async {
       _setViewport(tester, mobile: true, width: width);
       final h = _Harness();
       addTearDown(h.dispose);
@@ -448,22 +448,25 @@ void main() {
         findsNothing,
       );
       final pillRect = tester.getRect(livePill);
-      // 狀態／等待文字字高保持原字級（行高 16.8304，換算 11.61px，不縮小）。
-      const waitingText = '等 2 个子代理、1 个 Workflow回来';
+      // 狀態文字統一寫「等待中」，字高保持原字級（行高 16.8304，換算 11.61px，不縮小）。
+      const waitingText = '等待中';
       final waitFinder = find.descendant(of: livePill, matching: find.text(waitingText));
       expect(waitFinder, findsAtLeastNWidgets(1));
-      final waitWidget = tester.widget<Text>(waitFinder.first);
-      expect(waitWidget.overflow, TextOverflow.ellipsis);
       expect(tester.getRect(waitFinder.first).height, closeTo(16.8304, 0.3));
-      // 放不下完整內容時先拿掉模型名稱。
-      expect(find.descendant(of: livePill, matching: find.textContaining('Opus 5.5')), findsNothing);
+      // 390／360 寬度下模型名稱保留並以省略號截斷；320 極窄屏四段同出時固定後段已佔滿寬度，安全退讓模型欄且不溢位。
+      final modelFinder = find.descendant(of: livePill, matching: find.textContaining('Opus 5.5', findRichText: true));
+      if (width >= 360) {
+        expect(modelFinder, findsAtLeastNWidgets(1));
+      } else {
+        expect(tester.takeException(), isNull);
+      }
       // 「团队动态」分頁標示與用時皆保持完整且未縮小、完全落在膠囊範圍內。
       final tabFinder = find.descendant(of: livePill, matching: find.text('团队动态'));
       expect(tabFinder, findsAtLeastNWidgets(1));
       final tabRect = tester.getRect(tabFinder.first);
       expect(tabRect.height, closeTo(16.8304, 0.3));
       expect(tabRect.right, lessThanOrEqualTo(pillRect.right));
-      // 讀屏標籤保留完整資訊（含模型名、完整等待文字與分頁標示）。
+      // 讀屏標籤保留模型名、等待狀態與分頁標示，且不包含每秒變動的用時。
       final semHandle = tester.ensureSemantics();
       try {
         final sem = tester.getSemantics(
@@ -476,6 +479,7 @@ void main() {
         expect(sem.label, contains('Opus 5.5'));
         expect(sem.label, contains(waitingText));
         expect(sem.label, contains('团队动态'));
+        expect(sem.label, isNot(contains('13s')));
       } finally {
         semHandle.dispose();
       }
@@ -486,7 +490,7 @@ void main() {
     });
   }
 
-  testWidgets('手機寬度 390「正在压缩上下文＋团队动态」：拿掉模型後等待文字完整不截斷且字級不縮小', (tester) async {
+  testWidgets('手機寬度 390「压缩中＋团队动态」：模型保留、狀態文字完整不截斷且字級不縮小', (tester) async {
     _setViewport(tester, mobile: true, width: 390);
     final h = _Harness();
     addTearDown(h.dispose);
@@ -504,7 +508,7 @@ void main() {
       ),
       findsNothing,
     );
-    final statusRect = tester.getRect(find.descendant(of: livePill, matching: find.text('正在压缩上下文')).first);
+    final statusRect = tester.getRect(find.descendant(of: livePill, matching: find.text('压缩中')).first);
     expect(statusRect.height, closeTo(16.8304, 0.3));
     final semHandle = tester.ensureSemantics();
     try {
@@ -515,7 +519,8 @@ void main() {
         ),
       );
       expect(sem.label, contains('Opus 5.5'));
-      expect(sem.label, contains('正在压缩上下文'));
+      expect(sem.label, contains('压缩中'));
+      expect(sem.label, isNot(contains('13s')));
     } finally {
       semHandle.dispose();
     }

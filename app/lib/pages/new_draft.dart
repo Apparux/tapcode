@@ -62,6 +62,8 @@ import '../logic/pool_guide.dart';
 import '../logic/servers.dart' show isIdleDisconnected;
 import '../logic/view_prefs.dart' show sendHint;
 import '../logic/worktree.dart';
+import '../logic/worktree_setup.dart';
+import '../logic/github_issues.dart';
 import '../platform/paste_files.dart';
 import '../platform/window_chrome.dart';
 import '../plugins/composer_addons.dart';
@@ -73,6 +75,7 @@ import '../theme/theme.dart';
 import '../theme/theme_paint.dart';
 import '../ui/agent_icon.dart';
 import '../ui/controls.dart';
+import '../ui/cursor_blink.dart';
 import '../ui/drop_menu.dart';
 import '../ui/form.dart';
 import '../ui/float_portal.dart';
@@ -103,7 +106,9 @@ import 'settings/pool_guide_page.dart' show openPoolGuide;
 import 'settings/pool_invite.dart' show normalizePoolServerUrl;
 import 'settings/pool_parts.dart' show PoolBranchChoiceCard;
 import 'team/team_member_options.dart' show ContextWindowMenuFooter;
+import 'github_issues_sheet.dart';
 import 'worktree_fields.dart';
+import 'worktree_setup_sheet.dart';
 
 /// 照時段打招呼（web/src/NewDraft.tsx 的 greeting）。
 /// 讀 `clock`：截圖測試用 withClock 固定時段，讀 DateTime.now() 時問候會跟著跑測試的時刻變，截圖換個時段就不符。
@@ -126,6 +131,7 @@ const _u = 13 / 14;
 /// 快取（模型清單、最近的對話 staleTime 60 秒，倉庫資訊 15 秒）。關掉首頁再打開不用重讀。
 final _models = <String, ({AgentModels list, int at})>{};
 final _bases = <String, ({WorktreeBases? bases, int at})>{};
+final _worktreeSetups = <String, ({WorktreeSetupConfig? config, int at})>{};
 final _history = <String, ({List<HistoryItem> items, int at})>{};
 final _loading = <String>{};
 
@@ -133,6 +139,7 @@ final _loading = <String>{};
 void clearDraftCaches() {
   _models.clear();
   _bases.clear();
+  _worktreeSetups.clear();
   _history.clear();
   _loading.clear();
 }
@@ -453,6 +460,9 @@ class _NewDraftState extends State<NewDraft> {
   late final _hello = widget.hello ?? greeting();
   var _sending = false;
   var _error = '';
+  var _pendingNotice = '';
+  var _preparingWorktree = false;
+  Timer? _worktreeHintTimer;
   var _replicaErrorRetryable = false;
   PoolBranchChoicePrompt? _branchChoice;
   String? _branchChoiceError;
@@ -476,6 +486,7 @@ class _NewDraftState extends State<NewDraft> {
   var _localShares = <PoolShare>[];
   var _localPeers = <PoolPeer>[];
   String? _lastAttemptedDraft;
+  String? _lastIssuePrompt;
 
   /// 草稿配置（外層提供 [widget.config] 時共享實例，切去別的會話再回來完整保留）。
   late final DraftConfig _cfg = widget.config ?? DraftConfig();
@@ -614,6 +625,7 @@ class _NewDraftState extends State<NewDraft> {
   @override
   void dispose() {
     _flashTimer?.cancel();
+    _worktreeHintTimer?.cancel();
     PasteFiles.blur(this);
     _poolSpace?.unlisten(_onPoolEvent);
     _field.removeListener(_syncFieldToDraft);
@@ -1447,6 +1459,71 @@ class _NewDraftState extends State<NewDraft> {
     );
   }
 
+  /// 讀項目的 Worktree 環境準備摘要（僅在後端支援 `worktreeSetup` 且展開更多選項或開啟 Worktree 時讀取）。
+  void _ensureWorktreeSetup(ServerSpace space, String projectId, {bool force = false}) {
+    if (space.capabilities['worktreeSetup'] != true) return;
+    final key = _keyOf(space, 'wtsetup:$projectId');
+    final cached = _worktreeSetups[key];
+    if (!force && (cached != null && _nowMs - cached.at < 30000 || _loading.contains(key))) return;
+    _loading.add(key);
+    unawaited(
+      space.api
+          .get<Map<String, dynamic>>('/projects/${Uri.encodeComponent(projectId)}/worktree/setup')
+          .then((json) {
+            final state = WorktreeSetupState.fromJson(json);
+            _worktreeSetups[key] = (config: state.config, at: _nowMs);
+          })
+          .catchError((Object _) {
+            _worktreeSetups[key] = (config: null, at: _nowMs);
+          })
+          .whenComplete(() {
+            _loading.remove(key);
+            _changed();
+          }),
+    );
+  }
+
+  Future<void> _openWorktreeSetup(ServerSpace space, Project project) async {
+    final saved = await showWorktreeSetupSheet(
+      context,
+      api: space.api,
+      projectId: project.id,
+      onChanged: () => _ensureWorktreeSetup(space, project.id, force: true),
+    );
+    if (!mounted) return;
+    if (saved != null) {
+      setState(() {
+        _worktreeSetups[_keyOf(space, 'wtsetup:${project.id}')] = (config: saved.config, at: _nowMs);
+      });
+    }
+  }
+
+  Future<void> _pickFromIssue(_Now now) async {
+    final space = now.space;
+    final project = now.project;
+    if (space == null || project == null || _sending) return;
+    final picked = await showGitHubIssuesSheet(context, api: space.api, projectId: project.id);
+    if (!mounted || picked == null) return;
+    final prompt = formatIssueSessionPrompt(picked);
+    final nextText = applyIssuePromptToDraft(widget.text.text, prompt, previousIssuePrompt: _lastIssuePrompt);
+    _lastIssuePrompt = prompt;
+    setState(() {
+      if (now.planReady) {
+        _worktreeOn = true;
+        final slug = issueWorktreeSlug(picked.number, picked.title);
+        _worktreeName.text = slug;
+        _cfg.worktreeName = slug;
+      }
+      widget.text.value = TextEditingValue(
+        text: nextText,
+        selection: TextSelection.collapsed(offset: nextText.length),
+      );
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _focus.requestFocus();
+    });
+  }
+
   /// 讀 CLI 裡最近的對話（各 CLI 一份，接成一份；一分鐘內不再讀）。
   void _ensureHistory(ServerSpace space) {
     final key = _keyOf(space, 'history');
@@ -1552,6 +1629,9 @@ class _NewDraftState extends State<NewDraft> {
     final planned =
         !remoteExec && replica == null && _setup.plans > 1 && agent != null && tracksState(agent) && planReady;
     final worktreeOn = !remoteExec && replica == null && (_worktreeOn || planned);
+    if (!remoteExec && project != null && space != null && (_more || worktreeOn) && bases?.usable == true) {
+      _ensureWorktreeSetup(space, project.id);
+    }
     final resumeOn = !remoteExec && replica == null && _continueLast && !worktreeOn && agent != null && resumes(agent);
     final extra = extraArgs(_extra.text);
     final choices = [
@@ -2034,16 +2114,24 @@ class _NewDraftState extends State<NewDraft> {
     if (!now.plain && widget.text.text.trim().isEmpty && !now.resumeOn) return;
     _lastAttemptedDraft = widget.text.text;
     _flashTimer?.cancel();
+    _worktreeHintTimer?.cancel();
     final transfer = replica != null || now.remoteExecution ? PoolTransfer() : null;
     setState(() {
       _sending = true;
       _transfer = transfer;
       _error = '';
+      _pendingNotice = '';
+      _preparingWorktree = false;
       _replicaErrorRetryable = false;
       _branchChoiceError = null;
       _branchChoiceBusyMode = branchChoice?.mode;
       _archiveError = null;
     });
+    if (now.worktreeOn && !now.remoteExecution && replica == null) {
+      _worktreeHintTimer = Timer(worktreePrepareHintDelay, () {
+        if (mounted && _sending) setState(() => _preparingWorktree = true);
+      });
+    }
     _syncPasteFocus();
     final sentDraft = widget.text.text;
     try {
@@ -2141,6 +2229,10 @@ class _NewDraftState extends State<NewDraft> {
               _error = '';
               _replicaErrorRetryable = false;
             }
+          } else if (error is WorktreeCreatePendingException) {
+            _pendingNotice = error.message;
+            _error = '';
+            _replicaErrorRetryable = false;
           } else if (!isPoolCancelled(error)) {
             _error = error is ApiError ? error.message : error.toString();
             _replicaErrorRetryable = replica != null || now.remoteExecution;
@@ -2148,9 +2240,12 @@ class _NewDraftState extends State<NewDraft> {
         });
       }
     } finally {
+      _worktreeHintTimer?.cancel();
+      _worktreeHintTimer = null;
       if (mounted) {
         setState(() {
           _sending = false;
+          _preparingWorktree = false;
           _transfer = null;
           _branchChoiceBusyMode = null;
         });
@@ -2310,6 +2405,8 @@ class _NewDraftState extends State<NewDraft> {
           _composer(c, now),
           if (project == null && replica == null) _Note(text: '还没有项目目录。', action: '添加一个', onAction: _addProject),
           if (now.usable.isEmpty) _Error('执行机器上没有找到可用的 CLI，先在设置里指定 ${clis.map((cli) => cli.name).join(' 或 ')} 的路径。'),
+          if (_sending && _preparingWorktree) const _StatusNote(worktreePreparingHint, busy: true),
+          if (_pendingNotice.isNotEmpty) _StatusNote(_pendingNotice),
           if (_error.isNotEmpty && !_replicaErrorRetryable) _Error(_error),
           Padding(
             padding: mobile ? const EdgeInsets.fromLTRB(6, 8, 6, 0) : EdgeInsets.fromLTRB(6 * px, 12 * px, 6 * px, 0),
@@ -2399,6 +2496,32 @@ class _NewDraftState extends State<NewDraft> {
                     }
                   },
                 ),
+                if (!now.plain &&
+                    !now.remoteExecution &&
+                    project != null &&
+                    now.planRepo &&
+                    space?.capabilities['githubIssues'] == true)
+                  _DraftAction(
+                    icon: TapIcon.circleDot,
+                    label: '从 Issue 开始',
+                    onTap: () => unawaited(_pickFromIssue(now)),
+                  ),
+                if (!_more &&
+                    now.worktreeOn &&
+                    !now.remoteExecution &&
+                    project != null &&
+                    now.planReady &&
+                    space?.capabilities['worktreeSetup'] == true)
+                  _DraftAction(
+                    icon: TapIcon.slidersHorizontal,
+                    label: switch (worktreeSetupSummary(
+                      _worktreeSetups[_keyOf(space!, 'wtsetup:${project.id}')]?.config,
+                    )) {
+                      final summary? => '环境准备（$summary）',
+                      null => '环境准备',
+                    },
+                    onTap: () => unawaited(_openWorktreeSetup(space, project)),
+                  ),
                 // 那台有歷史對話的功能才有（網頁端的 here.capabilities.history）。
                 if (space?.capabilities['history'] == true)
                   _DraftAction(
@@ -2968,6 +3091,7 @@ class _NewDraftState extends State<NewDraft> {
                         ),
                       },
                       child: CupertinoTextField(
+                        cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                         controller: _field,
                         focusNode: _focus,
                         // 滑鼠操作時一打開就能打字（網頁端的 autoFocus={!coarsePointer()}）；觸控不搶焦點、不叫出鍵盤。
@@ -3306,6 +3430,12 @@ class _NewDraftState extends State<NewDraft> {
                 name: _worktreeName,
                 base: _worktreeBase,
                 plans: now.planned ? _setup.plans : 1,
+                onSetup: now.space?.capabilities['worktreeSetup'] == true
+                    ? () => unawaited(_openWorktreeSetup(now.space!, project))
+                    : null,
+                setupSummary: now.space == null
+                    ? null
+                    : worktreeSetupSummary(_worktreeSetups[_keyOf(now.space!, 'wtsetup:${project.id}')]?.config),
                 onToggle: (on) => setState(() {
                   _worktreeOn = on;
                   if (on && _worktreeName.text.isEmpty) _worktreeName.text = widget.suggestName();
@@ -4467,6 +4597,35 @@ class _Note extends StatelessWidget {
   }
 }
 
+/// 狀態提示（Worktree 環境準備等待中或後台繼續建立提示，非錯誤）。
+class _StatusNote extends StatelessWidget {
+  const _StatusNote(this.text, {this.busy = false});
+
+  final String text;
+  final bool busy;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = TapTheme.colorsOf(context);
+    final k = cssPx(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(6, 10, 6, 0),
+      child: Semantics(
+        liveRegion: true,
+        child: Row(
+          spacing: 8 * k,
+          children: [
+            if (busy) Spinner(size: 13 * k, color: c.brand),
+            Expanded(
+              child: Text(text, style: TapText.sans(12.0714, height: 18.1071, color: c.fg2)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 /// 錯誤（`.draft-error`）。
 class _Error extends StatelessWidget {
   const _Error(this.text);
@@ -4756,6 +4915,7 @@ class _ProjectPickerMenuState extends State<_ProjectPickerMenu> {
                             label: '搜索项目',
                             textField: true,
                             child: CupertinoTextField(
+                              cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                               controller: _search,
                               focusNode: _searchFocus,
                               placeholder: '搜索项目…',

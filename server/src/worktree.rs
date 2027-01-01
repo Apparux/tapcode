@@ -7,7 +7,7 @@
 //! 所有 git 命令都不經過 shell、路徑前加 `--`、不等任何輸入（GIT_TERMINAL_PROMPT=0、stdin 為空、
 //! GIT_EDITOR=true），30 秒沒有結束就停掉。
 
-use crate::storage::{Project, SessionInfo};
+use crate::storage::{Project, SessionInfo, Store};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -17,6 +17,12 @@ use std::{
     process::{Command, Stdio},
     sync::{mpsc, Mutex},
     time::{Duration, Instant},
+};
+
+mod setup;
+pub use setup::{
+    apply_worktree_setup, canonical_project_key, commands_hash, detect_candidates, parse_config,
+    read_project_config, SetupCandidates, SetupConfig,
 };
 
 /// 每個 git 命令最多等多久。
@@ -34,7 +40,7 @@ const MESSAGE_LIMIT: usize = 400;
 static WRITE: Mutex<()> = Mutex::new(());
 
 /// 會話的 worktree（存在會話資料裡）。
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Worktree {
     /// 名稱，也是目錄名：`<專案>/.tap-code/worktrees/<名稱>`。
@@ -53,6 +59,18 @@ pub struct Worktree {
     /// 從 Tap-Code 刪掉的時間（毫秒）；之後這個會話就像一般會話，恢復時在專案目錄裡啟動。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removed_at: Option<u64>,
+    /// 建立時已連結共享的依賴路徑。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked: Vec<String>,
+    /// 建立時已複製的環境檔路徑。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copied: Vec<String>,
+    /// 初始化命令狀態：`untrusted`、`ok` 或 `failed`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_state: Option<String>,
+    /// 初始化命令失敗原因。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_error: Option<String>,
 }
 
 impl Worktree {
@@ -517,6 +535,16 @@ pub(crate) fn add_args<'a>(branch: &'a str, path: &'a str, commit: &'a str) -> V
 /// 為新會話建立 worktree：`<專案>/.tap-code/worktrees/<名稱>`，分支 `tap/<名稱>`，
 /// 從 base（省略時是主工作目錄目前的分支）目前的提交開出來。
 pub fn create(project: &Path, name: &str, base: Option<&str>) -> Result<Worktree> {
+    create_with_store(project, name, base, None)
+}
+
+/// 同 [`create`]，並依專案的 `tap-code.json` 套用依賴共享、環境檔複製與經 `store` 核對信任的初始化命令。
+pub fn create_with_store(
+    project: &Path,
+    name: &str,
+    base: Option<&str>,
+    store: Option<&Store>,
+) -> Result<Worktree> {
     let name = name.trim();
     validate_name(name)?;
     let _write = WRITE
@@ -529,6 +557,7 @@ pub fn create(project: &Path, name: &str, base: Option<&str>) -> Result<Worktree
     if !ref_exists(project, "HEAD^{commit}") {
         bail!("仓库还没有任何提交，先提交一次再建立 worktree");
     }
+    let main_repo_root = PathBuf::from(git(project, &["rev-parse", "--show-toplevel"])?.trim());
     let branch = branch_name(name);
     check_branch(project, &branch)?;
     let base = match base.map(str::trim).filter(|base| !base.is_empty()) {
@@ -584,7 +613,7 @@ pub fn create(project: &Path, name: &str, base: Option<&str>) -> Result<Worktree
         cleanup();
         bail!("建立 worktree 失败：{}", brief(&output));
     }
-    Ok(Worktree {
+    let mut worktree = Worktree {
         name: name.into(),
         path,
         branch,
@@ -592,7 +621,14 @@ pub fn create(project: &Path, name: &str, base: Option<&str>) -> Result<Worktree
         base_commit,
         prefix,
         removed_at: None,
-    })
+        linked: Vec::new(),
+        copied: Vec::new(),
+        setup_state: None,
+        setup_error: None,
+    };
+    drop(_write);
+    apply_worktree_setup(&main_repo_root, &mut worktree, store);
+    Ok(worktree)
 }
 
 /// 收回剛為啟動失敗的會話建立的 worktree（還沒有任何改動）：刪目錄、刪分支。
@@ -600,6 +636,8 @@ pub fn discard(project: &Path, worktree: &Worktree) {
     let _write = WRITE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    #[cfg(windows)]
+    setup::unlink_windows_junctions(worktree);
     let _ = run(project, &remove_args(&worktree.path, true));
     let _ = run(project, &["worktree", "prune"]);
     let _ = run(project, &delete_branch_args(&worktree.branch, true));
@@ -633,6 +671,18 @@ pub struct Status {
     pub main_branch: Option<String>,
     /// 主工作目錄沒提交的檔案數。
     pub main_changes: u32,
+    /// 已連結的依賴路徑。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked: Vec<String>,
+    /// 已複製的環境檔路徑。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copied: Vec<String>,
+    /// 初始化命令狀態：`untrusted`、`ok` 或 `failed`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_state: Option<String>,
+    /// 初始化命令失敗原因。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_error: Option<String>,
 }
 
 pub fn status(project: &Path, worktree: &Worktree) -> Status {
@@ -649,6 +699,10 @@ pub fn branch_status(project: &Path, worktree: &Worktree) -> Status {
     let (branch, base) = worktree.heads();
     let mut status = Status {
         exists: worktree.exists(),
+        linked: worktree.linked.clone(),
+        copied: worktree.copied.clone(),
+        setup_state: worktree.setup_state.clone(),
+        setup_error: worktree.setup_error.clone(),
         ..Status::default()
     };
     if let Ok(counts) = git(
@@ -1197,6 +1251,8 @@ pub fn remove(project: &Path, worktree: &Worktree, options: Removal) -> Result<R
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     check_remove(project, worktree, options)?;
     if Path::new(&worktree.path).exists() {
+        #[cfg(windows)]
+        setup::unlink_windows_junctions(worktree);
         let output = run(project, &remove_args(&worktree.path, options.force))?;
         if !output.ok {
             bail!("删除 worktree 失败：{}", brief(&output));
@@ -1475,6 +1531,7 @@ mod tests {
                 base_commit: head,
                 prefix: String::new(),
                 removed_at: None,
+                ..Default::default()
             }
         );
         assert!(worktree.exists());
@@ -1898,6 +1955,306 @@ mod tests {
         assert_eq!(
             owner(&projects, r"c:\Users\demo\App\.tap-code\worktrees\w1").map(|p| p.id.as_str()),
             Some("p1")
+        );
+    }
+
+    #[test]
+    fn parse_config_validates_link_copy_and_setup_rules() {
+        use serde_json::json;
+
+        assert_eq!(parse_config(&json!({})).unwrap(), SetupConfig::default());
+        assert_eq!(
+            parse_config(&json!({"worktree": null})).unwrap(),
+            SetupConfig::default()
+        );
+
+        let parsed = parse_config(&json!({
+            "worktree": {
+                "link": [" node_modules/ ", "packages\\ui\\dist", "node_modules"],
+                "copy": [".env", "config/.env.local/"],
+                "setup": ["  npm run prepare  "]
+            }
+        }))
+        .unwrap();
+        assert_eq!(parsed.link, vec!["node_modules", "packages/ui/dist"]);
+        assert_eq!(parsed.copy, vec![".env", "config/.env.local"]);
+        assert_eq!(parsed.setup, vec!["npm run prepare"]);
+
+        for invalid in [
+            json!({"worktree": "bad"}),
+            json!({"worktree": {"unknownKey": []}}),
+            json!({"worktree": {"link": [""]}}),
+            json!({"worktree": {"link": ["/abs/path"]}}),
+            json!({"worktree": {"link": ["C:\\Windows"]}}),
+            json!({"worktree": {"link": ["\\\\server\\share"]}}),
+            json!({"worktree": {"link": ["../outside"]}}),
+            json!({"worktree": {"link": ["./cur"]}}),
+            json!({"worktree": {"link": [".git/hooks"]}}),
+            json!({"worktree": {"link": [".tap-code/worktrees"]}}),
+            json!({"worktree": {"link": ["packages"], "copy": ["packages/a.env"]}}),
+            json!({"worktree": {"link": ["packages/sub"], "copy": ["packages"]}}),
+            json!({"worktree": {"setup": ["echo a\necho b"]}}),
+            json!({"worktree": {"setup": ["   "]}}),
+        ] {
+            assert!(parse_config(&invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn worktree_link_copy_candidates_and_setup_trust_gate() {
+        use serde_json::json;
+
+        let (directory, root) = repository();
+        let store_dir = directory.path().join("store");
+        std::fs::create_dir_all(&store_dir).unwrap();
+        let store = Store::open(&store_dir).unwrap();
+
+        // 建立可共享依賴目錄、環境檔與範例檔，以及指向外部的符號連結。
+        std::fs::write(
+            root.join(".gitignore"),
+            "node_modules/\n.venv/\n.env\n.env.local\n",
+        )
+        .unwrap();
+        commit(
+            &root,
+            ".gitignore",
+            "node_modules/\n.venv/\n.env\n.env.local\n",
+            "ignore",
+        );
+        commit(&root, ".env.example", "EXAMPLE=1\n", "example env");
+
+        std::fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+        std::fs::write(
+            root.join("node_modules/pkg/index.js"),
+            "module.exports = 42;\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join(".venv")).unwrap();
+        std::fs::write(root.join(".env"), "API_KEY=secret\n").unwrap();
+        std::fs::write(root.join(".env.local"), "LOCAL=1\n").unwrap();
+
+        #[cfg(unix)]
+        {
+            let outside = directory.path().join("outside-secret");
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::write(outside.join("secret.txt"), "top-secret\n").unwrap();
+            std::os::unix::fs::symlink(&outside, root.join("outside_link")).unwrap();
+        }
+
+        // 候選清單包含被忽略的依賴目錄與未追蹤 .env*，排除 .env.example。
+        let candidates = detect_candidates(&root);
+        assert_eq!(candidates.link, vec!["node_modules", ".venv"]);
+        assert_eq!(candidates.copy, vec![".env", ".env.local"]);
+
+        // 寫入尚未獲信任的 tap-code.json（含已追蹤檔案 a.txt、不存在路徑與外部連結）。
+        let cfg = json!({
+            "worktree": {
+                "link": ["node_modules", "missing_dir", "a.txt", "outside_link"],
+                "copy": [".env", "missing.env"],
+                "setup": ["printf '%s' \"$CI:${TAP_CODE_SESSION:-none}\" > .setup-ran"]
+            }
+        });
+        std::fs::write(root.join("tap-code.json"), cfg.to_string()).unwrap();
+
+        // 1. 尚未信任時：link 與 copy 正常生效，但 setup 絕不執行且標記 untrusted。
+        let mut wt1 = create_with_store(&root, "wt-untrusted", None, Some(&store)).unwrap();
+        assert_eq!(wt1.linked, vec!["node_modules"]);
+        assert_eq!(wt1.copied, vec![".env"]);
+        assert_eq!(wt1.setup_state.as_deref(), Some("untrusted"));
+        assert!(wt1.setup_error.is_none());
+        let wt1_dir = wt1.dir();
+        assert!(!wt1_dir.join(".setup-ran").exists());
+        assert_eq!(
+            std::fs::read_to_string(wt1_dir.join("node_modules/pkg/index.js")).unwrap(),
+            "module.exports = 42;\n"
+        );
+        // 已簽出的版本控制檔案 a.txt 不得被覆蓋成連結。
+        assert!(!std::fs::symlink_metadata(wt1_dir.join("a.txt"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(
+            std::fs::read_to_string(wt1_dir.join("a.txt")).unwrap(),
+            "one\n"
+        );
+        // 跳出主倉庫的符號連結不得被連結進 worktree。
+        assert!(std::fs::symlink_metadata(wt1_dir.join("outside_link")).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let env_meta = std::fs::metadata(wt1_dir.join(".env")).unwrap();
+            assert_eq!(env_meta.permissions().mode() & 0o777, 0o600);
+        }
+
+        // 2. 明確授權 commandsHash 後：既有 worktree 補跑與新建 worktree 皆自動執行 setup。
+        let parsed = read_project_config(&root).unwrap();
+        let key = canonical_project_key(&root);
+        let hash = commands_hash(&root, &parsed.setup);
+        store.approve_worktree_setup(&key, &hash).unwrap();
+        std::env::set_var("TAP_CODE_TEST_STRIP", "should_not_leak");
+        apply_worktree_setup(&root, &mut wt1, Some(&store));
+        assert_eq!(wt1.setup_state.as_deref(), Some("ok"));
+        assert_eq!(
+            std::fs::read_to_string(wt1_dir.join(".setup-ran")).unwrap(),
+            "1:none"
+        );
+
+        let wt2 = create_with_store(&root, "wt-trusted", None, Some(&store)).unwrap();
+        assert_eq!(wt2.setup_state.as_deref(), Some("ok"));
+        assert!(wt2.dir().join(".setup-ran").is_file());
+
+        // 3. 修改 setup 命令後雜湊失效，必須重新授權。
+        let changed_cfg = json!({
+            "worktree": {
+                "setup": ["echo pwned > .should-not-run"]
+            }
+        });
+        std::fs::write(root.join("tap-code.json"), changed_cfg.to_string()).unwrap();
+        let wt3 = create_with_store(&root, "wt-rechanged", None, Some(&store)).unwrap();
+        assert_eq!(wt3.setup_state.as_deref(), Some("untrusted"));
+        assert!(!wt3.dir().join(".should-not-run").exists());
+
+        // 4. 已信任但命令失敗時：保留 worktree 並記錄 failed 與錯誤摘要。
+        let fail_cfg = json!({
+            "worktree": {
+                "setup": ["echo '构建准备失败' >&2; exit 2"]
+            }
+        });
+        std::fs::write(root.join("tap-code.json"), fail_cfg.to_string()).unwrap();
+        let fail_parsed = read_project_config(&root).unwrap();
+        let fail_hash = commands_hash(&root, &fail_parsed.setup);
+        store.approve_worktree_setup(&key, &fail_hash).unwrap();
+        let wt4 = create_with_store(&root, "wt-failed", None, Some(&store)).unwrap();
+        assert!(wt4.exists());
+        assert_eq!(wt4.setup_state.as_deref(), Some("failed"));
+        assert!(wt4
+            .setup_error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("构建准备失败"));
+    }
+
+    #[test]
+    fn git_exclude_preserves_non_utf8_and_permissions_and_skips_on_read_errors() {
+        let (directory, root) = repository();
+        let exclude_path = root.join(".git/info/exclude");
+        std::fs::create_dir_all(exclude_path.parent().unwrap()).unwrap();
+
+        // 寫入含非 UTF-8 位元組且無結尾換行的既有內容，並設定特定權限。
+        let initial_bytes: &[u8] = b"# \xff\xfe custom comment\n*.orig";
+        std::fs::write(&exclude_path, initial_bytes).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&exclude_path, std::fs::Permissions::from_mode(0o640))
+                .unwrap();
+        }
+
+        std::fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+        std::fs::write(
+            root.join("tap-code.json"),
+            serde_json::json!({
+                "worktree": {
+                    "link": ["node_modules"]
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let wt = create_with_store(&root, "wt-exclude", None, None).unwrap();
+        assert_eq!(wt.linked, vec!["node_modules"]);
+
+        let after_first = std::fs::read(&exclude_path).unwrap();
+        assert!(
+            after_first.starts_with(initial_bytes),
+            "原有非 UTF-8 內容必須逐位元組保留"
+        );
+        let tail = std::str::from_utf8(&after_first[initial_bytes.len()..]).unwrap();
+        assert_eq!(tail, "\n# Tap-Code worktree shared links\n/node_modules\n");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&exclude_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o640, "附加寫入不得覆蓋原有檔案權限");
+        }
+
+        // 重複附加同一路徑不重複寫入。
+        setup::append_git_exclude_entries(&exclude_path, &["node_modules".into()], |p| {
+            std::fs::read(p)
+        });
+        assert_eq!(std::fs::read(&exclude_path).unwrap(), after_first);
+
+        // 非 NotFound 的讀取錯誤（例如權限拒絕或 I/O 失敗）：不得清空或覆寫既有檔案。
+        setup::append_git_exclude_entries(&exclude_path, &["vendor".into()], |_| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "permission denied",
+            ))
+        });
+        assert_eq!(
+            std::fs::read(&exclude_path).unwrap(),
+            after_first,
+            "讀取失敗時不得覆寫或清空 exclude"
+        );
+
+        let _ = directory;
+    }
+
+    #[test]
+    fn apply_worktree_setup_reads_only_main_project_config_without_worktree_fallback() {
+        let (directory, root) = repository();
+        let store_dir = directory.path().join("store");
+        std::fs::create_dir_all(&store_dir).unwrap();
+        let store = Store::open(&store_dir).unwrap();
+
+        std::fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+        std::fs::write(root.join("node_modules/pkg/index.js"), "ok\n").unwrap();
+
+        // 在另一個分支 feature-with-cfg 提交一份帶 setup 的 tap-code.json，但主目錄（main）沒有 tap-code.json。
+        run(&root, &["checkout", "-q", "-b", "feature-with-cfg"]).unwrap();
+        let branch_cfg = serde_json::json!({
+            "worktree": {
+                "link": ["node_modules"],
+                "setup": ["echo branch-only > .branch-setup"]
+            }
+        })
+        .to_string();
+        commit(&root, "tap-code.json", &branch_cfg, "branch tap-code.json");
+        run(&root, &["checkout", "-q", "main"]).unwrap();
+        assert!(!root.join("tap-code.json").exists());
+
+        // 以 feature-with-cfg 為基底建立 worktree：簽出的 worktree 內有 tap-code.json，但主目錄沒有，
+        // 必須與 GET/PUT/trust 接口一致只看主目錄，不得套用 worktree 內的配置或卡在 untrusted。
+        let wt = create_with_store(
+            &root,
+            "wt-from-branch",
+            Some("feature-with-cfg"),
+            Some(&store),
+        )
+        .unwrap();
+        assert!(wt.dir().join("tap-code.json").is_file());
+        assert!(wt.linked.is_empty());
+        assert_eq!(wt.setup_state, None);
+        assert!(!wt.dir().join(".branch-setup").exists());
+    }
+
+    #[test]
+    fn windows_setup_command_wraps_raw_arg_preserving_inner_double_quotes() {
+        let cmd = r#""C:\Program Files\nodejs\npm.cmd" run prepare -- --title="hello world""#;
+        let (flags, raw) = setup::windows_setup_cmd_args(cmd);
+        assert_eq!(flags, ["/d", "/s", "/c"]);
+        assert_eq!(raw, format!("\"{cmd}\""));
+        assert!(!raw.contains(r#"\""#), "不得把內部雙引號跳脫為反斜線引號");
+        // cmd.exe /d /s /c 剝除首尾各一個雙引號後，還原出的命令必須與原字串逐字相同。
+        assert_eq!(
+            raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')),
+            Some(cmd)
         );
     }
 }

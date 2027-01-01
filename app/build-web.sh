@@ -79,6 +79,8 @@ grep -q "fontFallbackBaseUrl" build/web/flutter_bootstrap.js
 grep -q "\"build_number\":\"$number\"" build/web/version.json
 # 只管推送與點通知的 service worker（web/sw.js）。
 test -f build/web/sw.js
+# 核對這一版 Flutter 的 flutter.js 渲染檔選擇條件未偏離 web_optimize.py 的預先載入判斷（升級 SDK 後不相符即中止建置）。
+python3 tool/fonts/web_optimize.py --check-loader "$app_root/build/web"
 if [ "$fast" -eq 1 ]; then
   # 預覽快速模式：跳過 web_optimize.py 的預壓縮（Brotli／Gzip）、字型抽離與內容雜湊，
   # 僅替換 flutter_bootstrap.js 內的啟動佔位符並寫入 .preview-only 防誤發佈標記。
@@ -96,6 +98,7 @@ PY
   test -f build/web/main.dart.js
   test -n "$(find build/web/canvaskit -name 'canvaskit.wasm' -print -quit)"
   test -n "$(find build/web/canvaskit -name 'skwasm.wasm' -print -quit)"
+  test -n "$(find build/web/canvaskit -name 'skwasm_heavy.wasm' -print -quit)"
   printf 'preview-only (--fast): do not package or deploy\n' >build/web/.preview-only
 else
   # 網頁建置後優化：抽離 20 個 KaTeX 公式字型為按需載入、為固定字型與 canvaskit/ 加入內容雜湊以啟用 immutable 快取、
@@ -105,6 +108,7 @@ else
   test -f build/web/assets/math_fonts.json
   test -n "$(find build/web/canvaskit -name 'canvaskit.wasm' -print -quit)"
   test -n "$(find build/web/canvaskit -name 'skwasm.wasm' -print -quit)"
+  test -n "$(find build/web/canvaskit -name 'skwasm_heavy.wasm' -print -quit)"
   test -n "$(find build/web -maxdepth 1 -name 'main.dart.*.wasm.br' -print -quit)"
   test -n "$(find build/web -maxdepth 1 -name 'main.dart.*.wasm.gz' -print -quit)"
   test -n "$(find build/web -maxdepth 1 -name 'main.dart.*.mjs.br' -print -quit)"

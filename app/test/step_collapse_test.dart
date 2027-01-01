@@ -30,7 +30,7 @@ void main() {
     await phone(tester);
     await tester.pumpWidget(wrap(view(Fixed(_round(1, live: true)), live: true), Brightness.light));
     await tester.pump();
-    await tester.tap(traceButton());
+    await tester.tap(find.text('前面 55 步'));
     await tester.pump(const Duration(milliseconds: 250));
     final scroll = tester.widget<CustomScrollView>(find.byType(CustomScrollView)).controller!;
     scroll.jumpTo(scroll.position.maxScrollExtent);

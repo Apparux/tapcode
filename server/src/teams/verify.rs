@@ -2725,6 +2725,7 @@ mod tests {
                     base_commit,
                     prefix: String::new(),
                     removed_at: None,
+                    ..Default::default()
                 }),
             ))
             .unwrap();
@@ -2921,6 +2922,7 @@ mod tests {
                     base_commit,
                     prefix: String::new(),
                     removed_at: None,
+                    ..Default::default()
                 }),
             ))
             .unwrap();

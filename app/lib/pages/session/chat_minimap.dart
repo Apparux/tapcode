@@ -17,9 +17,17 @@ import '../../logic/format.dart' show clock;
 import '../../logic/turn_rail.dart' show RailPrompt, buckets, railText;
 import '../../theme/theme.dart';
 import '../../theme/theme_paint.dart';
+import '../../ui/controls.dart' show TouchHitPad;
+import '../../ui/icon.dart' show TapIcon, TapIconView;
+import '../../ui/key_focus.dart' show FocusTap;
+import '../../ui/no_select_tap.dart' show NoSelectTap;
 import '../../ui/scroll_anchor.dart' show ScrollAnchorController;
 import '../../ui/theme_surface.dart';
 import 'turn_rail.dart' show RailModel;
+
+/// 觸控縮影與下方輪次標示在捲動停下後的停留時間：比原本的 1 秒略長，讓手指從捲動位置移過來點按「轮次大纲」從容可及，
+/// 讀正文時仍會一併淡出不遮擋內容。
+const touchMinimapLinger = Duration(milliseconds: 1600);
 
 /// 縮影要的東西（對話視圖給，同一個對話一直是同一份）。
 class MinimapSource {
@@ -64,6 +72,7 @@ class MinimapScene {
   var _version = -1;
   Size _size = Size.zero;
   double _unit = 1;
+  double _bottomMargin = -1;
   var _held = false;
   var _grab = 0.0;
 
@@ -75,15 +84,28 @@ class MinimapScene {
   List<MiniMark> get marks => _marks;
   bool get held => _held;
 
-  void layout(Size size, double unit) {
-    if (_held || (_version == source.rows.version && _size == size && _unit == unit)) return;
+  void layout(Size size, double unit, {double? bottomMargin}) {
+    final bottom = bottomMargin ?? 8 * unit;
+    if (_held || (_version == source.rows.version && _size == size && _unit == unit && _bottomMargin == bottom)) {
+      return;
+    }
     _version = source.rows.version;
     _size = size;
     _unit = unit;
+    _bottomMargin = bottom;
     final map = _map = source.rows.map();
-    height = minimapHeight(map.total, size.height);
-    // 對話區的中間偏上 24：下面有膠囊與輸入卡，看起來才在正中。
-    top = math.max(8 * unit, (size.height - height) / 2 - 24 * unit);
+    final raw = minimapHeight(map.total, size.height);
+    final maxAvail = size.height - 8 * unit - bottom;
+    if (raw <= 0 || maxAvail < minimapLeast * unit) {
+      height = 0;
+      top = 0;
+      _marks = const [];
+      return;
+    }
+    height = math.min(raw, maxAvail);
+    // 對話區的中間偏上 24：下面有膠囊與輸入卡，看起來才在正中；底部有浮層或輪次標示時往上讓開。
+    final maxTop = math.max(8 * unit, size.height - bottom - height);
+    top = ((size.height - height) / 2 - 24 * unit).clamp(8 * unit, maxTop).toDouble();
     _marks = map.marks(height, pitch: 3 * unit, askPitch: 8 * unit);
   }
 
@@ -197,6 +219,7 @@ class MinimapPainter extends CustomPainter {
     required this.colors,
     required this.label,
     required this.onTurn,
+    this.bottomMargin,
   }) : super(repaint: Listenable.merge([scene.source.scroll, scene.source.changed, lens]));
 
   final MinimapScene scene;
@@ -211,10 +234,11 @@ class MinimapPainter extends CustomPainter {
   /// 讀屏：第幾輪的名稱、點了跳到那一輪。
   final String Function(int turn) label;
   final ValueChanged<int> onTurn;
+  final double? bottomMargin;
 
   @override
   void paint(Canvas canvas, Size size) {
-    scene.layout(size, unit);
+    scene.layout(size, unit, bottomMargin: bottomMargin);
     if (scene.height <= 0) return;
     final range = scene.range();
     final lens = this.lens.value;
@@ -240,7 +264,7 @@ class MinimapPainter extends CustomPainter {
   /// 每一輪一個節點；一條放不下時幾輪併成一個（提問清單裡每一輪都有）。
   @override
   SemanticsBuilderCallback get semanticsBuilder => (size) {
-    scene.layout(size, unit);
+    scene.layout(size, unit, bottomMargin: bottomMargin);
     final total = scene.source.model.total;
     if (scene.height <= 0 || total <= 0) return const [];
     final turns = buckets(total, math.max(1, (scene.height / (4 * unit)).floor()));
@@ -411,10 +435,18 @@ class _TipLayout extends SingleChildLayoutDelegate {
   bool shouldRelayout(_TipLayout old) => old.y != y || old.right != right;
 }
 
-/// 觸控的縮影：只在捲動時出現，停下約一秒後淡出。線都在對話欄右邊的留白裡，不蓋住文字。點一下跳到那裡；按住一下（[_hold]）再
-/// 上下拖動翻頁：直接滑過去照樣是捲動對話，從右緣往左拉照樣是側邊欄，兩種手勢都不受影響。
+/// 觸控的縮影：只在捲動時出現，停下約 1.6 秒後淡出。線都在對話欄右邊的留白裡，不蓋住文字。點一下跳到那裡；按住一下（[_hold]）再
+/// 上下拖動翻頁：直接滑過去照樣是捲動對話，從右緣往左拉照樣是側邊欄，兩種手勢都不受影響。手機版至少兩輪且有縮影時，下緣靠右
+/// 附帶輕量輪次標示，與縮影一同出現與淡出，點擊打開「轮次大纲」。
 class TouchMinimap extends StatefulWidget {
-  const TouchMinimap({super.key, required this.source, required this.scrolling, this.onHold});
+  const TouchMinimap({
+    super.key,
+    required this.source,
+    required this.scrolling,
+    this.onHold,
+    this.onOpenOutline,
+    this.bottomReserved,
+  });
 
   final MinimapSource source;
   final ValueListenable<bool> scrolling;
@@ -422,19 +454,30 @@ class TouchMinimap extends StatefulWidget {
   /// 按住、開始拖動之前。
   final VoidCallback? onHold;
 
+  /// 手機版打開「轮次大纲」；為 null（平板寬螢幕或搜尋展開時）不顯示輪次標示。
+  final VoidCallback? onOpenOutline;
+
+  /// 對話區底部需要讓開的高度（避開「回到最新」、工作膠囊、待處理提示與像素寵物）。
+  final double? bottomReserved;
+
   @override
   State<TouchMinimap> createState() => _TouchMinimapState();
 }
 
 class _TouchMinimapState extends State<TouchMinimap> {
   static const _hold = Duration(milliseconds: 220);
-  static const _linger = Duration(seconds: 1);
   static const _width = 24.0;
+  static const _pillGap = 8.0;
+  static const _pillTouchMinH = 32.0;
 
   late var _scene = MinimapScene(widget.source);
   final _lens = ValueNotifier<double?>(null);
+  final _pillPointers = <int>{};
+  final _mapPointers = <int>{};
   var _shown = false;
   Timer? _fading;
+
+  bool get _holding => _scene.held || _pillPointers.isNotEmpty || _mapPointers.isNotEmpty;
 
   @override
   void initState() {
@@ -449,7 +492,14 @@ class _TouchMinimapState extends State<TouchMinimap> {
       old.scrolling.removeListener(_scrolled);
       widget.scrolling.addListener(_scrolled);
     }
-    if (old.source != widget.source) _scene = MinimapScene(widget.source);
+    if (old.source != widget.source) {
+      _scene = MinimapScene(widget.source);
+      _mapPointers.clear();
+    }
+    if (widget.onOpenOutline == null && _pillPointers.isNotEmpty) {
+      _pillPointers.clear();
+      if (_shown && !widget.scrolling.value) _later();
+    }
   }
 
   @override
@@ -475,9 +525,9 @@ class _TouchMinimapState extends State<TouchMinimap> {
 
   void _later() {
     _fading?.cancel();
-    if (_scene.held) return;
-    _fading = Timer(_linger, () {
-      if (mounted && !widget.scrolling.value) setState(() => _shown = false);
+    if (_holding) return;
+    _fading = Timer(touchMinimapLinger, () {
+      if (mounted && !widget.scrolling.value && !_holding) setState(() => _shown = false);
     });
   }
 
@@ -490,86 +540,288 @@ class _TouchMinimapState extends State<TouchMinimap> {
   @override
   Widget build(BuildContext context) {
     final still = MediaQuery.disableAnimationsOf(context);
-    return Stack(
-      children: [
-        Positioned(
-          top: 0,
-          bottom: 0,
-          right: 0,
-          width: _width,
-          child: IgnorePointer(
-            ignoring: !_shown,
-            child: AnimatedOpacity(
-              opacity: _shown ? 1 : 0,
-              duration: still ? Duration.zero : (_shown ? TapMotion.fast : TapMotion.panel),
-              curve: tapEase,
-              child: MinimapRegion(
-                scene: _scene,
-                // 不擋住底下：從這裡開始滑照樣捲動對話。
-                child: RawGestureDetector(
-                  behavior: HitTestBehavior.translucent,
-                  excludeFromSemantics: true,
-                  gestures: {
-                    TapGestureRecognizer: GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
-                      TapGestureRecognizer.new,
-                      (tap) => tap.onTapUp = (details) => _scene.tap(details.localPosition.dy),
-                    ),
-                    LongPressGestureRecognizer: GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
-                      () => LongPressGestureRecognizer(duration: _hold),
-                      (press) => press
-                        ..onLongPressStart = (details) {
-                          HapticFeedback.selectionClick();
-                          widget.onHold?.call();
-                          _show();
-                          _lens.value = details.localPosition.dy;
-                          _scene.hold(details.localPosition.dy);
-                        }
-                        ..onLongPressMoveUpdate = (details) {
-                          _lens.value = details.localPosition.dy;
-                          _scene.drag(details.localPosition.dy);
-                        }
-                        ..onLongPressEnd = ((details) => _end(details.localPosition.dy))
-                        ..onLongPressCancel = () => _end(null),
-                    ),
-                  },
-                  child: IgnorePointer(
-                    child: CustomPaint(
-                      size: Size.infinite,
-                      painter: MinimapPainter(
-                        scene: _scene,
-                        lens: _lens,
-                        unit: 1,
-                        touch: true,
-                        stretch: 9,
-                        colors: minimapColors(context),
-                        label: (turn) => minimapTurnLabel(widget.source.model, turn),
-                        onTurn: widget.source.onReach,
+    final scaler = MediaQuery.textScalerOf(context);
+    final model = widget.source.model;
+    return LayoutBuilder(
+      builder: (context, box) => ListenableBuilder(
+        listenable: Listenable.merge([widget.source.changed, model, _lens]),
+        builder: (context, _) {
+          final total = model.total;
+          final wantPill = widget.onOpenOutline != null && total >= 2;
+          final pillVisualH = math.max(22.0, (scaler.scale(13.5) + 6.0).ceilToDouble());
+          final pillPadBottom = math.max(0.0, (_pillTouchMinH - pillVisualH) / 2);
+          final baseReserved = widget.bottomReserved;
+          final double? bottomMargin = switch ((baseReserved, wantPill)) {
+            (final reserved?, true) => reserved + _pillGap + pillVisualH + pillPadBottom,
+            (final reserved?, false) => reserved,
+            (null, true) => 8.0 + _pillGap + pillVisualH + pillPadBottom,
+            (null, false) => null,
+          };
+          final paneHeight = box.maxHeight.isFinite ? box.maxHeight : 0.0;
+          _scene.layout(Size(_width, paneHeight), 1, bottomMargin: bottomMargin);
+          final showPill = wantPill && _scene.height > 0;
+          final lensY = _lens.value;
+          final dragTurn = _scene.held && lensY != null ? _scene.turnAt(lensY) : null;
+          final current = ((dragTurn != null ? dragTurn + 1 : model.base + model.reading + 1))
+              .clamp(1, math.max(1, total))
+              .toInt();
+
+          return Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Positioned.fill(
+                child: AnimatedOpacity(
+                  opacity: _shown ? 1 : 0,
+                  alwaysIncludeSemantics: true,
+                  duration: still ? Duration.zero : (_shown ? TapMotion.fast : TapMotion.panel),
+                  curve: tapEase,
+                  child: Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      Positioned(
+                        top: 0,
+                        bottom: 0,
+                        right: 0,
+                        width: _width,
+                        child: IgnorePointer(
+                          ignoring: !_shown,
+                          child: Listener(
+                            behavior: HitTestBehavior.translucent,
+                            onPointerDown: (event) {
+                              _mapPointers.add(event.pointer);
+                              _fading?.cancel();
+                            },
+                            onPointerUp: (event) {
+                              _mapPointers.remove(event.pointer);
+                              if (_shown && !widget.scrolling.value) _later();
+                            },
+                            onPointerCancel: (event) {
+                              _mapPointers.remove(event.pointer);
+                              if (_shown && !widget.scrolling.value) _later();
+                            },
+                            child: MinimapRegion(
+                              scene: _scene,
+                              // 不擋住底下：從這裡開始滑照樣捲動對話。
+                              child: RawGestureDetector(
+                                behavior: HitTestBehavior.translucent,
+                                excludeFromSemantics: true,
+                                gestures: {
+                                  TapGestureRecognizer: GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
+                                    TapGestureRecognizer.new,
+                                    (tap) => tap.onTapUp = (details) => _scene.tap(details.localPosition.dy),
+                                  ),
+                                  LongPressGestureRecognizer:
+                                      GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
+                                        () => LongPressGestureRecognizer(duration: _hold),
+                                        (press) => press
+                                          ..onLongPressStart = (details) {
+                                            HapticFeedback.selectionClick();
+                                            widget.onHold?.call();
+                                            _show();
+                                            _lens.value = details.localPosition.dy;
+                                            _scene.hold(details.localPosition.dy);
+                                          }
+                                          ..onLongPressMoveUpdate = (details) {
+                                            _lens.value = details.localPosition.dy;
+                                            _scene.drag(details.localPosition.dy);
+                                          }
+                                          ..onLongPressEnd = ((details) => _end(details.localPosition.dy))
+                                          ..onLongPressCancel = () => _end(null),
+                                      ),
+                                },
+                                child: IgnorePointer(
+                                  child: CustomPaint(
+                                    size: Size.infinite,
+                                    painter: MinimapPainter(
+                                      scene: _scene,
+                                      lens: _lens,
+                                      unit: 1,
+                                      touch: true,
+                                      stretch: 9,
+                                      colors: minimapColors(context),
+                                      label: (turn) => minimapTurnLabel(model, turn),
+                                      onTurn: widget.source.onReach,
+                                      bottomMargin: bottomMargin,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
                       ),
-                    ),
+                      if (showPill)
+                        Positioned.fill(
+                          child: _PointerGate(
+                            enabled: _shown,
+                            child: CustomSingleChildLayout(
+                              delegate: _TouchBelowMap(
+                                scene: _scene,
+                                paneHeight: paneHeight,
+                                bottomMargin: bottomMargin,
+                                relayout: Listenable.merge([widget.source.changed, widget.source.scroll]),
+                              ),
+                              child: Listener(
+                                behavior: HitTestBehavior.translucent,
+                                onPointerDown: (event) {
+                                  _pillPointers.add(event.pointer);
+                                  _show();
+                                },
+                                onPointerUp: (event) {
+                                  _pillPointers.remove(event.pointer);
+                                  if (_shown && !widget.scrolling.value) _later();
+                                },
+                                onPointerCancel: (event) {
+                                  _pillPointers.remove(event.pointer);
+                                  if (_shown && !widget.scrolling.value) _later();
+                                },
+                                child: _MinimapTurnPill(current: current, total: total, onTap: widget.onOpenOutline!),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
                 ),
+              ),
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: ValueListenableBuilder(
+                    valueListenable: _lens,
+                    builder: (context, y, _) {
+                      final turn = y == null ? null : _scene.turnAt(y);
+                      if (y == null || turn == null) return const SizedBox.shrink();
+                      final at = y.clamp(_scene.top, _scene.top + _scene.height);
+                      return MinimapTipAt(
+                        y: at,
+                        right: 36,
+                        child: MinimapTip(model: model, turn: turn, unit: 1, width: 250),
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// 只控制指標命中、不隱藏語意樹（淡出後讀屏仍找得到「轮次大纲」按鈕，而點擊與選字直接穿透到底下正文）。
+class _PointerGate extends SingleChildRenderObjectWidget {
+  const _PointerGate({required this.enabled, required Widget super.child});
+
+  final bool enabled;
+
+  @override
+  _RenderPointerGate createRenderObject(BuildContext context) => _RenderPointerGate(enabled);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderPointerGate renderObject) => renderObject.enabled = enabled;
+}
+
+class _RenderPointerGate extends RenderProxyBox {
+  _RenderPointerGate(this.enabled);
+
+  bool enabled;
+
+  @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) =>
+      enabled && super.hitTest(result, position: position);
+}
+
+/// 手機輪次標示接在縮影下緣往下 8，靠右往左延伸。
+class _TouchBelowMap extends SingleChildLayoutDelegate {
+  _TouchBelowMap({
+    required this.scene,
+    required this.paneHeight,
+    required this.bottomMargin,
+    required Listenable relayout,
+  }) : super(relayout: relayout);
+
+  final MinimapScene scene;
+  final double paneHeight;
+  final double? bottomMargin;
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) => constraints.loosen();
+
+  @override
+  Offset getPositionForChild(Size size, Size child) {
+    scene.layout(Size(_TouchMinimapState._width, paneHeight), 1, bottomMargin: bottomMargin);
+    return Offset(
+      math.max(4.0, size.width - child.width - 4.0),
+      scene.top + scene.height + _TouchMinimapState._pillGap,
+    );
+  }
+
+  @override
+  bool shouldRelayout(_TouchBelowMap old) =>
+      old.scene != scene || old.paneHeight != paneHeight || old.bottomMargin != bottomMargin;
+}
+
+/// 縮影左下方的輕量輪次標示（如「3/12」）：隨縮影出現與淡出，點擊打開「轮次大纲」。
+class _MinimapTurnPill extends StatelessWidget {
+  const _MinimapTurnPill({required this.current, required this.total, required this.onTap});
+
+  final int current;
+  final int total;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = TapTheme.of(context);
+    final c = theme.colors;
+    return TouchHitPad(
+      minWidth: 44,
+      minHeight: _TouchMinimapState._pillTouchMinH,
+      child: FocusTap(
+        onTap: onTap,
+        radius: TapSizes.radiusPill,
+        child: Semantics(
+          button: true,
+          container: true,
+          label: '轮次大纲，当前第 $current 轮，共 $total 轮',
+          onTap: onTap,
+          excludeSemantics: true,
+          child: NoSelectTap(
+            behavior: HitTestBehavior.opaque,
+            onTap: onTap,
+            child: GlassContainer(
+              constraints: const BoxConstraints(minHeight: 22),
+              padding: const EdgeInsets.symmetric(horizontal: 6.5, vertical: 2.5),
+              decoration: surfaceDecoration(
+                context,
+                paint: ThemePaints.of(context).panel,
+                color: c.panelBg.withValues(alpha: 0.92),
+                border: Border.all(color: c.border, width: 0.75),
+                borderRadius: BorderRadius.circular(TapSizes.radiusPill),
+                boxShadow: theme.shadows.buttonShadow,
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                spacing: 3.5,
+                children: [
+                  TapIconView(TapIcon.layers, size: 10.5, color: c.mutedFg),
+                  Text(
+                    '$current/$total',
+                    maxLines: 1,
+                    softWrap: false,
+                    style: TapText.sans(
+                      10.5,
+                      height: 13.5,
+                      weight: FontWeight.w500,
+                      color: c.fg2,
+                    ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                  ),
+                ],
               ),
             ),
           ),
         ),
-        Positioned.fill(
-          child: IgnorePointer(
-            child: ValueListenableBuilder(
-              valueListenable: _lens,
-              builder: (context, y, _) {
-                final turn = y == null ? null : _scene.turnAt(y);
-                if (y == null || turn == null) return const SizedBox.shrink();
-                final at = y.clamp(_scene.top, _scene.top + _scene.height);
-                return MinimapTipAt(
-                  y: at,
-                  right: 36,
-                  child: MinimapTip(model: widget.source.model, turn: turn, unit: 1, width: 250),
-                );
-              },
-            ),
-          ),
-        ),
-      ],
+      ),
     );
   }
 }

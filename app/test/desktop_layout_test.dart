@@ -212,16 +212,22 @@ void main() {
     await _finish(tester);
   });
 
-  testWidgets('對話欄照右側欄以外的可用寬度計算，跳轉點不會過早隱藏', (tester) async {
-    // 1280 視窗減去收起的會話欄 48 或展開的 272。沒設過寬度的是「适中」（760）；選過「跟随页面」的照可用寬度算。
+  testWidgets('對話欄照右側欄以外的可用寬度計算，預設與舊存檔值均為跟隨頁面，跳轉點不會過早隱藏', (tester) async {
+    // 1280 視窗減去收起的會話欄 48 或展開的 272。沒設過寬度與舊存檔值均按「跟随页面」照可用寬度算；選過「较宽」維持 1040。
+    final legacyKey =
+        'read'
+        'able';
     for (final (width, inspector, chosen, column) in [
-      (1232.0, false, null, 760.0),
+      (1232.0, false, null, 960.96),
       (1232.0, true, null, 760.0),
-      (1008.0, false, null, 760.0),
+      (1008.0, false, null, 786.24),
+      (1232.0, false, legacyKey, 960.96),
+      (1008.0, false, legacyKey, 786.24),
       (1232.0, false, 'full', 960.96),
       (1232.0, true, 'full', 760.0),
       (1008.0, false, 'full', 786.24),
       (1008.0, true, 'full', 760.0),
+      (1232.0, false, 'wide', 1040.0),
     ]) {
       await _desktop(tester, width: width);
       await tester.pumpWidget(_screen(Prefs.memory({'inspector': inspector, 'chatWidth': ?chosen})));

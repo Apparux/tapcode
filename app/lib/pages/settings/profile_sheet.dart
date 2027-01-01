@@ -23,6 +23,7 @@ import '../../theme/theme.dart';
 import '../../ui/agent_pages.dart' show CardFrame, SaveStatus, SettingsLoading, setX;
 import '../../ui/context_menu.dart';
 import '../../ui/controls.dart';
+import '../../ui/cursor_blink.dart';
 import '../../ui/form.dart' show cssPx, hitOf;
 import '../../ui/icon.dart';
 import '../../ui/key_focus.dart';
@@ -1135,6 +1136,7 @@ class _ProfileInputState extends State<ProfileInput> {
           child: () {
             final secret = widget.secret && !widget.area;
             final field = CupertinoTextField(
+              cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
               controller: _controller,
               focusNode: _focus,
               autofocus: widget.autofocus,

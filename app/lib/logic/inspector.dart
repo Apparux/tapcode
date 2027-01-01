@@ -82,6 +82,7 @@ class InspectorView {
     this.logScope = LogScope.all,
     this.logQuery = '',
     this.compose = 0,
+    this.openPullCreate = 0,
     this.agent,
     this.result,
   });
@@ -112,6 +113,9 @@ class InspectorView {
   /// 「提交代码…」打開「改动」時換一個值：提交說明拿到焦點。
   final int compose;
 
+  /// 從其他分頁點「建立 PR…」跳轉至「Git」時遞增：自動展開建立 PR 表單。
+  final int openPullCreate;
+
   /// 「子代理」裡正在看過程的那一個（子代理 id）。
   final String? agent;
 
@@ -131,6 +135,7 @@ class InspectorView {
     LogScope? logScope,
     String? logQuery,
     int? compose,
+    int? openPullCreate,
     Object? agent = _keep,
     Object? result = _keep,
   }) => InspectorView(
@@ -145,6 +150,7 @@ class InspectorView {
     logScope: logScope ?? this.logScope,
     logQuery: logQuery ?? this.logQuery,
     compose: compose ?? this.compose,
+    openPullCreate: openPullCreate ?? this.openPullCreate,
     agent: identical(agent, _keep) ? this.agent : agent as String?,
     result: identical(result, _keep) ? this.result : result as String?,
   );

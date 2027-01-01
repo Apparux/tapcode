@@ -16,6 +16,7 @@ import '../../ui/controls.dart' show Spinner;
 import '../../ui/image_size.dart';
 import '../../ui/image_viewer.dart' show Checkerboard;
 import '../../ui/key_focus.dart';
+import '../../ui/markdown.dart' show MarkdownStandaloneImage;
 import '../../ui/ui_scale.dart';
 import 'drop_hint.dart' show DraggedImage, dropDraggable;
 
@@ -313,139 +314,150 @@ class _ThumbViewState extends State<_ThumbView> {
     final px = touch ? 1.0 : desktopPx;
     const u = 13 / 14;
     final width = MediaQuery.sizeOf(context).width;
+    final standalone = MarkdownStandaloneImage.standaloneOf(context);
+    final inLink = MarkdownStandaloneImage.inLinkOf(context);
     // 視窗寬 900 以上縮圖列高 180u，不然 150u（照放大前的寬度比）；回覆裡的圖一律 150u。
     final wide = widget.strip && width * (touch ? 1 : 14 / 13) >= 900;
-    return FutureBuilder<CachedImageData>(
-      future: _thumb,
-      builder: (context, snapshot) {
-        if (snapshot.hasError) return widget.failed;
-        final thumb = snapshot.data;
-        final box = thumbBox(
-          thumb == null ? null : (width: thumb.width, height: thumb.height),
-          base: (wide ? 180 : 150) * u,
-          maxWidth: math.min(width * 0.78, 420 * px),
-          minWidth: 56 * px,
-          flatMinHeight: 32 * px,
-          emptyWidth: 110 * u,
-          vector: thumb?.vector ?? false,
-        );
-        final dpr = MediaQuery.devicePixelRatioOf(context);
-        final still = MediaQuery.disableAnimationsOf(context);
-        final flat = box.shape == ThumbShape.flat;
-        final capWidth = flat || box.shape == ThumbShape.tall;
-        int? decodeWidth;
-        int? decodeHeight;
-        if (thumb != null && !thumb.vector) {
-          if (capWidth) {
-            var targetW = math.max(1, (box.width * dpr).round());
-            if (thumb.width > 0 && thumb.height > 0) {
-              final estimatedPixels = targetW * (thumb.height * targetW / thumb.width);
-              if (estimatedPixels > 2400000) {
-                final scaled = (targetW * math.sqrt(2400000 / estimatedPixels)).round();
-                targetW = scaled.clamp(math.min(targetW, 120), targetW);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final baseMax = math.min(width * 0.78, 420 * px);
+        final maxThumbWidth = !widget.strip && constraints.maxWidth.isFinite
+            ? math.min(baseMax, constraints.maxWidth)
+            : baseMax;
+        return FutureBuilder<CachedImageData>(
+          future: _thumb,
+          builder: (context, snapshot) {
+            if (snapshot.hasError) return widget.failed;
+            final thumb = snapshot.data;
+            final box = thumbBox(
+              thumb == null ? null : (width: thumb.width, height: thumb.height),
+              base: (wide ? 180 : 150) * u,
+              maxWidth: maxThumbWidth,
+              minWidth: math.min(56 * px, maxThumbWidth),
+              flatMinHeight: 32 * px,
+              emptyWidth: math.min(110 * u, maxThumbWidth),
+              vector: thumb?.vector ?? false,
+            );
+            final dpr = MediaQuery.devicePixelRatioOf(context);
+            final still = MediaQuery.disableAnimationsOf(context);
+            final flat = box.shape == ThumbShape.flat;
+            final capWidth = flat || box.shape == ThumbShape.tall;
+            int? decodeWidth;
+            int? decodeHeight;
+            if (thumb != null && !thumb.vector) {
+              if (capWidth) {
+                var targetW = math.max(1, (box.width * dpr).round());
+                if (thumb.width > 0 && thumb.height > 0) {
+                  final estimatedPixels = targetW * (thumb.height * targetW / thumb.width);
+                  if (estimatedPixels > 2400000) {
+                    final scaled = (targetW * math.sqrt(2400000 / estimatedPixels)).round();
+                    targetW = scaled.clamp(math.min(targetW, 120), targetW);
+                  }
+                }
+                decodeWidth = targetW;
+              } else {
+                decodeHeight = math.max(1, (box.height * dpr).round());
               }
             }
-            decodeWidth = targetW;
-          } else {
-            decodeHeight = math.max(1, (box.height * dpr).round());
-          }
-        }
-        final image = thumb == null
-            ? null
-            : thumb.vector
-            // 向量圖（`.chat-image.is-vector`）：整張照比例放進去，透明的地方襯格子底（深淺色的線都看得到）。
-            ? CustomPaint(
-                painter: const Checkerboard(cell: 12),
-                child: SvgPicture.memory(
-                  thumb.bytes,
-                  width: box.width,
-                  height: box.height,
-                  fit: BoxFit.contain,
-                  errorBuilder: (_, _, _) => const SizedBox.shrink(),
-                ),
-              )
-            : Image.memory(
-                thumb.bytes,
+            final image = thumb == null
+                ? null
+                : thumb.vector
+                // 向量圖（`.chat-image.is-vector`）：整張照比例放進去，透明的地方襯格子底（深淺色的線都看得到）。
+                ? CustomPaint(
+                    painter: const Checkerboard(cell: 12),
+                    child: SvgPicture.memory(
+                      thumb.bytes,
+                      width: box.width,
+                      height: box.height,
+                      fit: BoxFit.contain,
+                      errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                    ),
+                  )
+                : Image.memory(
+                    thumb.bytes,
+                    width: box.width,
+                    height: box.height,
+                    // 很扁的整張照比例縮進去（上下留白），其他的裁成縮圖的大小；很長的從頂端開始裁。
+                    fit: flat ? BoxFit.contain : BoxFit.cover,
+                    alignment: box.shape == ThumbShape.tall ? Alignment.topCenter : Alignment.center,
+                    // 照畫出來的像素解碼（比整張解碼再縮小清楚，也省記憶體）；超長截圖另限制解碼總像素不超過 2.4 MP。
+                    cacheWidth: decodeWidth,
+                    cacheHeight: decodeHeight,
+                    filterQuality: FilterQuality.medium,
+                    gaplessPlayback: true,
+                    frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+                      if (wasSynchronouslyLoaded || still) return child;
+                      return AnimatedOpacity(
+                        opacity: frame == null ? 0 : 1,
+                        duration: TapMotion.fast,
+                        curve: tapEase,
+                        child: child,
+                      );
+                    },
+                  );
+            final placeholder = Center(
+              key: const ValueKey('thumb-loading'),
+              child: Spinner(size: 16 * px, color: c.mutedFg.withValues(alpha: 0.7)),
+            );
+            // `.chat-image`：1 的框、--radius-md 的圓角（CSS 像素，滑鼠操作時乘 desktopPx）；載入前顯示輕量占位指示，
+            // 取得尺寸後立即照比例排版（不對寬高補間，避免行內圖片與清單反覆重排）。
+            final frame = Container(
+              decoration: BoxDecoration(
+                color: c.muted,
+                border: Border.all(color: c.border, width: px),
+                borderRadius: BorderRadius.circular(TapSizes.radiusMd * px),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: SizedBox(
                 width: box.width,
                 height: box.height,
-                // 很扁的整張照比例縮進去（上下留白），其他的裁成縮圖的大小；很長的從頂端開始裁。
-                fit: flat ? BoxFit.contain : BoxFit.cover,
-                alignment: box.shape == ThumbShape.tall ? Alignment.topCenter : Alignment.center,
-                // 照畫出來的像素解碼（比整張解碼再縮小清楚，也省記憶體）；超長截圖另限制解碼總像素不超過 2.4 MP。
-                cacheWidth: decodeWidth,
-                cacheHeight: decodeHeight,
-                filterQuality: FilterQuality.medium,
-                gaplessPlayback: true,
-                frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
-                  if (wasSynchronouslyLoaded || still) return child;
-                  return AnimatedOpacity(
-                    opacity: frame == null ? 0 : 1,
-                    duration: TapMotion.fast,
-                    curve: tapEase,
-                    child: child,
-                  );
-                },
-              );
-        final open = thumb == null ? null : widget.onOpen;
-        final placeholder = Center(
-          key: const ValueKey('thumb-loading'),
-          child: Spinner(size: 16 * px, color: c.mutedFg.withValues(alpha: 0.7)),
-        );
-        // 鍵盤：`button.chat-image` 用 Tab 移得到、Enter／空白鍵打開看圖，外框跟著 --radius-md 的圓角、離 2。點擊的動作也
-        // 放在語意上：excludeSemantics 會一併拿掉 GestureDetector 的點擊，導致 VoiceOver 與網頁版語意層無法觸發點擊。
-        final view = FocusTap(
-          onTap: open,
-          radius: TapSizes.radiusMd * px,
-          unit: px,
-          child: Semantics(
-            button: true,
-            enabled: thumb != null,
-            label: widget.label,
-            onTap: open,
-            excludeSemantics: true,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: open,
-              // `.chat-image`：1 的框、--radius-md 的圓角（CSS 像素，滑鼠操作時乘 desktopPx）；載入前顯示輕量占位指示，
-              // 取得尺寸後立即照比例排版（不對寬高補間，避免行內圖片與清單反覆重排）。
-              child: Container(
-                decoration: BoxDecoration(
-                  color: c.muted,
-                  border: Border.all(color: c.border, width: px),
-                  borderRadius: BorderRadius.circular(TapSizes.radiusMd * px),
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: SizedBox(
-                  width: box.width,
-                  height: box.height,
-                  child: AnimatedSwitcher(
-                    duration: still ? Duration.zero : TapMotion.normal,
-                    switchInCurve: tapEase,
-                    child: image == null ? placeholder : KeyedSubtree(key: const ValueKey('thumb-image'), child: image),
-                  ),
+                child: AnimatedSwitcher(
+                  duration: still ? Duration.zero : TapMotion.normal,
+                  switchInCurve: tapEase,
+                  child: image == null ? placeholder : KeyedSubtree(key: const ValueKey('thumb-image'), child: image),
                 ),
               ),
-            ),
-          ),
+            );
+            if (inLink) {
+              return (widget.strip || standalone)
+                  ? frame
+                  : Padding(padding: EdgeInsets.fromLTRB(0, 4 * px, 6 * px, 4 * px), child: frame);
+            }
+            final open = thumb == null ? null : widget.onOpen;
+            // 鍵盤：`button.chat-image` 用 Tab 移得到、Enter／空白鍵打開看圖，外框跟著 --radius-md 的圓角、離 2。點擊的動作也
+            // 放在語意上：excludeSemantics 會一併拿掉 GestureDetector 的點擊，導致 VoiceOver 與網頁版語意層無法觸發點擊。
+            final view = FocusTap(
+              onTap: open,
+              radius: TapSizes.radiusMd * px,
+              unit: px,
+              child: Semantics(
+                button: true,
+                enabled: thumb != null,
+                label: widget.label,
+                onTap: open,
+                excludeSemantics: true,
+                child: GestureDetector(behavior: HitTestBehavior.opaque, onTap: open, child: frame),
+              ),
+            );
+            // 拖進會話（網頁端的 `<img>` 可以拖，iPhone 上長按拖起來）：拖著時手指下浮著同一張縮圖。
+            final drag = widget.drag;
+            final movable = drag == null || thumb == null || image == null
+                ? view
+                : dropDraggable(
+                    context,
+                    image: drag,
+                    preview: ClipRRect(
+                      borderRadius: BorderRadius.circular(TapSizes.radiusMd * px),
+                      child: SizedBox(width: box.width, height: box.height, child: image),
+                    ),
+                    child: view,
+                  );
+            // 獨立圖片列由外層 Wrap 統一提供 6*px 行列間距；僅行內排法（如表格單元格）保留 `.md-image` 的外距 4 6 4 0。
+            return (widget.strip || standalone)
+                ? movable
+                : Padding(padding: EdgeInsets.fromLTRB(0, 4 * px, 6 * px, 4 * px), child: movable);
+          },
         );
-        // 拖進會話（網頁端的 `<img>` 可以拖，iPhone 上長按拖起來）：拖著時手指下浮著同一張縮圖。
-        final drag = widget.drag;
-        final movable = drag == null || thumb == null || image == null
-            ? view
-            : dropDraggable(
-                context,
-                image: drag,
-                preview: ClipRRect(
-                  borderRadius: BorderRadius.circular(TapSizes.radiusMd * px),
-                  child: SizedBox(width: box.width, height: box.height, child: image),
-                ),
-                child: view,
-              );
-        // 回覆裡的圖（`.md .md-image`）：外距 4 6 4 0（CSS 像素）。讀不到時交回的說明（[failed]）自己帶著這一層外距，
-        // 不再包一次（以前包了兩次，那一行高 8、小框低 4）。
-        return widget.strip
-            ? movable
-            : Padding(padding: EdgeInsets.fromLTRB(0, 4 * px, 6 * px, 4 * px), child: movable);
       },
     );
   }

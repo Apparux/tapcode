@@ -136,6 +136,7 @@ class _StepDetailPane extends StatefulWidget {
 
 class _StepDetailPaneState extends State<_StepDetailPane> {
   final _scroll = ScrollController();
+  final _selectionFocus = FocusNode(debugLabel: 'flow-step-detail-selection', skipTraversal: true);
   var _instructionExpanded = false;
   var _resultExpanded = false;
 
@@ -157,6 +158,7 @@ class _StepDetailPaneState extends State<_StepDetailPane> {
 
   @override
   void dispose() {
+    _selectionFocus.dispose();
     _scroll.dispose();
     super.dispose();
   }
@@ -185,8 +187,11 @@ class _StepDetailPaneState extends State<_StepDetailPane> {
 
     final isReworkReview = n.kind == 'review' && n.state == 'rework';
     final isRunning = n.isRunning;
+    final isQueued = n.isQueued;
     final isQuota = n.isQuota;
-    final elapsedMs = card.cumulativeDurationMs ?? flowNodeElapsedMs(card.pairedTask ?? n, asOf: snapshot.asOf);
+    final elapsedMs = isQueued
+        ? null
+        : (card.cumulativeDurationMs ?? flowNodeElapsedMs(card.pairedTask ?? n, asOf: snapshot.asOf));
     final durText = elapsedMs != null ? formatFlowDuration(elapsedMs) : null;
 
     final String statusHeadline;
@@ -202,6 +207,9 @@ class _StepDetailPaneState extends State<_StepDetailPane> {
           : null;
       statusHeadline = ['额度已用尽', ?reset].join(' · ');
       statusColor = _quotaAccent(theme);
+    } else if (isQueued) {
+      statusHeadline = ['排队中', if (n.waitingForTask != null) '等待 ${n.waitingForTask} 完成'].join(' · ');
+      statusColor = c.mutedFg;
     } else if (isRunning) {
       statusHeadline = ['● 进行中', ?durText].join(' · ');
       statusColor = c.brand;
@@ -229,6 +237,286 @@ class _StepDetailPaneState extends State<_StepDetailPane> {
     final canOpenOwnerSession =
         onOpenSession != null && ownerId != null && ownerId.isNotEmpty && !ownerId.startsWith('pending:');
 
+    final primaryCode = card.displayTaskCode;
+    final pairedReviewCode = card.pairedReviewTaskCode;
+    final reviewedCode = (!card.isSynthesizedReview && card.reviewedTaskCode != primaryCode)
+        ? card.reviewedTaskCode
+        : null;
+    final priorCodes = card.priorTaskCodes;
+
+    final codeNotes = <String>[
+      if (pairedReviewCode != null) '审查任务 $pairedReviewCode',
+      if (reviewedCode != null) '审查 $reviewedCode',
+      if (priorCodes.isNotEmpty) '前序 ${priorCodes.join('、')}',
+    ];
+
+    final headerBlock = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text.rich(
+          TextSpan(
+            children: [
+              TextSpan(
+                text: card.displayTitle,
+                style: TapText.sans(14.5, weight: FontWeight.w700, color: c.fg),
+              ),
+              if (primaryCode != null) ...[
+                const TextSpan(text: '  '),
+                TextSpan(
+                  text: primaryCode,
+                  style: TapText.mono(
+                    12.8,
+                    weight: FontWeight.w600,
+                    color: c.mutedFg,
+                  ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                ),
+              ],
+            ],
+          ),
+        ),
+        if (codeNotes.isNotEmpty) ...[
+          SizedBox(height: 3 * k),
+          Text(
+            codeNotes.join(' · '),
+            key: const ValueKey('flow-detail-code-notes'),
+            style: TapText.mono(11.3, color: c.mutedFg).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+          ),
+        ],
+      ],
+    );
+
+    final listBody = ListView(
+      controller: _scroll,
+      padding: EdgeInsets.all(14 * k),
+      children: [
+        Wrap(
+          spacing: 6 * k,
+          runSpacing: 4 * k,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Container(
+              padding: EdgeInsets.symmetric(horizontal: 6 * k, vertical: 1.5 * k),
+              decoration: BoxDecoration(
+                color: mix(statusColor, theme.dark ? 0.16 : 0.10, c.panelBg, space: MixSpace.srgb),
+                borderRadius: BorderRadius.circular(4 * k),
+              ),
+              child: Text(
+                flowStageLabel(card.displayStage),
+                style: TapText.sans(10.8, weight: FontWeight.w600, color: statusColor),
+              ),
+            ),
+            Text(
+              statusHeadline,
+              style: TapText.sans(11.6, weight: FontWeight.w600, color: statusColor),
+            ),
+          ],
+        ),
+        SizedBox(height: 6 * k),
+        SelectionContainer.maybeOf(context) != null
+            ? headerBlock
+            : SelectionArea(focusNode: _selectionFocus, child: headerBlock),
+        if (owner != null) ...[
+          SizedBox(height: 6 * k),
+          Row(
+            spacing: 5 * k,
+            children: [
+              MemberColorDot(
+                size: 7 * k,
+                isLeader: _isDiagramMemberLeader(snapshot, ownerId, teamSummary: teamSummary),
+                color: _resolveDiagramMemberColor(theme, snapshot, ownerId, teamSummary: teamSummary),
+              ),
+              Expanded(
+                child: _MemberAgentModelText(
+                  ownerName: owner.name,
+                  agentLabel: flowAgentDisplayName(owner.agent),
+                  model: model,
+                  style: TapText.sans(11.6, color: c.fg2),
+                  includeSemantics: true,
+                ),
+              ),
+              if (canOpenOwnerSession)
+                SelectionContainer.disabled(
+                  child: _InlineLinkButton(
+                    key: const ValueKey('flow-detail-open-session'),
+                    label: '打开会话 ↗',
+                    onTap: () => onOpenSession(ownerId),
+                  ),
+                ),
+            ],
+          ),
+        ],
+        if (currentAction != null) ...[
+          SizedBox(height: 14 * k),
+          Text(
+            '当前动作',
+            style: TapText.sans(11.4, weight: FontWeight.w600, color: c.mutedFg),
+          ),
+          SizedBox(height: 5 * k),
+          Container(
+            padding: EdgeInsets.symmetric(horizontal: 10 * k, vertical: 7 * k),
+            decoration: BoxDecoration(
+              color: mix(c.brand, theme.dark ? 0.12 : 0.06, c.panelBg, space: MixSpace.srgb),
+              border: Border.all(
+                color: mix(c.brand, 0.28, c.border, space: MixSpace.srgb),
+                width: k,
+              ),
+              borderRadius: BorderRadius.circular(TapSizes.radiusSm * k),
+            ),
+            child: Text(
+              '› $currentAction',
+              style: TapText.mono(11.6, height: 17.0, weight: FontWeight.w600, color: c.brand),
+            ),
+          ),
+        ],
+        if (instructionText != null)
+          _CollapsibleStepMarkdownSection(
+            key: ValueKey('flow-detail-md:${selected.id}:$selectedNodeId:instruction'),
+            sectionId: 'instruction',
+            title: isReworkReview ? '审查说明' : '统筹派工说明',
+            trailingClock: (!isQueued && n.startedAt != null)
+                ? formatFlowClock(n.startedAt!, utcOffsetMinutes: utcOffsetMinutes)
+                : null,
+            markdown: instructionText,
+            expanded: _instructionExpanded,
+            onChanged: (next) => setState(() => _instructionExpanded = next),
+          ),
+        if (resultText != null)
+          _CollapsibleStepMarkdownSection(
+            key: ValueKey('flow-detail-md:${selected.id}:$selectedNodeId:result'),
+            sectionId: 'result',
+            title: '交付结果',
+            markdown: resultText,
+            expanded: _resultExpanded,
+            onChanged: (next) => setState(() => _resultExpanded = next),
+          ),
+        if (events.isNotEmpty) ...[
+          SizedBox(height: 14 * k),
+          Text(
+            '执行过程（${events.length}）',
+            style: TapText.sans(11.4, weight: FontWeight.w600, color: c.mutedFg),
+          ),
+          SizedBox(height: 6 * k),
+          Container(
+            padding: EdgeInsets.all(10 * k),
+            decoration: BoxDecoration(
+              color: c.panelBg,
+              border: Border.all(color: c.border, width: k),
+              borderRadius: BorderRadius.circular(TapSizes.radiusSm * k),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 6 * k,
+              children: [
+                for (final ev in events)
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: 8 * k,
+                    children: [
+                      if (ev.at > 0)
+                        Text(
+                          formatFlowClock(ev.at, utcOffsetMinutes: utcOffsetMinutes),
+                          style: TapText.mono(11.0, height: 17.0, color: c.mutedFg),
+                        ),
+                      Expanded(
+                        child: Text(
+                          cleanFlowInlineText(ev.text),
+                          style: TapText.sans(11.8, height: 17.0, color: c.fg2),
+                        ),
+                      ),
+                    ],
+                  ),
+              ],
+            ),
+          ),
+        ],
+        if (files.isNotEmpty) ...[
+          SizedBox(height: 14 * k),
+          () {
+            final totalAdd = files.fold<int>(0, (s, f) => s + f.added);
+            final totalRem = files.fold<int>(0, (s, f) => s + f.removed);
+            return Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '已交付改动（${files.length}）',
+                    style: TapText.sans(11.4, weight: FontWeight.w600, color: c.mutedFg),
+                  ),
+                ),
+                RichText(
+                  text: TextSpan(
+                    style: TapText.mono(11.0, weight: FontWeight.w600),
+                    children: [
+                      TextSpan(
+                        text: '+$totalAdd',
+                        style: TextStyle(color: c.success),
+                      ),
+                      TextSpan(
+                        text: ' −$totalRem',
+                        style: TextStyle(color: c.destructive),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            );
+          }(),
+          SizedBox(height: 6 * k),
+          Container(
+            padding: EdgeInsets.all(10 * k),
+            decoration: BoxDecoration(
+              color: c.panelBg,
+              border: Border.all(color: c.border, width: k),
+              borderRadius: BorderRadius.circular(TapSizes.radiusSm * k),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 6 * k,
+              children: [
+                for (final f in files)
+                  Row(
+                    spacing: 8 * k,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          f.path,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TapText.mono(11.4, color: c.fg),
+                        ),
+                      ),
+                      RichText(
+                        text: TextSpan(
+                          style: TapText.mono(11.0, weight: FontWeight.w600),
+                          children: [
+                            TextSpan(
+                              text: '+${f.added}',
+                              style: TextStyle(color: c.success),
+                            ),
+                            TextSpan(
+                              text: ' −${f.removed}',
+                              style: TextStyle(color: c.destructive),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+              ],
+            ),
+          ),
+        ],
+        if (n.kind == 'verify' && n.jobId != null && onOpenVerify != null) ...[
+          SizedBox(height: 14 * k),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: SelectionContainer.disabled(
+              child: TapButton(label: '查看验证日志', small: true, onPressed: () => onOpenVerify(n.jobId!)),
+            ),
+          ),
+        ],
+      ],
+    );
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -248,240 +536,11 @@ class _StepDetailPaneState extends State<_StepDetailPane> {
                   onTap: onBackToSummary,
                 ),
                 const Spacer(),
-                Text('步骤详情', style: TapText.sans(11.4, color: c.mutedFg)),
+                Text(['步骤详情', ?primaryCode].join(' · '), style: TapText.sans(11.4, color: c.mutedFg)),
               ],
             ),
           ),
-        Expanded(
-          child: ListView(
-            controller: _scroll,
-            padding: EdgeInsets.all(14 * k),
-            children: [
-              Wrap(
-                spacing: 6 * k,
-                runSpacing: 4 * k,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Container(
-                    padding: EdgeInsets.symmetric(horizontal: 6 * k, vertical: 1.5 * k),
-                    decoration: BoxDecoration(
-                      color: mix(statusColor, theme.dark ? 0.16 : 0.10, c.panelBg, space: MixSpace.srgb),
-                      borderRadius: BorderRadius.circular(4 * k),
-                    ),
-                    child: Text(
-                      flowStageLabel(card.displayStage),
-                      style: TapText.sans(10.8, weight: FontWeight.w600, color: statusColor),
-                    ),
-                  ),
-                  Text(
-                    statusHeadline,
-                    style: TapText.sans(11.6, weight: FontWeight.w600, color: statusColor),
-                  ),
-                ],
-              ),
-              SizedBox(height: 6 * k),
-              Text(
-                card.displayTitle,
-                style: TapText.sans(14.5, weight: FontWeight.w700, color: c.fg),
-              ),
-              if (owner != null) ...[
-                SizedBox(height: 6 * k),
-                Row(
-                  spacing: 5 * k,
-                  children: [
-                    MemberColorDot(
-                      size: 7 * k,
-                      isLeader: _isDiagramMemberLeader(snapshot, ownerId, teamSummary: teamSummary),
-                      color: _resolveDiagramMemberColor(theme, snapshot, ownerId, teamSummary: teamSummary),
-                    ),
-                    Expanded(
-                      child: _MemberAgentModelText(
-                        ownerName: owner.name,
-                        agentLabel: flowAgentDisplayName(owner.agent),
-                        model: model,
-                        style: TapText.sans(11.6, color: c.fg2),
-                        includeSemantics: true,
-                      ),
-                    ),
-                    if (canOpenOwnerSession)
-                      _InlineLinkButton(
-                        key: const ValueKey('flow-detail-open-session'),
-                        label: '打开会话 ↗',
-                        onTap: () => onOpenSession(ownerId),
-                      ),
-                  ],
-                ),
-              ],
-              if (currentAction != null) ...[
-                SizedBox(height: 14 * k),
-                Text(
-                  '当前动作',
-                  style: TapText.sans(11.4, weight: FontWeight.w600, color: c.mutedFg),
-                ),
-                SizedBox(height: 5 * k),
-                Container(
-                  padding: EdgeInsets.symmetric(horizontal: 10 * k, vertical: 7 * k),
-                  decoration: BoxDecoration(
-                    color: mix(c.brand, theme.dark ? 0.12 : 0.06, c.panelBg, space: MixSpace.srgb),
-                    border: Border.all(
-                      color: mix(c.brand, 0.28, c.border, space: MixSpace.srgb),
-                      width: k,
-                    ),
-                    borderRadius: BorderRadius.circular(TapSizes.radiusSm * k),
-                  ),
-                  child: Text(
-                    '› $currentAction',
-                    style: TapText.mono(11.6, height: 17.0, weight: FontWeight.w600, color: c.brand),
-                  ),
-                ),
-              ],
-              if (instructionText != null)
-                _CollapsibleStepMarkdownSection(
-                  key: ValueKey('flow-detail-md:${selected.id}:$selectedNodeId:instruction'),
-                  sectionId: 'instruction',
-                  title: isReworkReview ? '审查说明' : '统筹派工说明',
-                  trailingClock: n.startedAt != null
-                      ? formatFlowClock(n.startedAt!, utcOffsetMinutes: utcOffsetMinutes)
-                      : null,
-                  markdown: instructionText,
-                  expanded: _instructionExpanded,
-                  onChanged: (next) => setState(() => _instructionExpanded = next),
-                ),
-              if (resultText != null)
-                _CollapsibleStepMarkdownSection(
-                  key: ValueKey('flow-detail-md:${selected.id}:$selectedNodeId:result'),
-                  sectionId: 'result',
-                  title: '交付结果',
-                  markdown: resultText,
-                  expanded: _resultExpanded,
-                  onChanged: (next) => setState(() => _resultExpanded = next),
-                ),
-              if (events.isNotEmpty) ...[
-                SizedBox(height: 14 * k),
-                Text(
-                  '执行过程（${events.length}）',
-                  style: TapText.sans(11.4, weight: FontWeight.w600, color: c.mutedFg),
-                ),
-                SizedBox(height: 6 * k),
-                Container(
-                  padding: EdgeInsets.all(10 * k),
-                  decoration: BoxDecoration(
-                    color: c.panelBg,
-                    border: Border.all(color: c.border, width: k),
-                    borderRadius: BorderRadius.circular(TapSizes.radiusSm * k),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    spacing: 6 * k,
-                    children: [
-                      for (final ev in events)
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          spacing: 8 * k,
-                          children: [
-                            if (ev.at > 0)
-                              Text(
-                                formatFlowClock(ev.at, utcOffsetMinutes: utcOffsetMinutes),
-                                style: TapText.mono(11.0, height: 17.0, color: c.mutedFg),
-                              ),
-                            Expanded(
-                              child: Text(
-                                cleanFlowInlineText(ev.text),
-                                style: TapText.sans(11.8, height: 17.0, color: c.fg2),
-                              ),
-                            ),
-                          ],
-                        ),
-                    ],
-                  ),
-                ),
-              ],
-              if (files.isNotEmpty) ...[
-                SizedBox(height: 14 * k),
-                () {
-                  final totalAdd = files.fold<int>(0, (s, f) => s + f.added);
-                  final totalRem = files.fold<int>(0, (s, f) => s + f.removed);
-                  return Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          '已交付改动（${files.length}）',
-                          style: TapText.sans(11.4, weight: FontWeight.w600, color: c.mutedFg),
-                        ),
-                      ),
-                      RichText(
-                        text: TextSpan(
-                          style: TapText.mono(11.0, weight: FontWeight.w600),
-                          children: [
-                            TextSpan(
-                              text: '+$totalAdd',
-                              style: TextStyle(color: c.success),
-                            ),
-                            TextSpan(
-                              text: ' −$totalRem',
-                              style: TextStyle(color: c.destructive),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  );
-                }(),
-                SizedBox(height: 6 * k),
-                Container(
-                  padding: EdgeInsets.all(10 * k),
-                  decoration: BoxDecoration(
-                    color: c.panelBg,
-                    border: Border.all(color: c.border, width: k),
-                    borderRadius: BorderRadius.circular(TapSizes.radiusSm * k),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    spacing: 6 * k,
-                    children: [
-                      for (final f in files)
-                        Row(
-                          spacing: 8 * k,
-                          children: [
-                            Expanded(
-                              child: Text(
-                                f.path,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TapText.mono(11.4, color: c.fg),
-                              ),
-                            ),
-                            RichText(
-                              text: TextSpan(
-                                style: TapText.mono(11.0, weight: FontWeight.w600),
-                                children: [
-                                  TextSpan(
-                                    text: '+${f.added}',
-                                    style: TextStyle(color: c.success),
-                                  ),
-                                  TextSpan(
-                                    text: ' −${f.removed}',
-                                    style: TextStyle(color: c.destructive),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                    ],
-                  ),
-                ),
-              ],
-              if (n.kind == 'verify' && n.jobId != null && onOpenVerify != null) ...[
-                SizedBox(height: 14 * k),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TapButton(label: '查看验证日志', small: true, onPressed: () => onOpenVerify(n.jobId!)),
-                ),
-              ],
-            ],
-          ),
-        ),
+        Expanded(child: listBody),
       ],
     );
   }
@@ -1123,6 +1182,7 @@ class _SummaryRecordTile extends StatelessWidget {
       FlowSummaryItemTone.neutral => ('·', c.mutedFg),
     };
     final clockStr = item.at > 0 ? formatFlowClock(item.at, utcOffsetMinutes: utcOffsetMinutes) : null;
+    final taskCode = item.taskCode;
 
     return FocusTap(
       onTap: onTap,
@@ -1130,7 +1190,7 @@ class _SummaryRecordTile extends StatelessWidget {
       unit: k,
       child: Semantics(
         button: true,
-        label: item.title,
+        label: [if (taskCode != null) '任务 $taskCode', item.title].join('，'),
         onTap: onTap,
         excludeSemantics: true,
         child: NoSelectTap(
@@ -1140,22 +1200,58 @@ class _SummaryRecordTile extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             spacing: 2.5 * k,
             children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                spacing: 5 * k,
-                children: [
-                  Text(
-                    glyph,
-                    style: TapText.sans(11.6, height: 17.5, weight: FontWeight.w700, color: accent),
-                  ),
-                  if (clockStr != null) Text(clockStr, style: TapText.mono(11.2, height: 17.5, color: c.mutedFg)),
-                  Expanded(
-                    child: Text(
-                      item.title,
-                      style: TapText.sans(12.0, height: 17.5, weight: FontWeight.w600, color: c.fg),
-                    ),
-                  ),
-                ],
+              LayoutBuilder(
+                builder: (context, rowBox) {
+                  final glyphStyle = TapText.sans(11.6, height: 17.5, weight: FontWeight.w700, color: accent);
+                  final clockStyle = TapText.mono(11.2, height: 17.5, color: c.mutedFg);
+                  final titleStyle = TapText.sans(12.0, height: 17.5, weight: FontWeight.w600, color: c.fg);
+                  final codeStyle = TapText.mono(
+                    11.0,
+                    height: 17.5,
+                    weight: FontWeight.w500,
+                    color: c.mutedFg,
+                  ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]);
+
+                  var showCode = taskCode != null;
+                  if (showCode && rowBox.maxWidth.isFinite) {
+                    final baseStyle = DefaultTextStyle.of(context).style;
+                    final scaler = MediaQuery.textScalerOf(context);
+                    final dir = Directionality.of(context);
+                    double measure(String s, TextStyle st) {
+                      final tp = TextPainter(
+                        text: TextSpan(text: s, style: baseStyle.merge(st)),
+                        maxLines: 1,
+                        textDirection: dir,
+                        textScaler: scaler,
+                      )..layout(maxWidth: double.infinity);
+                      final w = tp.width;
+                      tp.dispose();
+                      return w;
+                    }
+
+                    final fixedW =
+                        measure(glyph, glyphStyle) +
+                        5 * k +
+                        (clockStr != null ? (measure(clockStr, clockStyle) + 5 * k) : 0.0) +
+                        5 * k +
+                        measure(taskCode, codeStyle);
+                    final minTitleWidth = scaler.scale(12.0) * 9.5;
+                    if (rowBox.maxWidth - fixedW < minTitleWidth) {
+                      showCode = false;
+                    }
+                  }
+
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: 5 * k,
+                    children: [
+                      Text(glyph, style: glyphStyle),
+                      if (clockStr != null) Text(clockStr, style: clockStyle),
+                      Expanded(child: Text(item.title, style: titleStyle)),
+                      if (showCode) Text(taskCode!, maxLines: 1, style: codeStyle),
+                    ],
+                  );
+                },
               ),
               () {
                 final hasChanges = item.changes != null && (item.changes!.added > 0 || item.changes!.removed > 0);

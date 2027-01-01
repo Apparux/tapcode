@@ -6,8 +6,7 @@ use crate::{
     pricing,
     transcript::{for_each_line, keep_head, parse_timestamp},
     usage::{
-        count, identifier, key_of, object, text, type_at, Clock, Found, Record, Source, Tokens,
-        TITLE_TEXT,
+        count, identifier, key_of, object, text, type_at, Found, Record, Source, Tokens, TITLE_TEXT,
     },
 };
 use serde::Deserialize;
@@ -80,7 +79,7 @@ pub fn wanted(prefix: &[u8]) -> bool {
 }
 
 /// 一行 rollout：用量、模型、工作目錄、父對話。
-pub fn line(source: &mut Source, line: &[u8], fallback: u64, clock: &mut Clock) {
+pub fn line(source: &mut Source, line: &[u8], fallback: u64) {
     let Ok(parsed) = serde_json::from_slice::<CodexLine>(line) else {
         return;
     };
@@ -107,13 +106,7 @@ pub fn line(source: &mut Source, line: &[u8], fallback: u64, clock: &mut Clock) 
             }
         }
         Some("event_msg") if payload.kind.as_deref() == Some("token_count") => {
-            add(
-                source,
-                &payload.info,
-                parsed.timestamp.as_deref(),
-                fallback,
-                clock,
-            );
+            add(source, &payload.info, parsed.timestamp.as_deref(), fallback);
         }
         _ => {}
     }
@@ -122,13 +115,7 @@ pub fn line(source: &mut Source, line: &[u8], fallback: u64, clock: &mut Clock) 
 /// Codex 每次回應後寫一個 token_count 事件：`last_token_usage` 是這次的用量，
 /// `total_token_usage` 是累計。累計會因多個執行緒交錯寫入而忽大忽小，不能拿來相減；
 /// 這裡逐筆加總 `last_token_usage`，累計與上一筆完全相同的事件（例如只更新額度）視為重送而略過。
-fn add(
-    source: &mut Source,
-    info: &Value,
-    timestamp: Option<&str>,
-    fallback: u64,
-    clock: &mut Clock,
-) {
+fn add(source: &mut Source, info: &Value, timestamp: Option<&str>, fallback: u64) {
     let last = &info["last_token_usage"];
     if !last.is_object() {
         return;
@@ -168,7 +155,6 @@ fn add(
     let cost = pricing::codex_request(&source.models[model as usize], last);
     source.put(Record {
         key,
-        day: clock.day(at),
         at,
         model,
         tokens,

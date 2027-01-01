@@ -10,6 +10,7 @@ import 'package:flutter/widgets.dart';
 
 import '../../theme/theme.dart';
 import '../../ui/controls.dart';
+import '../../ui/cursor_blink.dart';
 import '../../ui/form.dart' show cssPx, lineStrut;
 import '../../ui/icon.dart';
 import '../../ui/key_focus.dart';
@@ -417,6 +418,7 @@ class _PathInputState extends State<PathInput> {
             borderRadius: BorderRadius.circular(TapSizes.radiusSm * k),
           ),
           child: CupertinoTextField.borderless(
+            cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
             controller: widget.controller,
             focusNode: _focus,
             autofocus: widget.autofocus,

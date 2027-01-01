@@ -165,9 +165,15 @@ void main() {
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
-    // 進行中的一輪先收成一行：點了展開。
-    await tester.tap(traceButton());
-    await tester.pump(const Duration(milliseconds: 300));
+    // 進行中自動展開為最近 5 列加「前面 55 步」：點「前面 55 步」展開全部時標題第 1 格即固定不閃動。
+    expect(find.text('前面 55 步'), findsOneWidget);
+    final headTopBeforeAll = tester.getRect(traceButton()).top;
+    await tester.tap(find.text('前面 55 步'));
+    for (var i = 1; i <= 6; i++) {
+      await tester.pump(i == 1 ? Duration.zero : const Duration(milliseconds: 16));
+      expect(tester.getRect(traceButton()).top, closeTo(headTopBeforeAll, 0.5), reason: '展開前面步驟第 $i 格標題不可跳動');
+    }
+    await tester.pump(const Duration(milliseconds: 200));
 
     final scroll = tester.widget<CustomScrollView>(find.byType(CustomScrollView)).controller!;
     expect(scroll.position.maxScrollExtent, greaterThan(400));
@@ -201,9 +207,9 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('4. 標題原本在頂端安全距以上：點擊展開後第 1 格即落在 minTop', (tester) async {
+  testWidgets('4. 標題原本在頂端安全距以上：點擊展開後第 1 格即落在 minTop（只照右上搜尋圓鈕決定）', (tester) async {
     await phone(tester);
-    // 關閉行動端左上大綱膠囊，避免擋住頂端左側點擊點；search 維持 true，使 minTop 仍為 46px。
+    // 左上角已無輪次標示；search 為 true 時 minTop 照右上搜尋圓鈕讓開 46px。
     await tester.pumpWidget(
       wrap(
         Conversation(
@@ -211,7 +217,6 @@ void main() {
           agent: 'claude',
           live: false,
           onMissing: (_) {},
-          showTurnOutlinePill: false,
         ),
         Brightness.light,
       ),
@@ -315,7 +320,7 @@ void main() {
       ),
     );
     await tester.pump();
-    await tester.tap(traceButton());
+    await tester.tap(find.text('前面 55 步'));
     await tester.pump(const Duration(milliseconds: 300));
     final scroll = tester.widget<CustomScrollView>(find.byType(CustomScrollView)).controller!;
     scroll.jumpTo(scroll.position.maxScrollExtent);

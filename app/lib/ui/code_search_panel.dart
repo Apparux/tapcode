@@ -9,6 +9,7 @@ import '../logic/code_search.dart';
 import '../theme/theme.dart';
 import 'code_editor_view.dart' show CodeLook;
 import 'controls.dart' show TouchHitPad;
+import 'cursor_blink.dart';
 import 'float_portal.dart' show RouteBackScope;
 import 'icon.dart';
 import 'key_focus.dart';
@@ -284,6 +285,7 @@ class _Field extends StatelessWidget {
         width: touch ? 148.0 : size / 9.8 * 111.8,
         height: height,
         child: CupertinoTextField(
+          cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
           controller: controller,
           focusNode: focusNode,
           placeholder: placeholder,

@@ -16,6 +16,7 @@ import '../logic/team.dart' show TeamSummary;
 import '../logic/team_session.dart' show teamInfoForRecord, teamSessionIndex;
 import '../theme/theme.dart';
 import '../ui/controls.dart';
+import '../ui/cursor_blink.dart';
 import '../ui/form.dart';
 import '../ui/icon.dart';
 import '../ui/ui_scale.dart';
@@ -396,6 +397,7 @@ class _HistorySearchBar extends StatelessWidget {
                 label: '搜索历史对话',
                 textField: true,
                 child: CupertinoTextField(
+                  cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                   controller: controller,
                   focusNode: focusNode,
                   placeholder: '搜索历史对话…',

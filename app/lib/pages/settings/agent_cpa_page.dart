@@ -13,6 +13,7 @@ import '../../theme/color_mix.dart' show MixSpace;
 import '../../theme/theme.dart';
 import '../../ui/agent_pages.dart';
 import '../../ui/controls.dart';
+import '../../ui/cursor_blink.dart';
 import '../../ui/form.dart' show cssPx;
 import '../../ui/icon.dart';
 import '../../ui/key_focus.dart';
@@ -485,6 +486,7 @@ class _InputBoxState extends State<_InputBox> {
             children: [
               Expanded(
                 child: CupertinoTextField(
+                  cursorOpacityAnimates: cursorOpacityAnimatesOf(context),
                   controller: widget.controller,
                   focusNode: _focus,
                   obscureText: widget.obscure,

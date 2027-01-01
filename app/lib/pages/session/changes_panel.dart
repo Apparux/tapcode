@@ -9,6 +9,7 @@
 //   （diff_notes.dart、logic/diff_comments.dart）；檔案清單上寫著這個檔案有幾條評論。
 // - git 範圍的檔案長按（手機）、右鍵（電腦）打開跟「⋯」同一個選單。
 // - 「交叉审查」打開 review_sheet.dart（請另一個 CLI 唯讀地審查，意見變成行內評論）。
+import 'dart:async' show unawaited;
 import 'dart:math' as math;
 
 import 'package:flutter/rendering.dart' show OverflowBoxFit, ScrollDirection;
@@ -47,6 +48,7 @@ import 'composer.dart' show agentName;
 import 'diff_notes.dart';
 import 'diff_view.dart';
 import 'inspector_parts.dart';
+import 'pull_request.dart' show PullLoader;
 
 /// 這台裝置的「已看」（沒有偏好可存時只記在記憶體裡）。
 final _memoryReviewed = <String, Map<String, String>>{};
@@ -96,11 +98,24 @@ class ChangesPanel extends StatefulWidget {
     required this.onOpen,
     required this.onPreview,
     required this.onMissing,
+    this.onOpenFile,
+    this.onOpenPullRequest,
+    this.onFillComposer,
+    this.readOnly = false,
     this.onReference,
     this.onComments,
     this.onOpenInScope,
     this.prefs,
   });
+
+  /// 打開檔案預覽或直接進入指定行號編輯（`edit: true`）。
+  final void Function(String path, {bool edit, int? line})? onOpenFile;
+
+  /// 從「改动」頂部／底部 PR 摘要一鍵跳轉至「Git」分頁（`create: true` 時直接展開建立 PR 表單）。
+  final void Function({bool create})? onOpenPullRequest;
+
+  final ValueChanged<String>? onFillComposer;
+  final bool readOnly;
 
   /// 「只引用行号」：把「檔案:L行號」放進輸入卡。
   final ValueChanged<String>? onReference;
@@ -281,6 +296,33 @@ class _ChangesPanelState extends State<ChangesPanel> {
     _parsedDiffSource = text;
     _parsedDiffCache = parsed;
     return parsed;
+  }
+
+  /// 取得該檔案第一個變更區塊的起始行號（優先取新檔 `newStart`），讓預覽與編輯器直接定位至修改處。
+  int? _firstChangedLine(_Row file, bool fromGit, List<ChatEdit> edits) {
+    final List<Hunk> hunks;
+    if (fromGit) {
+      if (_diffKey?.path != file.path || _diff == null) return null;
+      final parsed = _parseDiff(_diff!.text);
+      if (parsed.binary) return null;
+      hunks = parsed.hunks;
+    } else {
+      final edit = edits.where((e) => e.path == file.path).firstOrNull;
+      hunks = edit?.hunks ?? const [];
+    }
+    if (hunks.isEmpty) return null;
+    final first = hunks.first;
+    if (first.newStart > 0) return first.newStart;
+    if (first.oldStart > 0) return first.oldStart;
+    return null;
+  }
+
+  void _openTargetFile(String path, {bool edit = false, int? line}) {
+    if (widget.onOpenFile != null) {
+      widget.onOpenFile!(path, edit: edit, line: line);
+    } else {
+      widget.onPreview(path);
+    }
   }
 
   @override
@@ -516,6 +558,14 @@ class _ChangesPanelState extends State<ChangesPanel> {
         }
         final body = <Widget>[];
         if (current != null) {
+          final targetLine = _firstChangedLine(current, fromGit, edits);
+          final canDirectEdit =
+              widget.space.capabilities['fileCreate'] == true &&
+              !widget.readOnly &&
+              current.kind != 'deleted' &&
+              !current.binary &&
+              !(fromGit && _diff != null && _parseDiff(_diff!.text).binary) &&
+              effective.kind != ScopeKind.turn;
           body.add(
             _FileHead(
               file: current,
@@ -529,7 +579,10 @@ class _ChangesPanelState extends State<ChangesPanel> {
               onNext: nextPath == null ? null : () => widget.onOpen(nextPath),
               reviewed: _isReviewed(reviewScope, current),
               onBack: () => widget.onOpen(null),
-              onPreview: current.kind == 'deleted' ? null : () => widget.onPreview(current.path),
+              onPreview: current.kind == 'deleted'
+                  ? null
+                  : () => _openTargetFile(current.path, edit: false, line: targetLine),
+              onEdit: canDirectEdit ? () => _openTargetFile(current.path, edit: true, line: targetLine) : null,
               onReview: () => _toggleReviewed(reviewScope, current),
             ),
           );
@@ -636,10 +689,23 @@ class _ChangesPanelState extends State<ChangesPanel> {
                           file: file.git!,
                           status: git,
                           runner: _runner,
-                          writable: !stale,
+                          writable: !stale && !widget.readOnly,
                           reviewed: _isReviewed(reviewScope, file),
                           onReview: () => _toggleReviewed(reviewScope, file),
-                          onPreview: () => widget.onPreview(file.path),
+                          onPreview: () =>
+                              _openTargetFile(file.path, edit: false, line: _firstChangedLine(file, fromGit, edits)),
+                          onEdit:
+                              widget.space.capabilities['fileCreate'] == true &&
+                                  !widget.readOnly &&
+                                  !stale &&
+                                  file.kind != 'deleted' &&
+                                  !file.binary
+                              ? () => _openTargetFile(
+                                  file.path,
+                                  edit: true,
+                                  line: _firstChangedLine(file, fromGit, edits),
+                                )
+                              : null,
                         )
                       : null,
                 ),
@@ -747,6 +813,23 @@ class _ChangesPanelState extends State<ChangesPanel> {
               onChoice: _setRecoveryChoice,
               onDismiss: _clearRecovery,
               onResolve: () => widget.onOpen(null),
+            ),
+          );
+        }
+        if (current == null &&
+            widget.space.capabilities['prManage'] == true &&
+            widget.onOpenPullRequest != null &&
+            git != null &&
+            git.repo &&
+            (git.branch ?? '').isNotEmpty) {
+          body.add(
+            _ChangesPullBar(
+              space: widget.space,
+              session: widget.session,
+              git: widget.git,
+              runner: _runner,
+              readOnly: stale || widget.readOnly,
+              onOpenPullRequest: widget.onOpenPullRequest!,
             ),
           );
         }
@@ -1695,6 +1778,7 @@ class _FileHead extends StatelessWidget {
     required this.reviewed,
     required this.onBack,
     required this.onPreview,
+    this.onEdit,
     required this.onReview,
     required this.wrap,
     required this.onToggleWrap,
@@ -1710,6 +1794,7 @@ class _FileHead extends StatelessWidget {
   final bool reviewed;
   final VoidCallback onBack;
   final VoidCallback? onPreview;
+  final VoidCallback? onEdit;
   final VoidCallback onReview;
   final bool wrap;
   final VoidCallback onToggleWrap;
@@ -1821,6 +1906,15 @@ class _FileHead extends StatelessWidget {
               minWidth: 36,
               minHeight: 36,
               child: InspIconButton(icon: TapIcon.eye, label: '查看整个文件', small: true, onTap: onPreview),
+            ),
+          ],
+          if (onEdit != null) ...[
+            SizedBox(width: gap),
+            TouchHitPad(
+              enabled: touch,
+              minWidth: 36,
+              minHeight: 36,
+              child: InspIconButton(icon: TapIcon.pencil, label: '编辑文件', small: true, onTap: onEdit),
             ),
           ],
           SizedBox(width: gap),
@@ -2105,4 +2199,184 @@ String syncText(GitStatus git) {
   if (git.ahead > 0) return '领先 $upstream ${git.ahead} 个提交';
   if (git.behind > 0) return '落后 $upstream ${git.behind} 个提交';
   return '与 $upstream 同步';
+}
+
+/// 「改动」分頁底部的精簡 PR 狀態與快捷動作條：
+/// - 已有 PR 時顯示 `#編號 標題 · CI 狀態`，若 `ahead > 0` 提供一鍵「推送更新」及「查看 PR」；
+/// - 位於非預設功能分支且尚未建立 PR 時顯示「当前分支尚未建立 PR」與「建立 PR…」。
+class _ChangesPullBar extends StatefulWidget {
+  const _ChangesPullBar({
+    required this.space,
+    required this.session,
+    required this.git,
+    required this.runner,
+    required this.readOnly,
+    required this.onOpenPullRequest,
+  });
+
+  final ServerSpace space;
+  final String session;
+  final GitFeed? git;
+  final GitRunner runner;
+  final bool readOnly;
+  final void Function({bool create}) onOpenPullRequest;
+
+  @override
+  State<_ChangesPullBar> createState() => _ChangesPullBarState();
+}
+
+class _ChangesPullBarState extends State<_ChangesPullBar> {
+  var _pushing = false;
+
+  Future<void> _push(VoidCallback reload) async {
+    if (_pushing) return;
+    setState(() => _pushing = true);
+    try {
+      final done = await widget.runner.run('push', const {'force': false}, 'push');
+      if (!mounted) return;
+      showGitNotice(context, done.message);
+      reload();
+      unawaited(widget.git?.refresh());
+    } catch (error) {
+      if (mounted) showToast(context, '推送失败：$error');
+    } finally {
+      if (mounted) setState(() => _pushing = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = TapTheme.colorsOf(context);
+    final k = cssPx(context);
+    return Semantics(
+      container: true,
+      explicitChildNodes: true,
+      child: PullLoader(
+        space: widget.space,
+        session: widget.session,
+        git: widget.git,
+        builder: (context, info, reload) {
+          if (info == null || !info.available) return const SizedBox.shrink();
+          final branch = info.branch ?? '';
+          final baseBranch = (info.defaultBase ?? '').isNotEmpty ? info.defaultBase! : (info.base ?? '');
+          final feature = branch.isNotEmpty && (baseBranch.isEmpty || branch != baseBranch);
+          final pull = info.pr;
+          if (pull == null && !feature) return const SizedBox.shrink();
+
+          if (pull != null) {
+            final failed = pull.checks.where((item) => item.state == 'fail').length;
+            final active = pull.checks.where((item) => item.isActive).length;
+            final passed = pull.checks.where((item) => item.state == 'pass').length;
+            final ciText = failed > 0
+                ? 'CI $failed 项失败'
+                : active > 0
+                ? 'CI 运行中'
+                : passed > 0
+                ? 'CI 已通过'
+                : '';
+            final stateText = pull.state == 'merged'
+                ? '已合并'
+                : pull.state == 'closed'
+                ? '已关闭'
+                : pull.draft
+                ? '草稿'
+                : '';
+            final meta = [if (stateText.isNotEmpty) stateText, if (ciText.isNotEmpty) ciText].join(' · ');
+            final needPush = pull.state == 'open' && info.ahead > 0 && !widget.readOnly;
+            return Container(
+              padding: EdgeInsets.symmetric(horizontal: 12 * k, vertical: 7 * k),
+              decoration: BoxDecoration(
+                color: c.surface,
+                border: Border(
+                  top: BorderSide(color: c.border, width: k),
+                ),
+              ),
+              child: Row(
+                children: [
+                  TapIconView(
+                    TapIcon.gitPullRequest,
+                    size: 13.5 * k,
+                    color: failed > 0
+                        ? c.destructive
+                        : pull.state == 'merged'
+                        ? c.brand
+                        : c.fg2,
+                  ),
+                  SizedBox(width: 6 * k),
+                  Text(
+                    '#${pull.number}',
+                    style: TapText.mono(11.1429, height: 16.7, weight: FontWeight.w600, color: c.fg),
+                  ),
+                  SizedBox(width: 6 * k),
+                  Expanded(
+                    child: Text(
+                      [if (pull.title.isNotEmpty) pull.title, if (meta.isNotEmpty) meta].join(' · '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TapText.sans(11.6071, height: 17.4, color: failed > 0 ? c.destructive : c.fg2),
+                    ),
+                  ),
+                  if (needPush) ...[
+                    SizedBox(width: 6 * k),
+                    TapButton(
+                      label: '推送更新',
+                      icon: TapIcon.arrowUpFromLine,
+                      iconSize: 12.5 * k,
+                      small: true,
+                      spin: _pushing,
+                      onPressed: _pushing ? null : () => _push(reload),
+                    ),
+                  ],
+                  SizedBox(width: 4 * k),
+                  TapTextButton(
+                    label: '查看 PR',
+                    size: 11.6071,
+                    weight: FontWeight.w600,
+                    padding: 6 * k,
+                    height: 26 * k,
+                    onPressed: () => widget.onOpenPullRequest(create: false),
+                  ),
+                ],
+              ),
+            );
+          }
+
+          return Container(
+            padding: EdgeInsets.symmetric(horizontal: 12 * k, vertical: 7 * k),
+            decoration: BoxDecoration(
+              color: c.surface,
+              border: Border(
+                top: BorderSide(color: c.border, width: k),
+              ),
+            ),
+            child: Row(
+              children: [
+                TapIconView(TapIcon.gitPullRequest, size: 13.5 * k, color: c.mutedFg),
+                SizedBox(width: 6 * k),
+                Expanded(
+                  child: Text(
+                    '当前分支尚未建立 PR',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TapText.sans(11.6071, height: 17.4, color: c.mutedFg),
+                  ),
+                ),
+                if (!widget.readOnly) ...[
+                  SizedBox(width: 6 * k),
+                  TapTextButton(
+                    label: '建立 PR…',
+                    size: 11.6071,
+                    weight: FontWeight.w600,
+                    padding: 6 * k,
+                    height: 26 * k,
+                    onPressed: () => widget.onOpenPullRequest(create: true),
+                  ),
+                ],
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
 }

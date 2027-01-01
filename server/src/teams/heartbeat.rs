@@ -668,7 +668,12 @@ fn open_regular_nofollow(path: &Path) -> Option<std::fs::File> {
         .ok()
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn open_regular_nofollow(path: &Path) -> Option<std::fs::File> {
+    crate::system::access::open_regular_no_follow(path).ok()
+}
+
+#[cfg(not(any(unix, windows)))]
 fn open_regular_nofollow(path: &Path) -> Option<std::fs::File> {
     std::fs::File::open(path).ok()
 }

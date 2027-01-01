@@ -89,11 +89,9 @@ Json? freshStatusLine(Json? line, [int? now]) {
 /// 點開的是哪一顆（給之後的小框：那一顆畫成打開的樣子）。
 enum StatusPart { folder, branch, pool, more, actions, devices, plugins, overview, machine, context, team, queue }
 
-/// 右邊「更多」（⋯）那一顆要的資料（StatusMore.tsx）：手機上專案動作、插件、開發伺服器與連著的裝置收在這裡。
+/// 右邊「更多」（⋯）那一顆要的資料（StatusMore.tsx）：手機上專案動作、插件與連著的裝置收在這裡。
 class StatusMoreInfo {
   const StatusMoreInfo({
-    this.ports = const [],
-    this.hidden,
     this.actions = false,
     this.devices = 0,
     this.plugins,
@@ -104,12 +102,6 @@ class StatusMoreInfo {
   final bool files;
   final bool directory;
 
-  /// 正在聽的開發伺服器連接埠（DevStatus 的 ports）。
-  final List<int> ports;
-
-  /// 預覽收起來了（頁面還在原處）：那個連接埠。
-  final int? hidden;
-
   /// 有「项目动作」（終端會話沒有）。
   final bool actions;
 
@@ -119,17 +111,13 @@ class StatusMoreInfo {
   /// 插件（usePluginSummary）：沒有插件功能時是 null；`loaded` 是清單讀到了，`active` 是啟用中的個數。
   final ({bool loaded, int active})? plugins;
 
-  /// 有開發伺服器在跑（按鈕右上角一個品牌色小點）。
-  bool get serving => ports.isNotEmpty || hidden != null;
-
   /// 什麼都沒有時不畫這一顆。
-  bool get visible => serving || devices > 0 || plugins != null || actions || files || directory;
+  bool get visible => devices > 0 || plugins != null || actions || files || directory;
 
   /// 按鈕的名稱（`更多状态：…` 後面那一段）。
   List<String> get parts => [
     if (directory) '更改工作目录',
     if (files) '文件',
-    if (hidden != null) '预览已收起（:$hidden）' else if (serving) '开发服务器 ${ports.map((port) => ':$port').join('、')}',
     if (actions) '项目动作',
     if (devices > 0) '$devices 台设备',
     if (plugins?.loaded == true) '${plugins!.active} 个插件启用中',
@@ -269,7 +257,6 @@ class StatusRow extends StatelessWidget {
     this.onLeaveDirect,
     this.actions = false,
     this.onActions,
-    this.dev,
     this.devices,
     this.onDevices,
     this.plugins,
@@ -305,10 +292,6 @@ class StatusRow extends StatelessWidget {
   /// 電腦版：改動後面的「▷ 动作」（ActionsChip.tsx；終端會話沒有）。手機收在「更多」裡。
   final bool actions;
   final VoidCallback? onActions;
-
-  /// 電腦版：「▷ 动作」後面的開發伺服器（`.status-dev`，dev_ports.dart 的 DevPortChip：`:5173`、「返回预览」）；手機收在
-  /// 「更多」裡。
-  final Widget? dev;
 
   /// 電腦版：右邊的設備鈕（SessionDevices.tsx）：幾台、名稱（「1 台设备连接此会话，…」）；沒有連著的裝置時是 null。
   final ({int machines, String summary})? devices;
@@ -419,7 +402,6 @@ class StatusRow extends StatelessWidget {
           locked: away,
           child: _wrap(StatusPart.actions, _ActionsChip(open: open == StatusPart.actions, onTap: onActions)),
         ),
-      ?dev,
       if (size != null)
         Semantics(
           label: '终端尺寸 ${size.cols}×${size.rows}',
@@ -1331,17 +1313,6 @@ class _MoreButton extends StatelessWidget {
       open: open,
       padding: EdgeInsets.zero,
       width: 30 * _u,
-      badge: info.serving
-          ? (
-              top: 3,
-              right: 5,
-              child: Container(
-                width: 6 * px,
-                height: 6 * px,
-                decoration: BoxDecoration(color: c.brand, shape: BoxShape.circle),
-              ),
-            )
-          : null,
       builder: (color) => Center(
         child: TapIconView(TapIcon.ellipsis, size: 16 * px, color: color),
       ),

@@ -21,6 +21,12 @@ import '../logic/seen.dart' show needsYou;
 import '../logic/servers.dart';
 import '../logic/team.dart';
 import '../logic/team_session.dart' show TeamSessionInfo, teamSessionIndex;
+import '../logic/worktree_setup.dart'
+    show
+        WorktreeCreatePendingException,
+        findAdoptedWorktreeSession,
+        isWorktreeCreateIndeterminateError,
+        worktreeCreateTimeout;
 import 'notice_feeds.dart' show parserFeedOf, updateFeedOf;
 import 'servers.dart';
 
@@ -1097,9 +1103,43 @@ class ServerSpace extends ChangeNotifier {
       if (useReplica && archiveConfirm != null) 'archiveConfirm': archiveConfirm.toJson(),
       if (useReplica && idempotencyKey != null && idempotencyKey.isNotEmpty) 'idempotencyKey': idempotencyKey,
     };
-    final json = useReplica
-        ? await api.post<Map<String, dynamic>>('/sessions', body, poolCloneTimeout)
-        : await api.post<Map<String, dynamic>>('/sessions', body);
+    final withWorktree = !useReplica && worktree != null;
+    final beforeIds = withWorktree ? {for (final item in sessions) item.id} : const <String>{};
+    final startedAtMs = withWorktree ? DateTime.now().millisecondsSinceEpoch : 0;
+    final Map<String, dynamic> json;
+    if (useReplica) {
+      json = await api.post<Map<String, dynamic>>('/sessions', body, poolCloneTimeout);
+    } else if (withWorktree) {
+      try {
+        json = await api.post<Map<String, dynamic>>('/sessions', body, worktreeCreateTimeout);
+      } catch (error) {
+        if (!isWorktreeCreateIndeterminateError(error)) rethrow;
+        var reloaded = false;
+        try {
+          final list = await api.get<List<dynamic>>('/sessions');
+          reloaded = true;
+          if (!_disposed) {
+            _applySessions([for (final item in list) Session.fromJson((item as Map).cast())]);
+            loaded = true;
+            notifyListeners();
+          }
+        } catch (_) {
+          // 重新讀取也失敗時，仍先看事件連線是否已推入該會話；若也沒有，原樣拋出原本的連線錯誤。
+        }
+        final adopted = findAdoptedWorktreeSession(
+          sessions,
+          projectId: projectId!,
+          worktreeName: worktree.name,
+          existingIds: beforeIds,
+          startedAtMs: startedAtMs,
+        );
+        if (adopted != null) return adopted;
+        if (!reloaded) rethrow;
+        throw const WorktreeCreatePendingException();
+      }
+    } else {
+      json = await api.post<Map<String, dynamic>>('/sessions', body);
+    }
     final session = _adoptOne(Session.fromJson(json));
     _knownSessionIds.add(session.id);
     if (!sessions.any((item) => item.id == session.id)) {

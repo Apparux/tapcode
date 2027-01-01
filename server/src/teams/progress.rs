@@ -2305,7 +2305,8 @@ mod tests {
         assert!(brief.contains("不再通知中途进度，需要时用 team progress"));
         assert!(brief.contains("--notify-progress"));
         assert!(brief.contains("--allow-dirty"));
-        // 修改前同樣輸入的 leader_briefing 為 2,357 字元；確認常駐說明未變長（現為 2,281 字元）。
+        assert!(brief.contains("git branch -D 删除已合入的来源与整合分支"));
+        // 修改前同樣輸入的 leader_briefing 為 2,357 字元；確認常駐說明未超出原預算（現為 2,344 字元）。
         assert!(
             brief.chars().count() <= 2_357,
             "统筹常驻说明不应变长，当前 {} 字：\n{brief}",

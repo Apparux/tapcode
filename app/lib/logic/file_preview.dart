@@ -111,3 +111,74 @@ bool _sameScope(Uri target, Uri preview) {
   // 先去掉 `..`：`…/preview/<nonce>/../<別的>/` 不算在同一個預覽底下。
   return scope != null && target.normalizePath().path.startsWith(scope);
 }
+
+/// 預覽網址的來源（`https://example.com`）；認不出來是 null。
+String? previewOrigin(String url) {
+  final parsed = Uri.tryParse(url);
+  if (parsed == null || parsed.host.isEmpty || (parsed.scheme != 'http' && parsed.scheme != 'https')) return null;
+  return parsed.origin;
+}
+
+/// 原生的框裡外面那一頁轉訊息給 App 用的 JavaScript 管道（platform/frame_native.dart）。
+const nestedFrameChannel = 'TapFrame';
+
+/// 外殼頁自己登記的觸控監聽（見 [nestedFramePage]）：WebKit 照這三種決定按下、移動、放開要不要交給網頁、等不等網頁回應。
+const nestedTouchEvents = ['touchstart', 'touchmove', 'touchend'];
+
+/// 原生的框先載入的那一頁（HTML 檔的標注，見 platform/frame_native.dart）：只有一個撐滿的 iframe 載入預覽網址（[url]）。
+/// 框裡的頁面送給外面的訊息（`postMessage`）只收那個 iframe、來源為 [origin]（沙盒裡的網頁是 `null`）送的：開了標注（[bridge]）
+/// 時收標注腳本的（`tap` 是 `tap-bridge`；截圖的 Blob 先讀成 base64 放在 `png`、型別放在 `mime`），連同 [key] 一起轉給
+/// [nestedFrameChannel]（框裡每一層都叫得到那個管道，上層只認帶著這一頁的 [key] 的；預覽跟這一頁不同源時讀不到它）。
+/// `__tapPost` 把 App 要給預覽的訊息只送給預覽的來源（不透明來源只能寫 `*`）；開了標注時 iframe 每次載入完問一次標注腳本在
+/// 不在。非被動的觸控監聽讓 iOS WebKit 將 touch 與 pointer 事件交給框裡的標注腳本且允許 `preventDefault`。
+String nestedFramePage(
+  Uri url, {
+  required String title,
+  required String origin,
+  String key = '',
+  bool sandboxed = true,
+  bool bridge = false,
+}) {
+  String attribute(String text) =>
+      text.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+  // 放進 <script> 的字串：JSON 編碼，`<` 換成 \u003c，關不掉 script 標籤。
+  String script(String text) => jsonEncode(text).replaceAll('<', r'\u003c');
+  final from = script(origin);
+  final name = attribute(title);
+  final frame = sandboxed
+      ? 'sandbox="${attribute(previewSandbox)}" referrerpolicy="no-referrer"'
+      : 'referrerpolicy="no-referrer"';
+  return '<!doctype html><html><head><meta charset="utf-8">'
+      '<meta name="viewport" content="width=device-width, initial-scale=1">'
+      '<title>$name</title>'
+      '<style>html,body{margin:0;height:100%;overflow:hidden;background:#fff}'
+      'iframe{display:block;width:100%;height:100%;border:0;background:#fff}</style>'
+      '</head><body>'
+      '<iframe id="frame" title="$name" src="${attribute('$url')}" $frame></iframe>'
+      '<script>(function(){'
+      'var frame=document.getElementById("frame"),origin=$from,key=${script(key)},bridge=$bridge,'
+      'target=origin==="null"?"*":origin;'
+      'function forward(data){var channel=window.$nestedFrameChannel;'
+      'if(channel)channel.postMessage(JSON.stringify({key:key,data:data}));}'
+      'window.addEventListener("message",function(event){'
+      'if(event.source!==frame.contentWindow||event.origin!==origin)return;'
+      'var data=event.data;'
+      'if(!data||typeof data!=="object")return;'
+      'var marks=bridge&&data.tap==="tap-bridge";'
+      'if(!marks)return;'
+      'if(typeof Blob!=="undefined"&&data.blob instanceof Blob){'
+      'var blob=data.blob,reader=new FileReader();'
+      'reader.onload=function(){var copy={},name,text=String(reader.result);'
+      'for(name in data)if(name!=="blob")copy[name]=data[name];'
+      'copy.png=text.slice(text.indexOf(",")+1);copy.mime=blob.type;forward(copy);};'
+      'reader.onerror=function(){forward({tap:"tap-bridge",type:"error",message:"截图失败"});};'
+      'reader.readAsDataURL(blob);return;}'
+      'forward(data);'
+      '});'
+      'window.__tapPost=function(data){if(frame.contentWindow)frame.contentWindow.postMessage(data,target);};'
+      'if(bridge)frame.addEventListener("load",function(){window.__tapPost({tap:"tap-bridge",type:"hello"});});'
+      '${jsonEncode(nestedTouchEvents)}.forEach(function(name){'
+      'window.addEventListener(name,function(){},{passive:false});});'
+      '})();</script>'
+      '</body></html>';
+}

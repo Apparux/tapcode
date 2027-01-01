@@ -1,6 +1,8 @@
 // 對話裡步驟清單的幾條規則：這一輪還在不在進行、哪一組命令是最新的、命令組展開了沒有、收著時後面寫什麼。
 // 對應 web/src/Conversation.tsx 的 Conversation（`live`）、Steps（`latest` 怎麼給）與 CommandGroup（`open`、
 // `described`）；網頁端寫在元件裡，沒有 vitest 案例，測試在 test/logic/steps_test.dart。
+import 'dart:math' as math;
+
 import 'transcript.dart';
 
 /// 這一輪還在進行（網頁端 Conversation 的 `live`）：會話在跑，CLI 在工作、先停下來等子代理（[waiting]，CLI 的狀態是
@@ -105,6 +107,166 @@ StepSummary summarizeFoldItems(Iterable<Item> items) => summarizeSteps([
   for (final item in items)
     if (item is StepsItem) ...item.steps.whereType<ToolStep>(),
 ]);
+
+/// 電腦與手機自動展開步驟時最多直接列出的最近列數。
+const desktopAutoStepRows = 8;
+const mobileAutoStepRows = 5;
+
+/// 目前進行中那一輪的範圍與最新一段步驟的位置；未在進行中時 [roundKey] 為 null、[activeStepsIndex] 為 -1。
+typedef OngoingStepsRound = ({String? roundKey, int roundStart, int activeStepsIndex});
+
+/// 找出目前進行中那一輪的起始索引、識別鍵，以及這一輪內最新一段 [StepsItem] 的索引。
+/// 步驟之間夾著說明文字、思考或中途插入的訊息時，[activeStepsIndex] 仍指向前一段步驟，直到下一段步驟出現才切換。
+OngoingStepsRound ongoingStepsRound(List<Item> items, {required bool live}) {
+  if (!live || items.isEmpty) {
+    return (roundKey: null, roundStart: items.length, activeStepsIndex: -1);
+  }
+  var roundStart = 0;
+  var roundKey = 'head';
+  for (var index = items.length - 1; index >= 0; index--) {
+    final item = items[index];
+    if (item is TurnItem) {
+      roundStart = index + 1;
+      roundKey = 'after:${item.key}';
+      break;
+    }
+    if (item is CommandItem || (item is UserItem && !insertedAt(items, index))) {
+      roundStart = index;
+      roundKey = 'turn:${item.key}';
+      break;
+    }
+  }
+  var activeStepsIndex = -1;
+  for (var index = items.length - 1; index >= roundStart; index--) {
+    if (items[index] is StepsItem) {
+      activeStepsIndex = index;
+      break;
+    }
+  }
+  return (roundKey: roundKey, roundStart: roundStart, activeStepsIndex: activeStepsIndex);
+}
+
+/// 自動展開步驟時實際顯示的一項（[index] 為原 [entries] 中的位置；命令組若僅截取末尾幾條命令，放在 [shownSteps]）。
+typedef VisibleStepEntry = ({int index, StepEntry entry, List<ToolStep>? shownSteps});
+
+/// 自動展開步驟的列數裁切結果：[hiddenSteps] 為收進頂端「前面 N 步」的步驟數（0 代表未超出上限）。
+typedef StepRowsSlice = ({int hiddenSteps, List<VisibleStepEntry> entries});
+
+/// 依 [maxRows] 由新到舊保留最近的步驟列；展開中的命令組按組內命令逐條計入列數，超出部分收進 [hiddenSteps]。
+/// 思考列不算步驟：隱藏的思考不計入 [hiddenSteps]，且自動展開時列數優先留給步驟（步驟填不滿時空出的列數給思考，否則
+/// 思考最多佔用四分之一、至少 1 列），避免整個畫面都被思考填滿。[maxRows] 為 null 時不限制列數，完整列出全部項目。
+StepRowsSlice sliceStepEntries(
+  List<StepEntry> entries, {
+  required int? maxRows,
+  required bool Function(int index, CommandGroup group) isGroupOpen,
+}) {
+  if (maxRows == null || entries.isEmpty) {
+    return (
+      hiddenSteps: 0,
+      entries: [for (final (index, entry) in entries.indexed) (index: index, entry: entry, shownSteps: null)],
+    );
+  }
+  var toolRows = 0;
+  var thoughtRows = 0;
+  for (final (index, entry) in entries.indexed) {
+    switch (entry) {
+      case SingleStep(:final step):
+        step is ThinkingStep ? thoughtRows++ : toolRows++;
+      case CommandGroup(:final steps):
+        toolRows += isGroupOpen(index, entry) ? steps.length : 1;
+    }
+  }
+  if (toolRows + thoughtRows <= maxRows) {
+    return (
+      hiddenSteps: 0,
+      entries: [for (final (index, entry) in entries.indexed) (index: index, entry: entry, shownSteps: null)],
+    );
+  }
+  var remaining = maxRows;
+  var thoughtRemaining = math.max(math.max(1, maxRows ~/ 4), maxRows - toolRows);
+  var hiddenSteps = 0;
+  var hiddenThoughts = 0;
+  final reversed = <VisibleStepEntry>[];
+  for (var index = entries.length - 1; index >= 0; index--) {
+    final entry = entries[index];
+    switch (entry) {
+      case SingleStep(:final step):
+        if (step is ThinkingStep) {
+          if (remaining > 0 && thoughtRemaining > 0) {
+            remaining--;
+            thoughtRemaining--;
+            reversed.add((index: index, entry: entry, shownSteps: null));
+          } else {
+            hiddenThoughts++;
+          }
+        } else if (remaining > 0) {
+          remaining--;
+          reversed.add((index: index, entry: entry, shownSteps: null));
+        } else {
+          hiddenSteps++;
+        }
+      case CommandGroup(:final steps):
+        if (remaining <= 0) {
+          hiddenSteps += steps.length;
+          continue;
+        }
+        if (!isGroupOpen(index, entry)) {
+          remaining--;
+          reversed.add((index: index, entry: entry, shownSteps: null));
+          continue;
+        }
+        if (steps.length <= remaining) {
+          remaining -= steps.length;
+          reversed.add((index: index, entry: entry, shownSteps: null));
+        } else {
+          final cut = steps.length - remaining;
+          hiddenSteps += cut;
+          remaining = 0;
+          reversed.add((index: index, entry: entry, shownSteps: steps.sublist(cut)));
+        }
+    }
+  }
+  final visible = reversed.reversed.toList();
+  // 若步驟本身剛好塞進上限、但較早的思考因讓位而被收起，將最早的一項步驟一併收進「前面 N 步」，確保點擊即可展開全部記錄。
+  if (hiddenSteps == 0 && hiddenThoughts > 0) {
+    final oldestToolAt = visible.indexWhere(
+      (item) => item.entry is! SingleStep || (item.entry as SingleStep).step is ToolStep,
+    );
+    if (oldestToolAt >= 0) {
+      final oldest = visible[oldestToolAt];
+      switch (oldest.entry) {
+        case SingleStep():
+          visible.removeAt(oldestToolAt);
+          hiddenSteps = 1;
+        case CommandGroup(:final steps):
+          final currentShown = oldest.shownSteps ?? steps;
+          if (isGroupOpen(oldest.index, oldest.entry as CommandGroup) && currentShown.length > 1) {
+            visible[oldestToolAt] = (index: oldest.index, entry: oldest.entry, shownSteps: currentShown.sublist(1));
+            hiddenSteps = 1;
+          } else {
+            visible.removeAt(oldestToolAt);
+            hiddenSteps = currentShown.length;
+          }
+      }
+    }
+  }
+  return (hiddenSteps: hiddenSteps, entries: visible);
+}
+
+/// 命令組內附帶的讀檔與搜尋統計（標題後以說明灰補寫，例如「读 1」「读 1　搜 1」）。
+String commandGroupExtraStats(Iterable<ToolStep> steps) {
+  var reads = 0;
+  var searches = 0;
+  for (final step in steps) {
+    switch (step.name) {
+      case 'Read':
+        reads++;
+      case 'Grep' || 'Glob' || 'WebSearch' || 'WebFetch':
+        searches++;
+    }
+  }
+  return [if (reads > 0) '读 $reads', if (searches > 0) '搜 $searches'].join('\u3000');
+}
 
 /// 一步都沒有的過程寫什麼：想了幾次、說了幾段（「思考 2　说明 1」）。有步驟、或兩樣都沒有時是空的。
 String quietFoldSummary(Iterable<Item> items) {

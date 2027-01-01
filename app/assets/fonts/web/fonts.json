@@ -43,36 +43,36 @@
     "source": "NotoSansSC-400.otf",
     "sourceSha256": "10c8c2dabfe67fddcc163ee9422347e643abebc2ab11c42cd96d1c6d6456594b",
     "file": "NotoSansSC-400.woff2",
-    "sha256": "f238675034e35797ae7851f0f0d04b0a0d1b10b4441824fb2c4528063afe8cc3",
+    "sha256": "c66f583bc083e963715def79bc9a8af85384bcb183bf0717da8dd3c1248dabfe",
     "originalBytes": 5033448,
-    "bytes": 456564,
-    "chars": 1548
+    "bytes": 485748,
+    "chars": 1624
   },
   {
     "source": "NotoSansSC-500.otf",
     "sourceSha256": "f8e59a7bce1f95c69b09ff684fe174568aeda0eb4973080e3e72092dcba7a372",
     "file": "NotoSansSC-500.woff2",
-    "sha256": "445ca84fd3e66f7a1f30aa5d361c515e658025c75ebc3b73c191a265882dd8a9",
+    "sha256": "aa366ce8c3b314ac519495d728bee3968560fef929190c1017b75581c2a77f49",
     "originalBytes": 5046724,
-    "bytes": 398264,
-    "chars": 1383
+    "bytes": 439948,
+    "chars": 1493
   },
   {
     "source": "NotoSansSC-600.ttf",
     "sourceSha256": "c6f028e3ab3cadfccac2b257bcb6f5b4e02049b49edb549ab9af293e6785ec60",
     "file": "NotoSansSC-600.woff2",
-    "sha256": "eb85c5c848e6ffd32e247a2a18c377cb0530befa9f9c6a9679b0b09b7207727f",
+    "sha256": "de126e56d7c3ec0bc3f0b9e303a2a2f7e1f08d9fc1cdcefacb74cb8d00e4631b",
     "originalBytes": 3216332,
-    "bytes": 193332,
-    "chars": 1382
+    "bytes": 209216,
+    "chars": 1492
   },
   {
     "source": "NotoSansSC-700.otf",
     "sourceSha256": "f1b1e21a48fd164ed920834428057899d44649ffb37e3b67b97f5eb3c996bfc8",
     "file": "NotoSansSC-700.woff2",
-    "sha256": "db696a7036f54c39cbbf165535b6bfa91c700fc2a16975494c757c0954443686",
+    "sha256": "52e9f0c33c63bf10ca20496f6ae6aeb91757ec8188d591bd703f7e6d85e76f5d",
     "originalBytes": 5176860,
-    "bytes": 404484,
-    "chars": 1383
+    "bytes": 447832,
+    "chars": 1493
   }
 ]

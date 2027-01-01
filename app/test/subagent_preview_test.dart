@@ -394,10 +394,11 @@ void main() {
     expect(chat.right, 398);
     expect(chat.top, closeTo(77.83 + 1, 0.2));
     expect(chat.bottom, 874);
-    // 它的對話：11 個步驟（還在跑：最後一段展開、工具轉圈），工作中的膠囊；不放搜尋的圓鈕。
+    // 它的對話：11 個步驟（還在跑：自動展開最近 5 列加「前面 6 步」、工具轉圈），工作中的膠囊；不放搜尋的圓鈕。
     expect(_head(tester).tip, '11 个步骤');
     expect(_head(tester).open, isTrue);
-    expect(_inPage(find.text('a.ts')), findsNWidgets(10));
+    expect(_inPage(find.text('前面 6 步')), findsOneWidget);
+    expect(_inPage(find.text('a.ts')), findsNWidgets(5));
     expect(_inPage(find.byType(LivePill)), findsOneWidget);
     expect(_inPage(find.bySemanticsLabel('搜索对话')), findsNothing);
     await tester.pumpWidget(const SizedBox());

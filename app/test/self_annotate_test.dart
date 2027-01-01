@@ -1,4 +1,4 @@
-// 「标注这个画面…」（lib/pages/self_annotate.dart）：頂欄「⋯」裡的入口（CLI 在跑才有，在「预览开发服务器…」後面），點了先收起
+// 「标注这个画面…」（lib/pages/self_annotate.dart）：頂欄「⋯」裡的入口（CLI 在跑才有），點了先收起
 // 選單、等它收完才截圖（截圖裡沒有這個選單），真的截下整個畫面（ui/app_shot.dart）交給圖片標注；按「完成」交出截圖與那段話
 // （logic/self_annotate.dart：哪個畫面、深淺色、視口、手機版），畫了記號的檔名是 preview-标注.png，沒畫的是原來的
 // preview.png；按「取消」什麼都不交；不收的原因寫在標注的畫面上；截不成時提醒「截图失败」。
@@ -172,9 +172,10 @@ void main() {
         );
         await tester.pump();
         await _openMenu(tester);
-        // 在「预览开发服务器…」後面、「会话用量」前面（網頁端 SessionView 的順序）。
+        // 在「会话用量」前面。
+        expect(find.text('预览开发服务器…'), findsNothing);
         final labels = [
-          for (final text in ['预览开发服务器…', '标注这个画面…', '会话用量']) tester.getRect(find.text(text)).top,
+          for (final text in ['标注这个画面…', '会话用量']) tester.getRect(find.text(text)).top,
         ];
         expect(labels, orderedEquals([...labels]..sort()));
         await expectLater(

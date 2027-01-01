@@ -793,7 +793,7 @@ fn info_capabilities(guidance: bool) -> Value {
     // `screen` 訊息帶外掛讀出的選項（`choices`），送鍵接口收 `choice`：頁面照此以選項按鈕操作，對話頁不顯示終端畫面。
     capabilities["screenChoices"] = Value::Bool(true);
     // 舊版令牌替換式多帳號已退役，不再透過舊旗標暴露 agy，防止舊用戶端誤觸覆寫預設 ~/.gemini；
-    // 獨立設定檔目錄多帳號透過新旗標 agentAccountProfiles 宣告（目前僅 Linux 啟用）。
+    // 獨立設定檔目錄多帳號透過新旗標 agentAccountProfiles 宣告（Linux、macOS 與 Windows 啟用）。
     capabilities["agentAccounts"] = json!(Vec::<&str>::new());
     capabilities["agentAccountProfiles"] = json!(crate::accounts::supported_clis());
     capabilities["agentAccountSwitches"] = json!(crate::accounts::supported_clis());
@@ -803,6 +803,10 @@ fn info_capabilities(guidance: bool) -> Value {
     // 設定每種 CLI 要不要主動輸出互動式卡片（`/ui-cards/agents`）：舊的後端沒有，頁面照它決定顯示不顯示那一組開關。
     capabilities["uiCardsAgents"] = Value::Bool(true);
     capabilities["secretEnv"] = Value::Bool(crate::secret_env::available());
+    capabilities["worktreeSetup"] = Value::Bool(true);
+    capabilities["fileCreate"] = Value::Bool(true);
+    capabilities["prManage"] = Value::Bool(true);
+    capabilities["githubIssues"] = Value::Bool(true);
     capabilities
 }
 
@@ -3214,9 +3218,12 @@ struct FileSave {
     path: String,
     uuid: Option<String>,
     content: String,
+    #[serde(default)]
     etag: String,
     #[serde(default)]
     force: bool,
+    #[serde(default)]
+    create: bool,
 }
 
 /// 編輯的檔案在哪裡、能寫在哪些目錄裡（會話的專案目錄與工作目錄，可能是 worktree）。
@@ -3241,6 +3248,52 @@ fn editable(
     Ok((path, roots))
 }
 
+/// 新建檔案的目標路徑與允許根目錄：相對路徑優先依 `uuid` 對應工作目錄，其次依會話目前工作目錄或專案目錄解析，
+/// 不剝離結尾 `:行號`、亦不掃描整份歷史紀錄。
+fn creatable(
+    state: &AppState,
+    id: &str,
+    raw_path: &str,
+    uuid: Option<&str>,
+) -> ApiResult<(PathBuf, Vec<PathBuf>)> {
+    use crate::preview::Host;
+    if uuid::Uuid::parse_str(id).is_err() || state.store.session(id).is_err() {
+        return Err(ApiError(StatusCode::NOT_FOUND, "会话不存在".into()));
+    }
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() || trimmed.len() > 4096 || trimmed.contains('\0') {
+        return Err(ApiError::bad("文件路径无效"));
+    }
+    let trimmed = trimmed.strip_prefix("file://").unwrap_or(trimmed);
+    let roots: Vec<PathBuf> = state
+        .sessions
+        .project_path(id)
+        .into_iter()
+        .chain(state.sessions.work_dir(id).ok().flatten())
+        .collect();
+    let target = if let Some(rest) = trimmed.strip_prefix("~/") {
+        let home = std::env::var_os("HOME")
+            .filter(|h| !h.is_empty())
+            .ok_or_else(|| ApiError::bad("文件路径无效"))?;
+        PathBuf::from(home).join(rest)
+    } else if std::path::Path::new(trimmed).is_absolute() {
+        PathBuf::from(trimmed)
+    } else {
+        let base = uuid
+            .and_then(|u| state.cwd_of(id, u))
+            .or_else(|| state.sessions.work_dir(id).ok().flatten())
+            .or_else(|| state.sessions.project_path(id))
+            .ok_or_else(|| {
+                ApiError(
+                    StatusCode::NOT_FOUND,
+                    "会话所属的项目不存在，请改用绝对路径".into(),
+                )
+            })?;
+        base.join(trimmed)
+    };
+    Ok((target, roots))
+}
+
 fn edit_error(error: crate::edit::Error) -> axum::response::Response {
     use crate::edit::Error;
     let status = match &error {
@@ -3248,7 +3301,7 @@ fn edit_error(error: crate::edit::Error) -> axum::response::Response {
         Error::Outside | Error::ReadOnly => StatusCode::FORBIDDEN,
         Error::NotFile | Error::Binary => StatusCode::UNSUPPORTED_MEDIA_TYPE,
         Error::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
-        Error::Conflict(_) => StatusCode::CONFLICT,
+        Error::Conflict(_) | Error::Exists => StatusCode::CONFLICT,
         Error::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
     let mut body = json!({ "error": error.message() });
@@ -3289,7 +3342,7 @@ async fn file_open(
     })
 }
 
-/// 存回檔案頁編輯的內容；在你編輯時被改過（版本不同）回 409 與現在的版本，除非 `force`。
+/// 存回檔案頁編輯的內容（或以 `create: true` 新建檔案）；在你編輯時被改過（版本不同）回 409 與現在的版本，除非 `force`。
 async fn file_save(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -3299,12 +3352,26 @@ async fn file_save(
         return ApiError::bad("请求格式无效").into_response();
     };
     tokio::task::spawn_blocking(move || {
-        let (path, roots) = match editable(&state, &id, &save.path, save.uuid.as_deref()) {
+        let resolved = if save.create {
+            creatable(&state, &id, &save.path, save.uuid.as_deref())
+        } else {
+            editable(&state, &id, &save.path, save.uuid.as_deref())
+        };
+        let (path, roots) = match resolved {
             Ok(found) => found,
             Err(error) => return error.into_response(),
         };
-        match crate::edit::write(&path, &roots, &save.content, &save.etag, save.force) {
-            Ok(etag) => Json(json!({ "etag": etag })).into_response(),
+        let outcome = if save.create {
+            crate::edit::create(&path, &roots, &save.content)
+        } else {
+            crate::edit::write(&path, &roots, &save.content, &save.etag, save.force)
+        };
+        match outcome {
+            Ok(etag) => {
+                state.follows.notify_key(&format!("g:{id}"));
+                state.follows.notify_key(&format!("w:{id}"));
+                Json(json!({ "etag": etag })).into_response()
+            }
             Err(error) => edit_error(error),
         }
     })
@@ -5518,6 +5585,10 @@ mod tests {
         assert_eq!(caps["agentAutoMode"], json!(true));
         assert_eq!(caps["messageOrigin"], json!(true));
         assert_eq!(caps["messageSections"], json!(true));
+        assert_eq!(caps["worktreeSetup"], json!(true));
+        assert_eq!(caps["fileCreate"], json!(true));
+        assert_eq!(caps["prManage"], json!(true));
+        assert_eq!(caps["githubIssues"], json!(true));
         assert_eq!(caps["connectionGuidance"], json!(false));
         assert_eq!(info_capabilities(true)["connectionGuidance"], json!(true));
     }
