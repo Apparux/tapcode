@@ -1399,7 +1399,7 @@ void main() {
   });
 
   testWidgets('统筹正在处理通知时，「对话」画那一轮（通知的小字、回复与工作中的胶囊），「团队动态」只有卡片、胶囊标示「对话」，点击切回', (tester) async {
-    _size(tester, desktop: true);
+    _size(tester, desktop: true, tall: true);
     final fake = _api();
     final base = fake.answer!;
     fake.answer = (method, path) => switch ((method, path)) {

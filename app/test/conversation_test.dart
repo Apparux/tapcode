@@ -286,6 +286,11 @@ void main() {
     await tester.tap(traceButton());
     await tester.pumpAndSettle();
     expect(traceHead('Opus 5.5'), findsOneWidget);
+    expect(find.text('运行了 1 条命令'), findsOneWidget);
+    expect(find.text('运行测试'), findsOneWidget);
+    expect(find.text('运行'), findsNothing);
+    await tester.tap(find.text('运行了 1 条命令'));
+    await tester.pumpAndSettle();
     expect(find.text('运行'), findsOneWidget);
     expect(find.text('运行测试'), findsOneWidget);
     expect(find.text('npm test'), findsOneWidget);
@@ -357,6 +362,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(traceButton());
     await tester.pumpAndSettle();
+    await tester.tap(find.text('运行了 1 条命令'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('运行测试'));
     await tester.pumpAndSettle();
     // 官方配色用淡底的一組（ui/code_tones.dart）：`$ ` 為 hlMeta，`npm` 為 codeFg 加粗。
@@ -380,19 +387,19 @@ void main() {
         Conversation(feed: Fixed(events), agent: 'claude', live: true, onMissing: (_) {}, search: false);
     await tester.pumpWidget(wrap(live(run()), Brightness.light));
     await tester.pump(const Duration(milliseconds: 500));
-    // 工作中最新的一段步驟預設自動展開，最新的一組命令也預設展開（一條一列）。
+    // 工作中最新的一段步驟預設自動展開，最新的一組命令也預設展開（一條一列，標題寫「正在执行 N 条命令」）。
     expect(traceHead('运行 2'), findsOneWidget);
-    expect(find.text('运行了 2 条命令'), findsOneWidget);
+    expect(find.text('正在执行 2 条命令'), findsOneWidget);
     expect(find.text('npm ci'), findsOneWidget);
     // 手動收起步驟時，標題行寫目前的動作；再點開恢復展開。
     await tester.tap(traceButton());
     await tester.pump(const Duration(milliseconds: 500));
-    expect(find.text('运行了 2 条命令'), findsNothing);
+    expect(find.text('正在执行 2 条命令'), findsNothing);
     expect(find.descendant(of: traceHead(), matching: find.textContaining('npm test --silent')), findsOneWidget);
     await tester.tap(traceButton());
     await tester.pump(const Duration(milliseconds: 500));
     // 點命令組收起，那一列才寫最後一條。
-    await tester.tap(find.text('运行了 2 条命令'));
+    await tester.tap(find.text('正在执行 2 条命令'));
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('npm ci'), findsNothing);
     final line = lineOf(tester, 'npm test --silent');
@@ -620,7 +627,7 @@ void main() {
     // 工作中點了收起命令組：照你點的收著，那一列寫還在跑的那一條（CLI 寫的說明）。
     await tester.pumpWidget(wrap(live(commandRound(live: true, at: _later)), Brightness.light));
     await tester.pump(const Duration(milliseconds: 500));
-    await tester.tap(find.text('运行了 3 条命令'));
+    await tester.tap(find.text('正在执行 3 条命令'));
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('检查代码风格'), findsNothing);
     expect(find.text('构建前端'), findsOneWidget);
@@ -629,17 +636,34 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('這一輪往下做了別的（讀檔），前面那一組就不是最新的，照預設收著', (tester) async {
+  testWidgets('命令之後緊接讀檔併入同一組並補寫統計；往下做編輯時斷開並將前組收起', (tester) async {
     await phone(tester);
-    final events = [
+    final withTrailingRead = [
       ...commandRound(at: _later).take(7),
       ToolEvent(uuid: 'c8', at: _later + 9500, id: 'read', name: 'Read', summary: 'src/login.ts'),
     ];
-    await tester.pumpWidget(wrap(view(Fixed(events), live: true), Brightness.light));
+    await tester.pumpWidget(wrap(view(Fixed(withTrailingRead), live: true), Brightness.light));
     await tester.pump(const Duration(milliseconds: 500));
+    // 緊接讀檔收進同一組（仍是最新一組，預設展開，標題後補寫「读 1」）。
+    expect(find.text('正在执行 3 条命令'), findsOneWidget);
+    expect(find.text('读 1'), findsOneWidget);
+    expect(find.text('检查代码风格'), findsOneWidget);
     expect(find.text('读取'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+
+    // 往下做了編輯（Edit）：命令組斷開，前面那一組不再是最新，照預設收著（且組裡有一條失敗時仍顯示「1 条失败」）。
+    final afterEdit = [
+      ...withTrailingRead,
+      ResultEvent(uuid: 'r8', at: _later + 9800, id: 'read', ok: true, text: 'export const ok = true;'),
+      ToolEvent(uuid: 'c9', at: _later + 10000, id: 'edit', name: 'Edit', summary: 'src/login.ts'),
+    ];
+    await tester.pumpWidget(wrap(view(Fixed(afterEdit), live: true), Brightness.light));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('运行了 3 条命令'), findsOneWidget);
+    expect(find.text('读 1'), findsOneWidget);
+    expect(find.text('1 条失败'), findsOneWidget);
     expect(find.text('检查代码风格'), findsNothing);
-    expect(find.text('检查代码风格、运行单元测试、构建前端'), findsOneWidget);
+    expect(find.text('编辑'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
 
@@ -658,7 +682,7 @@ void main() {
     expect(spinners().map((spinner) => spinner.color), [c.brand]);
     expect(find.text('2/3'), findsOneWidget);
     // 收起後底下的命令看不到了，改由那一列轉圈，照字色（--fg-2）。
-    await tester.tap(find.text('运行了 3 条命令'));
+    await tester.tap(find.text('正在执行 3 条命令'));
     await tester.pump(const Duration(milliseconds: 500));
     expect(spinners().map((spinner) => spinner.color), [c.fg2]);
     await tester.pumpWidget(const SizedBox());
@@ -900,7 +924,7 @@ void main() {
     final beforeBottom = tester.getRect(firstFold).top;
     await tester.tap(firstFold);
     await tester.pumpAndSettle();
-    expect(find.textContaining('npm test', findRichText: true), findsOneWidget);
+    expect(find.text('运行了 1 条命令'), findsOneWidget);
     expect(tester.getRect(firstFold).top, closeTo(beforeBottom, 0.5));
     // 往上翻閱（離底部 48 以上）再展開：點的那一列同樣留在原處。
     await tester.drag(find.byType(CustomScrollView), const Offset(0, 300));

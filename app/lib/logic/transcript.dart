@@ -1372,15 +1372,18 @@ class CommandGroup extends StepEntry {
 /// 算在「執行命令」裡的步驟：命令本身、查看背景命令的輸出、停止背景命令。
 const _commandSteps = {'Bash', 'BashOutput', 'KillShell'};
 
-/// 連續執行的命令合成一組（摺起來是「运行了 N 条命令」）：中間夾了別的步驟（讀檔、編輯、思考）
-/// 就斷開，順序不變；至少兩條命令才合，只有一條時照常一列。組的 key 跟著第一個步驟，
-/// 後面再加命令時展開狀態不變。
+/// 命令之後緊接的讀檔與搜尋步驟，一併收進同一命令組。
+const _trailingReadSearchSteps = {'Read', 'Grep', 'Glob', 'WebSearch', 'WebFetch'};
+
+/// 將命令收合為命令組（已完成寫「运行了 N 条命令」、執行中寫「正在执行 N 条命令」）：單條命令亦成組，命令之後緊接的讀檔與
+/// 搜尋一併收進同一組（命令之前的讀檔與搜尋留在外層）；遇到思考、編輯、子代理或其他工具時斷開。組的 key 跟著第一個步驟，
+/// 後面再加命令或讀搜時展開狀態不變。
 List<StepEntry> groupCommands(List<Step> steps) {
   final entries = <StepEntry>[];
   var run = <ToolStep>[];
   void flush() {
     final count = run.where((step) => step.name == 'Bash').length;
-    if (count >= 2) {
+    if (count >= 1) {
       entries.add(CommandGroup(key: 'commands:${run[0].key}', steps: run, count: count));
     } else {
       for (final step in run) {
@@ -1392,6 +1395,8 @@ List<StepEntry> groupCommands(List<Step> steps) {
 
   for (final step in steps) {
     if (step is ToolStep && _commandSteps.contains(step.name)) {
+      run.add(step);
+    } else if (step is ToolStep && _trailingReadSearchSteps.contains(step.name) && run.any((s) => s.name == 'Bash')) {
       run.add(step);
     } else {
       flush();
@@ -2405,6 +2410,27 @@ String normalizeThoughtText(String? text, {String? title}) {
   final source = normalized.isNotEmpty ? normalized : (title?.trim() ?? '');
   if (source.isEmpty) return '';
   return source.replaceAll(_extraBlankLines, '\n\n');
+}
+
+final _standaloneHeadingLine = RegExp(r'^(?:#{1,6}\s+(.+)|\*\*([^*\n]+)\*\*|__([^_\n]+)__)$');
+
+/// 拆分步驟內思考列的單行標題與展開後內文：若原文首行是與 [summary] 相同的獨立 Markdown／粗體標題行，展開區剝除該首行
+/// 以免同一句標題上下重複（[headerStripped] 為真）；若首行是一般正文句子，展開區保留完整原文。
+({String summary, String body, bool headerStripped}) splitThoughtHeaderAndBody(ThinkingStep step) {
+  final rawBody = normalizeThoughtText(step.text, title: step.title);
+  final summary = thoughtSummaryLine(step.text, title: step.title, summary: step.summary);
+  if (rawBody.isEmpty || summary.isEmpty) {
+    return (summary: summary, body: rawBody, headerStripped: false);
+  }
+  final nl = rawBody.indexOf('\n');
+  final firstLine = (nl < 0 ? rawBody : rawBody.substring(0, nl)).trim();
+  final match = _standaloneHeadingLine.firstMatch(firstLine);
+  final headingText = (match?.group(1) ?? match?.group(2) ?? match?.group(3))?.trim();
+  if (headingText == null || headingText != summary.trim()) {
+    return (summary: summary, body: rawBody, headerStripped: false);
+  }
+  final rest = nl < 0 ? '' : rawBody.substring(nl + 1).trimLeft();
+  return (summary: summary, body: rest, headerStripped: true);
 }
 
 // TOOL_LABELS 與 toolLabel 在 tools.dart（檔案開頭轉出去）。

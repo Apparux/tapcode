@@ -231,9 +231,11 @@ void main() {
 
   group('sliceStepEntries', () {
     ToolStep read(int i) => ToolStep(key: 'r$i', id: 'r$i', name: 'Read', summary: 'file_$i.dart');
+    ToolStep grep(int i) => ToolStep(key: 'g$i', id: 'g$i', name: 'Grep', summary: 'pat_$i');
+    ToolStep edit(int i) => ToolStep(key: 'e$i', id: 'e$i', name: 'Edit', summary: 'edit_$i.dart');
     ToolStep bash(int i) => ToolStep(key: 'b$i', id: 'b$i', name: 'Bash', summary: 'cmd_$i', description: '命令 $i');
 
-    test('未超過上限（含 3 個單步加 2 條展開命令組＝手機 5 列）時不截斷', () {
+    test('未超過上限（含 3 個前置讀檔加 2 條展開命令組＝手機 5 列）時不截斷', () {
       final entries = groupCommands([read(1), read(2), read(3), bash(1), bash(2)]);
       final sliced = sliceStepEntries(entries, maxRows: mobileAutoStepRows, isGroupOpen: (_, _) => true);
       expect(sliced.hiddenSteps, 0);
@@ -254,7 +256,7 @@ void main() {
       expect((phone.entries.first.entry as SingleStep).step.key, 'r8');
     });
 
-    test('展開中的 30 條命令組計入列數，不會整組全部攤開；收起的命令組算 1 列，被推入前段時按實際步數累計', () {
+    test('新分組下展開與收起的命令組（含單條命令與緊接讀搜）步數裁切不重複也不遺漏', () {
       final thirty = groupCommands([for (var i = 1; i <= 30; i++) bash(i)]);
       final desk = sliceStepEntries(thirty, maxRows: desktopAutoStepRows, isGroupOpen: (_, _) => true);
       expect(desk.hiddenSteps, 22);
@@ -262,19 +264,40 @@ void main() {
       expect((desk.entries.single.entry as CommandGroup).count, 30);
       expect(desk.entries.single.shownSteps!.map((s) => s.key).toList(), [for (var i = 23; i <= 30; i++) 'b$i']);
 
+      // 前段：2 個前置讀檔 + 1 組含「2 條命令＋緊接 1 讀 1 搜（共 4 步）」的命令組；後段由 Edit 斷開接 8 個獨立步驟。
       final mixed = groupCommands([
         read(1),
         read(2),
         bash(1),
         bash(2),
-        bash(3),
-        bash(4),
-        for (var i = 3; i <= 10; i++) read(i),
+        read(99),
+        grep(99),
+        for (var i = 1; i <= 8; i++) edit(i),
       ]);
-      // 命令組已收起且被後面 8 個單步推到上限外：隱藏步數＝2 個讀檔＋4 條命令＝6 步。
+      expect(commandGroupExtraStats((mixed[2] as CommandGroup).steps), '读 1\u3000搜 1');
+      // 命令組已收起且被後面 8 個編輯步驟推到電腦 8 列上限外：隱藏步數＝2 個前置讀檔＋組內 4 步＝6 步。
       final pushedOut = sliceStepEntries(mixed, maxRows: desktopAutoStepRows, isGroupOpen: (_, _) => false);
       expect(pushedOut.hiddenSteps, 6);
       expect(pushedOut.entries.length, 8);
+
+      // 命令組仍在可見列內（後面只有 6 個編輯步驟，收起的命令組佔第 7 列、read(2) 佔第 8 列）：只有 read(1) 被收起（前面 1 步）。
+      final stillVisible = groupCommands([
+        read(1),
+        read(2),
+        bash(1),
+        read(99),
+        grep(99),
+        for (var i = 1; i <= 6; i++) edit(i),
+      ]);
+      final keptInWindow = sliceStepEntries(stillVisible, maxRows: desktopAutoStepRows, isGroupOpen: (_, _) => false);
+      expect(keptInWindow.hiddenSteps, 1);
+      expect(keptInWindow.entries.length, 8);
+
+      // 最新一組展開（含單條命令＋2 讀＋3 搜＝6 步）在手機 5 列上限下：只露出組內末尾 5 步，前面 1 步收起。
+      final openMixedTail = groupCommands([bash(1), read(1), read(2), grep(1), grep(2), grep(3)]);
+      final phoneCut = sliceStepEntries(openMixedTail, maxRows: mobileAutoStepRows, isGroupOpen: (_, _) => true);
+      expect(phoneCut.hiddenSteps, 1);
+      expect(phoneCut.entries.single.shownSteps!.length, 5);
     });
 
     test('思考不算步驟：前面 N 步只計工具步數，且自動展開列數優先留給步驟', () {

@@ -6501,11 +6501,6 @@ class _ToolRow extends StatelessWidget {
       'error' => mix(c.destructive, dark ? 0.14 : 0.06, const Color(0x00000000), space: MixSpace.oklab),
       _ => null,
     };
-    final barColor = switch (state) {
-      'running' => c.brand,
-      'error' => c.destructive,
-      _ => null,
-    };
     final iconColor = switch (state) {
       'running' => c.brand,
       'error' => c.destructive,
@@ -6534,23 +6529,12 @@ class _ToolRow extends StatelessWidget {
                 onTap: expandable ? () => onTool(step.key) : null,
                 child: Container(
                   constraints: BoxConstraints(minHeight: touch ? 26 : 22 * 13 / 14),
-                  padding: EdgeInsets.fromLTRB(barColor == null ? 6 : 4, 2, 6, 2),
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                   decoration: rowBg == null
                       ? null
                       : BoxDecoration(color: rowBg, borderRadius: BorderRadius.circular(TapSizes.radiusSm)),
                   child: Row(
                     children: [
-                      if (barColor != null) ...[
-                        Container(
-                          width: 2.5,
-                          height: 13,
-                          decoration: BoxDecoration(
-                            color: barColor,
-                            borderRadius: BorderRadius.circular(TapSizes.radiusPill),
-                          ),
-                        ),
-                        const SizedBox(width: 5),
-                      ],
                       TapIconView(_toolIcon(step.name), size: 13, color: iconColor),
                       const SizedBox(width: 6),
                       Text(
@@ -7292,8 +7276,9 @@ class _EarlierStepsRowState extends State<_EarlierStepsRow> {
   }
 }
 
-/// 連續執行的幾條命令（CommandGroup）：收起來是「运行了 N 条命令」，後面寫每一條在做什麼（CLI 寫的說明，放不下就省略；
-/// 還在跑時寫最後一條），右邊是失敗幾條、轉圈與小箭頭（展開時轉向下）。展開後一條一列（`.steps.is-nested`：左邊一條線）。
+/// 命令組（CommandGroup）：已完成是「运行了 N 条命令」、執行中是「正在执行 N 条命令」，附帶緊接的讀檔與搜尋統計；收起來時
+/// 後面寫每一條在做什麼（CLI 寫的說明，放不下就省略；還在跑時寫最後一條），右邊是失敗幾條、轉圈與小箭頭（展開時轉向下）。
+/// 展開後一條一列（左邊一條對準上方圖示中心的細線），展開時組標題不加底色，由正在執行的那一條步驟標底色。
 /// 工作中最新的一組（[latest]）沒點過時展開，這一輪往下做了別的、做完了就收起；點過的照你點的（[kept]）。
 class _CommandRun extends StatelessWidget {
   const _CommandRun({
@@ -7333,7 +7318,7 @@ class _CommandRun extends StatelessWidget {
     final c = TapTheme.colorsOf(context);
     final touch = UiScale.touchOf(context);
     final mobile = UiScale.mobileOf(context);
-    // 搜尋中，裡面的命令有符合處就展開。
+    // 搜尋中，裡面的命令或附帶讀檔有符合處就展開。
     final open = commandsOpen(
       kept: kept,
       latest: latest,
@@ -7341,16 +7326,22 @@ class _CommandRun extends StatelessWidget {
     );
     final dark = TapTheme.of(context).dark;
     final running = live && entry.steps.any((step) => step.result == null);
-    final doneCount = entry.steps.where((step) => step.result != null).length;
+    final doneCount = entry.steps.where((step) => step.name == 'Bash' && step.result != null).length;
     final failed = entry.steps.where((step) => step.result != null && !step.result!.ok).length;
     final described = describedCommands(entry.steps);
+    final extraStats = commandGroupExtraStats(entry.steps);
+    final titleText = running ? '正在执行 ${entry.count} 条命令' : '运行了 ${entry.count} 条命令';
     final text = TapText.sans(11.1429, height: 15.0429, color: c.fg2);
     final last = entry.steps.last;
     // 右邊的圖示：收著時的轉圈照這一列的字色（--fg-2），將品牌色焦點留給展開後正在執行的單一步驟；小箭頭維持說明灰。
     final spin = c.fg2;
     final caret = c.mutedFg;
-    final rowBg = running ? mix(c.brand, dark ? 0.12 : 0.06, const Color(0x00000000), space: MixSpace.oklab) : null;
+    // 展開時組標題不加底色（只留品牌色文字），避免與組內正在執行的步驟列雙層底色相疊。
+    final rowBg = running && !open
+        ? mix(c.brand, dark ? 0.12 : 0.06, const Color(0x00000000), space: MixSpace.oklab)
+        : null;
     final nestBorder = running ? mix(c.brand, dark ? 0.36 : 0.28, c.border, space: MixSpace.oklab) : c.border;
+    final hasCollapsedDesc = !open && (running || described.isNotEmpty);
     return _StepListColumn(
       overflowHit: touch,
       children: [
@@ -7375,15 +7366,23 @@ class _CommandRun extends StatelessWidget {
                     TapIconView(TapIcon.squareTerminal, size: 13, color: running ? c.brand : c.mutedFg),
                     const SizedBox(width: 6),
                     Text(
-                      '运行了 ${entry.count} 条命令',
+                      titleText,
                       style: text.copyWith(
                         fontWeight: running ? FontWeight.w600 : FontWeight.w500,
                         color: running ? c.brand : null,
                       ),
                     ),
+                    if (extraStats.isNotEmpty) ...[
+                      const SizedBox(width: 6),
+                      Text(extraStats, style: TapText.sans(10.6786, height: 14.4161, color: c.mutedFg)),
+                      if (hasCollapsedDesc) ...[
+                        const SizedBox(width: 5),
+                        Text('·', style: TapText.sans(10.6786, height: 14.4161, color: c.mutedFg)),
+                      ],
+                    ],
                     // 還在跑、收著時寫最後一條在做什麼：CLI 寫的說明，沒有就寫命令（照語法上色）。
                     if (running && !open) ...[
-                      const SizedBox(width: 6),
+                      SizedBox(width: extraStats.isNotEmpty ? 5 : 6),
                       Expanded(
                         child: Text.rich(
                           TextSpan(
@@ -7401,7 +7400,7 @@ class _CommandRun extends StatelessWidget {
                     ]
                     // 收著時寫每一條在做什麼（`.step-desc.is-list`，CLI 自己寫的說明，跟終端一樣），放不下就省略。
                     else if (!open && described.isNotEmpty) ...[
-                      const SizedBox(width: 6),
+                      SizedBox(width: extraStats.isNotEmpty ? 5 : 6),
                       Expanded(
                         child: Text(
                           described.join('、'),
@@ -7419,21 +7418,23 @@ class _CommandRun extends StatelessWidget {
                       const SizedBox(width: 5),
                     ],
                     if (running) ...[
-                      Semantics(
-                        label: '执行中',
-                        child: ExcludeSemantics(
-                          child: Text(
-                            '$doneCount/${entry.count}',
-                            style: TapText.sans(
-                              10.2143,
-                              height: 13.7893,
-                              weight: FontWeight.w600,
-                              color: c.brand,
-                            ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                      if (entry.count > 1) ...[
+                        Semantics(
+                          label: '执行中',
+                          child: ExcludeSemantics(
+                            child: Text(
+                              '$doneCount/${entry.count}',
+                              style: TapText.sans(
+                                10.2143,
+                                height: 13.7893,
+                                weight: FontWeight.w600,
+                                color: c.brand,
+                              ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+                            ),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 5),
+                        const SizedBox(width: 5),
+                      ],
                       // 展開時底下正在執行的那一條自己會轉圈，這一列只寫進度，不重複轉。
                       if (!open) ...[ExcludeSemantics(child: Spinner(size: 14, color: spin)), const SizedBox(width: 5)],
                     ],
@@ -7451,8 +7452,8 @@ class _CommandRun extends StatelessWidget {
         ),
         if (open)
           Container(
-            margin: mobile ? const EdgeInsets.fromLTRB(4, 2, 0, 3) : const EdgeInsets.fromLTRB(12, 1, 0, 3),
-            padding: mobile ? const EdgeInsets.fromLTRB(6, 1, 0, 1) : const EdgeInsets.fromLTRB(7, 1, 0, 1),
+            margin: mobile ? const EdgeInsets.fromLTRB(12, 2, 0, 3) : const EdgeInsets.fromLTRB(12, 1, 0, 3),
+            padding: mobile ? const EdgeInsets.fromLTRB(3, 1, 0, 1) : const EdgeInsets.fromLTRB(7, 1, 0, 1),
             decoration: BoxDecoration(
               border: Border(left: BorderSide(color: nestBorder)),
             ),
@@ -7469,7 +7470,8 @@ class _CommandRun extends StatelessWidget {
   }
 }
 
-/// 步驟清單裡的一列思考（ThinkingRow）：平常固定佔一行（寫粗體標題或第一句，過長省略），點擊展開不限行數的緊湊全文。
+/// 步驟清單裡的一列思考（ThinkingRow）：平常固定佔一行（腦袋圖示直接接標題或第一句，不寫「思考」二字，讀屏標籤保留「思考」），
+/// 點擊展開不限行數的緊湊全文。
 class _ThinkingRow extends StatelessWidget {
   const _ThinkingRow(this.step, {required this.expanded, required this.onToggle, this.onFileAt});
 
@@ -7483,12 +7485,19 @@ class _ThinkingRow extends StatelessWidget {
     final c = TapTheme.colorsOf(context);
     final touch = UiScale.touchOf(context);
     final ms = step.ms;
-    final body = normalizeThoughtText(step.text, title: step.title);
-    final summary = thoughtSummaryLine(step.text, title: step.title, summary: step.summary);
-    final hit =
-        body.isNotEmpty && (ChatFindScope.of(context)?.hitsBlock((key: step.key, text: body, markdown: true)) ?? false);
-    final show = (expanded || hit) && body.isNotEmpty;
-    final canToggle = body.isNotEmpty && !hit;
+    final parts = splitThoughtHeaderAndBody(step);
+    final summary = parts.summary;
+    final body = parts.body;
+    final find = ChatFindScope.of(context);
+    final bodyHit = body.isNotEmpty && (find?.hitsBlock((key: step.key, text: body, markdown: true)) ?? false);
+    final expandable = body.isNotEmpty;
+    final show = (expanded || bodyHit) && expandable;
+    final canToggle = expandable && !bodyHit;
+    final titleStyle = TapText.sans(11.1429, height: 15.0429, weight: FontWeight.w500, color: c.fg2);
+    final semanticsLabel = [
+      summary.isEmpty ? '思考' : '思考：$summary',
+      if (ms != null && ms >= 1000) duration(ms),
+    ].join('，');
     return Padding(
       padding: EdgeInsets.symmetric(horizontal: 6, vertical: touch ? 0 : 2),
       child: Column(
@@ -7499,8 +7508,11 @@ class _ThinkingRow extends StatelessWidget {
             radius: TapSizes.radiusXs * 6 / 5,
             child: Semantics(
               container: true,
-              button: body.isNotEmpty,
-              expanded: body.isEmpty ? null : show,
+              button: expandable,
+              expanded: expandable ? show : null,
+              label: semanticsLabel,
+              onTap: canToggle ? onToggle : null,
+              excludeSemantics: true,
               child: NoSelectTap(
                 behavior: HitTestBehavior.opaque,
                 onTap: canToggle ? onToggle : null,
@@ -7511,19 +7523,32 @@ class _ThinkingRow extends StatelessWidget {
                     children: [
                       TapIconView(TapIcon.brain, size: 13, color: c.mutedFg),
                       const SizedBox(width: 6),
-                      Text('思考', style: TapText.sans(11.1429, height: 15.0429, color: c.fg2)),
-                      const SizedBox(width: 6),
                       Expanded(
-                        child: show || summary.isEmpty
+                        child: summary.isEmpty
                             ? const SizedBox.shrink()
-                            : Text(
+                            : parts.headerStripped
+                            ? _findable(
+                                context,
+                                '${step.key}:t',
                                 summary,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TapText.sans(11.1429, color: c.mutedFg),
-                              ),
+                                titleStyle,
+                                Text(summary, maxLines: 1, overflow: TextOverflow.ellipsis, style: titleStyle),
+                              )
+                            : Text(summary, maxLines: 1, overflow: TextOverflow.ellipsis, style: titleStyle),
                       ),
-                      if (ms != null && ms > 0) Text(duration(ms), style: TapText.sans(10.6786, color: c.mutedFg)),
+                      if (ms != null && ms > 0) ...[
+                        const SizedBox(width: 6),
+                        Text(duration(ms), style: TapText.sans(10.6786, color: c.mutedFg)),
+                      ],
+                      if (expandable) ...[
+                        const SizedBox(width: 5),
+                        AnimatedRotation(
+                          turns: show ? 0.25 : 0,
+                          duration: TapMotion.fast,
+                          curve: tapEase,
+                          child: TapIconView(TapIcon.chevronRight, size: 12, stroke: 2, color: c.mutedFg),
+                        ),
+                      ],
                     ],
                   ),
                 ),

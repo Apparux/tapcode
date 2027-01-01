@@ -117,13 +117,15 @@ void main() {
     await tester.pumpWidget(wrap(view(feed, live: true), Brightness.light));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
-    // 進行中步驟自動展開，但思考那一列預設收合為單行（只寫第一句，不直接展開 MarkdownView）。
+    // 進行中步驟自動展開，但思考那一列預設收合為單行（只寫第一句，不寫「思考」二字，讀屏保留「思考：」）。
     expect(find.byType(MarkdownView), findsNothing);
+    expect(find.text('思考'), findsNothing);
+    expect(find.bySemanticsLabel(RegExp(r'^思考：第 1 段')), findsOneWidget);
     expect(find.textContaining('第 1 段'), findsOneWidget);
     expect(find.textContaining('第 24 段', findRichText: true), findsNothing);
 
     // 點擊思考列直接展開全文，無 3 行截斷、無額外「展开／收起」連結，且連續空行合併為一個。
-    await tester.tap(find.text('思考'));
+    await tester.tap(find.bySemanticsLabel(RegExp(r'^思考：第 1 段')));
     await tester.pump(const Duration(milliseconds: 200));
     final md = tester.widget<MarkdownView>(find.byType(MarkdownView));
     expect(md.text.contains('\n\n\n'), isFalse);
@@ -132,7 +134,7 @@ void main() {
     expect(find.text('收起'), findsNothing);
 
     // 再次點擊思考列收起。
-    await tester.tap(find.text('思考'));
+    await tester.tap(find.bySemanticsLabel(RegExp(r'^思考：第 1 段')));
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.byType(MarkdownView), findsNothing);
     expect(find.text('file.txt', findRichText: true), findsOneWidget);

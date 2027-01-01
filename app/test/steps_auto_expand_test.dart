@@ -201,9 +201,9 @@ void main() {
     await tester.pumpWidget(wrap(_view(feed, live: true, stepsOpen: true), Brightness.light));
     await tester.pump(const Duration(milliseconds: 200));
 
-    // 手機上限 5 列：30 條命令只列出最近 5 條（26..30），頂端顯示「前面 25 步」，組標題仍顯示總數 30。
+    // 手機上限 5 列：30 條命令只列出最近 5 條（26..30），頂端顯示「前面 25 步」，執行中組標題顯示「正在执行 30 条命令」。
     expect(find.text('前面 25 步'), findsOneWidget);
-    expect(find.text('运行了 30 条命令'), findsOneWidget);
+    expect(find.text('正在执行 30 条命令'), findsOneWidget);
     expect(find.text('检查模块 25'), findsNothing);
     for (var i = 26; i <= 30; i++) {
       expect(find.text('检查模块 $i'), findsOneWidget);

@@ -126,23 +126,106 @@ void main() {
       expect(find.byType(TraceHead), findsOneWidget);
       expect(find.bySemanticsLabel(RegExp(r'步骤：读 1、改 1、运行 1')), findsOneWidget);
 
-      // 兩列保留的思考預設各佔一行（顯示粗體標題），去重的那一列「Running migration tests」只出現在命令列一次。
+      // 兩列保留的思考預設各佔一行（顯示粗體標題、不寫「思考」二字，讀屏保留「思考：」）；去重的「Running migration tests」只出現在命令組標題。
+      expect(find.text('思考'), findsNothing);
+      expect(find.bySemanticsLabel(RegExp(r'^思考：Analyzing query bottleneck')), findsOneWidget);
+      expect(find.bySemanticsLabel(RegExp(r'^思考：Designing composite index')), findsOneWidget);
       expect(find.text('Analyzing query bottleneck'), findsOneWidget);
       expect(find.text('Designing composite index'), findsOneWidget);
       expect(find.text('Checking schema'), findsNothing);
+      expect(find.text('正在执行 1 条命令'), findsOneWidget);
       expect(find.text('Running migration tests', findRichText: true), findsOneWidget);
       expect(find.textContaining('第 12 条排查记录', findRichText: true), findsNothing);
 
-      // 點擊長思考展開全文：不截斷、不顯示二次「展开」，且連續多個空行收斂為單一空行。
+      // 點擊長思考展開全文：不截斷、不顯示二次「展开」，首行重複的獨立粗體標題不重複出現，且連續空行收斂為單一空行。
       await tester.tap(find.text('Analyzing query bottleneck'));
       await tester.pump(const Duration(milliseconds: 200));
       expect(find.textContaining('第 12 条排查记录', findRichText: true), findsOneWidget);
+      expect(find.text('Analyzing query bottleneck'), findsOneWidget);
       expect(find.text('展开'), findsNothing);
       final md = tester.widget<MarkdownView>(find.byType(MarkdownView));
       expect(md.text.contains('\n\n\n'), isFalse);
       expect(md.compact, isTrue);
       expect(md.lineHeight, 1.45);
     });
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('對話內搜尋命中收起命令組內的單條命令、緊接讀檔或思考時均自動展開並定位；手動點開與收起記憶不變', (tester) async {
+    await _desktop(tester);
+    final events = <TranscriptEvent>[
+      UserEvent(uuid: 'u1', at: _at(0), text: '核对账单迁移'),
+      ThinkingEvent(
+        uuid: 'th1',
+        at: _at(1),
+        text: '**检查迁移脚本**\n\n确认复合索引包含 NEEDLE_THOUGHT_BODY 字段。',
+        title: '检查迁移脚本',
+        ms: 1500,
+      ),
+      ToolEvent(
+        uuid: 't1',
+        at: _at(2),
+        id: 'cmd1',
+        name: 'Bash',
+        summary: 'psql -c "EXPLAIN NEEDLE_CMD_QUERY"',
+        description: '验证执行计划',
+      ),
+      ResultEvent(uuid: 'r1', at: _at(3), id: 'cmd1', ok: true, text: 'Index Scan NEEDLE_CMD_OUTPUT'),
+      ToolEvent(uuid: 't2', at: _at(4), id: 'rd1', name: 'Read', summary: 'src/db/needle_trailing_schema.sql'),
+      ResultEvent(uuid: 'r2', at: _at(5), id: 'rd1', ok: true, text: 'CREATE INDEX idx_needle_read ON orders(id);'),
+      ToolEvent(uuid: 't3', at: _at(6), id: 'ed1', name: 'Edit', summary: 'migrations/042_idx.sql'),
+      ResultEvent(uuid: 'r3', at: _at(7), id: 'ed1', ok: true, added: 2, removed: 0, text: 'updated'),
+      AssistantEvent(uuid: 'a1', at: _at(8), text: '已完成迁移核对。'),
+      TurnEvent(at: _at(9), ms: 9000),
+    ];
+
+    await tester.pumpWidget(wrap(_view(Fixed(events), live: false, desk: true, search: true), Brightness.light));
+    await tester.pumpAndSettle();
+
+    // 已完成的一輪預設收起；手動點開步驟後，命令組（1 條命令＋緊接 1 個讀檔）預設收著，手動點開、再點收起都記住狀態。
+    expect(find.byType(TracePanel), findsNothing);
+    await tester.tap(traceButton());
+    await tester.pumpAndSettle();
+    expect(find.text('运行了 1 条命令'), findsOneWidget);
+    expect(find.text('读 1'), findsOneWidget);
+    expect(find.textContaining('needle_trailing_schema.sql', findRichText: true), findsNothing);
+
+    await tester.tap(find.text('运行了 1 条命令'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('needle_trailing_schema.sql', findRichText: true), findsOneWidget);
+    await tester.tap(find.text('运行了 1 条命令'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('needle_trailing_schema.sql', findRichText: true), findsNothing);
+
+    // 把整輪重新收起後開啟對話內搜尋：分別搜尋組內命令、組內緊接讀檔內容、思考內文，皆能自動展開步驟與命令組／思考並定位。
+    await tester.tap(traceButton());
+    await tester.pumpAndSettle();
+    expect(find.byType(TracePanel), findsNothing);
+
+    await tester.tap(
+      find.byWidgetPredicate((widget) => widget is Semantics && widget.properties.label == '搜索对话').first,
+    );
+    await tester.pumpAndSettle();
+
+    Future<void> searchFor(String query) async {
+      await tester.enterText(find.byType(CupertinoTextField), query);
+      await tester.pump();
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pumpAndSettle();
+    }
+
+    await searchFor('NEEDLE_CMD_OUTPUT');
+    expect(find.byType(TracePanel), findsOneWidget);
+    expect(find.textContaining('NEEDLE_CMD_OUTPUT', findRichText: true), findsWidgets);
+
+    await searchFor('idx_needle_read');
+    expect(find.byType(TracePanel), findsOneWidget);
+    expect(find.textContaining('needle_trailing_schema.sql', findRichText: true), findsWidgets);
+    expect(find.textContaining('idx_needle_read', findRichText: true), findsWidgets);
+
+    await searchFor('NEEDLE_THOUGHT_BODY');
+    expect(find.byType(TracePanel), findsOneWidget);
+    expect(find.textContaining('NEEDLE_THOUGHT_BODY', findRichText: true), findsWidgets);
     await tester.pumpWidget(const SizedBox());
   });
 

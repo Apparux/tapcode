@@ -117,9 +117,15 @@ bool stepOutputIsMarkdown(ToolStep step) {
 /// 步驟完整說明是否含 Markdown 格式。
 bool stepProseIsMarkdown(String text) => _markdownPattern.hasMatch(text);
 
-/// 一步裡可以搜尋的幾段：思考的內容；工具的說明、摘要、命令或參數、改動的每一行、結果；開子代理的那一步是卡片上的說明。
+/// 一步裡可以搜尋的幾段：思考的標題與內文；工具的說明、摘要、命令或參數、改動的每一行、結果；開子代理的那一步是卡片上的說明。
 List<FindBlock> stepBlocks(Step step, {required bool agent}) {
-  if (step is ThinkingStep) return [_markdown(step.key, normalizeThoughtText(step.text, title: step.title))];
+  if (step is ThinkingStep) {
+    final parts = splitThoughtHeaderAndBody(step);
+    return [
+      if (parts.headerStripped && parts.summary.isNotEmpty) _plain('${step.key}:t', parts.summary),
+      if (parts.body.isNotEmpty) _markdown(step.key, parts.body),
+    ];
+  }
   if (step is! ToolStep) return const [];
   if (agent) return [_plain('${step.key}:s', step.summary)];
   final output = step.result?.text ?? '';

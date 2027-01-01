@@ -504,32 +504,46 @@ void main() {
         },
     ];
 
-    test('連續的命令合成一組，中間夾了別的步驟就斷開', () {
+    test('單條命令亦成組；命令之後緊接的讀檔與搜尋收進同一組，命令之前的讀檔不併入', () {
+      expect(
+        shape([
+          tool('pre1', 'Read'),
+          tool('pre2', 'Grep'),
+          tool('a', 'Bash'),
+          tool('r1', 'Read'),
+          tool('s1', 'Grep'),
+          tool('s2', 'Glob'),
+          tool('b', 'Bash'),
+          tool('c', 'BashOutput'),
+          tool('w1', 'WebSearch'),
+        ]),
+        ['pre1', 'pre2', '[a,r1,s1,s2,b,c,w1]×2'],
+      );
+    });
+
+    test('思考、編輯與子代理皆會斷開命令組', () {
       expect(
         shape([
           tool('a', 'Bash'),
+          ThinkingStep(key: 't', text: '想一下'),
           tool('b', 'Bash'),
-          tool('c', 'BashOutput'),
-          tool('d', 'Bash'),
           tool('r', 'Read'),
-          tool('e', 'Bash'),
-          tool('f', 'Bash'),
+          tool('ed', 'Edit'),
+          tool('c', 'Bash'),
+          tool('ag', 'Agent'),
+          tool('d', 'Bash'),
+          tool('e', 'BashOutput'),
         ]),
-        ['[a,b,c,d]×3', 'r', '[e,f]×2'],
+        ['[a]×1', 't', '[b,r]×1', 'ed', '[c]×1', 'ag', '[d,e]×1'],
       );
     });
 
-    test('只有一條命令時照常一列；思考也會斷開', () {
-      expect(
-        shape([tool('a', 'Bash'), ThinkingStep(key: 't', text: '想一下'), tool('b', 'Bash'), tool('c', 'BashOutput')]),
-        ['a', 't', 'b', 'c'],
-      );
-    });
-
-    test('組的 key 跟著第一個步驟，後面加命令時不變', () {
-      final first = groupCommands([tool('a', 'Bash'), tool('b', 'Bash')]);
-      final later = groupCommands([tool('a', 'Bash'), tool('b', 'Bash'), tool('c', 'Bash')]);
+    test('組的 key 跟著第一個步驟，後面再加命令或緊接讀搜時不變', () {
+      final first = groupCommands([tool('a', 'Bash')]);
+      final withRead = groupCommands([tool('a', 'Bash'), tool('r', 'Read')]);
+      final later = groupCommands([tool('a', 'Bash'), tool('r', 'Read'), tool('b', 'Bash')]);
       expect(first[0], isA<CommandGroup>().having((entry) => entry.key, 'key', 'commands:a'));
+      expect(withRead[0], isA<CommandGroup>().having((entry) => entry.key, 'key', 'commands:a'));
       expect(later[0], isA<CommandGroup>().having((entry) => entry.key, 'key', 'commands:a'));
     });
   });

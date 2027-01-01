@@ -14,7 +14,8 @@ import path from 'node:path';
 import { click, enableSemantics, find, normalize, run, screenText, sleep, until, waitText } from './kit.mjs';
 
 const BASELINE = process.argv.includes('--baseline');
-process.argv = process.argv.filter((arg) => arg !== '--baseline');
+const FINAL_SHOTS = process.argv.includes('--final-shots');
+process.argv = process.argv.filter((arg) => arg !== '--baseline' && arg !== '--final-shots');
 
 const PROMPT = '排查账单导出接口在大客户月份超过 5 秒的原因，补上索引并验证分页查询';
 const CODEX_PROMPT = '核对账单导出慢查询并补上复合索引与分页回归测试';
@@ -391,6 +392,49 @@ function buildJsonl(sessionId, cwd, phase) {
     return `${lines.join('\n')}\n`;
   }
 
+  if (phase === 'mixed') {
+    // 同时含命令前读档（留在第一层）、命令后紧接读档搜索（收进同组并补写统计）、编辑（断开）、最新命令运行中
+    lines.length = 0;
+    seq = 0;
+    parentUuid = null;
+    userText(0, PROMPT);
+    toolUse(400, 'm0', 'Read', { file_path: 'src/db/schema.sql' });
+    toolResult(1450, 'm0', 'CREATE TABLE billing_order_lines (...);');
+    toolUse(1800, 'm1', 'Bash', {
+      command: 'npm run db:explain',
+      description: '分析账单明细慢查询执行计划',
+    });
+    toolResult(3200, 'm1', 'Seq Scan on billing_order_lines (cost=0.00..48210.00)');
+    toolUse(3500, 'm2', 'Read', { file_path: 'src/export/orders.ts' });
+    toolResult(4550, 'm2', 'export async function queryOrderLines(tenantId, period) { ... }');
+    toolUse(4850, 'm3', 'Grep', { pattern: 'queryOrderLines', path: 'src/' });
+    toolResult(5550, 'm3', 'src/export/orders.ts:42\nsrc/routes/export.ts:19');
+    toolUse(5900, 'm4', 'Edit', {
+      file_path: 'migrations/042_billing_period_idx.sql',
+      old_string: '-- indexes',
+      new_string: 'CREATE INDEX CONCURRENTLY idx_order_lines_tenant_period\n  ON billing_order_lines (tenant_id, period, id);',
+    });
+    toolResult(7100, 'm4', 'Updated migrations/042_billing_period_idx.sql');
+    toolUse(7600, 'm5', 'Bash', {
+      command: 'psql -f scripts/explain-orders.sql',
+      description: '验证复合索引分页执行计划',
+    });
+    return `${lines.join('\n')}\n`;
+  }
+
+  if (phase === 'subagent') {
+    lines.length = 0;
+    seq = 0;
+    parentUuid = null;
+    userText(0, PROMPT);
+    toolUse(600, 'tu-agent-1', 'Agent', {
+      subagent_type: 'Explore',
+      description: '核对跨月分页索引与游标稳定性',
+      prompt: '检查账单导出慢查询与跨月分页游标在复合索引下的执行计划',
+    });
+    return `${lines.join('\n')}\n`;
+  }
+
   // phase === 'finished'
   const cmds = [
     ['c1', 'npm run db:migrate', '应用账单复合索引迁移'],
@@ -522,6 +566,213 @@ await run(async ({ backend, eachView }) => {
     });
   };
 
+  if (FINAL_SHOTS) {
+    const writeRunningSubagent = () => {
+      const subDir = path.join(file.replace(/\.jsonl$/, ''), 'subagents');
+      fs.mkdirSync(subDir, { recursive: true });
+      const baseMs = Date.now() - 16_000;
+      const iso = (offset) => new Date(baseMs + offset).toISOString();
+      fs.writeFileSync(
+        path.join(subDir, 'agent-sub1.meta.json'),
+        JSON.stringify({
+          agentType: 'Explore',
+          description: '核对跨月分页索引与游标稳定性',
+          toolUseId: 'tu-agent-1',
+        }),
+      );
+      const subLines = [
+        {
+          parentUuid: null,
+          isSidechain: true,
+          agentId: 'sub1',
+          type: 'user',
+          message: { role: 'user', content: '检查账单导出慢查询与跨月分页游标在复合索引下的执行计划' },
+          uuid: 'sub-u1',
+          timestamp: iso(0),
+        },
+        {
+          parentUuid: 'sub-u1',
+          isSidechain: true,
+          agentId: 'sub1',
+          type: 'assistant',
+          message: {
+            role: 'assistant',
+            model: 'claude-opus-5-5',
+            id: 'sub-m1',
+            content: [{ type: 'thinking', thinking: '**核对跨月游标过滤条件**\n\n先读导出模块与表结构，再执行查询计划对比。' }],
+          },
+          uuid: 'sub-a1',
+          timestamp: iso(1200),
+        },
+        {
+          parentUuid: 'sub-a1',
+          isSidechain: true,
+          agentId: 'sub1',
+          type: 'assistant',
+          message: {
+            role: 'assistant',
+            model: 'claude-opus-5-5',
+            id: 'sub-m2',
+            content: [{ type: 'tool_use', id: 'sub-t1', name: 'Bash', input: { command: 'npm run db:explain', description: '对比旧索引执行计划' } }],
+          },
+          uuid: 'sub-a2',
+          timestamp: iso(2000),
+        },
+        {
+          parentUuid: 'sub-a2',
+          isSidechain: true,
+          agentId: 'sub1',
+          type: 'user',
+          message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'sub-t1', content: 'Index Scan (0.42..12.80)' }] },
+          uuid: 'sub-r1',
+          timestamp: iso(3400),
+        },
+        {
+          parentUuid: 'sub-r1',
+          isSidechain: true,
+          agentId: 'sub1',
+          type: 'assistant',
+          message: {
+            role: 'assistant',
+            model: 'claude-opus-5-5',
+            id: 'sub-m3',
+            content: [{ type: 'tool_use', id: 'sub-t2', name: 'Read', input: { file_path: 'src/export/cursor.ts' } }],
+          },
+          uuid: 'sub-a3',
+          timestamp: iso(3800),
+        },
+        {
+          parentUuid: 'sub-a3',
+          isSidechain: true,
+          agentId: 'sub1',
+          type: 'user',
+          message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'sub-t2', content: 'export function encodeCursor() {}' }] },
+          uuid: 'sub-r2',
+          timestamp: iso(4700),
+        },
+        {
+          parentUuid: 'sub-r2',
+          isSidechain: true,
+          agentId: 'sub1',
+          type: 'assistant',
+          message: {
+            role: 'assistant',
+            model: 'claude-opus-5-5',
+            id: 'sub-m4',
+            content: [{ type: 'tool_use', id: 'sub-t3', name: 'Edit', input: { file_path: 'src/export/orders.ts', old_string: 'a', new_string: 'b' } }],
+          },
+          uuid: 'sub-a4',
+          timestamp: iso(5100),
+        },
+        {
+          parentUuid: 'sub-a4',
+          isSidechain: true,
+          agentId: 'sub1',
+          type: 'user',
+          message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'sub-t3', content: 'updated' }] },
+          uuid: 'sub-r3',
+          timestamp: iso(6200),
+        },
+        {
+          parentUuid: 'sub-r3',
+          isSidechain: true,
+          agentId: 'sub1',
+          type: 'assistant',
+          message: {
+            role: 'assistant',
+            model: 'claude-opus-5-5',
+            id: 'sub-m5',
+            content: [{ type: 'tool_use', id: 'sub-t4', name: 'Bash', input: { command: 'npm test -- src/export/cursor.test.ts', description: '验证跨月游标分页单测' } }],
+          },
+          uuid: 'sub-a5',
+          timestamp: iso(6800),
+        },
+      ];
+      fs.writeFileSync(path.join(subDir, 'agent-sub1.jsonl'), `${subLines.map((l) => JSON.stringify(l)).join('\n')}\n`);
+    };
+
+    await eachView(
+      async ({ page, view, shoot, check }) => {
+        await sanitizeHost(page);
+        const has = (text, want) => text.includes(normalize(want));
+
+        // 1. Codex 工作中（电脑／手机 × 浅色／深色）
+        await gotoSessionChat(page, view, codexWorking.id);
+        await waitText(page, '正在执行 1 条命令');
+        await sleep(600);
+        const codexText = await screenText(page);
+        check(
+          '定案 Codex 工作中：命令成组且读屏保留思考标签',
+          has(codexText, '正在执行 1 条命令') && has(codexText, '思考：运行分页导出回归测试'),
+        );
+        await shoot('定案-codex-工作中');
+
+        // 2. Claude Code 读档、编辑、命令混合工作中（电脑／手机 × 浅色／深色）
+        fs.rmSync(path.join(file.replace(/\.jsonl$/, ''), 'subagents'), { recursive: true, force: true });
+        await applyPhase('mixed', true);
+        await gotoSessionChat(page, view, session.id);
+        await waitText(page, '正在执行 1 条命令');
+        await sleep(600);
+        const claudeText = await screenText(page);
+        check(
+          '定案 Claude 工作中：命令前读档留第一层、命令后读搜并入同组附统计、编辑断开、最新组展开',
+          has(claudeText, 'src/db/schema.sql') &&
+            has(claudeText, '运行了 1 条命令') &&
+            has(claudeText, '读 1') &&
+            has(claudeText, '搜 1') &&
+            has(claudeText, '042_billing_period_idx.sql') &&
+            has(claudeText, '正在执行 1 条命令'),
+        );
+        await shoot('定案-claude-工作中');
+
+        // 3. 子代理过程页（电脑浅色）
+        if (view.id === 'desktop-light') {
+          await applyPhase('subagent', true);
+          writeRunningSubagent();
+          await until(
+            '后端发现运行中子代理',
+            async () => {
+              const res = await backend.api('GET', `/sessions/${session.id}/subagents`).catch(() => null);
+              const list = Array.isArray(res) ? res : res?.subagents;
+              return Array.isArray(list) && list.length >= 1;
+            },
+            15000,
+          );
+          await gotoSessionChat(page, view, session.id);
+          await waitText(page, '核对跨月分页索引与游标稳定性');
+          await sleep(600);
+          const directCard = await find(page, '查看子代理的过程', { role: 'button', exact: false, timeout: 3000 }).catch(() => null);
+          if (directCard) {
+            await click(page, view, '查看子代理的过程', { role: 'button', exact: false });
+          } else {
+            const dockBtn = await find(page, '子代理 1 个', { role: 'button', exact: false, timeout: 3000 }).catch(() => null);
+            if (dockBtn) {
+              await click(page, view, '子代理 1 个', { role: 'button', exact: false });
+              await sleep(450);
+            }
+            await click(page, view, '核对跨月分页索引与游标稳定性，', { role: 'button', exact: false });
+          }
+          await waitText(page, '验证跨月游标分页单测');
+          await sleep(600);
+          const subText = await screenText(page);
+          check(
+            '定案子代理过程页：沿用同一套步骤层级缩进与命令分组',
+            has(subText, '运行了 1 条命令') &&
+              has(subText, '读 1') &&
+              has(subText, '正在执行 1 条命令') &&
+              has(subText, '验证跨月游标分页单测'),
+          );
+          await shoot('定案-子代理过程');
+          await page.keyboard.press('Escape');
+          await sleep(250);
+          fs.rmSync(path.join(file.replace(/\.jsonl$/, ''), 'subagents'), { recursive: true, force: true });
+        }
+      },
+      { open: { hash: `#/s/${codexWorking.id}` } },
+    );
+    return;
+  }
+
   if (BASELINE) {
     await eachView(
       async ({ page, view, shoot }) => {
@@ -557,13 +808,18 @@ await run(async ({ backend, eachView }) => {
       await sanitizeHost(page);
       const has = (text, want) => text.includes(normalize(want));
 
-      // 1. Claude 工作中（少于上限：4 步直接展开）
+      // 1. Claude 工作中（少于上限：3 个前置读搜 + 1 条单命令组展开）
       await applyPhase('short', true);
       await gotoSessionChat(page, view, session.id);
-      await waitText(page, '分析账单明细慢查询执行计划');
+      await waitText(page, '正在执行 1 条命令');
       await sleep(500);
       const shortText = await screenText(page);
-      check('工作中少于上限时最新步骤自动展开', has(shortText, 'src/export/orders.ts') && has(shortText, '分析账单明细慢查询执行计划'));
+      check(
+        '工作中少于上限时最新步骤与最新单条命令组自动展开',
+        has(shortText, 'src/export/orders.ts') &&
+          has(shortText, '正在执行 1 条命令') &&
+          has(shortText, '分析账单明细慢查询执行计划'),
+      );
       check('少于上限时不出现前面 N 步', !has(shortText, '前面'));
       await shoot('01-工作中-少于上限');
 
@@ -575,7 +831,7 @@ await run(async ({ backend, eachView }) => {
       await sleep(500);
       const cappedText = await screenText(page);
       check(`超过上限时显示「${capLabel}」且不摊开最早步骤`, has(cappedText, capLabel) && !has(cappedText, 'src/config/database.ts'));
-      check('展开命令组内的命令计入列数', has(cappedText, '验证五万条明细导出耗时'));
+      check('展开命令组内的命令计入列数且标题写正在执行 4 条命令', has(cappedText, '正在执行 4 条命令') && has(cappedText, '验证五万条明细导出耗时'));
       await shoot('02-工作中-超过上限');
 
       await click(page, view, capLabel, { role: 'button', exact: true });
@@ -640,7 +896,7 @@ await run(async ({ backend, eachView }) => {
       }
 
       // 点击第一列长思考展开全文
-      await click(page, view, '排查账单导出慢查询入口');
+      await click(page, view, '排查账单导出慢查询入口', { exact: false });
       await waitText(page, '百万行明细退化为全表扫描');
       await sleep(350);
       check('点击思考列后展开完整正文', has(await screenText(page), '跨月边界的排序稳定性'));

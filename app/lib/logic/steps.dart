@@ -253,6 +253,21 @@ StepRowsSlice sliceStepEntries(
   return (hiddenSteps: hiddenSteps, entries: visible);
 }
 
+/// 命令組內附帶的讀檔與搜尋統計（標題後以說明灰補寫，例如「读 1」「读 1　搜 1」）。
+String commandGroupExtraStats(Iterable<ToolStep> steps) {
+  var reads = 0;
+  var searches = 0;
+  for (final step in steps) {
+    switch (step.name) {
+      case 'Read':
+        reads++;
+      case 'Grep' || 'Glob' || 'WebSearch' || 'WebFetch':
+        searches++;
+    }
+  }
+  return [if (reads > 0) '读 $reads', if (searches > 0) '搜 $searches'].join('\u3000');
+}
+
 /// 一步都沒有的過程寫什麼：想了幾次、說了幾段（「思考 2　说明 1」）。有步驟、或兩樣都沒有時是空的。
 String quietFoldSummary(Iterable<Item> items) {
   var thoughts = 0;
